@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "vitest run",
-    "test:e2e": "playwright test",
+    "test:e2e": "pnpm --filter @pixovue/admin test:production && playwright test",
     "build": "pnpm -r --if-present build",
     "dev:api": "pnpm --filter @pixovue/api dev",
     "dev:admin": "pnpm --filter @pixovue/admin dev"

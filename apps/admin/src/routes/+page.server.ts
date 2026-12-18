@@ -16,7 +16,21 @@ export const load: PageServerLoad = async (event) => {
   );
   const { updatedAt: _updatedAt, ...configData } = raw;
   void _updatedAt;
-  const config = ConfigSchema.parse(configData);
+  const parsed = ConfigSchema.safeParse(configData);
+  if (!parsed.success) {
+    console.error(
+      'Pixovue configuration validation failed',
+      JSON.stringify(
+        parsed.error.issues.map((issue) => ({
+          code: issue.code,
+          path: issue.path,
+          keys: issue.code === 'unrecognized_keys' ? issue.keys : undefined,
+        })),
+      ),
+    );
+    error(503, '設定データの読み込みに失敗しました');
+  }
+  const config = parsed.data;
   const metrics = rows.map((row: { json: string }) => JSON.parse(row.json));
   const pages = Object.fromEntries(
     modes.map((mode) => [

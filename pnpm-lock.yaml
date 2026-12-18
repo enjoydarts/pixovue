@@ -69,6 +69,9 @@ importers:
         specifier: 5.53.0
         version: 5.53.0(@typescript-eslint/types@8.49.0)
     devDependencies:
+      miniflare:
+        specifier: 5.20261216.0
+        version: 5.20261216.0(@types/node@24.10.1)
       svelte-check:
         specifier: 4.3.3
         version: 4.3.3(picomatch@4.0.7)(svelte@5.53.0(@typescript-eslint/types@8.49.0))(typescript@5.9.3)
