@@ -1,0 +1,19 @@
+name = "pixovue-api-local"
+main = "src/index.ts"
+compatibility_date = "2026-12-18"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pixovue-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../migrations"
+
+[[kv_namespaces]]
+binding = "SNAPSHOTS"
+id = "00000000000000000000000000000000"
+
+[vars]
+FIXTURE_MODE = "true"
+
+[triggers]
+crons = ["* * * * *"]

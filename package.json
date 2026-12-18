@@ -1,0 +1,35 @@
+{
+  "name": "pixovue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.26.0",
+  "engines": {
+    "node": ">=24 <27"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "build": "pnpm -r --if-present build",
+    "dev:api": "pnpm --filter @pixovue/api dev",
+    "dev:admin": "pnpm --filter @pixovue/admin dev"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.1",
+    "@playwright/test": "1.57.0",
+    "@types/node": "24.10.1",
+    "eslint": "9.39.1",
+    "eslint-plugin-svelte": "3.13.1",
+    "globals": "16.5.0",
+    "prettier": "3.7.4",
+    "prettier-plugin-svelte": "3.4.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.49.0",
+    "vitest": "4.1.0",
+    "@pixovue/contracts": "workspace:*",
+    "@pixovue/domain": "workspace:*"
+  }
+}

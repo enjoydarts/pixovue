@@ -1,0 +1,14 @@
+name = "pixovue-admin-local"
+main = ".svelte-kit/cloudflare/_worker.js"
+compatibility_date = "2026-12-18"
+
+[[services]]
+binding = "API"
+service = "pixovue-api-local"
+
+[vars]
+FIXTURE_MODE = "true"
+
+[assets]
+directory = ".svelte-kit/cloudflare"
+binding = "ASSETS"
