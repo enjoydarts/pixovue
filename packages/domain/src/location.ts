@@ -15,12 +15,18 @@ export function resolveLocation(
   location: Location | null;
   quality: 'vistink' | 'manual' | 'stale' | 'unavailable';
 } {
-  if (primary && valid(primary))
-    return { location: primary, quality: 'vistink' };
+  if (primary && valid(primary) && primary.updatedAt) {
+    const age = now - Date.parse(primary.updatedAt);
+    if (age >= -300000 && age <= 3600000)
+      return { location: primary, quality: 'vistink' };
+    if (age >= 0 && age <= 86400000)
+      return { location: primary, quality: 'stale' };
+  }
   if (
     last &&
     valid(last) &&
     last.updatedAt &&
+    now - Date.parse(last.updatedAt) >= 0 &&
     now - Date.parse(last.updatedAt) <= 86400000
   )
     return { location: last, quality: 'stale' };

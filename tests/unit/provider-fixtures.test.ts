@@ -77,3 +77,59 @@ describe('official provider fixture adapters', () => {
     ).toBe(0);
   });
 });
+
+import { normalizeSiftoUsage } from '../../apps/api/src/providers/sifto';
+describe('Sifto public usage summary estimate', () => {
+  it('keeps JST daily/month totals and a selected pricing basis separate', () => {
+    const sample = (date: string, amount: number, basis = 'estimate') => ({
+      date_jst: date,
+      provider: 'fixture-provider',
+      purpose: 'classify',
+      pricing_source: basis,
+      estimated_cost_usd: amount,
+      calls: 1,
+    });
+    const metrics = normalizeSiftoUsage(
+      [
+        sample('2026-12-17', 1),
+        sample('2026-12-18', 0.25),
+        sample('2026-12-18', 3, 'credit'),
+        sample('2026-11-30', 4),
+      ],
+      '2026-12-18T01:00:00Z',
+      'estimate',
+    );
+    expect(metrics[0].value).toBe(250000);
+    expect(metrics[1].value).toBe(1250000);
+    expect(metrics[0].estimate).toBe(true);
+    expect(metrics[0].periodKey).toBe('2026-12-18');
+    expect(metrics[0].observedAt).toBeNull();
+  });
+});
+
+import { normalizeVistinkLocation } from '../../apps/api/src/providers/vistink';
+import { resolveLocation } from '@pixovue/domain';
+describe('Vistink read endpoint fixture', () => {
+  const now = new Date('2026-12-18T13:00:00Z');
+  const response = {
+    latitude: 0,
+    longitude: 0,
+    label: null,
+    observedAt: '2026-12-18T12:30:00Z',
+  };
+  it('preserves zero coordinates and observation timestamp', () => {
+    const location = normalizeVistinkLocation(response, now);
+    expect(location.lat).toBe(0);
+    expect(resolveLocation(location, null, null, now.getTime()).quality).toBe(
+      'vistink',
+    );
+    expect(
+      resolveLocation(location, null, null, now.getTime() + 2 * 3600000)
+        .quality,
+    ).toBe('stale');
+    expect(
+      resolveLocation(location, null, null, now.getTime() + 25 * 3600000)
+        .quality,
+    ).toBe('unavailable');
+  });
+});
