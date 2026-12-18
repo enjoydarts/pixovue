@@ -1,11 +1,12 @@
 # @name Pixovue
 # @desc Pixel dashboard
-# @version 0.1.0
+# @version 0.2.0
 # @needs secret
 # @secret token label="Device token" help="Register a clock in Pixovue" hosts=api.pixovue.com
 # @config night bool "Automatic night mode" default=true
 # @config night_start text "Night starts (HH:MM)" default="00:00"
 # @config night_end text "Night ends (HH:MM)" default="07:00"
+# @config night_wake_sec number "Night display wake duration" default=120 min=30 max=900 unit=s
 # @config base text "HTTPS API URL" default="https://api.pixovue.com"
 
 import json
@@ -59,8 +60,8 @@ end
 
 class Pixovue
   var base, modes, mode, pages, idx, revision, config_rev
-  var offsets, offsets_until, auto_night, daytime_mode, scheduled_night, night_start, night_end
-  var pending, serial, next_poll, delay, due, paused, select_until, long_press, visible
+  var offsets, offsets_until, auto_night, daytime_mode, scheduled_night, night_start, night_end, night_wake_sec, night_override_until, night_pause_restore
+  var pending, serial, next_poll, delay, due, paused, select_until, long_press, press_woke, queued_step, visible
   var label, value, tint, status, alerts, seen, ack, alert_end, current_alert, alert_count
 
   def init()
@@ -72,6 +73,10 @@ class Pixovue
     self.auto_night = store.get("night",true)
     self.night_start = self.local_minutes(store.get("night_start","00:00"))
     self.night_end = self.local_minutes(store.get("night_end","07:00"))
+    self.night_wake_sec = store.get("night_wake_sec",120)
+    if type(self.night_wake_sec) != "int" || self.night_wake_sec < 30 || self.night_wake_sec > 900 self.night_wake_sec = 120 end
+    self.night_override_until = 0
+    self.night_pause_restore = false
     self.offsets = []
     self.offsets_until = -1
     self.pages = []
@@ -86,6 +91,8 @@ class Pixovue
     self.paused = false
     self.select_until = 0
     self.long_press = false
+    self.press_woke = false
+    self.queued_step = 0
     self.visible = false
     self.label = "PIXOVUE"
     self.value = "--"
@@ -111,6 +118,18 @@ class Pixovue
     self.idx = 0
     self.serial += 1
     self.next_poll = 0
+    self.queued_step = 0
+  end
+
+  def wake_night()
+    if !self.scheduled_night return end
+    self.night_override_until = now_ms() + self.night_wake_sec * 1000
+    if self.mode == 4
+      var resume = self.daytime_mode
+      if resume < 0 || resume > 3 resume = 0 end
+      self.set_mode(resume)
+      self.paused = false
+    end
   end
 
   def check_night()
@@ -118,12 +137,24 @@ class Pixovue
     var local = hour()*60+minute()
     var is_night = self.night_start < self.night_end ? local >= self.night_start && local < self.night_end : local >= self.night_start || local < self.night_end
     if is_night && !self.scheduled_night
-      self.daytime_mode = self.mode
+      self.daytime_mode = self.mode == 4 ? 0 : self.mode
       self.scheduled_night = true
+      self.night_override_until = 0
+      self.night_pause_restore = self.paused
+      if self.current_alert != nil && self.current_alert.find("severity") != "critical" self.current_alert = nil end
       self.set_mode(4)
     elif !is_night && self.scheduled_night
       self.scheduled_night = false
+      self.night_override_until = 0
+      self.paused = self.night_pause_restore
+      self.select_until = 0
       self.set_mode(self.daytime_mode)
+    elif is_night && self.scheduled_night && self.night_override_until > 0 && now_ms() >= self.night_override_until
+      self.night_override_until = 0
+      self.paused = self.night_pause_restore
+      self.select_until = 0
+      if self.current_alert != nil && self.current_alert.find("severity") != "critical" self.current_alert = nil end
+      self.set_mode(4)
     end
   end
 
@@ -228,6 +259,12 @@ class Pixovue
       end
     end
     self.pages = pages
+    if size(self.pages) > 0 && self.queued_step != 0
+      var offset = self.queued_step % size(self.pages)
+      if offset < 0 offset += size(self.pages) end
+      self.idx = (self.idx + offset) % size(self.pages)
+      self.queued_step = 0
+    end
     self.offsets=offsets
     self.offsets_until=until
     self.alerts = checked
@@ -235,7 +272,7 @@ class Pixovue
     self.config_rev = cfg
     self.delay = 60
     self.next_poll = now_ms() + poll_after * 1000
-    self.due = now_ms() + 5000
+    self.due = now_ms() + (size(self.pages) > 0 ? self.pages[self.idx].find("duration") * 1000 : 5000)
     self.alert_count = 0
     return true
   end
@@ -294,7 +331,10 @@ class Pixovue
   end
 
   def step(n)
-    if size(self.pages) == 0 return end
+    if size(self.pages) == 0
+      self.queued_step += n
+      return
+    end
     self.idx = (self.idx + n + size(self.pages)) % size(self.pages)
     self.due = now_ms() + self.pages[self.idx].find("duration") * 1000
   end
@@ -317,7 +357,7 @@ class Pixovue
       self.tint = 0xF5B942
       return
     end
-    if !self.paused && t >= self.due self.step(1) end
+    if size(self.pages) > 0 && !self.paused && t >= self.due self.step(1) end
     if size(self.pages) == 0 || self.mode == 4 || self.pages[self.idx].find("id") == "clock.local"
       self.label = self.status == "" ? "TIME" : self.status
       self.value = hour() < 0 ? "--" : two(hour()) + ":" + two(minute())
@@ -363,30 +403,67 @@ class Pixovue
     self.visible = false
     self.select_until = 0
     self.current_alert = nil
+    self.long_press = false
+    self.press_woke = false
+    self.queued_step = 0
   end
 
   def on_knob(event)
     if event == "press"
       self.long_press = false
+      self.press_woke = self.scheduled_night && self.mode == 4
+      if self.scheduled_night self.wake_night() end
       return true
     elif event == "long"
       self.long_press = true
+      if self.scheduled_night self.wake_night() end
       self.select_until = now_ms() + 5000
       return true
     elif event == "release"
-      if !self.long_press self.paused = !self.paused end
+      if !self.long_press && !self.press_woke self.paused = !self.paused end
+      self.press_woke = false
       return true
     elif event == "left" || event == "right"
       var direction = event == "left" ? -1 : 1
       if self.select_until > now_ms()
-        if !self.scheduled_night
-          self.set_mode((self.mode + direction + size(self.modes)) % size(self.modes))
-        end
+        if self.scheduled_night self.wake_night() end
+        var mode_count = self.scheduled_night ? 4 : size(self.modes)
+        self.mode = (self.mode + direction + mode_count) % mode_count
+        self.daytime_mode = self.mode
+        self.set_mode(self.mode)
         self.select_until = now_ms() + 5000
       else
+        if self.scheduled_night self.wake_night() end
         self.step(direction)
       end
       return true
+    end
+    return false
+  end
+
+  def on_button(button)
+    if button == "select"
+      var was_sleeping = self.scheduled_night && self.mode == 4
+      if self.scheduled_night
+        self.wake_night()
+      end
+      if !was_sleeping self.paused = !self.paused end
+      self.press_woke = false
+      return true
+    elif button == "left" || button == "right"
+      if self.scheduled_night self.wake_night() end
+      self.step(button == "left" ? -1 : 1)
+      return true
+    end
+    return false
+  end
+
+  def on_button_event(button, event)
+    if event == "press"
+      if button == "select" return true end
+      return self.on_button(button)
+    elif button == "select" && event == "release"
+      self.on_button(button)
     end
     return false
   end

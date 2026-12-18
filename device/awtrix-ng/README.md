@@ -14,7 +14,27 @@ Use the device's web UI to configure Wi-Fi, time zone and web login. Keep the we
 2. In the AWTRIX NG web UI, install `pixovue.be` as a script named `pixovue`.
 3. Set the app's HTTPS URL and API key. The declared secret host must match the HTTPS API host. For another host, update the `hosts=` declaration before installing and enter the token in the native API key settings.
 4. Select Pixovue in the app rotation. Set the native clock and brightness to your preference.
-5. Verify the initial pull, subsequent refresh, card fit, knob, and reconnect.
+5. Verify the initial pull, subsequent refresh, card fit, button and knob controls, and reconnect.
+
+## Button, knob and night display
+
+The automatic night schedule shows the clock from the configured start through end time. During
+that interval, pressing Select wakes the saved daytime mode for 120 seconds by default. The
+`Night display wake duration` setting accepts 30–900 seconds. Pressing Select again extends the
+wake period and toggles card rotation; when it expires, the clock returns to the night display, including while card
+rotation is paused. Left and Right step through Pixovue cards and also wake the daytime display.
+Before the first feed arrives, dial or button steps are queued and applied when cards load.
+
+On the TC002 knob, the first short press wakes the night display. While the daytime cards are
+visible, a short press toggles card rotation. Hold the knob to open mode selection, then turn it
+to choose a mode; during scheduled night hours this selector offers the four daytime modes.
+The physical Select, Left and Right buttons have the same short-press and card-stepping behavior.
+
+Run the input-state regression test with an installed Berry language interpreter:
+
+```sh
+node device/tools/test-input.mjs /path/to/berry
+```
 
 For a clock with an authenticated local web UI, the host installer can read the script and make a protected backup before replacing it:
 
@@ -34,7 +54,7 @@ Use the AWTRIX NG web UI to restore the saved Pixovue source or remove the Pixov
 - Verify capabilities, firmware version, 52 × 16 drawing and text fit.
 - Test HTTPS certificate verification, scoped token, 60-second polling and background execution.
 - Check clock before synchronization, data expiry, offline/reconnect, older feed revisions and mode changes.
-- Check knob event capture, pause, native rotation and alerts.
+- Check button and knob event capture, night wake expiry, pause, native rotation and alerts.
 - Run 24 hours and verify reboot/power cut, store persistence, alert deduplication and ACK handling.
 - Record available memory and brightness behavior. The TC002 has no ambient light sensor; native brightness remains user-controlled.
 
