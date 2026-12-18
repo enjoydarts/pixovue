@@ -18,6 +18,23 @@ test('local scheduled collection and scoped feed lifecycle', async ({
     headers,
   });
   expect((await metrics.json()).length).toBe(39);
+  const providers = await request.get(origin + '/internal/v1/providers', {
+    headers,
+  });
+  const weather = (await providers.json()).find(
+    (provider: { id: string }) => provider.id === 'open-meteo-weather',
+  );
+  expect(weather).toMatchObject({
+    enabled: 0,
+    verified: false,
+    intervalSec: 900,
+    dailyQuota: 96,
+  });
+  const enableLive = await request.patch(
+    origin + '/internal/v1/providers/open-meteo-weather',
+    { headers, data: { enabled: true } },
+  );
+  expect(enableLive.status()).toBe(403);
   const registration = await request.post(origin + '/internal/v1/devices', {
     headers,
     data: { name: 'Device API test' },

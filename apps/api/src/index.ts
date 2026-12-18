@@ -10,6 +10,12 @@ import type {
 import { FeedSchema, serializeFeed, ConfigSchema } from '@pixovue/contracts';
 import { clockOffsets, formatPages } from '@pixovue/domain';
 import fixtureConfig from '../../../examples/config.fixture.json';
+import {
+  isOpenMeteo,
+  openMeteoLimits,
+  providerAvailable,
+  weatherLocationKey,
+} from './providers/policy.js';
 
 export interface Env {
   DB: D1Database;
@@ -19,6 +25,7 @@ export interface Env {
   ACCESS_AUDIENCE?: string;
   ACCESS_JWKS_URL?: string;
   ADMIN_EMAILS?: string;
+  OPEN_METEO_ENABLED?: string;
 }
 
 type DeviceIdentity = { id: string; revision: number };
@@ -107,13 +114,20 @@ app.get('/v1/device/feed', async (c) => {
       },
       400,
     );
-  let snapshot = (await c.env.SNAPSHOTS.get('snapshot:v1:shared', 'json').catch(
-    () => null,
-  )) as Record<string, unknown> | null;
+  const fixture = c.env.FIXTURE_MODE === 'true';
+  let snapshot = (
+    fixture
+      ? await c.env.SNAPSHOTS.get('snapshot:v1:shared', 'json').catch(
+          () => null,
+        )
+      : null
+  ) as Record<string, unknown> | null;
   if (!snapshot) {
     const [rows, revision] = await Promise.all([
       c.env.DB.prepare(
-        'SELECT json AS value FROM latest_metrics ORDER BY id LIMIT 100',
+        fixture
+          ? 'SELECT json AS value FROM latest_metrics ORDER BY id LIMIT 100'
+          : "SELECT m.json AS value FROM latest_metrics m JOIN providers p ON p.id=m.provider_id WHERE p.enabled=1 AND m.provider_id IN ('open-meteo-weather','open-meteo-aqi') ORDER BY m.id LIMIT 100",
       ).all(),
       c.env.DB.prepare(
         "SELECT generation FROM publisher WHERE key='shared'",
@@ -168,7 +182,18 @@ app.get('/v1/device/feed', async (c) => {
   const payload: Record<string, unknown> =
     snapshot && typeof snapshot === 'object' ? snapshot : {};
   const metrics = Array.isArray(payload.metrics) ? payload.metrics : [];
-  const availableMetrics = metrics;
+  const locationKey = weatherLocationKey(config);
+  const availableMetrics = fixture
+    ? metrics
+    : c.env.OPEN_METEO_ENABLED === 'true' && locationKey
+      ? metrics.filter(
+          (metric) =>
+            metric &&
+            typeof metric === 'object' &&
+            (metric as { extra?: { locationKey?: string } }).extra
+              ?.locationKey === locationKey,
+        )
+      : [];
   const selectedMode = requestedMode ?? config.defaultMode;
   const desired = config.modes[selectedMode as keyof typeof config.modes] ?? [];
   let feed = FeedSchema.parse({
@@ -295,10 +320,10 @@ app.put('/internal/v1/config', async (c) => {
   )
     return c.json({ error: 'bad_request' }, 400);
   const current = await c.env.DB.prepare(
-    'SELECT revision FROM app_config WHERE key = ?',
+    'SELECT json,revision FROM app_config WHERE key = ?',
   )
     .bind('main')
-    .first<{ revision: number }>();
+    .first<{ json: string; revision: number }>();
   if ((current?.revision ?? 0) !== body.expectedRevision)
     return c.json({ error: 'revision_conflict' }, 409);
   const revision = body.expectedRevision + 1;
@@ -310,17 +335,40 @@ app.put('/internal/v1/config', async (c) => {
     );
   if (validated.data.fixtureMode !== (c.env.FIXTURE_MODE === 'true'))
     return c.json({ error: 'fixture_mode_mismatch' }, 400);
-  const result = await c.env.DB.prepare(
+  const configJson = JSON.stringify(validated.data);
+  const write = c.env.DB.prepare(
     'INSERT INTO app_config(key,json,revision,updated_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,revision=excluded.revision,updated_at=excluded.updated_at WHERE app_config.revision=?',
-  )
-    .bind(
-      'main',
-      JSON.stringify(validated.data),
-      revision,
-      new Date().toISOString(),
-      body.expectedRevision,
-    )
-    .run();
+  ).bind(
+    'main',
+    configJson,
+    revision,
+    new Date().toISOString(),
+    body.expectedRevision,
+  );
+  const priorConfig = current
+    ? ConfigSchema.safeParse(JSON.parse(current.json))
+    : null;
+  const locationChanged =
+    c.env.FIXTURE_MODE !== 'true' &&
+    weatherLocationKey(validated.data) !==
+      (priorConfig?.success ? weatherLocationKey(priorConfig.data) : null);
+  const guard =
+    "EXISTS(SELECT 1 FROM app_config WHERE key='main' AND revision=? AND json=?)";
+  const result = locationChanged
+    ? (
+        await c.env.DB.batch([
+          write,
+          c.env.DB.prepare(
+            "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+              guard,
+          ).bind(revision, configJson),
+          c.env.DB.prepare(
+            "UPDATE providers SET lease_owner=NULL,lease_until=NULL,next_due_at=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+              guard,
+          ).bind(revision, configJson),
+        ])
+      )[0]
+    : await write.run();
   if (result.meta.changes !== 1)
     return c.json({ error: 'revision_conflict' }, 409);
   return c.json({ revision });
@@ -406,49 +454,100 @@ app.get('/internal/v1/providers', async (c) =>
       await c.env.DB.prepare(
         "SELECT p.id,p.enabled,p.interval_sec AS intervalSec,p.daily_quota AS dailyQuota,p.next_due_at AS nextDueAt,p.fail_count AS failCount,u.calls AS callsToday,u.units AS unitsToday FROM providers p LEFT JOIN provider_usage_daily u ON u.provider_id=p.id AND u.day_utc=date('now') ORDER BY p.id LIMIT 50",
       ).all()
-    ).results,
+    ).results.map((row) => ({
+      ...row,
+      verified: providerAvailable(c.env, String(row.id)),
+    })),
   ),
 );
-app.post('/internal/v1/providers/:id/test', async (c) =>
-  c.json({
-    providerId: c.req.param('id'),
-    ok: c.env.FIXTURE_MODE === 'true',
-    fixture: c.env.FIXTURE_MODE === 'true',
-  }),
-);
+app.post('/internal/v1/providers/:id/test', async (c) => {
+  const id = c.req.param('id');
+  const fixture = c.env.FIXTURE_MODE === 'true';
+  const saved = fixture
+    ? null
+    : await c.env.DB.prepare(
+        "SELECT json FROM app_config WHERE key='main'",
+      ).first<{ json: string }>();
+  const config = saved ? ConfigSchema.safeParse(JSON.parse(saved.json)) : null;
+  return c.json({
+    providerId: id,
+    ok:
+      providerAvailable(c.env, id) &&
+      (fixture || !!(config?.success && weatherLocationKey(config.data))),
+    fixture,
+    dryRun: true,
+  });
+});
 app.patch('/internal/v1/providers/:id', async (c) => {
-  if (c.env.FIXTURE_MODE !== 'true')
+  const id = c.req.param('id');
+  if (!providerAvailable(c.env, id))
     return c.json({ error: 'provider_changes_disabled' }, 403);
+  const limits = isOpenMeteo(id)
+    ? openMeteoLimits[id]
+    : { intervalSec: 60, dailyQuota: Number.MAX_SAFE_INTEGER };
   const body = await c.req
-    .json<{ enabled?: boolean; intervalSec?: number; dailyQuota?: number }>()
+    .json<{
+      enabled?: boolean;
+      intervalSec?: number;
+      dailyQuota?: number;
+      termsAccepted?: boolean;
+    }>()
     .catch(() => null);
   if (
     !body ||
     (body.enabled !== undefined && typeof body.enabled !== 'boolean') ||
     (body.intervalSec !== undefined &&
-      (!Number.isInteger(body.intervalSec) || body.intervalSec < 60)) ||
+      (!Number.isInteger(body.intervalSec) ||
+        body.intervalSec < limits.intervalSec)) ||
     (body.dailyQuota !== undefined &&
-      (!Number.isInteger(body.dailyQuota) || body.dailyQuota < 1))
+      (!Number.isInteger(body.dailyQuota) ||
+        body.dailyQuota < 1 ||
+        body.dailyQuota > limits.dailyQuota))
   )
     return c.json({ error: 'invalid_provider_config' }, 400);
-  const result = await c.env.DB.prepare(
+  if (isOpenMeteo(id) && body.enabled === true) {
+    if (body.termsAccepted !== true)
+      return c.json({ error: 'terms_confirmation_required' }, 400);
+    const saved = await c.env.DB.prepare(
+      "SELECT json FROM app_config WHERE key='main'",
+    ).first<{ json: string }>();
+    const config = saved
+      ? ConfigSchema.safeParse(JSON.parse(saved.json))
+      : null;
+    if (!config?.success || !weatherLocationKey(config.data))
+      return c.json({ error: 'location_required' }, 400);
+  }
+  const write = c.env.DB.prepare(
     'UPDATE providers SET enabled=COALESCE(?,enabled),interval_sec=COALESCE(?,interval_sec),daily_quota=COALESCE(?,daily_quota),revision=revision+1 WHERE id=?',
-  )
-    .bind(
-      body.enabled === undefined ? null : Number(body.enabled),
-      body.intervalSec ?? null,
-      body.dailyQuota ?? null,
-      c.req.param('id'),
-    )
-    .run();
+  ).bind(
+    body.enabled === undefined ? null : Number(body.enabled),
+    body.intervalSec ?? null,
+    body.dailyQuota ?? null,
+    id,
+  );
+  const result =
+    isOpenMeteo(id) && body.enabled === false
+      ? (
+          await c.env.DB.batch([
+            write,
+            c.env.DB.prepare(
+              'UPDATE providers SET lease_owner=NULL,lease_until=NULL,next_due_at=NULL WHERE id=? AND enabled=0',
+            ).bind(id),
+            c.env.DB.prepare(
+              'DELETE FROM latest_metrics WHERE provider_id=? AND EXISTS(SELECT 1 FROM providers WHERE id=? AND enabled=0)',
+            ).bind(id, id),
+          ])
+        )[0]
+      : await write.run();
   return result.meta.changes
     ? c.json({ ok: true })
     : c.json({ error: 'not_found' }, 404);
 });
 app.post('/internal/v1/providers/:id/refresh', async (c) => {
-  if (c.env.FIXTURE_MODE !== 'true')
-    return c.json({ error: 'provider_not_verified' }, 503);
   const id = c.req.param('id');
+  const fixture = c.env.FIXTURE_MODE === 'true';
+  if (!providerAvailable(c.env, id))
+    return c.json({ error: 'provider_not_verified' }, 503);
   const request = await c.req.json<{ dryRun?: boolean }>().catch(() => null);
   const row = await c.env.DB.prepare('SELECT enabled FROM providers WHERE id=?')
     .bind(id)
@@ -457,18 +556,19 @@ app.post('/internal/v1/providers/:id/refresh', async (c) => {
   if (request?.dryRun !== false)
     return c.json({
       providerId: id,
-      fixture: true,
+      fixture,
       dryRun: true,
       ok: !!row.enabled,
     });
   if (!row.enabled) return c.json({ error: 'provider_disabled' }, 409);
-  await c.env.DB.prepare(
-    'UPDATE providers SET next_due_at=? WHERE id=? AND enabled=1',
-  )
-    .bind(new Date().toISOString(), id)
-    .run();
+  if (fixture)
+    await c.env.DB.prepare(
+      'UPDATE providers SET next_due_at=? WHERE id=? AND enabled=1',
+    )
+      .bind(new Date().toISOString(), id)
+      .run();
   await runScheduled(c.env, Date.now());
-  return c.json({ providerId: id, queued: true, fixture: true });
+  return c.json({ providerId: id, queued: true, fixture });
 });
 app.get('/internal/v1/metrics', async (c) =>
   c.json(
@@ -639,7 +739,7 @@ async function authorizeAdmin(header: string | undefined, env: Env) {
     )
       return false;
     const response = await fetch(jwksUrl, {
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return false;

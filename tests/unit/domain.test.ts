@@ -49,6 +49,26 @@ describe('Pixovue domain rules', () => {
     );
     expect(page[0]?.value).toBe('0');
   });
+  it('retains weather conditions and temperatures in the device page', () => {
+    const [page] = formatPages(
+      [
+        {
+          id: 'weather.current',
+          value: 12.4,
+          unit: 'C',
+          quality: 'ok',
+          estimate: true,
+          freshUntil: '2026-12-18T14:00:00Z',
+          expiresAt: '2026-12-18T15:00:00Z',
+          extra: { weatherCode: 0 },
+        },
+      ],
+      ['weather.current'],
+      5,
+      new Date('2026-12-18T13:00:00Z'),
+    );
+    expect(page).toMatchObject({ label: 'SUNNY', value: '12.4C', icon: 'sun' });
+  });
 });
 
 describe('pure alerts and clock offsets', () => {

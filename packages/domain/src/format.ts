@@ -1,4 +1,5 @@
 import type { Config, FeedPage } from '@pixovue/contracts';
+import { weatherIcon } from './weather.js';
 export interface Metric {
   id: string;
   value: number | string | null;
@@ -14,6 +15,7 @@ export interface Metric {
   sessionStatus?: string;
   dataDate?: string;
   periodKey?: string;
+  extra?: Record<string, unknown>;
 }
 const palette = {
   text: '#F0F4F8',
@@ -145,6 +147,27 @@ export function formatPages(
           ? '--'
           : formatValue(m, displayChange);
     const change = m.changePct;
+    const code =
+      id === 'weather.current' &&
+      quality !== 'unavailable' &&
+      typeof m.extra?.weatherCode === 'number'
+        ? m.extra.weatherCode
+        : null;
+    const weather = code === null ? null : weatherIcon(code);
+    const weatherLabel =
+      code === null
+        ? null
+        : [71, 73, 75, 77, 85, 86].includes(code)
+          ? 'SNOW'
+          : [95, 96, 99].includes(code)
+            ? 'THUNDER'
+            : [45, 48].includes(code)
+              ? 'FOG'
+              : weather === 'sun'
+                ? 'SUNNY'
+                : weather === 'rain'
+                  ? 'RAIN'
+                  : 'CLOUDY';
     const color =
       quality === 'stale'
         ? palette.stale
@@ -159,7 +182,14 @@ export function formatPages(
                 : (config?.display.negativeColor ?? palette.down);
     return {
       id,
-      label: labels[id] ?? id.slice(0, 12).toUpperCase(),
+      label:
+        weatherLabel ??
+        (id === 'weather.rain' && m.source === 'open-meteo-weather'
+          ? m.extra?.rainWindow === 'next-hour'
+            ? 'RAIN 1H'
+            : 'RAIN DAY'
+          : labels[id]) ??
+        id.slice(0, 12).toUpperCase(),
       value,
       color,
       quality,
@@ -168,11 +198,12 @@ export function formatPages(
       expiresAt: m.expiresAt,
       durationSec: card?.durationSec ?? durationSec,
       icon:
-        change === undefined || change === null
+        weather ??
+        (change === undefined || change === null
           ? 'none'
           : change >= 0
             ? 'up'
-            : 'down',
+            : 'down'),
     };
   });
 }
@@ -190,6 +221,7 @@ function formatValue(m: Metric, displayChange: boolean): string {
   )
     return `$${(m.value / 1_000_000).toFixed(2)}`.slice(0, 12);
   if (m.id.endsWith('.co2')) return `${Math.round(m.value)}ppm`;
+  if (m.id === 'weather.aqi') return String(Math.round(m.value));
   if (m.unit === '%' || m.id.startsWith('sifto.budget.'))
     return `${m.value.toFixed(1)}%`;
   if (Math.abs(m.value) >= 1e9) return `${(m.value / 1e9).toFixed(1)}B`;

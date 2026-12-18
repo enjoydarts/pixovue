@@ -8,7 +8,9 @@
 <div class="wrap">
   <a href={resolve('/')}>← Overview</a>
   <h1>Data providers</h1>
-  <p>Only configured fixture sources are active by default.</p>
+  <p>
+    有効化したデータ提供元だけが定期取得されます。未確認の連携は無効のままです。
+  </p>
   <section class="location">
     <h2>位置情報</h2>
     <p>Vistink は接続待ちです。座標を手動設定して端末に使えます。</p>
@@ -24,7 +26,7 @@
           min="-90"
           max="90"
           step="any"
-          value={data.config.location.fallback?.lat ?? 35.6762}
+          value={data.config.location.fallback?.lat ?? ''}
           required
         /></label
       ><label
@@ -34,14 +36,14 @@
           min="-180"
           max="180"
           step="any"
-          value={data.config.location.fallback?.lon ?? 139.6503}
+          value={data.config.location.fallback?.lon ?? ''}
           required
         /></label
       ><label
         >場所名 <input
           name="label"
           maxlength="80"
-          value={data.config.location.fallback?.label ?? 'Tokyo'}
+          value={data.config.location.fallback?.label ?? ''}
           required
         /></label
       ><label
@@ -54,41 +56,94 @@
     </form>
     {#if form?.locationSaved}<p role="status">位置を保存しました</p>{/if}
   </section>
-  {#each data.providers ?? [] as provider (provider.id)}<article>
+  {#each data.providers ?? [] as provider (provider.id)}
+    {@const weatherProvider = provider.id === 'open-meteo-weather'}
+    {@const aqiProvider = provider.id === 'open-meteo-aqi'}
+    {@const fixtureProvider = provider.id === 'fixture.weather'}
+    {@const verified = provider.verified === true}
+    <article>
       <div>
-        <b>{provider.id}</b>
+        <b
+          >{weatherProvider
+            ? '天気 · Open-Meteo'
+            : aqiProvider
+              ? '屋外 AQI · Open-Meteo'
+              : fixtureProvider
+                ? '天気 · ローカル fixture'
+                : provider.id}</b
+        >
         <p>
-          Interval {provider.intervalSec ?? '—'} seconds · Failures {provider.failCount ??
-            0}
+          {provider.enabled ? '有効' : verified ? '無効' : '未確認・無効'} · 最終失敗
+          {provider.failCount ?? 0} 回
         </p>
+        <p>
+          最小取得間隔 {weatherProvider ? 900 : aqiProvider ? 1800 : '—'} 秒 · 今日
+          {provider.callsToday ?? 0} 回 / 上限 {provider.dailyQuota ?? '—'}
+        </p>
+        {#if weatherProvider || aqiProvider}<small
+            >出典 <a
+              href="https://open-meteo.com/"
+              rel="noreferrer"
+              target="_blank">Open-Meteo</a
+            >{aqiProvider ? ' / Copernicus CAMS' : ''} · CC BY 4.0 · 無料APIは非商用向け。</small
+          >{/if}
+        {#if fixtureProvider}<small
+            >fixture データ · 実際の天気情報ではありません。</small
+          >{/if}
       </div>
       <form method="POST" action="?/save" use:enhance>
         <input type="hidden" name="id" value={provider.id} /><label
-          ><input type="checkbox" name="enabled" checked={provider.enabled} /> 有効</label
+          ><input
+            type="checkbox"
+            name="enabled"
+            checked={provider.enabled}
+            disabled={!verified}
+          /> 有効</label
         ><label
           >間隔 秒 <input
             type="number"
             name="intervalSec"
-            min="60"
-            value={provider.intervalSec ?? 60}
+            min={weatherProvider ? 900 : aqiProvider ? 1800 : 60}
+            disabled={!verified}
+            value={provider.intervalSec ??
+              (weatherProvider ? 900 : aqiProvider ? 1800 : 300)}
           /></label
         ><label
           >日次上限 <input
             type="number"
             name="dailyQuota"
             min="1"
-            value={provider.dailyQuota ?? 100}
+            max={weatherProvider ? 96 : aqiProvider ? 48 : undefined}
+            disabled={!verified}
+            value={provider.dailyQuota ??
+              (weatherProvider ? 96 : aqiProvider ? 48 : 100)}
           /></label
-        ><button>保存</button>
+        >{#if weatherProvider || aqiProvider}
+          <label class="terms"
+            ><input
+              type="checkbox"
+              name="termsAccepted"
+              checked={Boolean(provider.enabled)}
+              disabled={!verified}
+            />
+            <span
+              ><a
+                href="https://open-meteo.com/en/terms"
+                target="_blank"
+                rel="noreferrer">利用条件</a
+              >を確認し、非商用利用に同意する</span
+            >
+          </label>
+        {/if}<button disabled={!verified}>保存</button>
       </form>
       <form method="POST" action="?/test" use:enhance>
         <input type="hidden" name="id" value={provider.id} /><button
-          >Test</button
+          disabled={!verified}>Test</button
         >
       </form>
       <form method="POST" action="?/refresh" use:enhance>
         <input type="hidden" name="id" value={provider.id} /><button
-          >Refresh</button
+          disabled={!verified}>Refresh</button
         >
       </form>
     </article>{/each}{#if form?.message}<p role="alert">
@@ -168,8 +223,16 @@
     border-radius: 6px;
     padding: 7px;
   }
+  small {
+    color: #8795a1;
+    font-size: 11px;
+  }
   article div {
     flex: 1;
+  }
+  .terms {
+    max-width: 170px;
+    margin: 5px 0;
   }
   button {
     background: #19232c;

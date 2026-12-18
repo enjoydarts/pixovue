@@ -1,11 +1,21 @@
 import type { D1Database, KVNamespace } from '@cloudflare/workers-types';
 import { createFixtureMetrics } from '@pixovue/domain';
 import { persistAlerts } from './alerts.js';
+import { ConfigSchema } from '@pixovue/contracts';
+import { fetchOpenMeteo } from '../providers/open-meteo.js';
+import {
+  isOpenMeteo,
+  openMeteoLimits,
+  providerAvailable,
+  weatherLocation,
+  weatherLocationKey,
+} from '../providers/policy.js';
 
 export interface ScheduledEnv {
   DB: D1Database;
   SNAPSHOTS: KVNamespace;
   FIXTURE_MODE?: string;
+  OPEN_METEO_ENABLED?: string;
 }
 
 export async function claimProvider(
@@ -56,23 +66,54 @@ export async function reserveQuota(
 }
 
 export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
-  if (env.FIXTURE_MODE !== 'true') return;
+  const fixture = env.FIXTURE_MODE === 'true';
+  if (!fixture && env.OPEN_METEO_ENABLED !== 'true') return;
   const now = new Date(scheduledTime).toISOString();
   const due = await env.DB.prepare(
-    'SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) ORDER BY next_due_at LIMIT 3',
+    "SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) AND (CASE WHEN ?=1 THEN id LIKE 'fixture.%' ELSE id IN ('open-meteo-weather','open-meteo-aqi') END) ORDER BY next_due_at LIMIT 3",
   )
-    .bind(now)
+    .bind(now, Number(fixture))
     .all<{ id: string }>();
+  let changed = false;
   for (const { id } of due.results) {
+    if (!providerAvailable(env, id)) continue;
     const owner = crypto.randomUUID();
     const lease = await claimProvider(env.DB, id, now, owner);
     if (!lease) continue;
+    const currentConfig = fixture
+      ? null
+      : await env.DB.prepare('SELECT json FROM app_config WHERE key=?')
+          .bind('main')
+          .first<{ json: string }>();
+    const config = currentConfig
+      ? ConfigSchema.safeParse(JSON.parse(currentConfig.json))
+      : null;
+    const location = config?.success ? weatherLocation(config.data) : null;
+    if (!fixture && !location) {
+      await env.DB.prepare(
+        'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
+      )
+        .bind(
+          new Date(scheduledTime + lease.intervalSec * 1000).toISOString(),
+          id,
+          owner,
+          lease.generation,
+        )
+        .run();
+      continue;
+    }
     const quota = await env.DB.prepare(
       'SELECT daily_quota FROM providers WHERE id=?',
     )
       .bind(id)
       .first<{ daily_quota: number }>();
-    if (!(await reserveQuota(env.DB, id, now, quota?.daily_quota ?? 1000))) {
+    const limit = isOpenMeteo(id)
+      ? Math.min(
+          quota?.daily_quota ?? openMeteoLimits[id].dailyQuota,
+          openMeteoLimits[id].dailyQuota,
+        )
+      : (quota?.daily_quota ?? 1000);
+    if (!(await reserveQuota(env.DB, id, now, limit))) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
       )
@@ -82,18 +123,29 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
     }
     const started = Date.now();
     try {
-      if (env.FIXTURE_MODE !== 'true') throw new Error('provider_not_verified');
-      const all = createFixtureMetrics(new Date(now));
-      const metrics = all.filter((metric) =>
-        id === 'fixture.weather'
-          ? metric.id.startsWith('weather.') || metric.id.startsWith('indoor.')
-          : id === 'fixture.development'
-            ? metric.id.startsWith('sifto.') || metric.id.startsWith('cf.')
-            : !metric.id.startsWith('weather.') &&
-              !metric.id.startsWith('indoor.') &&
-              !metric.id.startsWith('sifto.') &&
-              !metric.id.startsWith('cf.'),
-      );
+      const metrics = fixture
+        ? createFixtureMetrics(new Date(now)).filter((metric) =>
+            id === 'fixture.weather'
+              ? metric.id.startsWith('weather.') ||
+                metric.id.startsWith('indoor.')
+              : id === 'fixture.development'
+                ? metric.id.startsWith('sifto.') || metric.id.startsWith('cf.')
+                : !metric.id.startsWith('weather.') &&
+                  !metric.id.startsWith('indoor.') &&
+                  !metric.id.startsWith('sifto.') &&
+                  !metric.id.startsWith('cf.'),
+          )
+        : isOpenMeteo(id) && location && config?.success
+          ? (await fetchOpenMeteo(id, location, new Date(now))).map(
+              (metric) => ({
+                ...metric,
+                extra: {
+                  ...metric.extra,
+                  locationKey: weatherLocationKey(config.data),
+                },
+              }),
+            )
+          : [];
       const metricWrites = metrics.length
         ? await env.DB.batch(
             metrics.map((metric) =>
@@ -123,7 +175,8 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
           lease.generation,
         )
         .run();
-      if (result.meta.changes)
+      if (result.meta.changes) {
+        changed ||= metricWrites.some((item) => item.meta.changes > 0);
         await env.DB.prepare(
           'INSERT INTO provider_runs(id,provider_id,started_at,ended_at,outcome,calls,rows_read,rows_written) VALUES(?,?,?,?,?,?,?,?)',
         )
@@ -144,21 +197,54 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
             ) + result.meta.rows_written,
           )
           .run();
-    } catch {
-      await env.DB.prepare(
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const errorCode =
+        error instanceof Error && error.name === 'ZodError'
+          ? 'invalid_response'
+          : message === 'Open-Meteo request timed out'
+            ? 'timeout'
+            : message === 'Open-Meteo request failed'
+              ? 'upstream_http_error'
+              : message === 'Open-Meteo response could not be read'
+                ? 'transport_error'
+                : 'collection_failed';
+      const result = await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL,fail_count=fail_count+1 WHERE id=? AND lease_owner=? AND generation=?',
       )
         .bind(
-          new Date(scheduledTime + 60_000).toISOString(),
+          new Date(
+            scheduledTime + (fixture ? 60 : lease.intervalSec) * 1000,
+          ).toISOString(),
           id,
           owner,
           lease.generation,
         )
         .run();
+      if (result.meta.changes)
+        await env.DB.batch([
+          env.DB.prepare(
+            'UPDATE provider_usage_daily SET failures=failures+1 WHERE provider_id=? AND day_utc=?',
+          ).bind(id, now.slice(0, 10)),
+          env.DB.prepare(
+            'INSERT INTO provider_runs(id,provider_id,started_at,ended_at,outcome,calls,rows_read,rows_written,error_code) VALUES(?,?,?,?,?,?,?,?,?)',
+          ).bind(
+            crypto.randomUUID(),
+            id,
+            now,
+            new Date().toISOString(),
+            'failure',
+            1,
+            0,
+            result.meta.rows_written,
+            errorCode,
+          ),
+        ]);
     }
     if (Date.now() - started > 10_000) break;
   }
-  await publishSnapshot(env, now);
+  if (fixture || changed) await publishSnapshot(env, now);
 }
 
 export async function publishSnapshot(env: ScheduledEnv, now: string) {

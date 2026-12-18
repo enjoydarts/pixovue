@@ -40,6 +40,7 @@ ACCESS_ISSUER = "https://<team>.cloudflareaccess.com"
 ACCESS_JWKS_URL = "https://<team>.cloudflareaccess.com/cdn-cgi/access/certs"
 ACCESS_AUDIENCE = "<access-application-audience>"
 ADMIN_EMAILS = "<administrator-email>"
+OPEN_METEO_ENABLED = "false"
 ```
 
 `apps/admin/wrangler.production.toml`:
@@ -79,7 +80,11 @@ pnpm exec wrangler deploy --config wrangler.production.toml --dry-run
 pnpm exec wrangler deploy --config wrangler.production.toml
 ```
 
-Provider records, including fixture providers, are seeded disabled by the migration. Local setup explicitly enables `fixture.*` providers with the command in the README. Production keeps them disabled, and provider updates and manual refresh are disabled by the API. Keep real providers disabled until each source contract, read-only credential, data right, polling interval, and daily quota is verified.
+Provider records are seeded disabled by the migrations. Local setup explicitly enables `fixture.*` providers with the command in the README. Production keeps fixture providers disabled. Keep real providers disabled until each source contract, data right, polling interval, and quota is verified.
+
+### Open-Meteo
+
+To expose the optional Open-Meteo controls, set `OPEN_METEO_ENABLED = "true"` in the production API configuration and add `[triggers]` with `crons = ["* * * * *"]`. Deploy after a dry-run. The provider rows stay disabled until the administrator saves a location, confirms the [non-commercial terms of service](https://open-meteo.com/en/terms), and enables them from Providers. Weather uses at least 900 seconds and at most 96 calls/day; outdoor AQI uses at least 1800 seconds and at most 48 calls/day. Only rounded coordinates and the timezone are sent to the fixed [Open-Meteo forecast and AQI APIs](https://open-meteo.com/). The production feed reads the enabled weather rows directly from D1 so disabling a provider or changing the location takes effect immediately. A successful collection also updates the shared KV snapshot.
 
 Before releasing, run the full test suite, apply migrations in staging, verify the device feed and 24-hour hardware run, and measure D1 row usage and KV writes. Keep the account's quotas under observation. A one-minute pull generates approximately 43,200 GET requests per thirty days per device.
 

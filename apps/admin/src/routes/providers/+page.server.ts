@@ -30,10 +30,14 @@ export const actions: Actions = {
       return fail(409, {
         message: '設定が更新されています。再読み込みしてください',
       });
-    const lat = Number(form.get('lat'));
-    const lon = Number(form.get('lon'));
+    const latInput = String(form.get('lat') ?? '').trim();
+    const lonInput = String(form.get('lon') ?? '').trim();
+    const lat = Number(latInput);
+    const lon = Number(lonInput);
     const label = String(form.get('label') ?? '').trim();
     if (
+      !latInput ||
+      !lonInput ||
       !Number.isFinite(lat) ||
       lat < -90 ||
       lat > 90 ||
@@ -67,13 +71,25 @@ export const actions: Actions = {
     const intervalSec = Number(form.get('intervalSec'));
     const dailyQuota = Number(form.get('dailyQuota'));
     const enabled = form.get('enabled') === 'on';
+    const termsAccepted = form.get('termsAccepted') === 'on';
     const response = await internalApi(event, `/internal/v1/providers/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled, intervalSec, dailyQuota }),
+      body: JSON.stringify({ enabled, intervalSec, dailyQuota, termsAccepted }),
     });
-    if (!response.ok)
-      return fail(response.status, { message: '設定を保存できませんでした' });
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      return fail(response.status, {
+        message:
+          body?.error === 'terms_confirmation_required'
+            ? '非商用利用条件の確認が必要です'
+            : body?.error === 'location_required'
+              ? '先に位置情報を保存してください'
+              : '設定を保存できませんでした',
+      });
+    }
     return { saved: id };
   },
   test: async (event) => {
