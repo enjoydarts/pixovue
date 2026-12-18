@@ -10,6 +10,77 @@ Use separate Cloudflare Workers, D1 and KV resources per environment. The local 
 
 Verify provider contracts, data rights and daily usage limits for each enabled integration. Forecast, stock data and billing snapshots have different valid periods and delay semantics. Keep previously fetched values until expiry, and show stale status.
 
+## Production configuration template
+
+The checked-in `apps/api/wrangler.toml` and `apps/admin/wrangler.toml` are local fixture configurations. Create ignored `apps/api/wrangler.production.toml` and `apps/admin/wrangler.production.toml` files from the templates below after production resource IDs exist. Never replace local dummy IDs with production IDs.
+
+`apps/api/wrangler.production.toml`:
+
+```toml
+name = "pixovue-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-18"
+workers_dev = false
+preview_urls = false
+routes = [{pattern = "api.pixovue.com", custom_domain = true}]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "pixovue-production"
+database_id = "<production-d1-id>"
+migrations_dir = "../../migrations"
+
+[[kv_namespaces]]
+binding = "SNAPSHOTS"
+id = "<production-kv-id>"
+
+[vars]
+FIXTURE_MODE = "false"
+ACCESS_ISSUER = "https://<team>.cloudflareaccess.com"
+ACCESS_JWKS_URL = "https://<team>.cloudflareaccess.com/cdn-cgi/access/certs"
+ACCESS_AUDIENCE = "<access-application-audience>"
+ADMIN_EMAILS = "<administrator-email>"
+```
+
+`apps/admin/wrangler.production.toml`:
+
+```toml
+name = "pixovue-admin"
+main = ".svelte-kit/cloudflare/_worker.js"
+compatibility_date = "2026-12-18"
+workers_dev = false
+preview_urls = false
+routes = [{pattern = "app.pixovue.com", custom_domain = true}]
+
+[[services]]
+binding = "API"
+service = "pixovue-api"
+
+[vars]
+FIXTURE_MODE = "false"
+
+[assets]
+directory = ".svelte-kit/cloudflare"
+binding = "ASSETS"
+```
+
+Fill in the Access settings in the ignored API config. The API requires all four values and a valid matching Access JWT for `/internal/v1/*`. Configure a Cloudflare Access application for `app.pixovue.com` with the matching AUD tag and restrict sign-in to the administrator before deploying the admin Worker. Keep workers.dev and preview URLs disabled for both Workers. The API rejects internal routes on the public API hostname.
+
+Production migrations require a reviewed production database ID. Example commands, run only after verifying that ID and a backup:
+
+```sh
+cd apps/api
+pnpm exec wrangler deploy --config wrangler.production.toml --dry-run
+pnpm exec wrangler d1 migrations apply pixovue-production --remote --config wrangler.production.toml
+pnpm exec wrangler deploy --config wrangler.production.toml
+cd ../admin
+pnpm build
+pnpm exec wrangler deploy --config wrangler.production.toml --dry-run
+pnpm exec wrangler deploy --config wrangler.production.toml
+```
+
+Provider records, including fixture providers, are seeded disabled by the migration. Local setup explicitly enables `fixture.*` providers with the command in the README. Production keeps them disabled, and provider updates and manual refresh are disabled by the API. Keep real providers disabled until each source contract, read-only credential, data right, polling interval, and daily quota is verified.
+
 Before releasing, run the full test suite, apply migrations in staging, verify the device feed and 24-hour hardware run, and measure D1 row usage and KV writes. Keep the account's quotas under observation. A one-minute pull generates approximately 43,200 GET requests per thirty days per device.
 
 ## Rollback

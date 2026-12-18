@@ -87,4 +87,4 @@ CREATE TABLE IF NOT EXISTS event_rules (
 );
 CREATE INDEX IF NOT EXISTS event_rules_metric ON event_rules(metric_id,enabled);
 INSERT OR IGNORE INTO providers(id,enabled,interval_sec,next_due_at) VALUES
- ('fixture.core',1,60,NULL),('fixture.weather',1,300,NULL),('fixture.development',1,300,NULL);
+ ('fixture.core',0,60,NULL),('fixture.weather',0,300,NULL),('fixture.development',0,300,NULL);

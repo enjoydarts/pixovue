@@ -44,6 +44,8 @@ describe('Pixovue domain rules', () => {
         },
       ],
       ['fx.usdjpy'],
+      5,
+      new Date('2026-12-18T13:00:00Z'),
     );
     expect(page[0]?.value).toBe('0');
   });

@@ -17,3 +17,4 @@ test-results/
 *.log
 .DS_Store
 .superpowers/
+apps/*/wrangler.production.toml

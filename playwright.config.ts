@@ -13,7 +13,7 @@ export default defineConfig({
   webServer: [
     {
       command:
-        'pnpm --filter @pixovue/api exec wrangler d1 migrations apply pixovue-local --local && pnpm --filter @pixovue/api exec wrangler dev --test-scheduled --ip 127.0.0.1 --port 8787',
+        'pnpm --filter @pixovue/api exec wrangler d1 migrations apply pixovue-local --local && pnpm --filter @pixovue/api exec wrangler d1 execute pixovue-local --local --command "UPDATE providers SET enabled=1 WHERE id LIKE \'fixture.%\'" && pnpm --filter @pixovue/api exec wrangler dev --test-scheduled --ip 127.0.0.1 --port 8787',
       url: 'http://127.0.0.1:8787/healthz',
       reuseExistingServer: !process.env.CI,
       timeout: 60000,

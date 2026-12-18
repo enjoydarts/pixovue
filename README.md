@@ -15,6 +15,7 @@ Requirements are Node.js 26.12.1 and pnpm 10.26.0.
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @pixovue/api exec wrangler d1 migrations apply pixovue-local --local
+pnpm --filter @pixovue/api exec wrangler d1 execute pixovue-local --local --command "UPDATE providers SET enabled=1 WHERE id LIKE 'fixture.%'"
 pnpm --filter @pixovue/api exec wrangler dev --test-scheduled --ip 127.0.0.1
 ```
 
