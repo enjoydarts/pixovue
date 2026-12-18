@@ -26,7 +26,7 @@
           min="-90"
           max="90"
           step="any"
-          value={data.config.location.fallback?.lat ?? ''}
+          defaultValue={data.config.location.fallback?.lat ?? ''}
           required
         /></label
       ><label
@@ -36,21 +36,21 @@
           min="-180"
           max="180"
           step="any"
-          value={data.config.location.fallback?.lon ?? ''}
+          defaultValue={data.config.location.fallback?.lon ?? ''}
           required
         /></label
       ><label
         >場所名 <input
           name="label"
           maxlength="80"
-          value={data.config.location.fallback?.label ?? ''}
+          defaultValue={data.config.location.fallback?.label ?? ''}
           required
         /></label
       ><label
         ><input
           type="checkbox"
           name="override"
-          checked={data.config.location.override}
+          defaultChecked={data.config.location.override}
         /> 手動位置を優先する</label
       ><button>位置を保存</button>
     </form>
