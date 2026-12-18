@@ -1,4 +1,6 @@
 import type { Config } from '@pixovue/contracts';
+import type { D1Database } from '@cloudflare/workers-types';
+import { resolveWeatherLocation as resolveVistinkWeatherLocation } from './vistink.js';
 
 export const openMeteoLimits = {
   'open-meteo-weather': { intervalSec: 900, dailyQuota: 96 },
@@ -7,17 +9,55 @@ export const openMeteoLimits = {
 
 export type OpenMeteoProvider = keyof typeof openMeteoLimits;
 
+export const vistinkLimits = {
+  'vistink-location': { intervalSec: 900, dailyQuota: 96 },
+} as const;
+
 export function isOpenMeteo(id: string): id is OpenMeteoProvider {
   return Object.hasOwn(openMeteoLimits, id);
 }
 
 export function providerAvailable(
-  env: { FIXTURE_MODE?: string; OPEN_METEO_ENABLED?: string },
+  env: {
+    FIXTURE_MODE?: string;
+    OPEN_METEO_ENABLED?: string;
+    VISTINK_LOCATION_READ_TOKEN?: string;
+    VISTINK_LOCATION_URL?: string;
+  },
   id: string,
 ) {
   return env.FIXTURE_MODE === 'true'
     ? id.startsWith('fixture.')
-    : env.OPEN_METEO_ENABLED === 'true' && isOpenMeteo(id);
+    : (env.OPEN_METEO_ENABLED === 'true' && isOpenMeteo(id)) ||
+        (id === 'vistink-location' &&
+          !!env.VISTINK_LOCATION_READ_TOKEN &&
+          /^[A-Za-z0-9_-]{43}$/.test(env.VISTINK_LOCATION_READ_TOKEN) &&
+          (env.VISTINK_LOCATION_URL === undefined ||
+            env.VISTINK_LOCATION_URL ===
+              'https://api.vistink.com/v1/location'));
+}
+
+export function resolveWeatherLocation(
+  db: D1Database,
+  config: Config,
+  env: {
+    FIXTURE_MODE?: string;
+    VISTINK_LOCATION_READ_TOKEN?: string;
+    VISTINK_LOCATION_URL?: string;
+  },
+  now = new Date(),
+) {
+  if (env.FIXTURE_MODE === 'true')
+    return resolveVistinkWeatherLocation(
+      db,
+      {
+        ...config,
+        location: { ...config.location, source: 'manual', override: true },
+      },
+      { ...env, VISTINK_LOCATION_READ_TOKEN: undefined },
+      now,
+    );
+  return resolveVistinkWeatherLocation(db, config, env, now);
 }
 
 export function weatherLocation(config: Config) {

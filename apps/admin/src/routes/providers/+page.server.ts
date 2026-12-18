@@ -2,15 +2,17 @@ import { error, fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { internalApi } from '../../lib.server.js';
 export const load: PageServerLoad = async (event) => {
-  const [response, configResponse] = await Promise.all([
+  const [response, configResponse, locationResponse] = await Promise.all([
     internalApi(event, '/internal/v1/providers'),
     internalApi(event, '/internal/v1/config'),
+    internalApi(event, '/internal/v1/location'),
   ]);
-  if (!response.ok || !configResponse.ok)
+  if (!response.ok || !configResponse.ok || !locationResponse.ok)
     throw error(503, 'Unable to load provider settings');
   return {
     providers: await response.json(),
     config: await configResponse.json(),
+    location: await locationResponse.json(),
   };
 };
 export const actions: Actions = {

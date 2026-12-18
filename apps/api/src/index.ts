@@ -14,7 +14,8 @@ import {
   isOpenMeteo,
   openMeteoLimits,
   providerAvailable,
-  weatherLocationKey,
+  resolveWeatherLocation,
+  vistinkLimits,
 } from './providers/policy.js';
 
 export interface Env {
@@ -26,6 +27,8 @@ export interface Env {
   ACCESS_JWKS_URL?: string;
   ADMIN_EMAILS?: string;
   OPEN_METEO_ENABLED?: string;
+  VISTINK_LOCATION_READ_TOKEN?: string;
+  VISTINK_LOCATION_URL?: string;
 }
 
 type DeviceIdentity = { id: string; revision: number };
@@ -182,17 +185,30 @@ app.get('/v1/device/feed', async (c) => {
   const payload: Record<string, unknown> =
     snapshot && typeof snapshot === 'object' ? snapshot : {};
   const metrics = Array.isArray(payload.metrics) ? payload.metrics : [];
-  const locationKey = weatherLocationKey(config);
+  const resolvedLocation = await resolveWeatherLocation(
+    c.env.DB,
+    config,
+    c.env,
+    new Date(now),
+  );
+  const locationKey = resolvedLocation.key;
   const availableMetrics = fixture
     ? metrics
     : c.env.OPEN_METEO_ENABLED === 'true' && locationKey
-      ? metrics.filter(
-          (metric) =>
-            metric &&
-            typeof metric === 'object' &&
-            (metric as { extra?: { locationKey?: string } }).extra
-              ?.locationKey === locationKey,
-        )
+      ? metrics
+          .filter(
+            (metric) =>
+              metric &&
+              typeof metric === 'object' &&
+              (metric as { extra?: { locationKey?: string } }).extra
+                ?.locationKey === locationKey,
+          )
+          .map((metric) =>
+            resolvedLocation.quality === 'stale' &&
+            metric.quality !== 'unavailable'
+              ? { ...metric, quality: 'stale' }
+              : metric,
+          )
       : [];
   const selectedMode = requestedMode ?? config.defaultMode;
   const desired = config.modes[selectedMode as keyof typeof config.modes] ?? [];
@@ -205,9 +221,7 @@ app.get('/v1/device/feed', async (c) => {
     serverTime: now,
     pollAfterSec: config.pollSec,
     partial: payload.partial === true,
-    locationQuality: config.location.fallback
-      ? 'manual'
-      : (payload.locationQuality ?? 'unavailable'),
+    locationQuality: resolvedLocation.quality,
     clockOffsets: clockOffsets(new Date(now)),
     pages: formatPages(
       availableMetrics as Parameters<typeof formatPages>[0],
@@ -348,10 +362,16 @@ app.put('/internal/v1/config', async (c) => {
   const priorConfig = current
     ? ConfigSchema.safeParse(JSON.parse(current.json))
     : null;
+  const prior = priorConfig?.success
+    ? priorConfig.data
+    : ConfigSchema.parse({
+        ...fixtureConfig,
+        revision: 0,
+        fixtureMode: c.env.FIXTURE_MODE === 'true',
+      });
   const locationChanged =
     c.env.FIXTURE_MODE !== 'true' &&
-    weatherLocationKey(validated.data) !==
-      (priorConfig?.success ? weatherLocationKey(priorConfig.data) : null);
+    JSON.stringify(validated.data.location) !== JSON.stringify(prior.location);
   const guard =
     "EXISTS(SELECT 1 FROM app_config WHERE key='main' AND revision=? AND json=?)";
   const result = locationChanged
@@ -460,6 +480,32 @@ app.get('/internal/v1/providers', async (c) =>
     })),
   ),
 );
+app.get('/internal/v1/location', async (c) => {
+  const saved = await c.env.DB.prepare(
+    "SELECT json FROM app_config WHERE key='main'",
+  ).first<{ json: string }>();
+  const config = ConfigSchema.safeParse(
+    saved
+      ? JSON.parse(saved.json)
+      : {
+          ...fixtureConfig,
+          revision: 0,
+          fixtureMode: c.env.FIXTURE_MODE === 'true',
+        },
+  );
+  if (!config.success) return c.json({ error: 'invalid_config' }, 503);
+  const resolved = await resolveWeatherLocation(
+    c.env.DB,
+    config.data,
+    c.env,
+    new Date(),
+  );
+  return c.json({
+    quality: resolved.quality,
+    label: resolved.label ?? null,
+    observedAt: resolved.observedAt ?? null,
+  });
+});
 app.post('/internal/v1/providers/:id/test', async (c) => {
   const id = c.req.param('id');
   const fixture = c.env.FIXTURE_MODE === 'true';
@@ -468,12 +514,19 @@ app.post('/internal/v1/providers/:id/test', async (c) => {
     : await c.env.DB.prepare(
         "SELECT json FROM app_config WHERE key='main'",
       ).first<{ json: string }>();
-  const config = saved ? ConfigSchema.safeParse(JSON.parse(saved.json)) : null;
+  const config = ConfigSchema.safeParse(
+    saved
+      ? JSON.parse(saved.json)
+      : { ...fixtureConfig, revision: 0, fixtureMode: fixture },
+  );
+  const location = config.success
+    ? await resolveWeatherLocation(c.env.DB, config.data, c.env, new Date())
+    : null;
   return c.json({
     providerId: id,
     ok:
       providerAvailable(c.env, id) &&
-      (fixture || !!(config?.success && weatherLocationKey(config.data))),
+      (fixture || id === 'vistink-location' || !!location?.key),
     fixture,
     dryRun: true,
   });
@@ -484,7 +537,9 @@ app.patch('/internal/v1/providers/:id', async (c) => {
     return c.json({ error: 'provider_changes_disabled' }, 403);
   const limits = isOpenMeteo(id)
     ? openMeteoLimits[id]
-    : { intervalSec: 60, dailyQuota: Number.MAX_SAFE_INTEGER };
+    : id === 'vistink-location'
+      ? vistinkLimits['vistink-location']
+      : { intervalSec: 60, dailyQuota: Number.MAX_SAFE_INTEGER };
   const body = await c.req
     .json<{
       enabled?: boolean;
@@ -511,10 +566,16 @@ app.patch('/internal/v1/providers/:id', async (c) => {
     const saved = await c.env.DB.prepare(
       "SELECT json FROM app_config WHERE key='main'",
     ).first<{ json: string }>();
-    const config = saved
-      ? ConfigSchema.safeParse(JSON.parse(saved.json))
-      : null;
-    if (!config?.success || !weatherLocationKey(config.data))
+    const config = ConfigSchema.safeParse(
+      saved
+        ? JSON.parse(saved.json)
+        : { ...fixtureConfig, revision: 0, fixtureMode: false },
+    );
+    if (
+      !config.success ||
+      !(await resolveWeatherLocation(c.env.DB, config.data, c.env, new Date()))
+        .key
+    )
       return c.json({ error: 'location_required' }, 400);
   }
   const write = c.env.DB.prepare(
@@ -526,7 +587,7 @@ app.patch('/internal/v1/providers/:id', async (c) => {
     id,
   );
   const result =
-    isOpenMeteo(id) && body.enabled === false
+    (isOpenMeteo(id) || id === 'vistink-location') && body.enabled === false
       ? (
           await c.env.DB.batch([
             write,

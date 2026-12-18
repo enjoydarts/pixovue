@@ -13,7 +13,24 @@
   </p>
   <section class="location">
     <h2>位置情報</h2>
-    <p>Vistink は接続待ちです。座標を手動設定して端末に使えます。</p>
+    <p>
+      現在の位置ソース {data.location.quality === 'vistink'
+        ? 'Vistink'
+        : data.location.quality === 'manual'
+          ? '手動'
+          : data.location.quality === 'stale'
+            ? 'Vistink（更新待ち）'
+            : '未取得'}{data.location.label ? ' · ' + data.location.label : ''}
+    </p>
+    {#if data.location.observedAt}<p>
+        位置の最終更新 {new Date(data.location.observedAt).toLocaleString(
+          'ja-JP',
+          { timeZone: 'Asia/Tokyo' },
+        )}
+      </p>{/if}
+    <p>
+      Vistinkから位置を取得します。必要に応じて手動の予備地点も設定できます。
+    </p>
     <form method="POST" action="?/saveLocation" use:enhance>
       <input
         type="hidden"
@@ -59,6 +76,7 @@
   {#each data.providers ?? [] as provider (provider.id)}
     {@const weatherProvider = provider.id === 'open-meteo-weather'}
     {@const aqiProvider = provider.id === 'open-meteo-aqi'}
+    {@const vistinkProvider = provider.id === 'vistink-location'}
     {@const fixtureProvider = provider.id === 'fixture.weather'}
     {@const verified = provider.verified === true}
     <article>
@@ -68,16 +86,22 @@
             ? '天気 · Open-Meteo'
             : aqiProvider
               ? '屋外 AQI · Open-Meteo'
-              : fixtureProvider
-                ? '天気 · ローカル fixture'
-                : provider.id}</b
+              : vistinkProvider
+                ? '位置情報 · Vistink'
+                : fixtureProvider
+                  ? '天気 · ローカル fixture'
+                  : provider.id}</b
         >
         <p>
           {provider.enabled ? '有効' : verified ? '無効' : '未確認・無効'} · 最終失敗
           {provider.failCount ?? 0} 回
         </p>
         <p>
-          最小取得間隔 {weatherProvider ? 900 : aqiProvider ? 1800 : '—'} 秒 · 今日
+          最小取得間隔 {weatherProvider || vistinkProvider
+            ? 900
+            : aqiProvider
+              ? 1800
+              : '—'} 秒 · 今日
           {provider.callsToday ?? 0} 回 / 上限 {provider.dailyQuota ?? '—'}
         </p>
         {#if weatherProvider || aqiProvider}<small
@@ -103,20 +127,36 @@
           >間隔 秒 <input
             type="number"
             name="intervalSec"
-            min={weatherProvider ? 900 : aqiProvider ? 1800 : 60}
+            min={weatherProvider || vistinkProvider
+              ? 900
+              : aqiProvider
+                ? 1800
+                : 60}
             disabled={!verified}
             value={provider.intervalSec ??
-              (weatherProvider ? 900 : aqiProvider ? 1800 : 300)}
+              (weatherProvider || vistinkProvider
+                ? 900
+                : aqiProvider
+                  ? 1800
+                  : 300)}
           /></label
         ><label
           >日次上限 <input
             type="number"
             name="dailyQuota"
             min="1"
-            max={weatherProvider ? 96 : aqiProvider ? 48 : undefined}
+            max={weatherProvider || vistinkProvider
+              ? 96
+              : aqiProvider
+                ? 48
+                : undefined}
             disabled={!verified}
             value={provider.dailyQuota ??
-              (weatherProvider ? 96 : aqiProvider ? 48 : 100)}
+              (weatherProvider || vistinkProvider
+                ? 96
+                : aqiProvider
+                  ? 48
+                  : 100)}
           /></label
         >{#if weatherProvider || aqiProvider}
           <label class="terms"

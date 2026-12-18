@@ -3,19 +3,23 @@ import { createFixtureMetrics } from '@pixovue/domain';
 import { persistAlerts } from './alerts.js';
 import { ConfigSchema } from '@pixovue/contracts';
 import { fetchOpenMeteo } from '../providers/open-meteo.js';
+import { fetchVistinkLocation } from '../providers/vistink.js';
 import {
   isOpenMeteo,
   openMeteoLimits,
   providerAvailable,
-  weatherLocation,
-  weatherLocationKey,
+  resolveWeatherLocation,
+  vistinkLimits,
 } from '../providers/policy.js';
+import fixtureConfig from '../../../../examples/config.fixture.json';
 
 export interface ScheduledEnv {
   DB: D1Database;
   SNAPSHOTS: KVNamespace;
   FIXTURE_MODE?: string;
   OPEN_METEO_ENABLED?: string;
+  VISTINK_LOCATION_READ_TOKEN?: string;
+  VISTINK_LOCATION_URL?: string;
 }
 
 export async function claimProvider(
@@ -67,10 +71,15 @@ export async function reserveQuota(
 
 export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
   const fixture = env.FIXTURE_MODE === 'true';
-  if (!fixture && env.OPEN_METEO_ENABLED !== 'true') return;
+  if (
+    !fixture &&
+    env.OPEN_METEO_ENABLED !== 'true' &&
+    !env.VISTINK_LOCATION_READ_TOKEN
+  )
+    return;
   const now = new Date(scheduledTime).toISOString();
   const due = await env.DB.prepare(
-    "SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) AND (CASE WHEN ?=1 THEN id LIKE 'fixture.%' ELSE id IN ('open-meteo-weather','open-meteo-aqi') END) ORDER BY next_due_at LIMIT 3",
+    "SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) AND (CASE WHEN ?=1 THEN id LIKE 'fixture.%' ELSE id IN ('vistink-location','open-meteo-weather','open-meteo-aqi') END) ORDER BY CASE id WHEN 'vistink-location' THEN 0 ELSE 1 END,next_due_at LIMIT 3",
   )
     .bind(now, Number(fixture))
     .all<{ id: string }>();
@@ -87,9 +96,19 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
           .first<{ json: string }>();
     const config = currentConfig
       ? ConfigSchema.safeParse(JSON.parse(currentConfig.json))
-      : null;
-    const location = config?.success ? weatherLocation(config.data) : null;
-    if (!fixture && !location) {
+      : fixture
+        ? null
+        : ConfigSchema.safeParse({
+            ...fixtureConfig,
+            revision: 0,
+            fixtureMode: false,
+          });
+    const resolved =
+      !fixture && config?.success
+        ? await resolveWeatherLocation(env.DB, config.data, env, new Date(now))
+        : null;
+    const location = resolved?.location ?? null;
+    if (!fixture && id !== 'vistink-location' && !location) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
       )
@@ -112,7 +131,12 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
           quota?.daily_quota ?? openMeteoLimits[id].dailyQuota,
           openMeteoLimits[id].dailyQuota,
         )
-      : (quota?.daily_quota ?? 1000);
+      : id === 'vistink-location'
+        ? Math.min(
+            quota?.daily_quota ?? vistinkLimits['vistink-location'].dailyQuota,
+            vistinkLimits['vistink-location'].dailyQuota,
+          )
+        : (quota?.daily_quota ?? 1000);
     if (!(await reserveQuota(env.DB, id, now, limit))) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
@@ -123,6 +147,97 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
     }
     const started = Date.now();
     try {
+      if (!fixture && id === 'vistink-location') {
+        const locationRecord = await fetchVistinkLocation(env, new Date(now));
+        const usesVistink =
+          !!config?.success &&
+          config.data.location.source === 'vistink' &&
+          !config.data.location.override;
+        const priorEffectiveLocation = resolved?.location;
+        const changedLocation =
+          usesVistink &&
+          Date.parse(locationRecord.updatedAt ?? '') >=
+            scheduledTime - 86400000 &&
+          (!priorEffectiveLocation ||
+            priorEffectiveLocation.lat !== locationRecord.lat ||
+            priorEffectiveLocation.lon !== locationRecord.lon);
+        const locationJson = JSON.stringify(locationRecord);
+        const finishedAt = new Date().toISOString();
+        const statements = [
+          env.DB.prepare(
+            `INSERT INTO vistink_location(id,json,last_success) SELECT 1,?,? WHERE EXISTS(SELECT 1 FROM providers WHERE id=? AND lease_owner=? AND generation=? AND lease_until>?) ON CONFLICT(id) DO UPDATE SET json=excluded.json,last_success=excluded.last_success WHERE julianday(json_extract(excluded.json,'$.updatedAt'))>julianday(json_extract(vistink_location.json,'$.updatedAt')) OR (julianday(json_extract(excluded.json,'$.updatedAt'))=julianday(json_extract(vistink_location.json,'$.updatedAt')) AND json_extract(excluded.json,'$.lat')=json_extract(vistink_location.json,'$.lat') AND json_extract(excluded.json,'$.lon')=json_extract(vistink_location.json,'$.lon'))`,
+          ).bind(
+            locationJson,
+            finishedAt,
+            id,
+            owner,
+            lease.generation,
+            finishedAt,
+          ),
+        ];
+        if (changedLocation) {
+          const guard =
+            "EXISTS(SELECT 1 FROM vistink_location WHERE id=1 AND json=? AND last_success=?) AND EXISTS(SELECT 1 FROM providers WHERE id=? AND lease_owner=? AND generation=? AND lease_until>?) AND NOT EXISTS(SELECT 1 FROM app_config WHERE key='main' AND (json_extract(json,'$.location.source')='manual' OR json_extract(json,'$.location.override')=1))";
+          statements.push(
+            env.DB.prepare(
+              "UPDATE providers SET next_due_at=NULL,lease_until=NULL,lease_owner=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+                guard,
+            ).bind(
+              locationJson,
+              finishedAt,
+              id,
+              owner,
+              lease.generation,
+              finishedAt,
+            ),
+          );
+          statements.push(
+            env.DB.prepare(
+              "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+                guard,
+            ).bind(
+              locationJson,
+              finishedAt,
+              id,
+              owner,
+              lease.generation,
+              finishedAt,
+            ),
+          );
+        }
+        statements.push(
+          env.DB.prepare(
+            'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL,fail_count=0 WHERE id=? AND lease_owner=? AND generation=?',
+          ).bind(
+            new Date(scheduledTime + lease.intervalSec * 1000).toISOString(),
+            id,
+            owner,
+            lease.generation,
+          ),
+        );
+        const syncResults = await env.DB.batch(statements);
+        const result = syncResults[syncResults.length - 1];
+        if (result.meta.changes) {
+          changed ||= changedLocation && syncResults[0].meta.changes > 0;
+          await env.DB.prepare(
+            'INSERT INTO provider_runs(id,provider_id,started_at,ended_at,outcome,calls,rows_read,rows_written) VALUES(?,?,?,?,?,?,?,?)',
+          )
+            .bind(
+              crypto.randomUUID(),
+              id,
+              now,
+              new Date().toISOString(),
+              'success',
+              1,
+              0,
+              syncResults
+                .slice(0, -1)
+                .reduce((total, item) => total + item.meta.rows_written, 0),
+            )
+            .run();
+        }
+        continue;
+      }
       const metrics = fixture
         ? createFixtureMetrics(new Date(now)).filter((metric) =>
             id === 'fixture.weather'
@@ -135,17 +250,19 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
                   !metric.id.startsWith('sifto.') &&
                   !metric.id.startsWith('cf.'),
           )
-        : isOpenMeteo(id) && location && config?.success
-          ? (await fetchOpenMeteo(id, location, new Date(now))).map(
-              (metric) => ({
-                ...metric,
-                extra: {
-                  ...metric.extra,
-                  locationKey: weatherLocationKey(config.data),
-                },
-              }),
-            )
-          : [];
+        : id === 'vistink-location'
+          ? []
+          : isOpenMeteo(id) && location && config?.success
+            ? (await fetchOpenMeteo(id, location, new Date(now))).map(
+                (metric) => ({
+                  ...metric,
+                  extra: {
+                    ...metric.extra,
+                    locationKey: resolved?.key,
+                  },
+                }),
+              )
+            : [];
       const metricWrites = metrics.length
         ? await env.DB.batch(
             metrics.map((metric) =>

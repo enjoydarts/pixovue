@@ -86,6 +86,10 @@ Provider records are seeded disabled by the migrations. Local setup explicitly e
 
 To expose the optional Open-Meteo controls, set `OPEN_METEO_ENABLED = "true"` in the production API configuration and add `[triggers]` with `crons = ["* * * * *"]`. Deploy after a dry-run. The provider rows stay disabled until the administrator saves a location, confirms the [non-commercial terms of service](https://open-meteo.com/en/terms), and enables them from Providers. Weather uses at least 900 seconds and at most 96 calls/day; outdoor AQI uses at least 1800 seconds and at most 48 calls/day. Only rounded coordinates and the timezone are sent to the fixed [Open-Meteo forecast and AQI APIs](https://open-meteo.com/). The production feed reads the enabled weather rows directly from D1 so disabling a provider or changing the location takes effect immediately. A successful collection also updates the shared KV snapshot.
 
+### Vistink location
+
+Configure the dedicated Vistink location-read bearer as the API Worker's `VISTINK_LOCATION_READ_TOKEN` secret. The adapter calls only `https://api.vistink.com/v1/location`; an optional `VISTINK_LOCATION_URL` must match that endpoint. Enable `vistink-location` in Providers after the credential is provisioned. It polls at least every 900 seconds and uses at most 96 calls per UTC day. Vistink is preferred when the location source is Vistink, a last observation up to 24 hours old can be used as stale, and a configured manual fallback is available afterward. The manual override takes priority. New coordinates invalidate the associated weather rows so the next collection uses the new location. The device feed contains only location quality and weather pages; the bearer and coordinates remain server-side.
+
 Before releasing, run the full test suite, apply migrations in staging, verify the device feed and 24-hour hardware run, and measure D1 row usage and KV writes. Keep the account's quotas under observation. A one-minute pull generates approximately 43,200 GET requests per thirty days per device.
 
 ## Rollback
