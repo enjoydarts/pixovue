@@ -15,12 +15,13 @@ Requirements are Node.js 26.12.1 and pnpm 10.26.0.
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @pixovue/api exec wrangler d1 migrations apply pixovue-local --local
-pnpm dev:api
+pnpm --filter @pixovue/api exec wrangler dev --test-scheduled --ip 127.0.0.1
 ```
 
-In a second terminal:
+In a second terminal, populate the local fixture snapshot and start the management UI:
 
 ```sh
+curl 'http://127.0.0.1:8787/__scheduled?cron=*%20*%20*%20*%20*'
 pnpm dev:admin
 ```
 

@@ -27,7 +27,7 @@ Supply the web login in `AWTRIX_AUTH` through your local shell's secure input me
 
 ## Rollback
 
-Use the AWTRIX NG web UI to restore the saved Pixovue source or remove the Pixovue script. Revoke its device token in Pixovue. The native Time and Status apps are retained. If recovery of the original Ulanzi firmware is needed, follow [official reset and recovery](https://blueforcer.github.io/awtrix-ng/tc002/guides/reset/).
+Use the AWTRIX NG web UI to restore the saved Pixovue source or remove the Pixovue script. Revoke its device token in Pixovue. The native Time and Status apps are retained. If recovery of the original Ulanzi firmware is needed, follow [official reset and recovery](https://blueforcer.github.io/awtrix-ng/tc002/guides/reset-recovery/).
 
 ## Qualification checklist
 
@@ -37,5 +37,7 @@ Use the AWTRIX NG web UI to restore the saved Pixovue source or remove the Pixov
 - Check knob event capture, pause, native rotation and alerts.
 - Run 24 hours and verify reboot/power cut, store persistence, alert deduplication and ACK handling.
 - Record available memory and brightness behavior. The TC002 has no ambient light sensor; native brightness remains user-controlled.
+
+Automatic night mode uses the device app settings and native brightness. Visual alerts are currently handled while Pixovue is visible; interrupting another native app, automatic brightness changes, and device-native font parity require qualification.
 
 The host panel tests exercise feed validation, revision ordering, expiry and acknowledgement state. Physical display, timing, secret storage and firmware lifecycle require device testing.
