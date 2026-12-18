@@ -1,4 +1,4 @@
-import type { FeedPage } from '@pixovue/contracts';
+import type { Config, FeedPage } from '@pixovue/contracts';
 export interface Metric {
   id: string;
   value: number | string | null;
@@ -68,8 +68,47 @@ export function formatPages(
   ids: string[],
   durationSec = 5,
   now = new Date(),
+  config?: Pick<Config, 'cards' | 'display' | 'budgets'>,
 ): FeedPage[] {
   const byId = new Map(metrics.map((metric) => [metric.id, metric]));
+  if (config) {
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tokyo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    for (const [id, costId, budget, period] of [
+      [
+        'sifto.budget.day',
+        'sifto.cost.today',
+        config.budgets.siftoDailyMicros,
+        today,
+      ],
+      [
+        'sifto.budget.month',
+        'sifto.cost.month',
+        config.budgets.siftoMonthlyMicros,
+        today.slice(0, 7),
+      ],
+    ] as const) {
+      const cost = byId.get(costId);
+      if (
+        cost &&
+        typeof cost.value === 'number' &&
+        budget !== null &&
+        budget > 0 &&
+        cost.periodKey === period
+      ) {
+        byId.set(id, {
+          ...cost,
+          id,
+          value: (cost.value / budget) * 100,
+          unit: '%',
+        });
+      }
+    }
+  }
   return ids.map((id) => {
     const m = byId.get(id) ?? {
       id,
@@ -80,6 +119,10 @@ export function formatPages(
       freshUntil: now.toISOString(),
       expiresAt: new Date(now.getTime() + 60000).toISOString(),
     };
+    const card = config?.cards[id as keyof Config['cards']];
+    const displayChange = card?.display
+      ? card.display === 'change'
+      : m.changePct !== undefined;
     const expired = Date.parse(m.expiresAt) <= now.getTime();
     const quality =
       id === 'clock.local'
@@ -100,7 +143,7 @@ export function formatPages(
           }).format(now)
         : expired || m.value === null
           ? '--'
-          : formatValue(m);
+          : formatValue(m, displayChange);
     const change = m.changePct;
     const color =
       quality === 'stale'
@@ -112,8 +155,8 @@ export function formatPages(
             : change === null
               ? palette.warning
               : change >= 0
-                ? palette.up
-                : palette.down;
+                ? (config?.display.positiveColor ?? palette.up)
+                : (config?.display.negativeColor ?? palette.down);
     return {
       id,
       label: labels[id] ?? id.slice(0, 12).toUpperCase(),
@@ -123,7 +166,7 @@ export function formatPages(
       estimate: m.estimate,
       freshUntil: m.freshUntil,
       expiresAt: m.expiresAt,
-      durationSec,
+      durationSec: card?.durationSec ?? durationSec,
       icon:
         change === undefined || change === null
           ? 'none'
@@ -133,9 +176,9 @@ export function formatPages(
     };
   });
 }
-function formatValue(m: Metric): string {
-  if (m.changePct !== undefined)
-    return m.changePct === null
+function formatValue(m: Metric, displayChange: boolean): string {
+  if (displayChange)
+    return m.changePct == null
       ? '--'
       : `${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(1)}%`;
   if (typeof m.value === 'string') return m.value.slice(0, 12);

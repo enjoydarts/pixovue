@@ -20,6 +20,18 @@
   const allCards = cardIds;
   let cards = $derived(config.modes[mode] ?? []);
   let choices = $derived(allCards.filter((id) => !cards.includes(id)));
+  function setDuration(id: (typeof cardIds)[number], value: string) {
+    const entry = config.cards[id] ?? {};
+    if (value === '') delete entry.durationSec;
+    else entry.durationSec = Number(value) as 3 | 5 | 10 | 15;
+    config.cards[id] = entry;
+  }
+  function setDisplay(id: (typeof cardIds)[number], value: string) {
+    const entry = config.cards[id] ?? {};
+    if (value === '') delete entry.display;
+    else entry.display = value as 'price' | 'change';
+    config.cards[id] = entry;
+  }
   function move(index: number, direction: number) {
     const next = index + direction;
     if (next < 0 || next >= cards.length) return;
@@ -71,6 +83,27 @@
         {#each cards as id, index (id)}
           <div class="card">
             <span>{index + 1}</span><b>{id}</b>
+            <select
+              aria-label={id + ' 表示時間'}
+              value={config.cards[id]?.durationSec ?? ''}
+              onchange={(event) => setDuration(id, event.currentTarget.value)}
+            >
+              <option value="">既定</option
+              >{#each [3, 5, 10, 15] as seconds (seconds)}<option
+                  value={seconds}>{seconds}秒</option
+                >{/each}
+            </select>
+            {#if id.startsWith('index.') || id.startsWith('fx.')}
+              <select
+                aria-label={id + ' 表示方式'}
+                value={config.cards[id]?.display ?? ''}
+                onchange={(event) => setDisplay(id, event.currentTarget.value)}
+              >
+                <option value="">既定</option><option value="price"
+                  >現在値</option
+                ><option value="change">変化率</option>
+              </select>
+            {/if}
             <button
               type="button"
               onclick={() => move(index, -1)}
@@ -101,7 +134,9 @@
         >
       </div>
       <label
-        >表示時間 <select bind:value={config.display.durationSec}
+        >表示時間 <select
+          aria-label="既定表示時間"
+          bind:value={config.display.durationSec}
           >{#each [3, 5, 10, 15] as const as seconds (seconds)}<option
               value={seconds}>{seconds} 秒</option
             >{/each}</select

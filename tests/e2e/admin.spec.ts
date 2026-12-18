@@ -22,14 +22,18 @@ test('persist card changes and register/revoke a device', async ({
     'Shared configuration is mutated once',
   );
   await page.goto('/cards');
-  const duration = page.getByLabel('表示時間');
+  const duration = page.getByLabel('既定表示時間', { exact: true });
   const initial = await duration.inputValue();
+  const perCard = page.getByLabel('index.n225 表示方式');
+  await perCard.selectOption('price');
   const next = initial === '10' ? '5' : '10';
   await duration.selectOption(next);
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByText('保存しました')).toBeVisible();
   await page.reload();
   await expect(duration).toHaveValue(next);
+  await expect(perCard).toHaveValue('price');
+  await perCard.selectOption('');
   await duration.selectOption(initial);
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByText('保存しました')).toBeVisible();
@@ -53,6 +57,11 @@ test('provider settings, dry-run, test notification and alerts form', async ({
     'Shared settings are exercised once',
   );
   await page.goto('/providers');
+  await page.getByLabel('緯度').fill('35.6762');
+  await page.getByLabel('経度').fill('139.6503');
+  await page.getByLabel('場所名').fill('Fixture Tokyo');
+  await page.getByRole('button', { name: '位置を保存' }).click();
+  await expect(page.getByText('位置を保存しました')).toBeVisible();
   const first = page.locator('article').first();
   await expect(first).toBeVisible();
   await first.getByRole('button', { name: 'Test', exact: true }).click();

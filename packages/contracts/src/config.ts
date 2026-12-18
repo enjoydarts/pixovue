@@ -54,6 +54,19 @@ export const ConfigSchema = z
         night: modeCards,
       })
       .strict(),
+    cards: z
+      .record(
+        z.enum(cardIds),
+        z
+          .object({
+            durationSec: z
+              .union([z.literal(3), z.literal(5), z.literal(10), z.literal(15)])
+              .optional(),
+            display: z.enum(['price', 'change']).optional(),
+          })
+          .strict(),
+      )
+      .default({}),
     budgets: z.object({
       siftoDailyMicros: micros,
       siftoMonthlyMicros: micros,

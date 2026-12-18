@@ -26,6 +26,7 @@ export const load: PageServerLoad = async (event) => {
         config.modes[mode] ?? [],
         config.display.durationSec,
         new Date(),
+        config,
       ),
     ]),
   );

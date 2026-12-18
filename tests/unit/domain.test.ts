@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fixtureConfig from '../../examples/config.fixture.json';
 import {
   changePct,
   budgetPct,
@@ -145,5 +146,30 @@ describe('device feed contract', () => {
   });
   it('enforces the encoded feed byte limit', () => {
     expect(() => serializeFeed({} as never)).toThrow();
+  });
+});
+
+describe('configured cards', () => {
+  it('uses per-card price/change and display duration', () => {
+    const now = new Date('2026-12-18T13:00:00Z');
+    const metric = {
+      id: 'index.spx',
+      value: 6024,
+      unit: 'pt',
+      quality: 'ok' as const,
+      estimate: false,
+      freshUntil: '2026-12-18T14:00:00Z',
+      expiresAt: '2026-12-18T15:00:00Z',
+      changePct: 1.25,
+    };
+    const config = ConfigSchema.parse(fixtureConfig);
+    config.cards['index.spx'] = { display: 'price', durationSec: 10 };
+    const page = formatPages([metric], ['index.spx'], 5, now, config)[0];
+    expect(page.value).not.toContain('%');
+    expect(page.durationSec).toBe(10);
+    config.cards['index.spx'] = { display: 'change' };
+    expect(
+      formatPages([metric], ['index.spx'], 5, now, config)[0].value,
+    ).toContain('%');
   });
 });

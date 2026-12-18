@@ -9,6 +9,51 @@
   <a href={resolve('/')}>← Overview</a>
   <h1>Data providers</h1>
   <p>Only configured fixture sources are active by default.</p>
+  <section class="location">
+    <h2>位置情報</h2>
+    <p>Vistink は接続待ちです。座標を手動設定して端末に使えます。</p>
+    <form method="POST" action="?/saveLocation" use:enhance>
+      <input
+        type="hidden"
+        name="expectedRevision"
+        value={data.config.revision}
+      /><label
+        >緯度 <input
+          name="lat"
+          type="number"
+          min="-90"
+          max="90"
+          step="any"
+          value={data.config.location.fallback?.lat ?? 35.6762}
+          required
+        /></label
+      ><label
+        >経度 <input
+          name="lon"
+          type="number"
+          min="-180"
+          max="180"
+          step="any"
+          value={data.config.location.fallback?.lon ?? 139.6503}
+          required
+        /></label
+      ><label
+        >場所名 <input
+          name="label"
+          maxlength="80"
+          value={data.config.location.fallback?.label ?? 'Tokyo'}
+          required
+        /></label
+      ><label
+        ><input
+          type="checkbox"
+          name="override"
+          checked={data.config.location.override}
+        /> 手動位置を優先する</label
+      ><button>位置を保存</button>
+    </form>
+    {#if form?.locationSaved}<p role="status">位置を保存しました</p>{/if}
+  </section>
   {#each data.providers ?? [] as provider (provider.id)}<article>
       <div>
         <b>{provider.id}</b>
@@ -97,6 +142,31 @@
     border: 1px solid #34414c;
     border-radius: 6px;
     padding: 6px;
+  }
+  .location {
+    margin: 20px 0;
+    padding: 18px;
+    background: #111820;
+    border: 1px solid #26313b;
+    border-radius: 9px;
+  }
+  .location form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: end;
+  }
+  .location label {
+    display: grid;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .location input {
+    background: #0c1015;
+    color: #eef2f6;
+    border: 1px solid #34414c;
+    border-radius: 6px;
+    padding: 7px;
   }
   article div {
     flex: 1;

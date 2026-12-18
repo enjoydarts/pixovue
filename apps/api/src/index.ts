@@ -132,7 +132,11 @@ app.get('/v1/device/feed', async (c) => {
     .first<{ json: string; revision: number }>();
   const configResult = savedConfig
     ? ConfigSchema.safeParse(JSON.parse(savedConfig.json))
-    : ConfigSchema.safeParse({ ...fixtureConfig, revision: 0 });
+    : ConfigSchema.safeParse({
+        ...fixtureConfig,
+        revision: 0,
+        fixtureMode: c.env.FIXTURE_MODE === 'true',
+      });
   if (!configResult.success)
     return c.json(
       {
@@ -176,13 +180,16 @@ app.get('/v1/device/feed', async (c) => {
     serverTime: now,
     pollAfterSec: config.pollSec,
     partial: payload.partial === true,
-    locationQuality: payload.locationQuality ?? 'unavailable',
+    locationQuality: config.location.fallback
+      ? 'manual'
+      : (payload.locationQuality ?? 'unavailable'),
     clockOffsets: clockOffsets(new Date(now)),
     pages: formatPages(
       availableMetrics as Parameters<typeof formatPages>[0],
       desired.slice(0, 16),
       config.display.durationSec,
       new Date(now),
+      config,
     ),
     alerts: alerts.results ?? [],
   });
@@ -257,15 +264,20 @@ app.get('/internal/v1/config', async (c) => {
   )
     .bind('main')
     .first<{ json: string; revision: number; updated_at: string }>();
-  return c.json(
+  const parsed = ConfigSchema.safeParse(
     config
-      ? {
-          ...JSON.parse(config.json),
-          revision: config.revision,
-          updatedAt: config.updated_at,
-        }
-      : { ...fixtureConfig, revision: 0 },
+      ? JSON.parse(config.json)
+      : {
+          ...fixtureConfig,
+          revision: 0,
+          fixtureMode: c.env.FIXTURE_MODE === 'true',
+        },
   );
+  if (!parsed.success) return c.json({ error: 'invalid_config' }, 503);
+  return c.json({
+    ...parsed.data,
+    ...(config ? { updatedAt: config.updated_at } : {}),
+  });
 });
 
 app.put('/internal/v1/config', async (c) => {
@@ -296,6 +308,8 @@ app.put('/internal/v1/config', async (c) => {
       { error: 'invalid_config', issues: validated.error.issues },
       400,
     );
+  if (validated.data.fixtureMode !== (c.env.FIXTURE_MODE === 'true'))
+    return c.json({ error: 'fixture_mode_mismatch' }, 400);
   const result = await c.env.DB.prepare(
     'INSERT INTO app_config(key,json,revision,updated_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json,revision=excluded.revision,updated_at=excluded.updated_at WHERE app_config.revision=?',
   )
