@@ -181,18 +181,38 @@ export async function fetchCloudflareBilling(
   const rows = parsed.result;
   const periods = new Set(rows.map((item) => item.BillingPeriodStart));
   const currencies = new Set(rows.map((item) => item.BillingCurrency));
+  const local = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tokyo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(now)
+      .map(({ type, value }) => [type, value]),
+  );
+  const monthStart = new Date(
+    Date.UTC(Number(local.year), Number(local.month) - 1, 1) - 9 * 3600000,
+  );
+  const nextMonthStart = new Date(
+    Date.UTC(Number(local.year), Number(local.month), 1) - 9 * 3600000,
+  );
+  const periodKey = `${local.year}-${local.month}`;
+  const hasMixedPeriods =
+    periods.size > 1 ||
+    [...periods].some((period) => Date.parse(period) !== monthStart.getTime());
   const meterPeriods = new Map<string, Array<{ start: number; end: number }>>();
   const reasons = new Set<string>();
   let amount = 0;
-  let valid =
-    rows.length > 0 &&
-    periods.size === 1 &&
-    currencies.size === 1 &&
-    currencies.has('USD');
+  let valid = rows.length > 0 && currencies.size === 1 && currencies.has('USD');
   for (const item of rows) {
     const start = Date.parse(item.ChargePeriodStart),
       end = Date.parse(item.ChargePeriodEnd),
       anchor = Date.parse(item.BillingPeriodStart);
+    if (item.BilledCost < 0) {
+      valid = false;
+      reasons.add('negative-charge');
+    }
     if (
       item.BillingAccountId !== accountId ||
       start < anchor ||
@@ -220,8 +240,23 @@ export async function fetchCloudflareBilling(
     meterPeriods.set(key, windows);
     amount += item.BilledCost;
   }
+  let omittedBoundaryRows = 0;
+  if (hasMixedPeriods) {
+    const included = rows.filter((item) => {
+      const start = Date.parse(item.ChargePeriodStart);
+      const end = Date.parse(item.ChargePeriodEnd);
+      const completeWithinMonth =
+        start >= monthStart.getTime() && end <= now.getTime();
+      if (!completeWithinMonth) omittedBoundaryRows++;
+      return completeWithinMonth;
+    });
+    amount = included.reduce((sum, item) => sum + item.BilledCost, 0);
+    if (included.length === 0) {
+      valid = false;
+      reasons.add('no-current-month-rows');
+    }
+  }
   if (rows.length === 0) reasons.add('empty-result');
-  if (periods.size > 1) reasons.add('mixed-billing-periods');
   if (currencies.size > 1) reasons.add('mixed-currencies');
   if (currencies.size === 1 && !currencies.has('USD'))
     reasons.add('non-usd-currency');
@@ -238,16 +273,32 @@ export async function fetchCloudflareBilling(
       source: 'Cloudflare current metered billable usage',
       observedAt: null,
       fetchedAt: now.toISOString(),
-      quality: available ? 'ok' : 'unavailable',
+      quality: available ? (hasMixedPeriods ? 'delayed' : 'ok') : 'unavailable',
       estimate: true,
-      periodKey: periodStart?.slice(0, 7),
-      freshUntil: new Date(now.getTime() + 2 * 3600000).toISOString(),
-      expiresAt: new Date(now.getTime() + 6 * 3600000).toISOString(),
+      periodKey,
+      freshUntil: new Date(
+        Math.min(now.getTime() + 2 * 3600000, nextMonthStart.getTime()),
+      ).toISOString(),
+      expiresAt: new Date(
+        Math.min(now.getTime() + 6 * 3600000, nextMonthStart.getTime()),
+      ).toISOString(),
       extra: {
-        billingPeriodStart: periodStart ?? null,
-        coverage: 'metered-usage-only',
+        ...(hasMixedPeriods
+          ? { chargePeriodStart: monthStart.toISOString() }
+          : { billingPeriodStart: periodStart ?? null }),
+        coverage: hasMixedPeriods
+          ? 'metered-usage-partial-month'
+          : 'metered-usage-only',
         currency: 'USD',
         completeInvoice: false,
+        label: hasMixedPeriods
+          ? 'partial-metered-month-to-date'
+          : 'current-metered-cycle',
+        partialReason: hasMixedPeriods ? 'mixed-billing-periods' : null,
+        omittedBoundaryRows: hasMixedPeriods ? omittedBoundaryRows : 0,
+        includedRowCount: hasMixedPeriods
+          ? rows.length - omittedBoundaryRows
+          : rows.length,
         unavailableReason: available
           ? null
           : ([...reasons][0] ?? 'invalid-response'),

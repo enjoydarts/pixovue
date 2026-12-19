@@ -227,6 +227,11 @@ function metricDisplayLabel(id: string, metric: Metric): string {
     return 'JPX REG';
   if (metric.extra?.schedule === 'regular-hours' && id === 'session.us')
     return 'NYSE REG';
+  if (
+    metric.extra?.coverage === 'metered-usage-partial-month' &&
+    id === 'cf.cost'
+  )
+    return 'CF MTD PART';
   if (metric.extra?.coverage === 'metered-usage-only' && id === 'cf.cost')
     return 'CF METER';
   if (metric.extra?.evalStage === 'faithfulness' && id === 'sifto.eval')

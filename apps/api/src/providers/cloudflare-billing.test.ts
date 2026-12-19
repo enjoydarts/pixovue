@@ -5,8 +5,8 @@ const now = new Date('2026-12-19T02:00:00Z');
 const charge = {
   BillingAccountId: account,
   BillingCurrency: 'USD',
-  BillingPeriodStart: '2026-12-01T00:00:00Z',
-  ChargePeriodStart: '2026-12-01T00:00:00Z',
+  BillingPeriodStart: '2026-11-30T15:00:00Z',
+  ChargePeriodStart: '2026-11-30T15:00:00Z',
   ChargePeriodEnd: '2026-12-18T00:00:00Z',
   ChargeCategory: 'Usage',
   ChargeClass: null,
@@ -35,18 +35,96 @@ describe('Cloudflare metered costs', () => {
       extra: { coverage: 'metered-usage-only', completeInvoice: false },
     });
   });
-  it('rejects overlapping windows and mixed billing anchors', async () => {
+  it('rejects overlapping windows and marks mixed billing anchors as partial month-to-date', async () => {
     expect((await run([charge, charge]))[0].value).toBeNull();
     const [metric] = await run([
       charge,
       {
         ...charge,
-        BillingPeriodStart: '2026-11-30T00:00:00Z',
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
         ChargeDescription: 'Other',
       },
     ]);
+    expect(metric.value).toBe(1500000);
+    expect(metric.quality).toBe('delayed');
+    expect(metric.extra?.partialReason).toBe('mixed-billing-periods');
+    expect(metric.extra?.coverage).toBe('metered-usage-partial-month');
+    expect(metric.periodKey).toBe('2026-12');
+  });
+
+  it('includes only complete USD charge windows within JST month-to-date and reports omitted boundaries', async () => {
+    const [metric] = await run([
+      {
+        ...charge,
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodEnd: '2026-12-01T00:00:00Z',
+        BilledCost: 2,
+      },
+      {
+        ...charge,
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodStart: '2026-12-01T00:00:00Z',
+        ChargePeriodEnd: '2026-12-18T00:00:00Z',
+        BilledCost: 0.4,
+      },
+      {
+        ...charge,
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodStart: '2026-12-18T00:00:00Z',
+        ChargePeriodEnd: '2026-12-20T00:00:00Z',
+        BilledCost: 3,
+      },
+    ]);
+    expect(metric).toMatchObject({
+      value: 400000,
+      quality: 'delayed',
+      periodKey: '2026-12',
+      extra: {
+        coverage: 'metered-usage-partial-month',
+        chargePeriodStart: '2026-11-30T15:00:00.000Z',
+        omittedBoundaryRows: 2,
+        includedRowCount: 1,
+        completeInvoice: false,
+      },
+    });
+    expect(metric.extra?.billingPeriodStart).toBeUndefined();
+  });
+
+  it('rejects negative rows and unavailable partial windows without asserting zero cost', async () => {
+    const negative = await run([
+      { ...charge, BilledCost: -0.5 },
+      { ...charge, ChargeDescription: 'Other', BilledCost: 2 },
+    ]);
+    expect(negative[0].value).toBeNull();
+    expect(negative[0].extra?.unavailableReason).toBe('negative-charge');
+
+    const noCurrentMonth = await run([
+      {
+        ...charge,
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodStart: '2026-11-16T00:00:00Z',
+        ChargePeriodEnd: '2026-11-30T14:00:00Z',
+      },
+    ]);
+    expect(noCurrentMonth[0].value).toBeNull();
+    expect(noCurrentMonth[0].extra?.unavailableReason).toBe(
+      'no-current-month-rows',
+    );
+  });
+
+  it('rejects mixed currencies in a partial month aggregate', async () => {
+    const [metric] = await run([
+      charge,
+      {
+        ...charge,
+        BillingPeriodStart: '2026-11-16T00:00:00Z',
+        ChargeDescription: 'Other',
+        BillingCurrency: 'EUR',
+      },
+    ]);
     expect(metric.value).toBeNull();
-    expect(metric.extra?.unavailableReason).toBe('mixed-billing-periods');
+    expect(metric.extra?.unavailableReason).toBe('mixed-currencies');
   });
 
   it('accepts nullable descriptions and diagnoses invalid aggregates without exposing billing identifiers', async () => {

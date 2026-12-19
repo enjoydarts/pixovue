@@ -919,7 +919,9 @@ function makeMetric(
     unit: '',
     source:
       next?.sourceName ??
-      'Federal Reserve and U.S. Bureau of Labor Statistics schedules',
+      (additionalSourceUrls.length && !sourceErrors['new-york-fed']
+        ? 'Federal Reserve and New York Fed schedules'
+        : 'Federal Reserve and U.S. Bureau of Labor Statistics schedules'),
     observedAt: null,
     fetchedAt,
     quality: !complete && !next ? 'unavailable' : partial ? 'delayed' : 'ok',
