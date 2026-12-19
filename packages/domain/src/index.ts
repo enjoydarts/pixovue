@@ -6,3 +6,4 @@ export * from './weather';
 export * from './fixtures';
 export * from './alerts';
 export * from './clock';
+export * from './panel-raster';

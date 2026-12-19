@@ -1,6 +1,6 @@
 # @name Pixovue
 # @desc Pixel dashboard
-# @version 0.2.0
+# @version 0.3.0
 # @needs secret
 # @secret token label="Device token" help="Register a clock in Pixovue" hosts=api.pixovue.com
 # @config night bool "Automatic night mode" default=true
@@ -63,6 +63,7 @@ class Pixovue
   var offsets, offsets_until, auto_night, daytime_mode, scheduled_night, night_start, night_end, night_wake_sec, night_override_until, night_pause_restore
   var pending, serial, next_poll, delay, due, paused, select_until, long_press, press_woke, queued_step, visible
   var label, value, tint, status, alerts, seen, ack, alert_end, current_alert, alert_count
+  var glyphs, layout_key, layout_rects, layout_builds
 
   def init()
     self.base = store.get("base","https://api.pixovue.com")
@@ -104,6 +105,14 @@ class Pixovue
     self.alert_end = 0
     self.current_alert = nil
     self.alert_count = 0
+    self.glyphs = {
+      "A":"010101111101101", "B":"110101110101110", "C":"011100100100011", "D":"110101101101110", "E":"111100110100111", "F":"111100110100100", "G":"011100101101011", "H":"101101111101101", "I":"111010010010111", "J":"001001001101010", "K":"101101110101101", "L":"100100100100111", "M":"101111111101101", "N":"101111111111101", "O":"010101101101010", "P":"110101110100100", "Q":"010101101111011", "R":"110101110101101", "S":"011100010001110", "T":"111010010010010", "U":"101101101101111", "V":"101101101101010", "W":"101101111111101", "X":"101101010101101", "Y":"101101010010010", "Z":"111001010100111",
+      "0":"111101101101111", "1":"010110010010111", "2":"110001010100111", "3":"110001010001110", "4":"101101111001001", "5":"111100110001110", "6":"011100111101111", "7":"111001010010010", "8":"111101111101111", "9":"111101111001110",
+      ".":"00001", ":":"01010", "!":"11101", "-":"000000111000000", "+":"000010111010000", "/":"001001010100100", "%":"101001010100101", "$":"010111110011010", "~":"000000011110000", "?":"110001010000010", "&":"010101010101011", " ":"000000000000000"
+    }
+    self.layout_key = nil
+    self.layout_rects = []
+    self.layout_builds = 0
   end
 
   def local_minutes(value)
@@ -468,15 +477,144 @@ class Pixovue
     return false
   end
 
+  def glyph_width(ch)
+    if ch == "." || ch == ":" || ch == "!" return 1 end
+    if ch == " " return 2 end
+    return 3
+  end
+
+  def glyph_pattern(ch)
+    var pattern = self.glyphs.find(ch)
+    if pattern == nil pattern = self.glyphs.find("?") end
+    return pattern
+  end
+
+  def line_width(value, sx, gap)
+    var result = 0
+    var count = size(value)
+    if count == 0 return 0 end
+    for i: 0..(count-1)
+      result += self.glyph_width(value[i]) * sx
+    end
+    return result + (count - 1) * gap
+  end
+
+  def add_text_rects(value, x, y, sx, sy, gap, ink)
+    var cursor = x
+    var count = size(value)
+    if count == 0 return end
+    for i: 0..(count-1)
+      var ch = value[i]
+      var pattern = self.glyph_pattern(ch)
+      var gw = self.glyph_width(ch)
+      for row: 0..4
+        var run = -1
+        for col: 0..(gw-1)
+          var on = false
+          if gw == 1
+            on = pattern[row] == "1"
+          elif pattern[row*3+col] == "1"
+            on = true
+          end
+          if on && run < 0
+            run = col
+          elif !on && run >= 0
+            self.layout_rects.push([cursor+run*sx,y+row*sy,(col-run)*sx,sy,ink])
+            run = -1
+          end
+        end
+        if run >= 0 self.layout_rects.push([cursor+run*sx,y+row*sy,(gw-run)*sx,sy,ink]) end
+      end
+      cursor += gw*sx + gap
+    end
+  end
+
+  def label_split(value, max_width)
+    var count = size(value)
+    if count < 2 return nil end
+    var best = nil
+    var best_score = 2147483647
+    var best_word = false
+    for i: 1..(count-1)
+      var left = value[0..(i-1)]
+      var right = value[i..(count-1)]
+      var word = left[size(left)-1] == " " || right[0] == " "
+      if word
+        while size(left) > 0 && left[size(left)-1] == " "
+          if size(left) == 1 left = "" else left = left[0..(size(left)-2)] end
+        end
+        while size(right) > 0 && right[0] == " "
+          if size(right) == 1 right = "" else right = right[1..(size(right)-1)] end
+        end
+      end
+      if size(left) == 0 || size(right) == 0 continue end
+      var left_width = self.line_width(left,1,1)
+      var right_width = self.line_width(right,1,1)
+      if left_width > max_width || right_width > max_width continue end
+      var score = left_width > right_width ? left_width-right_width : right_width-left_width
+      if (word && !best_word) || (word == best_word && score < best_score)
+        best = [left,right]
+        best_score = score
+        best_word = word
+      end
+    end
+    return best
+  end
+
+  def prepare_layout()
+    var label = string.toupper(self.label)
+    var value = string.toupper(self.value)
+    var key = label + "|" + value + "|" + str(self.tint)
+    if key == self.layout_key return end
+    self.layout_key = key
+    self.layout_rects = []
+    self.layout_builds += 1
+
+    # Prefer large horizontally adjacent text. Keep one physical-pixel gap
+    # between glyphs, and at least two columns between label and value.
+    for value_sx: [3,2,1]
+      var value_width = self.line_width(value,value_sx,1)
+      var value_x = width()-1-value_width
+      for label_sx: [2,1]
+        var label_width = self.line_width(label,label_sx,1)
+        if label_width + value_width + 4 > width() continue end
+        var value_sy = value_sx >= 2 ? 3 : 2
+        var value_y = value_sx >= 2 ? 0 : 3
+        self.add_text_rects(label,1,3,label_sx,2,1,0xAAB6C5)
+        self.add_text_rects(value,value_x,value_y,value_sx,value_sy,1,self.tint)
+        return
+      end
+      var left_width = value_x-3
+      var lines = self.label_split(label,left_width)
+      if lines != nil
+        var value_sy = value_sx >= 2 ? 3 : 2
+        var value_y = value_sx >= 2 ? 0 : 3
+        self.add_text_rects(lines[0],1,2,1,1,1,0xAAB6C5)
+        self.add_text_rects(lines[1],1,8,1,1,1,0xAAB6C5)
+        self.add_text_rects(value,value_x,value_y,value_sx,value_sy,1,self.tint)
+        return
+      end
+    end
+
+    # Last resort: preserve the full label and value on two rows.
+    var label_gap = 1
+    if self.line_width(label,1,label_gap) > width() label_gap = 0 end
+    var label_width = self.line_width(label,1,label_gap)
+    var label_x = (width()-label_width)/2
+    var value_sx = self.line_width(value,2,1) <= width()-2 ? 2 : 1
+    var value_gap = 1
+    if self.line_width(value,value_sx,value_gap) > width() value_gap = 0 end
+    var value_width = self.line_width(value,value_sx,value_gap)
+    self.add_text_rects(label,label_x,0,1,1,label_gap,0xAAB6C5)
+    self.add_text_rects(value,(width()-value_width)/2,6,value_sx,2,value_gap,self.tint)
+  end
+
   def draw()
     clear()
-    font("small")
-    var label = self.label
-    if text_ink_width(label) > width()-2 label = "PIXOVUE" end
-    text((width()-text_ink_width(label))/2,6,label,0xAAB6C5)
-    var value = self.value
-    if text_ink_width(value) > width()-2 value = "--" end
-    text((width()-text_ink_width(value))/2,14,value,self.tint)
+    self.prepare_layout()
+    for rect: self.layout_rects
+      rect_fill(rect[0],rect[1],rect[2],rect[3],rect[4])
+    end
   end
 end
 

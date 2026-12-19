@@ -16,6 +16,10 @@ Use the device's web UI to configure Wi-Fi, time zone and web login. Keep the we
 4. Select Pixovue in the app rotation. Set the native clock and brightness to your preference.
 5. Verify the initial pull, subsequent refresh, card fit, button and knob controls, and reconnect.
 
+## Pixel layout
+
+The 52 × 16 panel uses a left-hand card label with an enlarged right-hand value. Longer labels can wrap within the label area. When a complete value and label cannot fit horizontally, the display uses a compact label above a large value. Both the physical display and the administration preview use the same 3 × 5 glyph shapes, integer scaling, and fit rules. Status markers and estimated-value indicators are preserved.
+
 ## Button, knob and night display
 
 The automatic night schedule shows the clock from the configured start through end time. During
@@ -58,6 +62,6 @@ Use the AWTRIX NG web UI to restore the saved Pixovue source or remove the Pixov
 - Run 24 hours and verify reboot/power cut, store persistence, alert deduplication and ACK handling.
 - Record available memory and brightness behavior. The TC002 has no ambient light sensor; native brightness remains user-controlled.
 
-Automatic night mode uses the device app settings and native brightness. Visual alerts are currently handled while Pixovue is visible; interrupting another native app, automatic brightness changes, and device-native font parity require qualification.
+Automatic night mode uses the device app settings and native brightness. Visual alerts are currently handled while Pixovue is visible; interrupting another native app and automatic brightness changes require qualification.
 
 The host panel tests exercise feed validation, revision ordering, expiry and acknowledgement state. Physical display, timing, secret storage and firmware lifecycle require device testing.

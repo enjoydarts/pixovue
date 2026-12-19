@@ -12,9 +12,18 @@ if (!berry)
 const globals = String.raw`
 var test_t = 0
 var test_hour = 1
+var test_rects = []
 def now_ms() return test_t end
 def hour() return test_hour end
 def minute() return 0 end
+def clear() test_rects = [] end
+def width() return 52 end
+def height() return 16 end
+def rect_fill(x, y, w, h, color)
+  assert(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 52 && y + h <= 16)
+  test_rects.push([x,y,w,h,color])
+  return true
+end
 class TestStore
   def get(key, fallback)
     if key == "night_wake_sec" return 120 end
@@ -31,7 +40,7 @@ class TestRe
 end
 var store = TestStore()
 var re = TestRe()
-var http, secret, epoch_ms, clear, font, text_ink_width, width, text
+var http, secret, epoch_ms, font, text_ink_width, text
 `;
 
 const assertions = String.raw`
@@ -87,6 +96,34 @@ assert(app.on_button("select"))
 assert(app.paused)
 assert(app.on_button("select"))
 assert(!app.paused)
+
+# Drawing uses bounded native 52x16 rectangles and caches unchanged content.
+app.label = "USDJPY"
+app.value = "161.79"
+app.tint = 0xFFAA00
+app.draw()
+assert(size(test_rects) > 0 && app.layout_builds == 1)
+for rect: test_rects
+  assert(rect[0] >= 0 && rect[1] >= 0 && rect[2] > 0 && rect[3] > 0)
+  assert(rect[0] + rect[2] <= 52 && rect[1] + rect[3] <= 16)
+end
+app.draw()
+assert(app.layout_builds == 1)
+app.label = "TOPIX DAY"
+app.value = "4095.1"
+app.draw()
+assert(app.layout_builds == 2)
+for rect: test_rects
+  assert(rect[0] >= 0 && rect[1] >= 0 && rect[2] > 0 && rect[3] > 0)
+  assert(rect[0] + rect[2] <= 52 && rect[1] + rect[3] <= 16)
+end
+app.label = "HELLOWORLD12"
+app.value = "123456789012"
+app.draw()
+for rect: test_rects
+  assert(rect[0] >= 0 && rect[1] >= 0 && rect[2] > 0 && rect[3] > 0)
+  assert(rect[0] + rect[2] <= 52 && rect[1] + rect[3] <= 16)
+end
 print("Berry knob and night override tests passed")
 `;
 
