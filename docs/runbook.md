@@ -90,6 +90,21 @@ To expose the optional Open-Meteo controls, set `OPEN_METEO_ENABLED = "true"` in
 
 Configure the dedicated Vistink location-read bearer as the API Worker's `VISTINK_LOCATION_READ_TOKEN` secret. The adapter calls only `https://api.vistink.com/v1/location`; an optional `VISTINK_LOCATION_URL` must match that endpoint. Enable `vistink-location` in Providers after the credential is provisioned. It polls at least every 900 seconds and uses at most 96 calls per UTC day. Vistink is preferred when the location source is Vistink, a last observation up to 24 hours old can be used as stale, and a configured manual fallback is available afterward. The manual override takes priority. New coordinates invalidate the associated weather rows so the next collection uses the new location. The device feed contains only location quality and weather pages; the bearer and coordinates remain server-side.
 
+### Market and account usage
+
+Enable the providers after confirming your plan and data rights. The adapters use fixed official HTTPS endpoints.
+
+| Provider | Minimum interval | Maximum scheduled runs per UTC day | Source |
+| --- | ---: | ---: | --- |
+| `eodhd-quotes` | 300s | 288 | [EODHD delayed quotes](https://eodhd.com/financial-apis/live-ohlcv-stocks-api), 8 symbols per request |
+| `eodhd-metals` | 3600s | 24 | EODHD daily gold and silver spot closing prices |
+| `eodhd-oil` | 21600s | 4 | EODHD/FRED latest daily WTI Cushing spot observation |
+| `coingecko` | 300s | 288 | [bitbank](https://github.com/bitbankinc/bitbank-api-docs/blob/master/public-api_JP.md) BTC/ETH JPY exchange quotes or [CoinGecko](https://www.coingecko.com/) aggregate quotes when a demo key is configured |
+| `treasury` | 3600s | 24 | [US Treasury daily par yield curve](https://home.treasury.gov/treasury-daily-interest-rate-xml-feed) |
+| `cloudflare-d1` | 1800s | 48 | [Cloudflare D1 GraphQL Analytics](https://developers.cloudflare.com/d1/observability/metrics-analytics/), UTC month-to-date account row counts |
+
+Store `EODHD_API_TOKEN`, optional CoinGecko demo key `COINGECKO_API_KEY`, and the dedicated account analytics read credential `CLOUDFLARE_READ_TOKEN` using `wrangler secret put`. Set `CLOUDFLARE_ACCOUNT_ID` in the ignored production configuration. EODHD price data is delayed and an unverified prior close is excluded from change calculations. Daily metals and yield observations display the source's data date/price basis in the management interface and the daily basis on the device. API unit reservations count EODHD symbols and multiple-request providers conservatively. Cloudflare D1 reports row counts, marks incomplete coverage, and does not infer total billing from usage.
+
 Before releasing, run the full test suite, apply migrations in staging, verify the device feed and 24-hour hardware run, and measure D1 row usage and KV writes. Keep the account's quotas under observation. A one-minute pull generates approximately 43,200 GET requests per thirty days per device.
 
 ## Rollback

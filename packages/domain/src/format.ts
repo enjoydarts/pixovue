@@ -188,7 +188,25 @@ export function formatPages(
           ? m.extra?.rainWindow === 'next-hour'
             ? 'RAIN 1H'
             : 'RAIN DAY'
-          : labels[id]) ??
+          : m.extra?.priceType === 'daily spot' && id === 'commodity.wti'
+            ? 'WTI DAY'
+            : m.source === 'bitbank' && id === 'crypto.btc'
+              ? 'BTC BB'
+              : m.source === 'bitbank' && id === 'crypto.eth'
+                ? 'ETH BB'
+                : m.extra?.priceType === 'EOD' && id === 'commodity.gold'
+                  ? 'GOLD EOD'
+                  : m.extra?.priceType === 'EOD' && id === 'commodity.silver'
+                    ? 'SILV EOD'
+                    : m.source ===
+                          'US Treasury Daily Treasury Par Yield Curve Rates' &&
+                        id === 'yield.us2y'
+                      ? 'US2Y DAY'
+                      : m.source ===
+                            'US Treasury Daily Treasury Par Yield Curve Rates' &&
+                          id === 'yield.us10y'
+                        ? 'US10Y DAY'
+                        : labels[id]) ??
         id.slice(0, 12).toUpperCase(),
       value,
       color,
@@ -222,6 +240,25 @@ function formatValue(m: Metric, displayChange: boolean): string {
     return `$${(m.value / 1_000_000).toFixed(2)}`.slice(0, 12);
   if (m.id.endsWith('.co2')) return `${Math.round(m.value)}ppm`;
   if (m.id === 'weather.aqi') return String(Math.round(m.value));
+  if (
+    m.value === 0 &&
+    (m.id.startsWith('fx.') ||
+      m.id.startsWith('index.') ||
+      m.id.startsWith('commodity.') ||
+      m.id.startsWith('crypto.') ||
+      m.id === 'sentiment.vix')
+  )
+    return '0';
+  if (
+    m.id.startsWith('fx.') ||
+    m.id.startsWith('commodity.') ||
+    m.id === 'sentiment.vix'
+  )
+    return m.value.toFixed(2);
+  if (m.id.startsWith('index.')) return m.value.toFixed(1);
+  if (m.id.startsWith('crypto.')) return String(Math.round(m.value));
+  if (m.id.startsWith('yield.') && m.unit === '%')
+    return `${m.value.toFixed(2)}%`;
   if (m.unit === '%' || m.id.startsWith('sifto.budget.'))
     return `${m.value.toFixed(1)}%`;
   if (Math.abs(m.value) >= 1e9) return `${(m.value / 1e9).toFixed(1)}B`;

@@ -4,22 +4,28 @@ import { persistAlerts } from './alerts.js';
 import { ConfigSchema } from '@pixovue/contracts';
 import { fetchOpenMeteo } from '../providers/open-meteo.js';
 import { fetchVistinkLocation } from '../providers/vistink.js';
+import { fetchCoinGecko } from '../providers/coingecko.js';
+import { fetchBitbank } from '../providers/bitbank.js';
+import { fetchCloudflareD1 } from '../providers/cloudflare.js';
+import { fetchTreasuryYields } from '../providers/treasury.js';
+import {
+  fetchEodhdMetals,
+  fetchEodhdOil,
+  fetchEodhdQuotes,
+} from '../providers/eodhd.js';
 import {
   isOpenMeteo,
-  openMeteoLimits,
   providerAvailable,
+  providerLimits,
+  productionProviderIds,
   resolveWeatherLocation,
-  vistinkLimits,
+  type ProviderEnv,
 } from '../providers/policy.js';
 import fixtureConfig from '../../../../examples/config.fixture.json';
 
-export interface ScheduledEnv {
+export interface ScheduledEnv extends ProviderEnv {
   DB: D1Database;
   SNAPSHOTS: KVNamespace;
-  FIXTURE_MODE?: string;
-  OPEN_METEO_ENABLED?: string;
-  VISTINK_LOCATION_READ_TOKEN?: string;
-  VISTINK_LOCATION_URL?: string;
 }
 
 export async function claimProvider(
@@ -58,30 +64,32 @@ export async function reserveQuota(
   providerId: string,
   now: string,
   limit: number,
+  units = 1,
 ) {
   const day = now.slice(0, 10);
   const result = await db
     .prepare(
-      'INSERT INTO provider_usage_daily(provider_id,day_utc,calls,units,failures) VALUES(?,?,1,1,0) ON CONFLICT(provider_id,day_utc) DO UPDATE SET calls=calls+1,units=units+1 WHERE calls<?',
+      'INSERT INTO provider_usage_daily(provider_id,day_utc,calls,units,failures) VALUES(?,?,1,?,0) ON CONFLICT(provider_id,day_utc) DO UPDATE SET calls=calls+1,units=units+excluded.units WHERE calls<?',
     )
-    .bind(providerId, day, limit)
+    .bind(providerId, day, units, limit)
     .run();
   return result.meta.changes === 1;
 }
 
 export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
   const fixture = env.FIXTURE_MODE === 'true';
-  if (
-    !fixture &&
-    env.OPEN_METEO_ENABLED !== 'true' &&
-    !env.VISTINK_LOCATION_READ_TOKEN
-  )
-    return;
+  const available = productionProviderIds.filter((id) =>
+    providerAvailable(env, id),
+  );
+  if (!fixture && !available.length) return;
   const now = new Date(scheduledTime).toISOString();
+  const filter = fixture
+    ? "id LIKE 'fixture.%'"
+    : `id IN (${available.map(() => '?').join(',')})`;
   const due = await env.DB.prepare(
-    "SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) AND (CASE WHEN ?=1 THEN id LIKE 'fixture.%' ELSE id IN ('vistink-location','open-meteo-weather','open-meteo-aqi') END) ORDER BY CASE id WHEN 'vistink-location' THEN 0 ELSE 1 END,next_due_at LIMIT 3",
+    `SELECT id FROM providers WHERE enabled=1 AND (next_due_at IS NULL OR next_due_at<=?) AND ${filter} ORDER BY CASE id WHEN 'vistink-location' THEN 0 ELSE 1 END,next_due_at LIMIT 3`,
   )
-    .bind(now, Number(fixture))
+    .bind(now, ...(fixture ? [] : available))
     .all<{ id: string }>();
   let changed = false;
   for (const { id } of due.results) {
@@ -108,7 +116,7 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
         ? await resolveWeatherLocation(env.DB, config.data, env, new Date(now))
         : null;
     const location = resolved?.location ?? null;
-    if (!fixture && id !== 'vistink-location' && !location) {
+    if (!fixture && isOpenMeteo(id) && !location) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
       )
@@ -126,18 +134,12 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
     )
       .bind(id)
       .first<{ daily_quota: number }>();
-    const limit = isOpenMeteo(id)
-      ? Math.min(
-          quota?.daily_quota ?? openMeteoLimits[id].dailyQuota,
-          openMeteoLimits[id].dailyQuota,
-        )
-      : id === 'vistink-location'
-        ? Math.min(
-            quota?.daily_quota ?? vistinkLimits['vistink-location'].dailyQuota,
-            vistinkLimits['vistink-location'].dailyQuota,
-          )
-        : (quota?.daily_quota ?? 1000);
-    if (!(await reserveQuota(env.DB, id, now, limit))) {
+    const limits = providerLimits(id);
+    const limit = Math.min(
+      quota?.daily_quota ?? limits.dailyQuota,
+      limits.dailyQuota,
+    );
+    if (!(await reserveQuota(env.DB, id, now, limit, limits.units))) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
       )
@@ -250,19 +252,34 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
                   !metric.id.startsWith('sifto.') &&
                   !metric.id.startsWith('cf.'),
           )
-        : id === 'vistink-location'
-          ? []
-          : isOpenMeteo(id) && location && config?.success
-            ? (await fetchOpenMeteo(id, location, new Date(now))).map(
-                (metric) => ({
-                  ...metric,
-                  extra: {
-                    ...metric.extra,
-                    locationKey: resolved?.key,
-                  },
-                }),
-              )
-            : [];
+        : isOpenMeteo(id) && location && config?.success
+          ? (await fetchOpenMeteo(id, location, new Date(now))).map(
+              (metric) => ({
+                ...metric,
+                extra: { ...metric.extra, locationKey: resolved?.key },
+              }),
+            )
+          : id === 'coingecko'
+            ? env.COINGECKO_API_KEY
+              ? await fetchCoinGecko(new Date(now), env.COINGECKO_API_KEY)
+              : await fetchBitbank(new Date(now))
+            : id === 'treasury'
+              ? await fetchTreasuryYields(new Date(now))
+              : id === 'eodhd-quotes' && env.EODHD_API_TOKEN
+                ? await fetchEodhdQuotes(env.EODHD_API_TOKEN, new Date(now))
+                : id === 'eodhd-metals' && env.EODHD_API_TOKEN
+                  ? await fetchEodhdMetals(env.EODHD_API_TOKEN, new Date(now))
+                  : id === 'eodhd-oil' && env.EODHD_API_TOKEN
+                    ? await fetchEodhdOil(env.EODHD_API_TOKEN, new Date(now))
+                    : id === 'cloudflare-d1' &&
+                        env.CLOUDFLARE_READ_TOKEN &&
+                        env.CLOUDFLARE_ACCOUNT_ID
+                      ? await fetchCloudflareD1(
+                          env.CLOUDFLARE_READ_TOKEN,
+                          env.CLOUDFLARE_ACCOUNT_ID,
+                          new Date(now),
+                        )
+                      : [];
       const metricWrites = metrics.length
         ? await env.DB.batch(
             metrics.map((metric) =>
@@ -317,16 +334,37 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
+      const httpStatus =
+        /^(?:CoinGecko|bitbank|Treasury|EODHD|Cloudflare) HTTP (\d{3})$/.exec(
+          message,
+        )?.[1];
       const errorCode =
         error instanceof Error && error.name === 'ZodError'
           ? 'invalid_response'
-          : message === 'Open-Meteo request timed out'
-            ? 'timeout'
-            : message === 'Open-Meteo request failed'
-              ? 'upstream_http_error'
-              : message === 'Open-Meteo response could not be read'
-                ? 'transport_error'
-                : 'collection_failed';
+          : httpStatus
+            ? `upstream_http_${httpStatus}`
+            : (error instanceof Error &&
+                  ['AbortError', 'TimeoutError'].includes(error.name)) ||
+                message === 'Open-Meteo request timed out'
+              ? 'timeout'
+              : message === 'Open-Meteo request failed'
+                ? 'upstream_http_error'
+                : error instanceof TypeError ||
+                    message === 'Open-Meteo response could not be read'
+                  ? /redirect/i.test(message)
+                    ? 'transport_redirect'
+                    : /network|connection|socket/i.test(message)
+                      ? 'transport_network'
+                      : /abortsignal|timeout/i.test(message)
+                        ? 'transport_signal'
+                        : /illegal invocation|receiver|this/i.test(message)
+                          ? 'transport_invocation'
+                          : /url|protocol|scheme/i.test(message)
+                            ? 'transport_url'
+                            : 'transport_error'
+                  : message === 'Treasury yield data unavailable'
+                    ? 'no_publication'
+                    : 'collection_failed';
       const result = await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL,fail_count=fail_count+1 WHERE id=? AND lease_owner=? AND generation=?',
       )

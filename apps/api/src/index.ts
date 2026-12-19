@@ -12,23 +12,19 @@ import { clockOffsets, formatPages } from '@pixovue/domain';
 import fixtureConfig from '../../../examples/config.fixture.json';
 import {
   isOpenMeteo,
-  openMeteoLimits,
   providerAvailable,
+  providerLimits,
   resolveWeatherLocation,
-  vistinkLimits,
+  type ProviderEnv,
 } from './providers/policy.js';
 
-export interface Env {
+export interface Env extends ProviderEnv {
   DB: D1Database;
   SNAPSHOTS: KVNamespace;
-  FIXTURE_MODE?: string;
   ACCESS_ISSUER?: string;
   ACCESS_AUDIENCE?: string;
   ACCESS_JWKS_URL?: string;
   ADMIN_EMAILS?: string;
-  OPEN_METEO_ENABLED?: string;
-  VISTINK_LOCATION_READ_TOKEN?: string;
-  VISTINK_LOCATION_URL?: string;
 }
 
 type DeviceIdentity = { id: string; revision: number };
@@ -130,14 +126,18 @@ app.get('/v1/device/feed', async (c) => {
       c.env.DB.prepare(
         fixture
           ? 'SELECT json AS value FROM latest_metrics ORDER BY id LIMIT 100'
-          : "SELECT m.json AS value FROM latest_metrics m JOIN providers p ON p.id=m.provider_id WHERE p.enabled=1 AND m.provider_id IN ('open-meteo-weather','open-meteo-aqi') ORDER BY m.id LIMIT 100",
+          : 'SELECT m.json AS value,m.provider_id AS providerId FROM latest_metrics m JOIN providers p ON p.id=m.provider_id WHERE p.enabled=1 ORDER BY m.id LIMIT 100',
       ).all(),
       c.env.DB.prepare(
         "SELECT generation FROM publisher WHERE key='shared'",
       ).first<{ generation: number }>(),
     ]);
     snapshot = {
-      metrics: rows.results.map((row) => JSON.parse(String(row.value))),
+      metrics: rows.results
+        .filter(
+          (row) => fixture || providerAvailable(c.env, String(row.providerId)),
+        )
+        .map((row) => JSON.parse(String(row.value))),
       revision: revision?.generation ?? 0,
     };
   }
@@ -194,22 +194,28 @@ app.get('/v1/device/feed', async (c) => {
   const locationKey = resolvedLocation.key;
   const availableMetrics = fixture
     ? metrics
-    : c.env.OPEN_METEO_ENABLED === 'true' && locationKey
-      ? metrics
-          .filter(
-            (metric) =>
-              metric &&
-              typeof metric === 'object' &&
-              (metric as { extra?: { locationKey?: string } }).extra
-                ?.locationKey === locationKey,
+    : metrics
+        .filter((metric) => {
+          if (
+            !metric ||
+            typeof metric !== 'object' ||
+            typeof metric.id !== 'string'
           )
-          .map((metric) =>
-            resolvedLocation.quality === 'stale' &&
-            metric.quality !== 'unavailable'
-              ? { ...metric, quality: 'stale' }
-              : metric,
-          )
-      : [];
+            return false;
+          if (!metric.id.startsWith('weather.')) return true;
+          return (
+            c.env.OPEN_METEO_ENABLED === 'true' &&
+            !!locationKey &&
+            metric.extra?.locationKey === locationKey
+          );
+        })
+        .map((metric) =>
+          resolvedLocation.quality === 'stale' &&
+          metric.id.startsWith('weather.') &&
+          metric.quality !== 'unavailable'
+            ? { ...metric, quality: 'stale' }
+            : metric,
+        );
   const selectedMode = requestedMode ?? config.defaultMode;
   const desired = config.modes[selectedMode as keyof typeof config.modes] ?? [];
   let feed = FeedSchema.parse({
@@ -477,6 +483,8 @@ app.get('/internal/v1/providers', async (c) =>
     ).results.map((row) => ({
       ...row,
       verified: providerAvailable(c.env, String(row.id)),
+      minIntervalSec: providerLimits(String(row.id)).intervalSec,
+      maxDailyQuota: providerLimits(String(row.id)).dailyQuota,
     })),
   ),
 );
@@ -524,9 +532,7 @@ app.post('/internal/v1/providers/:id/test', async (c) => {
     : null;
   return c.json({
     providerId: id,
-    ok:
-      providerAvailable(c.env, id) &&
-      (fixture || id === 'vistink-location' || !!location?.key),
+    ok: providerAvailable(c.env, id) && (!isOpenMeteo(id) || !!location?.key),
     fixture,
     dryRun: true,
   });
@@ -535,11 +541,7 @@ app.patch('/internal/v1/providers/:id', async (c) => {
   const id = c.req.param('id');
   if (!providerAvailable(c.env, id))
     return c.json({ error: 'provider_changes_disabled' }, 403);
-  const limits = isOpenMeteo(id)
-    ? openMeteoLimits[id]
-    : id === 'vistink-location'
-      ? vistinkLimits['vistink-location']
-      : { intervalSec: 60, dailyQuota: Number.MAX_SAFE_INTEGER };
+  const limits = providerLimits(id);
   const body = await c.req
     .json<{
       enabled?: boolean;
@@ -587,7 +589,7 @@ app.patch('/internal/v1/providers/:id', async (c) => {
     id,
   );
   const result =
-    (isOpenMeteo(id) || id === 'vistink-location') && body.enabled === false
+    body.enabled === false
       ? (
           await c.env.DB.batch([
             write,

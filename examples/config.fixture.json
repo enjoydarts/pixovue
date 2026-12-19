@@ -37,16 +37,18 @@
       "fx.usdjpy",
       "fx.eurjpy",
       "index.n225",
-      "index.topix",
       "index.spx",
       "index.nasdaq",
       "index.sox",
       "index.dji",
       "sentiment.vix",
       "commodity.gold",
+      "commodity.silver",
+      "commodity.wti",
+      "yield.us2y",
       "yield.us10y",
       "crypto.btc",
-      "event.macro",
+      "crypto.eth",
       "session.us"
     ],
     "environment": [
@@ -70,9 +72,7 @@
       "cf.d1.read",
       "cf.d1.write"
     ],
-    "night": [
-      "clock.local"
-    ]
+    "night": ["clock.local"]
   },
   "budgets": {
     "siftoDailyMicros": null,
@@ -82,15 +82,17 @@
   "alerts": {
     "enabled": false,
     "sound": false,
-    "siftoThresholdPct": [
-      80,
-      100
-    ],
-    "cfThresholdPct": [
-      80,
-      100
-    ],
+    "siftoThresholdPct": [80, 100],
+    "cfThresholdPct": [80, 100],
     "co2WarnPpm": 1000,
     "co2CriticalPpm": 1500
+  },
+  "cards": {
+    "crypto.btc": {
+      "display": "price"
+    },
+    "crypto.eth": {
+      "display": "price"
+    }
   }
 }
