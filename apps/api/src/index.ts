@@ -480,12 +480,14 @@ app.get('/internal/v1/providers', async (c) =>
       await c.env.DB.prepare(
         "SELECT p.id,p.enabled,p.interval_sec AS intervalSec,p.daily_quota AS dailyQuota,p.next_due_at AS nextDueAt,p.fail_count AS failCount,u.calls AS callsToday,u.units AS unitsToday FROM providers p LEFT JOIN provider_usage_daily u ON u.provider_id=p.id AND u.day_utc=date('now') ORDER BY p.id LIMIT 50",
       ).all()
-    ).results.map((row) => ({
-      ...row,
-      verified: providerAvailable(c.env, String(row.id)),
-      minIntervalSec: providerLimits(String(row.id)).intervalSec,
-      maxDailyQuota: providerLimits(String(row.id)).dailyQuota,
-    })),
+    ).results
+      .map((row) => ({
+        ...row,
+        verified: providerAvailable(c.env, String(row.id)),
+        minIntervalSec: providerLimits(String(row.id)).intervalSec,
+        maxDailyQuota: providerLimits(String(row.id)).dailyQuota,
+      }))
+      .sort((left, right) => Number(right.verified) - Number(left.verified)),
   ),
 );
 app.get('/internal/v1/location', async (c) => {
