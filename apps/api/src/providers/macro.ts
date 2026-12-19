@@ -461,7 +461,11 @@ function parseBlsPage(
 }
 
 function unfoldIcal(value: string): string[] {
-  return value.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  return value
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n[ \t]/g, '')
+    .split('\n');
 }
 
 function parseIcalDate(line: string): {
@@ -494,7 +498,7 @@ function parseIcalDate(line: string): {
     utc = new Date(
       Date.UTC(Number(y), Number(m) - 1, Number(d), hour, minute, second),
     );
-  } else if (tzid === 'America/New_York') {
+  } else if (tzid === 'America/New_York' || tzid === 'US-Eastern') {
     utc = zonedTimeToUtc(dateEt, hour, minute, 'America/New_York');
   } else {
     return null;
@@ -530,28 +534,117 @@ function unescapeIcal(value: string): string {
     .replace(/\\\\/g, '\\');
 }
 
-function parseBlsIcal(body: string): MacroEvent[] {
-  if (!/^BEGIN:VCALENDAR$/m.test(body) || !/^END:VCALENDAR$/m.test(body))
+function parseBlsIcal(
+  body: string,
+  now: Date,
+): { events: MacroEvent[]; complete: boolean } {
+  const lines = unfoldIcal(body);
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines.at(-1)?.trim()) lines.pop();
+  if (lines[0] !== 'BEGIN:VCALENDAR' || lines.at(-1) !== 'END:VCALENDAR')
     throw new Error('Invalid BLS iCalendar');
+  let inTimeZone = false;
+  const calendarHeaders = new Map<string, string[]>();
+  for (const line of lines.slice(
+    1,
+    lines.findIndex((value) => value === 'BEGIN:VEVENT'),
+  )) {
+    if (line === 'BEGIN:VTIMEZONE') {
+      inTimeZone = true;
+      continue;
+    }
+    if (line === 'END:VTIMEZONE') {
+      inTimeZone = false;
+      continue;
+    }
+    if (inTimeZone) continue;
+    const colon = line.indexOf(':');
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).split(';', 1)[0].toUpperCase();
+    calendarHeaders.set(name, [
+      ...(calendarHeaders.get(name) ?? []),
+      line.slice(colon + 1),
+    ]);
+  }
+  const header = (name: string) => {
+    const values = calendarHeaders.get(name) ?? [];
+    if (values.length !== 1) throw new Error(`Invalid BLS iCalendar ${name}`);
+    return values[0];
+  };
+  if (
+    header('VERSION') !== '2.0' ||
+    header('CALSCALE') !== 'GREGORIAN' ||
+    header('PRODID') !==
+      '-//Department of Labor//Bureau of Labor Statistics//EN' ||
+    header('SUMMARY') !== 'BLS.gov Economic News Release Schedule' ||
+    header('X-WR-CALNAME') !== 'BLS.gov Economic News Release Schedule' ||
+    header('X-WR-TIMEZONE') !== 'US-Eastern'
+  )
+    throw new Error('Unexpected BLS iCalendar identity');
+
+  const eventStartCount = lines.filter(
+    (line) => line === 'BEGIN:VEVENT',
+  ).length;
+  const eventEndCount = lines.filter((line) => line === 'END:VEVENT').length;
   const blocks = [
-    ...body.matchAll(/BEGIN:VEVENT\r?\n([\s\S]*?)\r?\nEND:VEVENT/g),
+    ...lines
+      .join('\n')
+      .matchAll(/(?:^|\n)BEGIN:VEVENT\n([\s\S]*?)\nEND:VEVENT(?=\n|$)/g),
   ].map(([, block]) => block);
-  if (blocks.length < 1) throw new Error('BLS iCalendar has no events');
+  if (
+    !blocks.length ||
+    eventStartCount !== blocks.length ||
+    eventEndCount !== blocks.length
+  )
+    throw new Error('Malformed BLS iCalendar events');
   const events: MacroEvent[] = [];
+  const seenUids = new Set<string>();
+  let latestDate = '';
   for (const block of blocks) {
     // Parse fields from this VEVENT block independently (line folding is applied first).
-    const eventLines = unfoldIcal(`BEGIN:VEVENT\r\n${block}\r\nEND:VEVENT`);
-    const fields = new Map<string, string>();
+    const eventLines = unfoldIcal(`BEGIN:VEVENT\n${block}\nEND:VEVENT`);
+    const fields = new Map<string, string[]>();
     for (const line of eventLines) {
       const colon = line.indexOf(':');
-      if (colon > 0)
-        fields.set(
-          line.slice(0, colon).split(';', 1)[0].toUpperCase(),
-          line.slice(colon + 1),
-        );
+      if (colon <= 0 || line.startsWith('BEGIN:') || line.startsWith('END:'))
+        continue;
+      const name = line.slice(0, colon).split(';', 1)[0].toUpperCase();
+      fields.set(name, [...(fields.get(name) ?? []), line]);
     }
-    const summary = unescapeIcal(fields.get('SUMMARY') ?? '');
-    const description = unescapeIcal(fields.get('DESCRIPTION') ?? '');
+    const single = (name: string, required = false) => {
+      const values = fields.get(name) ?? [];
+      if (values.length > 1 || (required && values.length !== 1))
+        throw new Error(`Invalid BLS event ${name}`);
+      return values[0];
+    };
+    const uid = single('UID', true)!.slice('UID:'.length).trim();
+    if (!uid || seenUids.has(uid))
+      throw new Error('Duplicate or missing BLS event UID');
+    seenUids.add(uid);
+    const summaryLine = single('SUMMARY', true)!;
+    const summary = unescapeIcal(
+      summaryLine.slice(summaryLine.indexOf(':') + 1),
+    );
+    const descriptionLine = single('DESCRIPTION');
+    const description = descriptionLine
+      ? unescapeIcal(descriptionLine.slice(descriptionLine.indexOf(':') + 1))
+      : '';
+    const startLine = single('DTSTART', true)!;
+    const date = parseIcalDate(startLine);
+    if (!date) throw new Error('Invalid BLS calendar event date');
+    const dateValue = startLine.slice(startLine.indexOf(':') + 1);
+    const dateMatch = dateValue.match(/^(\d{4})(\d{2})(\d{2})/);
+    if (!dateMatch) throw new Error('Invalid BLS calendar event date');
+    const eventDate = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+    if (eventDate > latestDate) latestDate = eventDate;
+    const statusLine = single('STATUS');
+    const rawStatus =
+      statusLine?.slice(statusLine.indexOf(':') + 1).toUpperCase() ?? '';
+    if (
+      rawStatus &&
+      !['CONFIRMED', 'TENTATIVE', 'CANCELLED'].includes(rawStatus)
+    )
+      throw new Error('Invalid BLS event status');
     const matched: MacroKind | null = /consumer price index|\bCPI\b/i.test(
       `${summary} ${description}`,
     )
@@ -562,10 +655,6 @@ function parseBlsIcal(body: string): MacroEvent[] {
         ? 'JOBS'
         : null;
     if (!matched) continue;
-    const startLine = eventLines.find((line) => line.startsWith('DTSTART'));
-    const date = startLine ? parseIcalDate(startLine) : null;
-    if (!date) throw new Error('Invalid BLS release event date');
-    const status = (fields.get('STATUS') ?? '').toUpperCase();
     events.push({
       kind: matched,
       label:
@@ -577,15 +666,33 @@ function parseBlsIcal(body: string): MacroEvent[] {
       scheduledAtJst: date.scheduledAtJst,
       timeEt: date.timeEt,
       status:
-        status === 'CANCELLED'
+        rawStatus === 'CANCELLED'
           ? 'cancelled'
-          : status === 'TENTATIVE'
+          : rawStatus === 'TENTATIVE'
             ? 'tbd'
             : 'scheduled',
       sortTime: date.sortTime,
     });
   }
-  return events;
+  const todayEt = localDate(now, 'America/New_York');
+  const horizonEnd = shiftDate(todayEt, horizonDays);
+  const historyStart = shiftDate(todayEt, -60);
+  const hasRecentCpi = events.some(
+    (item) =>
+      item.kind === 'CPI' &&
+      item.dateEt! >= historyStart &&
+      item.dateEt! < todayEt,
+  );
+  const hasRecentJobs = events.some(
+    (item) =>
+      item.kind === 'JOBS' &&
+      item.dateEt! >= historyStart &&
+      item.dateEt! < todayEt,
+  );
+  return {
+    events,
+    complete: latestDate >= horizonEnd && hasRecentCpi && hasRecentJobs,
+  };
 }
 
 function withinHorizon(item: MacroEvent, now: Date): boolean {
@@ -711,7 +818,6 @@ export async function fetchMacroCalendar(
         fetcher,
       ),
     ]);
-  const errors: string[] = [];
   const sourceErrors: Record<string, string> = {};
   const get = (
     name: string,
@@ -719,8 +825,8 @@ export async function fetchMacroCalendar(
     parser: (text: string) => { events: MacroEvent[]; complete: boolean },
   ) => {
     if (result.status === 'rejected') {
-      errors.push(name);
-      const message = result.reason instanceof Error ? result.reason.message : '';
+      const message =
+        result.reason instanceof Error ? result.reason.message : '';
       const status = / HTTP (\d{3})$/.exec(message)?.[1];
       sourceErrors[name] = status ? `http_${status}` : 'transport_error';
       return { events: [] as MacroEvent[], complete: false };
@@ -728,7 +834,6 @@ export async function fetchMacroCalendar(
     try {
       return parser(result.value);
     } catch {
-      errors.push(name);
       sourceErrors[name] = 'invalid_structure';
       return { events: [] as MacroEvent[], complete: false };
     }
@@ -739,12 +844,21 @@ export async function fetchMacroCalendar(
     parseBlsPage(body, 'JOBS', now),
   );
   let calendarEvents: MacroEvent[] = [];
+  let calendarComplete = false;
   if (icalResult.status === 'fulfilled') {
     try {
-      calendarEvents = parseBlsIcal(icalResult.value);
+      const parsedCalendar = parseBlsIcal(icalResult.value, now);
+      calendarEvents = parsedCalendar.events;
+      calendarComplete = parsedCalendar.complete;
+      if (!calendarComplete) sourceErrors['bls-ical'] = 'insufficient_coverage';
     } catch {
-      /* The subject-specific BLS pages remain the primary complete schedules. */
+      sourceErrors['bls-ical'] = 'invalid_structure';
     }
+  } else {
+    const message =
+      icalResult.reason instanceof Error ? icalResult.reason.message : '';
+    const status = / HTTP (\d{3})$/.exec(message)?.[1];
+    sourceErrors['bls-ical'] = status ? `http_${status}` : 'transport_error';
   }
   // BLS's official subscription feed is preferred for matching events; topic pages provide full coverage checks.
   const merged = [...fed.events, ...cpi.events, ...jobs.events];
@@ -757,7 +871,10 @@ export async function fetchMacroCalendar(
     if (duplicate) {
       const preferred = {
         ...calendarEvent,
-        status: duplicate.status === 'cancelled' ? 'cancelled' as const : calendarEvent.status,
+        status:
+          duplicate.status === 'cancelled'
+            ? ('cancelled' as const)
+            : calendarEvent.status,
         scheduledAtUtc:
           calendarEvent.scheduledAtUtc ?? duplicate.scheduledAtUtc,
         scheduledAtJst:
@@ -775,6 +892,14 @@ export async function fetchMacroCalendar(
   const upcoming = merged
     .filter((item) => withinHorizon(item, now))
     .sort((a, b) => a.sortTime - b.sortTime);
-  const complete = fed.complete && cpi.complete && jobs.complete;
-  return [makeMetric(now, upcoming[0], complete, [...new Set(errors)], sourceErrors)];
+  const complete =
+    fed.complete &&
+    (cpi.complete || calendarComplete) &&
+    (jobs.complete || calendarComplete);
+  const failedSources = [
+    ...(!fed.complete ? ['fomc'] : []),
+    ...(!cpi.complete && !calendarComplete ? ['cpi'] : []),
+    ...(!jobs.complete && !calendarComplete ? ['employment-situation'] : []),
+  ];
+  return [makeMetric(now, upcoming[0], complete, failedSources, sourceErrors)];
 }

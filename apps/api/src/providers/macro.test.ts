@@ -26,7 +26,33 @@ const futureRows = (
 ];
 
 function ical(summary: string, dateTime: string, status = 'CONFIRMED') {
-  return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-${summary}\r\nDTSTART;TZID=America/New_York:${dateTime}\r\nSUMMARY:${summary}\r\nSTATUS:${status}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+  return `BEGIN:VCALENDAR\r\nPRODID:-//Department of Labor//Bureau of Labor Statistics//EN\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nSUMMARY:BLS.gov Economic News Release Schedule\r\nX-WR-CALNAME:BLS.gov Economic News Release Schedule\r\nX-WR-TIMEZONE:US-Eastern\r\nBEGIN:VEVENT\r\nUID:test-${summary}\r\nDTSTART;TZID=America/New_York:${dateTime}\r\nSUMMARY:${summary}\r\nSTATUS:${status}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+}
+
+function comprehensiveIcal() {
+  const events = [
+    ['Employment Situation', '20261106T083000'],
+    ['Consumer Price Index', '20261110T083000'],
+    ['Average Price Data', '20261230T100000'],
+  ];
+  return [
+    'BEGIN:VCALENDAR',
+    'PRODID:-//Department of Labor//Bureau of Labor Statistics//EN',
+    'VERSION:2.0',
+    'CALSCALE:GREGORIAN',
+    'SUMMARY:BLS.gov Economic News Release Schedule',
+    'X-WR-CALNAME:BLS.gov Economic News Release Schedule',
+    'X-WR-TIMEZONE:US-Eastern',
+    ...events.flatMap(([summary, start], index) => [
+      'BEGIN:VEVENT',
+      `UID:official-${index}`,
+      `DTSTART;TZID=US-Eastern:${start}`,
+      `SUMMARY:${summary}`,
+      'END:VEVENT',
+    ]),
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
 }
 
 describe('U.S. macro event calendar', () => {
@@ -163,5 +189,48 @@ describe('U.S. macro event calendar', () => {
     };
     const [metric] = await fetchMacroCalendar(now, fetcher);
     expect(metric.value).toBe('NO EVENT');
+  });
+
+  it('uses the current complete official BLS calendar when topic pages return 403', async () => {
+    const now = new Date('2026-12-19T12:00:00.000Z');
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('fomccalendars')) return new Response(fomcPage('17-18'));
+      if (url.endsWith('/cpi.htm') || url.endsWith('/empsit.htm'))
+        return new Response('forbidden', { status: 403 });
+      return new Response(comprehensiveIcal(), {
+        headers: { 'content-type': 'text/calendar' },
+      });
+    };
+    const [metric] = await fetchMacroCalendar(now, fetcher);
+    expect(metric).toMatchObject({ value: 'NO EVENT', quality: 'ok' });
+    expect(metric.extra).toMatchObject({
+      coverage: 'complete-scheduled-sources',
+      partial: false,
+      failedSources: [],
+      sourceErrors: { cpi: 'http_403', 'employment-situation': 'http_403' },
+      nextEvent: null,
+    });
+  });
+
+  it('rejects a malformed unrelated event instead of claiming calendar coverage', async () => {
+    const now = new Date('2026-12-19T12:00:00.000Z');
+    const invalidCalendar = comprehensiveIcal().replace(
+      'DTSTART;TZID=US-Eastern:20261230T100000',
+      'DTSTART;TZID=Unknown/Zone:20261230T100000',
+    );
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('fomccalendars')) return new Response(fomcPage('17-18'));
+      if (url.endsWith('/cpi.htm') || url.endsWith('/empsit.htm'))
+        return new Response('forbidden', { status: 403 });
+      return new Response(invalidCalendar);
+    };
+    const [metric] = await fetchMacroCalendar(now, fetcher);
+    expect(metric.value).toBe('UNKNOWN');
+    expect(metric.extra).toMatchObject({
+      failedSources: ['cpi', 'employment-situation'],
+      sourceErrors: { 'bls-ical': 'invalid_structure' },
+    });
   });
 });
