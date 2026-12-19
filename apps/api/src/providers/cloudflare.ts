@@ -2,8 +2,14 @@ import { z } from 'zod';
 import type { Metric } from '@pixovue/domain';
 import { requestText } from './request.js';
 
-const schema = z.object({
-  data: z.object({
+const responseSchema = z
+  .object({
+    data: z.unknown().nullable().optional(),
+    errors: z.array(z.unknown()).nullable().optional(),
+  })
+  .passthrough();
+const dataSchema = z
+  .object({
     viewer: z.object({
       accounts: z.array(
         z.object({
@@ -21,9 +27,60 @@ const schema = z.object({
         }),
       ),
     }),
-  }),
-  errors: z.array(z.unknown()).optional(),
-});
+  })
+  .passthrough();
+
+export type CloudflareAnalyticsErrorCategory =
+  | 'graphql_permission_denied'
+  | 'graphql_query_limit'
+  | 'graphql_invalid_query'
+  | 'graphql_error'
+  | 'invalid_json'
+  | 'invalid_response'
+  | 'account_not_found';
+
+export class CloudflareAnalyticsError extends Error {
+  readonly category: CloudflareAnalyticsErrorCategory;
+
+  constructor(category: CloudflareAnalyticsErrorCategory) {
+    super(`Cloudflare analytics ${category}`);
+    this.name = 'CloudflareAnalyticsError';
+    this.category = category;
+  }
+}
+
+function graphqlErrorCategory(
+  errors: unknown[],
+): CloudflareAnalyticsErrorCategory {
+  const messages = errors
+    .flatMap((error) => {
+      if (typeof error !== 'object' || error === null || !('message' in error))
+        return [];
+      return typeof error.message === 'string'
+        ? [error.message.toLowerCase()]
+        : [];
+    })
+    .join(' ');
+  if (
+    /unauthori[sz]ed|forbidden|permission|access denied|not authorized|authentication|token/i.test(
+      messages,
+    )
+  )
+    return 'graphql_permission_denied';
+  if (
+    /too many|rate.?limit|query limit|limit exceeded|complexity limit|cost limit/i.test(
+      messages,
+    )
+  )
+    return 'graphql_query_limit';
+  if (
+    /cannot query field|unknown argument|unknown type|syntax|validation error|argument .* required/i.test(
+      messages,
+    )
+  )
+    return 'graphql_invalid_query';
+  return 'graphql_error';
+}
 
 const query = `query D1Month($accountTag: string!, $start: Date, $end: Date) {
   viewer { accounts(filter: { accountTag: $accountTag }) {
@@ -67,9 +124,20 @@ export async function fetchCloudflareD1(
     8000,
     fetcher,
   );
-  const parsed = schema.parse(JSON.parse(body));
-  if (parsed.errors?.length)
-    throw new Error('Cloudflare analytics query failed');
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(body);
+  } catch {
+    throw new CloudflareAnalyticsError('invalid_json');
+  }
+  const envelope = responseSchema.safeParse(decoded);
+  if (!envelope.success) throw new CloudflareAnalyticsError('invalid_response');
+  if (envelope.data.errors?.length)
+    throw new CloudflareAnalyticsError(
+      graphqlErrorCategory(envelope.data.errors),
+    );
+  const parsed = dataSchema.safeParse(envelope.data.data);
+  if (!parsed.success) throw new CloudflareAnalyticsError('invalid_response');
   const groups = parsed.data.viewer.accounts[0]?.groups ?? [];
   const byDate = new Map<string, (typeof groups)[number]>();
   for (const group of groups) {
@@ -82,7 +150,7 @@ export async function fetchCloudflareD1(
     byDate.set(group.dimensions.date, group);
   }
   if (parsed.data.viewer.accounts.length !== 1)
-    throw new Error('Cloudflare account not found');
+    throw new CloudflareAnalyticsError('account_not_found');
   const complete =
     byDate.size === Number(end.slice(-2)) &&
     groups.every(

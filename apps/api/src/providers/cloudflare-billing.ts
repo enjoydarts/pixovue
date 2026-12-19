@@ -13,7 +13,7 @@ const row = z.object({
   BilledCost: z.number().finite(),
   SubscriptionId: z.string().nullable(),
   ServiceName: z.string().nullable().optional(),
-  ChargeDescription: z.string(),
+  ChargeDescription: z.string().nullable(),
   ZoneId: z.string().nullable().optional(),
   SKUId: z.string().nullable().optional(),
 });
@@ -22,6 +22,123 @@ const response = z.object({
   result: z.array(row),
   errors: z.array(z.unknown()).nullable().optional(),
 });
+const v2Row = z.object({
+  BillingAccountId: z.string().optional(),
+  BillingCurrency: z.string().nullable().optional(),
+  ChargePeriodStart: z.string().datetime({ offset: true }),
+  ChargePeriodEnd: z.string().datetime({ offset: true }),
+  ChargeCategory: z.literal('Usage'),
+  ChargeClass: z.enum(['Correction']).nullable().optional(),
+  BilledCost: z.number().finite().nullable().optional(),
+  ChargeDescription: z.string(),
+  SubAccountId: z.string().nullable().optional(),
+  x_BillableMetricId: z.string().optional(),
+});
+const v2Response = z.object({
+  success: z.literal(true),
+  result: z.array(v2Row),
+  errors: z.array(z.unknown()).nullable().optional(),
+});
+
+async function fetchV2(
+  token: string,
+  accountId: string,
+  now: Date,
+  fetcher: typeof fetch,
+): Promise<Metric | null> {
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const local = Object.fromEntries(
+    dateParts.map(({ type, value }) => [type, value]),
+  );
+  const monthStart = new Date(
+    Date.UTC(Number(local.year), Number(local.month) - 1, 1) - 9 * 3600000,
+  );
+  const body = await requestText(
+    'Cloudflare',
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/billable/usage`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        Metric: 'cost',
+        TimePeriod: { From: monthStart.toISOString(), To: now.toISOString() },
+      }),
+    },
+    512 * 1024,
+    4000,
+    fetcher,
+  );
+  const parsed = v2Response.parse(JSON.parse(body));
+  if (parsed.errors?.length || parsed.result.length === 0) return null;
+  const rows = parsed.result;
+  const currencies = new Set(rows.map((item) => item.BillingCurrency ?? ''));
+  const periodKey = `${local.year}-${local.month}`;
+  let reason: string | null = null;
+  if (
+    rows.some(
+      (item) =>
+        item.BillingAccountId != null && item.BillingAccountId !== accountId,
+    )
+  )
+    reason = 'account-mismatch';
+  else if (rows.some((item) => item.ChargeClass != null))
+    reason = 'correction-row';
+  else if (currencies.size !== 1 || !currencies.has('USD'))
+    reason = 'mixed-or-non-usd-currency';
+  else if (
+    rows.some(
+      (item) =>
+        !Number.isFinite(Date.parse(item.ChargePeriodStart)) ||
+        Date.parse(item.ChargePeriodEnd) <=
+          Date.parse(item.ChargePeriodStart) ||
+        Date.parse(item.ChargePeriodStart) < monthStart.getTime() ||
+        Date.parse(item.ChargePeriodEnd) > now.getTime() + 86_400_000,
+    )
+  )
+    reason = 'invalid-charge-window';
+  else if (rows.some((item) => item.BilledCost == null))
+    reason = 'missing-billed-cost';
+  const amount = rows.reduce((sum, item) => sum + (item.BilledCost ?? 0), 0);
+  const micros = Math.round(amount * 1_000_000);
+  if (!Number.isSafeInteger(micros) || micros < 0) reason = 'invalid-total';
+  const nextMonthStart = new Date(
+    Date.UTC(Number(local.year), Number(local.month), 1) - 9 * 3600000,
+  );
+  return {
+    id: 'cf.cost',
+    value: reason ? null : micros,
+    unit: 'microUSD',
+    source: 'Cloudflare current metered billable usage (V2 cost)',
+    observedAt: null,
+    fetchedAt: now.toISOString(),
+    quality: reason ? 'unavailable' : 'ok',
+    estimate: true,
+    periodKey,
+    freshUntil: new Date(
+      Math.min(now.getTime() + 2 * 3600000, nextMonthStart.getTime()),
+    ).toISOString(),
+    expiresAt: new Date(
+      Math.min(now.getTime() + 6 * 3600000, nextMonthStart.getTime()),
+    ).toISOString(),
+    extra: {
+      chargePeriodStart: monthStart.toISOString(),
+      coverage: 'metered-usage-only',
+      currency: 'USD',
+      completeInvoice: false,
+      unavailableReason: reason,
+      rowCount: rows.length,
+    },
+  };
+}
 
 /** Current metered usage only. Different billing periods or overlapping line windows cannot form one total. */
 export async function fetchCloudflareBilling(
@@ -32,6 +149,23 @@ export async function fetchCloudflareBilling(
 ): Promise<Metric[]> {
   if (!token || !/^[a-f\d]{32}$/i.test(accountId))
     throw new Error('Invalid Cloudflare billing configuration');
+  let v2FallbackReason = 'v2-unavailable';
+  try {
+    const metric = await fetchV2(token, accountId, now, fetcher);
+    if (metric && metric.value !== null) return [metric];
+    v2FallbackReason =
+      metric?.extra?.unavailableReason === null ||
+      metric?.extra?.unavailableReason === undefined
+        ? 'v2-empty-result'
+        : `v2-${metric.extra.unavailableReason}`;
+  } catch (error) {
+    // V2 is restricted alpha; fall back to the stable V1 endpoint.
+    const status =
+      error instanceof Error
+        ? error.message.match(/Cloudflare HTTP (\d{3})/)?.[1]
+        : undefined;
+    if (status) v2FallbackReason = `v2-http-${status}`;
+  }
   const body = await requestText(
     'Cloudflare',
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/billable-usage`,
@@ -48,6 +182,7 @@ export async function fetchCloudflareBilling(
   const periods = new Set(rows.map((item) => item.BillingPeriodStart));
   const currencies = new Set(rows.map((item) => item.BillingCurrency));
   const meterPeriods = new Map<string, Array<{ start: number; end: number }>>();
+  const reasons = new Set<string>();
   let amount = 0;
   let valid =
     rows.length > 0 &&
@@ -63,8 +198,12 @@ export async function fetchCloudflareBilling(
       start < anchor ||
       end <= start ||
       end > now.getTime() + 86_400_000
-    )
+    ) {
       valid = false;
+      if (item.BillingAccountId !== accountId) reasons.add('account-mismatch');
+      if (start < anchor || end <= start || end > now.getTime() + 86_400_000)
+        reasons.add('invalid-charge-window');
+    }
     const key = JSON.stringify([
       item.SubscriptionId,
       item.ServiceName,
@@ -73,16 +212,24 @@ export async function fetchCloudflareBilling(
       item.SKUId,
     ]);
     const windows = meterPeriods.get(key) ?? [];
-    if (windows.some((window) => window.start < end && start < window.end))
+    if (windows.some((window) => window.start < end && start < window.end)) {
       valid = false;
+      reasons.add('overlapping-meter-windows');
+    }
     windows.push({ start, end });
     meterPeriods.set(key, windows);
     amount += item.BilledCost;
   }
+  if (rows.length === 0) reasons.add('empty-result');
+  if (periods.size > 1) reasons.add('mixed-billing-periods');
+  if (currencies.size > 1) reasons.add('mixed-currencies');
+  if (currencies.size === 1 && !currencies.has('USD'))
+    reasons.add('non-usd-currency');
   const micros = Math.round(amount * 1_000_000);
   const periodStart = [...periods][0];
   // This endpoint omits subscriptions, taxes and other non-metered charges. Never label it as total invoice cost.
   const available = valid && Number.isSafeInteger(micros) && micros >= 0;
+  if (!Number.isSafeInteger(micros) || micros < 0) reasons.add('invalid-total');
   return [
     {
       id: 'cf.cost',
@@ -101,6 +248,11 @@ export async function fetchCloudflareBilling(
         coverage: 'metered-usage-only',
         currency: 'USD',
         completeInvoice: false,
+        unavailableReason: available
+          ? null
+          : ([...reasons][0] ?? 'invalid-response'),
+        v2FallbackReason,
+        rowCount: rows.length,
       },
     },
   ];

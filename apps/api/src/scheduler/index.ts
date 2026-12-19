@@ -4,6 +4,7 @@ import { persistAlerts } from './alerts.js';
 import { ConfigSchema } from '@pixovue/contracts';
 import { fetchVistinkLocation } from '../providers/vistink.js';
 import { collectProductionMetrics } from '../providers/collect.js';
+import { CloudflareAnalyticsError } from '../providers/cloudflare.js';
 import {
   isLocationProvider,
   providerAvailable,
@@ -326,32 +327,34 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
           message,
         )?.[1];
       const errorCode =
-        error instanceof Error && error.name === 'ZodError'
-          ? 'invalid_response'
-          : httpStatus
-            ? `upstream_http_${httpStatus}`
-            : (error instanceof Error &&
-                  ['AbortError', 'TimeoutError'].includes(error.name)) ||
-                message === 'Open-Meteo request timed out'
-              ? 'timeout'
-              : message === 'Open-Meteo request failed'
-                ? 'upstream_http_error'
-                : error instanceof TypeError ||
-                    message === 'Open-Meteo response could not be read'
-                  ? /redirect/i.test(message)
-                    ? 'transport_redirect'
-                    : /network|connection|socket/i.test(message)
-                      ? 'transport_network'
-                      : /abortsignal|timeout/i.test(message)
-                        ? 'transport_signal'
-                        : /illegal invocation|receiver|this/i.test(message)
-                          ? 'transport_invocation'
-                          : /url|protocol|scheme/i.test(message)
-                            ? 'transport_url'
-                            : 'transport_error'
-                  : message === 'Treasury yield data unavailable'
-                    ? 'no_publication'
-                    : 'collection_failed';
+        error instanceof CloudflareAnalyticsError
+          ? error.category
+          : error instanceof Error && error.name === 'ZodError'
+            ? 'invalid_response'
+            : httpStatus
+              ? `upstream_http_${httpStatus}`
+              : (error instanceof Error &&
+                    ['AbortError', 'TimeoutError'].includes(error.name)) ||
+                  message === 'Open-Meteo request timed out'
+                ? 'timeout'
+                : message === 'Open-Meteo request failed'
+                  ? 'upstream_http_error'
+                  : error instanceof TypeError ||
+                      message === 'Open-Meteo response could not be read'
+                    ? /redirect/i.test(message)
+                      ? 'transport_redirect'
+                      : /network|connection|socket/i.test(message)
+                        ? 'transport_network'
+                        : /abortsignal|timeout/i.test(message)
+                          ? 'transport_signal'
+                          : /illegal invocation|receiver|this/i.test(message)
+                            ? 'transport_invocation'
+                            : /url|protocol|scheme/i.test(message)
+                              ? 'transport_url'
+                              : 'transport_error'
+                    : message === 'Treasury yield data unavailable'
+                      ? 'no_publication'
+                      : 'collection_failed';
       const result = await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL,fail_count=fail_count+1 WHERE id=? AND lease_owner=? AND generation=?',
       )

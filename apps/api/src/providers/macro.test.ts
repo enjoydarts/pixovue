@@ -55,6 +55,40 @@ function comprehensiveIcal() {
   ].join('\r\n');
 }
 
+function nyFedPage(
+  year: number,
+  month: number,
+  releases: Array<[number, 'CPI' | 'JOBS']> = [],
+) {
+  const monthName = new Date(Date.UTC(year, month - 1, 1)).toLocaleString(
+    'en-US',
+    { month: 'long', timeZone: 'UTC' },
+  );
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const cells = Array.from({ length: days }, (_, index) => index + 1)
+    .filter((day) => {
+      const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+      return weekday !== 0 && weekday !== 6;
+    })
+    .map((day) => {
+      const events = releases
+        .filter(([releaseDay]) => releaseDay === day)
+        .map(([, kind]) => {
+          const url =
+            kind === 'CPI'
+              ? 'https://www.bls.gov/news.release/cpi.toc.htm'
+              : 'https://www.bls.gov/news.release/empsit.toc.htm';
+          const title =
+            kind === 'CPI' ? 'Consumer Price Index' : 'Employment Situation';
+          return `<a href="${url}" target="_NEW">${title}</a><br/>(08:30)<br/><br/>`;
+        })
+        .join('');
+      return `<td width="104" class="somatdR dirColL"><div>${String(day).padStart(2, '0')}<br/><br/><span class="ts-accordion-content">${events}</span></div></td>`;
+    })
+    .join('\n');
+  return `<html><head><title>Economic Indicators Calendar - FEDERAL RESERVE BANK of NEW YORK</title></head><body><td class="ts-data-table-head"><div>${monthName} ${year}</div></td><table><tr>${cells}</tr></table></body></html>`;
+}
+
 describe('U.S. macro event calendar', () => {
   it('prioritizes BLS iCalendar times, converts DST dates to UTC/JST and marks tentative releases TBD', async () => {
     const urls: string[] = [];
@@ -231,6 +265,129 @@ describe('U.S. macro event calendar', () => {
     expect(metric.extra).toMatchObject({
       failedSources: ['cpi', 'employment-situation'],
       sourceErrors: { 'bls-ical': 'invalid_structure' },
+    });
+  });
+
+  it('uses the official New York Fed calendar as fallback with Eastern time conversion', async () => {
+    const now = new Date('2026-12-08T15:00:00.000Z');
+    const pages: Record<string, string> = {
+      'i-oct26.html': nyFedPage(2026, 10, [
+        [2, 'JOBS'],
+        [13, 'CPI'],
+      ]),
+      'i-nov26.html': nyFedPage(2026, 11, [
+        [6, 'JOBS'],
+        [10, 'CPI'],
+      ]),
+      'i-dec26.html': nyFedPage(2026, 12, [
+        [4, 'JOBS'],
+        [10, 'CPI'],
+      ]),
+    };
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('fomccalendars')) return new Response(fomcPage('17-18'));
+      if (url.includes('/schedule/news_release/') || url.endsWith('.ics'))
+        return new Response('forbidden', { status: 403 });
+      const page = pages[url.split('/').at(-1)!];
+      return page
+        ? new Response(page)
+        : new Response('not found', { status: 404 });
+    };
+    const [metric] = await fetchMacroCalendar(now, fetcher);
+    expect(metric).toMatchObject({ value: 'CPI 22:30J', quality: 'ok' });
+    expect(metric.extra).toMatchObject({
+      coverage: 'complete-scheduled-sources',
+      partial: false,
+      failedSources: [],
+      sourceErrors: {
+        cpi: 'http_403',
+        'employment-situation': 'http_403',
+        'bls-ical': 'http_403',
+      },
+      nextEvent: {
+        kind: 'CPI',
+        dateEt: '2026-12-10',
+        timeEt: '08:30 ET',
+        scheduledAtUtc: '2026-12-10T13:30:00.000Z',
+        scheduledAtJst: '2026-12-10T22:30:00+09:00',
+        source: 'New York Fed Economic Indicators Calendar',
+      },
+    });
+    expect(metric.extra?.sourceUrls).toContain(
+      'https://www.newyorkfed.org/research/calendars/i-dec26.html',
+    );
+  });
+
+  it('does not claim complete coverage when a horizon month lacks CPI/Jobs dates', async () => {
+    const now = new Date('2026-12-28T15:00:00.000Z');
+    const pages: Record<string, string> = {
+      'i-oct26.html': nyFedPage(2026, 10, [
+        [2, 'JOBS'],
+        [13, 'CPI'],
+      ]),
+      'i-nov26.html': nyFedPage(2026, 11, [
+        [6, 'JOBS'],
+        [10, 'CPI'],
+      ]),
+      'i-dec26.html': nyFedPage(2026, 12, [
+        [4, 'JOBS'],
+        [10, 'CPI'],
+      ]),
+      'i-jan27.html': nyFedPage(2027, 1),
+    };
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('fomccalendars')) return new Response(fomcPage('17-18'));
+      if (url.includes('/schedule/news_release/') || url.endsWith('.ics'))
+        return new Response('forbidden', { status: 403 });
+      const page = pages[url.split('/').at(-1)!];
+      return page
+        ? new Response(page)
+        : new Response('not found', { status: 404 });
+    };
+    const [metric] = await fetchMacroCalendar(now, fetcher);
+    expect(metric.value).toBe('UNKNOWN');
+    expect(metric.extra).toMatchObject({
+      failedSources: ['cpi', 'employment-situation'],
+      sourceErrors: { 'new-york-fed': 'insufficient_coverage' },
+    });
+  });
+
+  it('keeps a valid BLS event when the fallback New York Fed date conflicts', async () => {
+    const now = new Date('2026-03-05T12:00:00.000Z');
+    const pages: Record<string, string> = {
+      'i-jan26.html': nyFedPage(2026, 1, [
+        [9, 'JOBS'],
+        [13, 'CPI'],
+      ]),
+      'i-feb26.html': nyFedPage(2026, 2, [
+        [6, 'JOBS'],
+        [11, 'CPI'],
+      ]),
+      'i-mar26.html': nyFedPage(2026, 3, [
+        [10, 'CPI'],
+        [20, 'JOBS'],
+      ]),
+    };
+    const fetcher: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('fomccalendars')) return new Response(fomcPage('17-18'));
+      if (url.endsWith('/cpi.htm'))
+        return new Response(blsPage(futureRows('Mar. 11, 2026')));
+      if (url.endsWith('/empsit.htm') || url.endsWith('.ics'))
+        return new Response('forbidden', { status: 403 });
+      const page = pages[url.split('/').at(-1)!];
+      return page
+        ? new Response(page)
+        : new Response('not found', { status: 404 });
+    };
+    const [metric] = await fetchMacroCalendar(now, fetcher);
+    expect(metric.value).toBe('CPI 21:30J');
+    expect(metric.extra?.nextEvent).toMatchObject({
+      dateEt: '2026-03-11',
+      source: 'BLS CPI schedule',
+      scheduledAtUtc: '2026-03-11T12:30:00.000Z',
     });
   });
 });

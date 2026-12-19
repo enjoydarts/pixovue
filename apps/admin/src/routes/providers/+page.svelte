@@ -50,9 +50,10 @@
         '気象庁の全国警報・注意報の定期集約。位置が不明または境界付近では不明と表示します。',
     },
     'macro-calendar': {
-      label: '経済指標予定 · FRB / BLS',
+      label: '経済指標予定 · FRB / BLS / NY Fed',
       url: 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm',
-      detail: '米金融政策決定・CPI・雇用統計の公表予定。',
+      detail:
+        '米金融政策決定・CPI・雇用統計の公表予定。BLS取得失敗時はニューヨーク連銀の公式カレンダーを利用。',
     },
     sifto: {
       label: '費用・処理・評価 · Sifto',

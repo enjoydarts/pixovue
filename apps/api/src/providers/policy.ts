@@ -20,11 +20,11 @@ export const additionalProviderLimits = {
   'eodhd-metals': { intervalSec: 3600, dailyQuota: 24, units: 2 },
   'eodhd-oil': { intervalSec: 21600, dailyQuota: 4, units: 5 },
   'cloudflare-d1': { intervalSec: 1800, dailyQuota: 48, units: 1 },
-  'cloudflare-billing': { intervalSec: 1800, dailyQuota: 48, units: 1 },
+  'cloudflare-billing': { intervalSec: 1800, dailyQuota: 48, units: 2 },
   sifto: { intervalSec: 300, dailyQuota: 288, units: 1 },
   'market-calendar': { intervalSec: 300, dailyQuota: 288, units: 0 },
   'jquants-topix': { intervalSec: 3600, dailyQuota: 24, units: 2 },
-  'macro-calendar': { intervalSec: 3600, dailyQuota: 24, units: 4 },
+  'macro-calendar': { intervalSec: 3600, dailyQuota: 24, units: 8 },
   'jma-warning': { intervalSec: 300, dailyQuota: 288, units: 2 },
 } as const;
 

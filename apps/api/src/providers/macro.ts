@@ -6,6 +6,7 @@ const sources = {
   cpi: 'https://www.bls.gov/schedule/news_release/cpi.htm',
   jobs: 'https://www.bls.gov/schedule/news_release/empsit.htm',
   ical: 'https://www.bls.gov/schedule/news_release/bls.ics',
+  nyfed: 'https://www.newyorkfed.org/research/calendars',
 } as const;
 const dayMs = 86_400_000;
 const horizonDays = 7;
@@ -695,6 +696,178 @@ function parseBlsIcal(
   };
 }
 
+const nyFedMonths = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+];
+
+function monthPageUrl(year: number, month: number): string {
+  return `${sources.nyfed}/i-${nyFedMonths[month - 1]}${String(year).slice(-2)}.html`;
+}
+
+function parseNyFedMonth(
+  html: string,
+  year: number,
+  month: number,
+): { events: MacroEvent[]; complete: boolean } {
+  const expectedHeading = `${monthNames[month - 1][0].toUpperCase()}${monthNames[month - 1].slice(1)} ${year}`;
+  if (
+    !/<title>Economic Indicators Calendar - FEDERAL RESERVE BANK of NEW YORK<\/title>/i.test(
+      html,
+    )
+  )
+    throw new Error('Invalid New York Fed calendar identity');
+  const headings = [
+    ...html.matchAll(
+      /<td\b[^>]*class="[^"]*ts-data-table-head[^"]*"[^>]*>([\s\S]*?)<\/td>/gi,
+    ),
+  ].map(([, value]) => textContent(value));
+  if (!headings.includes(expectedHeading))
+    throw new Error('Unexpected New York Fed calendar month');
+
+  const cells = [
+    ...html.matchAll(
+      /<td\b[^>]*class="[^"]*somatd[^"]*"[^>]*>([\s\S]*?)<\/td>/gi,
+    ),
+  ].map(([, value]) => value);
+  const dayEvents = new Map<number, MacroEvent[]>();
+  const days = new Set<number>();
+  for (const cell of cells) {
+    const dayMatch = cell.match(
+      /<div\b[^>]*>\s*(\d{1,2})\s*(?:<br\b|<\/div>)/i,
+    );
+    if (!dayMatch) continue;
+    const day = Number(dayMatch[1]);
+    const dateEt = dateString(year, month, day);
+    if (!dateEt || days.has(day))
+      throw new Error('Invalid New York Fed day cell');
+    days.add(day);
+    const events: MacroEvent[] = [];
+    const anchors = [...cell.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)];
+    for (const anchor of anchors) {
+      const href = anchor[1].match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1];
+      const target =
+        href === 'https://www.bls.gov/news.release/cpi.toc.htm'
+          ? { kind: 'CPI' as const, label: 'Consumer Price Index' }
+          : href === 'https://www.bls.gov/news.release/empsit.toc.htm'
+            ? { kind: 'JOBS' as const, label: 'Employment Situation' }
+            : null;
+      if (!target) continue;
+      const afterAnchor = cell.slice(anchor.index! + anchor[0].length);
+      const timeMatch = afterAnchor.match(
+        /^\s*(?:<img\b[^>]*>\s*)*(?:<br\s*\/?>\s*)*\((\d{1,2}):(\d{2})\)/i,
+      );
+      if (!timeMatch) throw new Error('Missing New York Fed event time');
+      const hour = Number(timeMatch[1]);
+      const minute = Number(timeMatch[2]);
+      if (hour > 23 || minute > 59)
+        throw new Error('Invalid New York Fed event time');
+      const scheduled = event({
+        kind: target.kind,
+        label: target.label,
+        sourceName: 'New York Fed Economic Indicators Calendar',
+        sourceUrl: monthPageUrl(year, month),
+        dateEt,
+        timeEt: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} ET`,
+        status: 'scheduled',
+        hour,
+        minute,
+        timeZone: 'America/New_York',
+      });
+      if (!scheduled.scheduledAtUtc)
+        throw new Error('Invalid New York Fed event date/time');
+      events.push(scheduled);
+    }
+    dayEvents.set(day, events);
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const weekdayDays = Array.from(
+    { length: daysInMonth },
+    (_, i) => i + 1,
+  ).filter((day) => {
+    const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+    return weekday !== 0 && weekday !== 6;
+  });
+  if (
+    days.size !== weekdayDays.length ||
+    weekdayDays.some((day) => !days.has(day))
+  )
+    throw new Error('Incomplete New York Fed calendar grid');
+  return { events: [...dayEvents.values()].flat(), complete: true };
+}
+
+function nyFedRequiredMonths(
+  now: Date,
+): Array<{ year: number; month: number }> {
+  const todayEt = localDate(now, 'America/New_York');
+  const start = new Date(`${shiftDate(todayEt, -60)}T00:00:00.000Z`);
+  const end = new Date(`${shiftDate(todayEt, horizonDays)}T00:00:00.000Z`);
+  const result: Array<{ year: number; month: number }> = [];
+  for (
+    let cursor = new Date(
+      Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1),
+    );
+    cursor <= end;
+    cursor.setUTCMonth(cursor.getUTCMonth() + 1)
+  )
+    result.push({
+      year: cursor.getUTCFullYear(),
+      month: cursor.getUTCMonth() + 1,
+    });
+  return result;
+}
+
+function parseNyFedCoverage(
+  pages: Array<{ year: number; month: number; body: string }>,
+  now: Date,
+): { events: MacroEvent[]; complete: boolean } {
+  const parsed = pages.map(({ year, month, body }) =>
+    parseNyFedMonth(body, year, month),
+  );
+  const events = parsed.flatMap(({ events: monthEvents }) => monthEvents);
+  const todayEt = localDate(now, 'America/New_York');
+  const historyStart = shiftDate(todayEt, -60);
+  const hasRecent = (kind: MacroKind) =>
+    events.some(
+      (item) =>
+        item.kind === kind &&
+        item.dateEt! >= historyStart &&
+        item.dateEt! < todayEt,
+    );
+  const horizonEnd = shiftDate(todayEt, horizonDays);
+  const targetMonthsComplete = pages.every(({ year, month }, index) => {
+    const first = `${year}-${String(month).padStart(2, '0')}-01`;
+    const last = dateString(
+      year,
+      month,
+      new Date(Date.UTC(year, month, 0)).getUTCDate(),
+    )!;
+    if (last < todayEt || first > horizonEnd) return true;
+    const monthEvents = parsed[index].events;
+    return (['CPI', 'JOBS'] as const).every((kind) =>
+      monthEvents.some((item) => item.kind === kind),
+    );
+  });
+  return {
+    events,
+    complete:
+      parsed.length === pages.length &&
+      hasRecent('CPI') &&
+      hasRecent('JOBS') &&
+      targetMonthsComplete,
+  };
+}
+
 function withinHorizon(item: MacroEvent, now: Date): boolean {
   if (item.status === 'cancelled') return false;
   const end = new Date(now.getTime() + horizonDays * dayMs);
@@ -722,6 +895,7 @@ function makeMetric(
   complete: boolean,
   failedSources: string[],
   sourceErrors: Record<string, string>,
+  additionalSourceUrls: string[] = [],
 ): Metric {
   const fetchedAt = now.toISOString();
   const freshUntil = new Date(now.getTime() + 3 * 60 * 60_000).toISOString();
@@ -753,9 +927,21 @@ function makeMetric(
     freshUntil,
     expiresAt,
     extra: {
-      attribution: ['Federal Reserve', 'U.S. Bureau of Labor Statistics'],
+      attribution: [
+        'Federal Reserve',
+        'U.S. Bureau of Labor Statistics',
+        'Federal Reserve Bank of New York',
+      ],
       sourceUrl: next?.sourceUrl ?? sources.fed,
-      sourceUrls: [sources.fed, sources.cpi, sources.jobs, sources.ical],
+      sourceUrls: [
+        ...new Set([
+          sources.fed,
+          sources.cpi,
+          sources.jobs,
+          sources.ical,
+          ...additionalSourceUrls,
+        ]),
+      ],
       coverage: complete ? 'complete-scheduled-sources' : 'partial',
       partial,
       failedSources,
@@ -860,6 +1046,56 @@ export async function fetchMacroCalendar(
     const status = / HTTP (\d{3})$/.exec(message)?.[1];
     sourceErrors['bls-ical'] = status ? `http_${status}` : 'transport_error';
   }
+  let nyFedEvents: MacroEvent[] = [];
+  let nyFedComplete = false;
+  let nyFedSourceUrls: string[] = [];
+  if (
+    !(cpi.complete || calendarComplete) ||
+    !(jobs.complete || calendarComplete)
+  ) {
+    const months = nyFedRequiredMonths(now);
+    nyFedSourceUrls = months.map(({ year, month }) =>
+      monthPageUrl(year, month),
+    );
+    const results = await Promise.allSettled(
+      months.map(({ year, month }) =>
+        requestText(
+          'New York Fed Economic Indicators Calendar',
+          monthPageUrl(year, month),
+          { headers: { Accept: 'text/html' } },
+          256 * 1024,
+          8000,
+          fetcher,
+        ),
+      ),
+    );
+    try {
+      if (results.some((result) => result.status === 'rejected')) {
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        )!;
+        const message =
+          rejected.reason instanceof Error ? rejected.reason.message : '';
+        const status = / HTTP (\d{3})$/.exec(message)?.[1];
+        sourceErrors['new-york-fed'] = status
+          ? `http_${status}`
+          : 'transport_error';
+      } else {
+        const pages = results.map((result, index) => ({
+          ...months[index],
+          body: (result as PromiseFulfilledResult<string>).value,
+        }));
+        const parsed = parseNyFedCoverage(pages, now);
+        nyFedEvents = parsed.events;
+        nyFedComplete = parsed.complete;
+        if (!nyFedComplete)
+          sourceErrors['new-york-fed'] = 'insufficient_coverage';
+      }
+    } catch {
+      sourceErrors['new-york-fed'] = 'invalid_structure';
+    }
+  }
   // BLS's official subscription feed is preferred for matching events; topic pages provide full coverage checks.
   const merged = [...fed.events, ...cpi.events, ...jobs.events];
   for (const calendarEvent of calendarEvents) {
@@ -889,17 +1125,50 @@ export async function fetchMacroCalendar(
       merged.splice(merged.indexOf(duplicate), 1, preferred);
     } else merged.push(calendarEvent);
   }
+  for (const calendarEvent of nyFedEvents) {
+    const blsCompleteForKind =
+      calendarEvent.kind === 'CPI'
+        ? cpi.complete || calendarComplete
+        : jobs.complete || calendarComplete;
+    if (blsCompleteForKind) continue;
+    const duplicate = merged.find(
+      (item) =>
+        item.kind === calendarEvent.kind &&
+        item.dateEt === calendarEvent.dateEt,
+    );
+    const verifiedBlsUpcoming = merged.some(
+      (item) =>
+        item.kind === calendarEvent.kind &&
+        item.sourceName.startsWith('BLS') &&
+        withinHorizon(item, now),
+    );
+    // Keep a known BLS date when the two official calendars conflict.
+    if (!duplicate && withinHorizon(calendarEvent, now) && verifiedBlsUpcoming)
+      continue;
+    if (!duplicate) merged.push(calendarEvent);
+  }
   const upcoming = merged
     .filter((item) => withinHorizon(item, now))
     .sort((a, b) => a.sortTime - b.sortTime);
   const complete =
     fed.complete &&
-    (cpi.complete || calendarComplete) &&
-    (jobs.complete || calendarComplete);
+    (cpi.complete || calendarComplete || nyFedComplete) &&
+    (jobs.complete || calendarComplete || nyFedComplete);
   const failedSources = [
     ...(!fed.complete ? ['fomc'] : []),
-    ...(!cpi.complete && !calendarComplete ? ['cpi'] : []),
-    ...(!jobs.complete && !calendarComplete ? ['employment-situation'] : []),
+    ...(!cpi.complete && !calendarComplete && !nyFedComplete ? ['cpi'] : []),
+    ...(!jobs.complete && !calendarComplete && !nyFedComplete
+      ? ['employment-situation']
+      : []),
   ];
-  return [makeMetric(now, upcoming[0], complete, failedSources, sourceErrors)];
+  return [
+    makeMetric(
+      now,
+      upcoming[0],
+      complete,
+      failedSources,
+      sourceErrors,
+      nyFedSourceUrls,
+    ),
+  ];
 }
