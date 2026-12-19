@@ -152,22 +152,34 @@ export function evaluateAlerts(
       );
   }
   const event = byId.get('event.macro');
-  const eventAt = event?.observedAt ? Date.parse(event.observedAt) : NaN;
+  const scheduled = event?.extra?.nextEvent as
+    | { status?: string; scheduledAtUtc?: string; kind?: string }
+    | undefined;
+  const eventAt =
+    scheduled?.status === 'scheduled' &&
+    typeof scheduled.scheduledAtUtc === 'string'
+      ? Date.parse(scheduled.scheduledAtUtc)
+      : NaN;
   if (
     config.alerts.macroEnabled &&
     event &&
     Number.isFinite(eventAt) &&
     event.value !== null &&
-    event.quality === 'ok'
+    (scheduled?.kind === 'CPI' ||
+      scheduled?.kind === 'FOMC' ||
+      scheduled?.kind === 'JOBS') &&
+    event.quality === 'ok' &&
+    event.extra?.partial === false &&
+    Date.parse(event.freshUntil) > now.getTime()
   ) {
     const minutes = (eventAt - now.getTime()) / 60_000;
     for (const offset of [30, 5, 0])
       if (minutes <= offset && minutes > offset - 1)
         emit(
-          `event-${event.dataDate ?? eventAt}-${offset}`,
+          `event-${scheduled.kind}-${eventAt}-${offset}`,
           'info',
           'EVENT',
-          `${String(event.value).slice(0, 5)} ${offset ? `IN ${offset}M` : 'NOW'}`,
+          `${scheduled.kind} ${offset ? `IN ${offset}M` : 'NOW'}`,
         );
   }
   const warning = byId.get('weather.warning');
@@ -176,10 +188,14 @@ export function evaluateAlerts(
     warning &&
     warning.quality === 'ok' &&
     warning.value !== null &&
-    warning.observedAt
+    Date.parse(warning.freshUntil) > now.getTime() &&
+    Date.parse(warning.expiresAt) > now.getTime() &&
+    (warning.extra?.warningLevel === 'warning' ||
+      warning.extra?.warningLevel === 'emergency') &&
+    typeof warning.extra?.warningAlertKey === 'string'
   )
     emit(
-      `warning-${warning.observedAt}-${warning.value}`,
+      `warning-${warning.extra.warningAlertKey}`,
       'critical',
       'WEATHER',
       String(warning.value).slice(0, 12),

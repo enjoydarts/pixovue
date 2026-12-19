@@ -182,32 +182,7 @@ export function formatPages(
                 : (config?.display.negativeColor ?? palette.down);
     return {
       id,
-      label:
-        weatherLabel ??
-        (id === 'weather.rain' && m.source === 'open-meteo-weather'
-          ? m.extra?.rainWindow === 'next-hour'
-            ? 'RAIN 1H'
-            : 'RAIN DAY'
-          : m.extra?.priceType === 'daily spot' && id === 'commodity.wti'
-            ? 'WTI DAY'
-            : m.source === 'bitbank' && id === 'crypto.btc'
-              ? 'BTC BB'
-              : m.source === 'bitbank' && id === 'crypto.eth'
-                ? 'ETH BB'
-                : m.extra?.priceType === 'EOD' && id === 'commodity.gold'
-                  ? 'GOLD EOD'
-                  : m.extra?.priceType === 'EOD' && id === 'commodity.silver'
-                    ? 'SILV EOD'
-                    : m.source ===
-                          'US Treasury Daily Treasury Par Yield Curve Rates' &&
-                        id === 'yield.us2y'
-                      ? 'US2Y DAY'
-                      : m.source ===
-                            'US Treasury Daily Treasury Par Yield Curve Rates' &&
-                          id === 'yield.us10y'
-                        ? 'US10Y DAY'
-                        : labels[id]) ??
-        id.slice(0, 12).toUpperCase(),
+      label: weatherLabel ?? metricDisplayLabel(id, m),
       value,
       color,
       quality,
@@ -225,6 +200,40 @@ export function formatPages(
     };
   });
 }
+function metricDisplayLabel(id: string, metric: Metric): string {
+  if (id === 'weather.rain' && metric.source === 'open-meteo-weather')
+    return metric.extra?.rainWindow === 'next-hour' ? 'RAIN 1H' : 'RAIN DAY';
+  if (metric.extra?.priceType === 'daily spot' && id === 'commodity.wti')
+    return 'WTI DAY';
+  if (metric.extra?.priceType === 'EOD' && id === 'commodity.gold')
+    return 'GOLD EOD';
+  if (metric.extra?.priceType === 'EOD' && id === 'commodity.silver')
+    return 'SILV EOD';
+  if (metric.source === 'bitbank' && id === 'crypto.btc') return 'BTC BB';
+  if (metric.source === 'bitbank' && id === 'crypto.eth') return 'ETH BB';
+  if (
+    metric.source === 'US Treasury Daily Treasury Par Yield Curve Rates' &&
+    id === 'yield.us2y'
+  )
+    return 'US2Y DAY';
+  if (
+    metric.source === 'US Treasury Daily Treasury Par Yield Curve Rates' &&
+    id === 'yield.us10y'
+  )
+    return 'US10Y DAY';
+  if (metric.source === 'J-Quants TOPIX (daily close)' && id === 'index.topix')
+    return 'TOPIX DAY';
+  if (metric.extra?.schedule === 'regular-hours' && id === 'session.jp')
+    return 'JPX REG';
+  if (metric.extra?.schedule === 'regular-hours' && id === 'session.us')
+    return 'NYSE REG';
+  if (metric.extra?.coverage === 'metered-usage-only' && id === 'cf.cost')
+    return 'CF METER';
+  if (metric.extra?.evalStage === 'faithfulness' && id === 'sifto.eval')
+    return 'FTH ACC';
+  return labels[id] ?? id.slice(0, 12).toUpperCase();
+}
+
 function formatValue(m: Metric, displayChange: boolean): string {
   if (displayChange)
     return m.changePct == null

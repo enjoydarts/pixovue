@@ -9,7 +9,7 @@
     'eodhd-quotes': {
       label: 'FX・株価指数 · EODHD',
       url: 'https://eodhd.com/financial-apis/live-ohlcv-stocks-api',
-      detail: '遅延価格。銘柄単位のAPI使用量を計上。',
+      detail: '遅延価格・確認済み営業日の日次終値。銘柄単位のAPI使用量を計上。',
     },
     'eodhd-metals': {
       label: '金・銀 · EODHD',
@@ -31,6 +31,40 @@
       label: '米国債利回り · US Treasury',
       url: 'https://home.treasury.gov/treasury-daily-interest-rate-xml-feed',
       detail: '最新公表日の日次パー利回り。',
+    },
+    'market-calendar': {
+      label: '市場営業日 · JPX / NYSE / Nasdaq',
+      url: 'https://www.nyse.com/trade/hours-calendars',
+      detail:
+        '公式の2026・2027年の現物通常取引時間。臨時休場は別途確認が必要。',
+    },
+    'jquants-topix': {
+      label: 'TOPIX · J-Quants',
+      url: 'https://jpx-jquants.com/en/spec/idx-bars-daily-topix',
+      detail: '確定日次終値・営業日照合済み騰落率。',
+    },
+    'jma-warning': {
+      label: '気象警報 · 気象庁',
+      url: 'https://www.data.jma.go.jp/developer/xml/feed/regular.xml',
+      detail:
+        '気象庁の全国警報・注意報の定期集約。位置が不明または境界付近では不明と表示します。',
+    },
+    'macro-calendar': {
+      label: '経済指標予定 · FRB / BLS',
+      url: 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm',
+      detail: '米金融政策決定・CPI・雇用統計の公表予定。',
+    },
+    sifto: {
+      label: '費用・処理・評価 · Sifto',
+      url: 'https://sifto.net/settings',
+      detail:
+        'JST当日・当月の保存済み推計費用、処理件数、評価の集計。専用読み取りトークンが必要。',
+    },
+    'cloudflare-billing': {
+      label: '従量課金 · Cloudflare',
+      url: 'https://developers.cloudflare.com/billing/manage/billable-usage/',
+      detail:
+        '現在のメーター課金の報告値。請求全体は対象外。Billing Readの専用トークンが必要。',
     },
     'cloudflare-d1': {
       label: 'D1利用量 · Cloudflare',

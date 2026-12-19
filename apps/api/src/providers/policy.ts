@@ -16,10 +16,16 @@ export const vistinkLimits = {
 export const additionalProviderLimits = {
   coingecko: { intervalSec: 300, dailyQuota: 288, units: 1 },
   treasury: { intervalSec: 3600, dailyQuota: 24, units: 2 },
-  'eodhd-quotes': { intervalSec: 300, dailyQuota: 288, units: 8 },
+  'eodhd-quotes': { intervalSec: 300, dailyQuota: 288, units: 13 },
   'eodhd-metals': { intervalSec: 3600, dailyQuota: 24, units: 2 },
   'eodhd-oil': { intervalSec: 21600, dailyQuota: 4, units: 5 },
   'cloudflare-d1': { intervalSec: 1800, dailyQuota: 48, units: 1 },
+  'cloudflare-billing': { intervalSec: 1800, dailyQuota: 48, units: 1 },
+  sifto: { intervalSec: 300, dailyQuota: 288, units: 1 },
+  'market-calendar': { intervalSec: 300, dailyQuota: 288, units: 0 },
+  'jquants-topix': { intervalSec: 3600, dailyQuota: 24, units: 2 },
+  'macro-calendar': { intervalSec: 3600, dailyQuota: 24, units: 4 },
+  'jma-warning': { intervalSec: 300, dailyQuota: 288, units: 2 },
 } as const;
 
 export const productionProviderIds = [
@@ -36,7 +42,11 @@ export interface ProviderEnv {
   EODHD_API_TOKEN?: string;
   COINGECKO_API_KEY?: string;
   CLOUDFLARE_READ_TOKEN?: string;
+  CLOUDFLARE_BILLING_READ_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
+  JQUANTS_API_KEY?: string;
+  SIFTO_READ_TOKEN?: string;
+  JMA_WARNING_ENABLED?: string;
 }
 
 export function providerLimits(id: string) {
@@ -53,12 +63,25 @@ export function isOpenMeteo(id: string): id is OpenMeteoProvider {
   return Object.hasOwn(openMeteoLimits, id);
 }
 
+export function isLocationProvider(id: string) {
+  return isOpenMeteo(id) || id === 'jma-warning';
+}
+
 export function providerAvailable(env: ProviderEnv, id: string) {
   return env.FIXTURE_MODE === 'true'
     ? id.startsWith('fixture.')
     : (id === 'cloudflare-d1' &&
         !!env.CLOUDFLARE_READ_TOKEN &&
         /^[a-f\d]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID ?? '')) ||
+        (id === 'cloudflare-billing' &&
+          !!env.CLOUDFLARE_BILLING_READ_TOKEN &&
+          /^[a-f\d]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID ?? '')) ||
+        (id === 'sifto' &&
+          /^pxv_[A-Za-z0-9_-]{43}$/.test(env.SIFTO_READ_TOKEN ?? '')) ||
+        (id === 'jquants-topix' && !!env.JQUANTS_API_KEY) ||
+        (id === 'jma-warning' && env.JMA_WARNING_ENABLED === 'true') ||
+        id === 'market-calendar' ||
+        id === 'macro-calendar' ||
         id === 'coingecko' ||
         id === 'treasury' ||
         ((id === 'eodhd-quotes' ||

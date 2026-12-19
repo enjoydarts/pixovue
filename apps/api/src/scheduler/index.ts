@@ -2,19 +2,10 @@ import type { D1Database, KVNamespace } from '@cloudflare/workers-types';
 import { createFixtureMetrics } from '@pixovue/domain';
 import { persistAlerts } from './alerts.js';
 import { ConfigSchema } from '@pixovue/contracts';
-import { fetchOpenMeteo } from '../providers/open-meteo.js';
 import { fetchVistinkLocation } from '../providers/vistink.js';
-import { fetchCoinGecko } from '../providers/coingecko.js';
-import { fetchBitbank } from '../providers/bitbank.js';
-import { fetchCloudflareD1 } from '../providers/cloudflare.js';
-import { fetchTreasuryYields } from '../providers/treasury.js';
+import { collectProductionMetrics } from '../providers/collect.js';
 import {
-  fetchEodhdMetals,
-  fetchEodhdOil,
-  fetchEodhdQuotes,
-} from '../providers/eodhd.js';
-import {
-  isOpenMeteo,
+  isLocationProvider,
   providerAvailable,
   providerLimits,
   productionProviderIds,
@@ -116,7 +107,7 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
         ? await resolveWeatherLocation(env.DB, config.data, env, new Date(now))
         : null;
     const location = resolved?.location ?? null;
-    if (!fixture && isOpenMeteo(id) && !location) {
+    if (!fixture && isLocationProvider(id) && !location) {
       await env.DB.prepare(
         'UPDATE providers SET next_due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND generation=?',
       )
@@ -182,7 +173,7 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
             "EXISTS(SELECT 1 FROM vistink_location WHERE id=1 AND json=? AND last_success=?) AND EXISTS(SELECT 1 FROM providers WHERE id=? AND lease_owner=? AND generation=? AND lease_until>?) AND NOT EXISTS(SELECT 1 FROM app_config WHERE key='main' AND (json_extract(json,'$.location.source')='manual' OR json_extract(json,'$.location.override')=1))";
           statements.push(
             env.DB.prepare(
-              "UPDATE providers SET next_due_at=NULL,lease_until=NULL,lease_owner=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+              "UPDATE providers SET next_due_at=NULL,lease_until=NULL,lease_owner=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi','jma-warning') AND " +
                 guard,
             ).bind(
               locationJson,
@@ -195,9 +186,24 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
           );
           statements.push(
             env.DB.prepare(
-              "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+              "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi','jma-warning') AND " +
                 guard,
             ).bind(
+              locationJson,
+              finishedAt,
+              id,
+              owner,
+              lease.generation,
+              finishedAt,
+            ),
+          );
+          statements.push(
+            env.DB.prepare(
+              "UPDATE alert_events SET expires_at=? WHERE metric_id='WEATHER' AND expires_at>? AND " +
+                guard,
+            ).bind(
+              finishedAt,
+              finishedAt,
               locationJson,
               finishedAt,
               id,
@@ -252,34 +258,15 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
                   !metric.id.startsWith('sifto.') &&
                   !metric.id.startsWith('cf.'),
           )
-        : isOpenMeteo(id) && location && config?.success
-          ? (await fetchOpenMeteo(id, location, new Date(now))).map(
-              (metric) => ({
-                ...metric,
-                extra: { ...metric.extra, locationKey: resolved?.key },
-              }),
-            )
-          : id === 'coingecko'
-            ? env.COINGECKO_API_KEY
-              ? await fetchCoinGecko(new Date(now), env.COINGECKO_API_KEY)
-              : await fetchBitbank(new Date(now))
-            : id === 'treasury'
-              ? await fetchTreasuryYields(new Date(now))
-              : id === 'eodhd-quotes' && env.EODHD_API_TOKEN
-                ? await fetchEodhdQuotes(env.EODHD_API_TOKEN, new Date(now))
-                : id === 'eodhd-metals' && env.EODHD_API_TOKEN
-                  ? await fetchEodhdMetals(env.EODHD_API_TOKEN, new Date(now))
-                  : id === 'eodhd-oil' && env.EODHD_API_TOKEN
-                    ? await fetchEodhdOil(env.EODHD_API_TOKEN, new Date(now))
-                    : id === 'cloudflare-d1' &&
-                        env.CLOUDFLARE_READ_TOKEN &&
-                        env.CLOUDFLARE_ACCOUNT_ID
-                      ? await fetchCloudflareD1(
-                          env.CLOUDFLARE_READ_TOKEN,
-                          env.CLOUDFLARE_ACCOUNT_ID,
-                          new Date(now),
-                        )
-                      : [];
+        : await collectProductionMetrics(
+            id,
+            env,
+            new Date(now),
+            location,
+            resolved?.key ?? null,
+            resolved?.quality,
+            resolved?.observedAt,
+          );
       const metricWrites = metrics.length
         ? await env.DB.batch(
             metrics.map((metric) =>
@@ -335,7 +322,7 @@ export async function runScheduled(env: ScheduledEnv, scheduledTime: number) {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       const httpStatus =
-        /^(?:CoinGecko|bitbank|Treasury|EODHD|Cloudflare) HTTP (\d{3})$/.exec(
+        /^(?:CoinGecko|bitbank|Treasury|EODHD|Cloudflare|Sifto|J-Quants TOPIX|J-Quants calendar|BLS|Federal Reserve) HTTP (\d{3})$/.exec(
           message,
         )?.[1];
       const errorCode =

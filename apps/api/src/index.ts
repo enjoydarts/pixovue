@@ -12,6 +12,7 @@ import { clockOffsets, formatPages } from '@pixovue/domain';
 import fixtureConfig from '../../../examples/config.fixture.json';
 import {
   isOpenMeteo,
+  isLocationProvider,
   providerAvailable,
   providerLimits,
   resolveWeatherLocation,
@@ -203,11 +204,7 @@ app.get('/v1/device/feed', async (c) => {
           )
             return false;
           if (!metric.id.startsWith('weather.')) return true;
-          return (
-            c.env.OPEN_METEO_ENABLED === 'true' &&
-            !!locationKey &&
-            metric.extra?.locationKey === locationKey
-          );
+          return !!locationKey && metric.extra?.locationKey === locationKey;
         })
         .map((metric) =>
           resolvedLocation.quality === 'stale' &&
@@ -385,11 +382,20 @@ app.put('/internal/v1/config', async (c) => {
         await c.env.DB.batch([
           write,
           c.env.DB.prepare(
-            "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+            "DELETE FROM latest_metrics WHERE provider_id IN ('open-meteo-weather','open-meteo-aqi','jma-warning') AND " +
               guard,
           ).bind(revision, configJson),
           c.env.DB.prepare(
-            "UPDATE providers SET lease_owner=NULL,lease_until=NULL,next_due_at=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi') AND " +
+            "UPDATE alert_events SET expires_at=? WHERE metric_id='WEATHER' AND expires_at>? AND " +
+              guard,
+          ).bind(
+            new Date().toISOString(),
+            new Date().toISOString(),
+            revision,
+            configJson,
+          ),
+          c.env.DB.prepare(
+            "UPDATE providers SET lease_owner=NULL,lease_until=NULL,next_due_at=NULL WHERE id IN ('open-meteo-weather','open-meteo-aqi','jma-warning') AND " +
               guard,
           ).bind(revision, configJson),
         ])
@@ -534,7 +540,9 @@ app.post('/internal/v1/providers/:id/test', async (c) => {
     : null;
   return c.json({
     providerId: id,
-    ok: providerAvailable(c.env, id) && (!isOpenMeteo(id) || !!location?.key),
+    ok:
+      providerAvailable(c.env, id) &&
+      (!isLocationProvider(id) || !!location?.key),
     fixture,
     dryRun: true,
   });
@@ -564,8 +572,8 @@ app.patch('/internal/v1/providers/:id', async (c) => {
         body.dailyQuota > limits.dailyQuota))
   )
     return c.json({ error: 'invalid_provider_config' }, 400);
-  if (isOpenMeteo(id) && body.enabled === true) {
-    if (body.termsAccepted !== true)
+  if (isLocationProvider(id) && body.enabled === true) {
+    if (isOpenMeteo(id) && body.termsAccepted !== true)
       return c.json({ error: 'terms_confirmation_required' }, 400);
     const saved = await c.env.DB.prepare(
       "SELECT json FROM app_config WHERE key='main'",

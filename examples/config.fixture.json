@@ -31,12 +31,16 @@
       "index.n225",
       "index.sox",
       "sifto.cost.today",
-      "sifto.cost.month"
+      "sifto.cost.month",
+      "event.macro",
+      "session.jp",
+      "session.us"
     ],
     "market": [
       "fx.usdjpy",
       "fx.eurjpy",
       "index.n225",
+      "index.topix",
       "index.spx",
       "index.nasdaq",
       "index.sox",
@@ -48,8 +52,7 @@
       "yield.us2y",
       "yield.us10y",
       "crypto.btc",
-      "crypto.eth",
-      "session.us"
+      "crypto.eth"
     ],
     "environment": [
       "weather.current",
@@ -57,14 +60,13 @@
       "weather.rain",
       "weather.sun",
       "weather.aqi",
+      "weather.warning",
       "indoor.temp",
-      "indoor.co2",
-      "weather.warning"
+      "indoor.co2"
     ],
     "developer": [
       "sifto.cost.today",
       "sifto.cost.month",
-      "sifto.budget.day",
       "sifto.budget.month",
       "sifto.activity",
       "sifto.eval",
@@ -92,6 +94,24 @@
       "display": "price"
     },
     "crypto.eth": {
+      "display": "price"
+    },
+    "index.n225": {
+      "display": "price"
+    },
+    "index.topix": {
+      "display": "price"
+    },
+    "index.spx": {
+      "display": "price"
+    },
+    "index.nasdaq": {
+      "display": "price"
+    },
+    "index.sox": {
+      "display": "price"
+    },
+    "index.dji": {
       "display": "price"
     }
   }
