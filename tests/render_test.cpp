@@ -61,6 +61,16 @@ int main() {
   weatherIcon(c, {200, 200}, 100, 0, true, rgb(0x142433));
   assert(c.shape != sun && weatherVisual(94).kind == WeatherKind::Unknown);
   auto fixture = fixtureData();
+  std::array<float, 24> sparseIndoor;
+  sparseIndoor.fill(NAN);
+  sparseIndoor[3] = 18.0f;
+  sparseIndoor[9] = 19.5f;
+  sparseIndoor[21] = 18.8f;
+  const int beforeSparse = c.lineCalls;
+  assert(!graph(c, sparseIndoor, sparseIndoor.size(), 80, 180, 1100, 200, rgb(0x73e2bf)));
+  assert(c.lineCalls == beforeSparse); // Other scene graphs still preserve gaps.
+  assert(graph(c, sparseIndoor, sparseIndoor.size(), 80, 180, 1100, 200, rgb(0x73e2bf), true));
+  assert(c.lineCalls > beforeSparse); // Indoor shows dashed connections between measured points.
   for (int h : {800, 720}) {
     c.h = h;
     for (unsigned i = 0; i <= static_cast<unsigned>(SceneId::Night); ++i) {

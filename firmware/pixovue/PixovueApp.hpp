@@ -20,6 +20,7 @@
 #include "Diagnostic.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
+#include "StatusOverlay.hpp"
 #include "TrafficRestrictions.hpp"
 #include "Weather.hpp"
 #include "WifiSettings.hpp"
@@ -130,6 +131,11 @@ class App {
   std::atomic<int> trafficProfilesHttp_{0}, trafficRoutesHttp_{0}, trafficIncidentsHttp_{0};
   std::atomic<uint32_t> generation_{1};
   std::atomic<uint32_t> networkStackFree_{0};
+  std::atomic<int> wifiBars_{0};
+  StatusOverlayState deviceStatus_{}, drawnDeviceStatus_{};
+  bool deviceStatusDrawn_ = false;
+  uint32_t deviceWifiAt_ = 0, deviceBatteryAt_ = 0;
+  int64_t deviceClockMinute_ = -1;
   bool ready_ = false, settingsOpen_ = false, touchDown_ = false, dirty_ = true;
   bool touchCancelled_ = false;
   int touchTravel_ = 0;
@@ -173,6 +179,29 @@ class App {
     ambientEnabledMask_ = mask;
     trafficEnabled_ = enabled(SceneId::Traffic);
     chimeEnabled_ = settings_.chime.enabled;
+  }
+  void refreshDeviceStatus(uint32_t now, time_t epoch, SceneId scene, bool ui) {
+    if (!deviceWifiAt_ || now - deviceWifiAt_ >= 1000) {
+      deviceStatus_.wifiConnected = WiFi.status() == WL_CONNECTED;
+      deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
+      deviceWifiAt_ = now;
+    }
+    if (!deviceBatteryAt_ || now - deviceBatteryAt_ >= 15000) {
+      const auto battery = platform_.battery();
+      deviceStatus_.batteryPercent = battery.percent;
+      deviceStatus_.charging = battery.charging;
+      deviceBatteryAt_ = now;
+    }
+    deviceStatus_.showTime = ui || (scene != SceneId::Clock && scene != SceneId::Night);
+    deviceStatus_.dim = controller_.night();
+    if (!deviceStatus_.showTime) deviceStatus_.time.clear();
+    else if (!trusted_) {
+      deviceStatus_.time = "--:--";
+      deviceClockMinute_ = -1;
+    } else if (deviceStatus_.time.empty() || deviceClockMinute_ != epoch / 60) {
+      deviceStatus_.time = clockText(epoch);
+      deviceClockMinute_ = epoch / 60;
+    }
   }
   void status(const char* text) {
     xSemaphoreTake(lock_, portMAX_DELAY);
@@ -237,7 +266,7 @@ class App {
     WiFi.mode(WIFI_STA);
     uint32_t gen = 0, weatherAt = 0, boardAt = 0, trafficAt = 0, wf = 0, bf = 0, tf = 0;
     uint32_t favoritesAt = 0, chartAt = 0, ff = 0, cf = 0, restrictionAt = 0, rf = 0;
-    uint32_t profilesAt = 0, pf = 0;
+    uint32_t profilesAt = 0, pf = 0, signalAt = 0;
     bool nearbyProfile = false;
     unsigned chartIndex = 0;
     unsigned wifiIndex = 0;
@@ -293,6 +322,8 @@ class App {
         xSemaphoreGive(lock_);
         gen = current;
         WiFi.disconnect(false, false);
+        wifiBars_ = 0;
+        signalAt = now;
         wifiIndex = 0;
         reconnectAt = now;
         reconnectDelay = 5000;
@@ -312,6 +343,8 @@ class App {
         continue;
       }
       if (WiFi.status() != WL_CONNECTED) {
+        wifiBars_ = 0;
+        signalAt = now;
         status("Wi-Fi接続中");
         if (static_cast<int32_t>(now - reconnectAt) >= 0) {
           const auto& wifi = cfg.wifi[wifiIndex++ % cfg.wifiCount];
@@ -324,6 +357,10 @@ class App {
         continue;
       }
       reconnectDelay = 5000;
+      if (static_cast<int32_t>(now - signalAt) >= 0) {
+        wifiBars_ = wifiSignalBars(WiFi.RSSI());
+        signalAt = now + 15000;
+      }
       if (!ntpStarted) {
         configTzTime("JST-9", "pool.ntp.org", "time.google.com");
         ntpStarted = true;
@@ -839,6 +876,11 @@ class App {
       } else if (!overflow_ && !strcmp(serialLine_, "COSTSTATUS")) {
         platform_.serial().printf("PIXOVUE COST ready=%d enabled=%d\n",
                                    available_[static_cast<unsigned>(SceneId::Cost)], enabled(SceneId::Cost));
+      } else if (!overflow_ && !strcmp(serialLine_, "DEVICESTATUS")) {
+        platform_.serial().printf("PIXOVUE DEVICE battery=%d charging=%d wifi=%s bars=%d mini_time=%d\n",
+                                  deviceStatus_.batteryPercent, deviceStatus_.charging,
+                                  deviceStatus_.wifiConnected ? "connected" : "offline",
+                                  deviceStatus_.wifiBars, deviceStatus_.showTime);
       } else if (!overflow_ && !strcmp(serialLine_, "DIAG")) {
         diagnosticOpen_ = true;
         diagnosticPage_ = 0;
@@ -1250,7 +1292,8 @@ class App {
     const auto bg = rgb(0x101b32), ink = rgb(0xf2f5f8), sub = rgb(0x9fb6cc), accent = rgb(0x73e2bf);
     c.fill(bg);
     c.text(80, settingsPage_ == 0 ? 60 : 104, settingsPage_ == 0 ? 42 : 52, "Pixovue 設定", ink);
-    c.text(1200, settingsPage_ == 0 ? 60 : 100, 28,
+    c.text(settingsPage_ == 0 ? statusOverlayRect(c.width(), c.height()).x - 16 : 1200,
+           settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
                                 : settingsPage_ == 2 ? "描画品質" : "チャイム",
@@ -1752,7 +1795,10 @@ class App {
       platform_.setBrightness(brightness);
       lastBrightness_ = brightness;
     }
+    const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed;
+    refreshDeviceStatus(now, epoch, scene, ui);
     if (diagnosticOpen_) {
+      deviceStatusDrawn_ = false;
       drawDiagnosticFrame(now);
       return;
     }
@@ -1763,7 +1809,6 @@ class App {
     if (request) {
       auto data = snapshot(epoch);
       const auto key = fingerprint(scene, data);
-      const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed;
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
@@ -1796,13 +1841,16 @@ class App {
           render(canvas, scene, data, display.width(), display.height());
           if (!trusted_) canvas.text(80, display.height() - 64, 28, "時刻を確認中", rgb(0x9fb6cc));
           if (controller_.paused() && !controller_.night())
-            canvas.text(display.width() - 70, 70, 30, "Ⅱ", rgb(0x8693a2), true);
+            canvas.text(statusOverlayRect(canvas.width(), canvas.height()).x - 16, 36, 22, "Ⅱ", rgb(0x8693a2), true);
 #ifdef PIXOVUE_FIXTURE
           canvas.text(display.width() - 70, display.height() - 20, 24, "開発用の合成データ", rgb(0x9a8890),
                       true);
 #endif
         }
+        drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
         platform_.update();
+        drawnDeviceStatus_ = deviceStatus_;
+        deviceStatusDrawn_ = true;
         recordFrame(start, now);
       }
       dirty_ = false;
@@ -1813,6 +1861,18 @@ class App {
       lastVisualKey_ = key;
       lastPhase_ = themePhase(minute);
       lastTrusted_ = trusted_;
+    }
+    // The status corner is independent of the scene fingerprint and clock patch.
+    // Its opaque background lets it be refreshed without repainting the scene.
+    if (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_) {
+      const auto start = esp_timer_get_time();
+      DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene, false);
+      drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
+      const auto rect = statusOverlayRect(canvas.width(), canvas.height());
+      platform_.update(rect.x, rect.y, rect.w, rect.h);
+      drawnDeviceStatus_ = deviceStatus_;
+      deviceStatusDrawn_ = true;
+      recordFrame(start, now);
     }
   }
 };

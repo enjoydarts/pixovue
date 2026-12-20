@@ -55,11 +55,22 @@ def setup():
     return bsp
 
 
+def relocated_lock(project, output, bsp):
+    """Preserve the pinned dependency graph while relocating local BSP paths."""
+    template = (project / "dependencies.lock").read_text()
+    lock = output / "dependencies.lock"
+    relocated = template.replace("/project/.board/d1001/components/", f"{bsp.as_posix()}/components/")
+    if not lock.exists() or lock.read_text() != relocated:
+        lock.write_text(relocated)
+    return lock
+
+
 def build(project, target, fixture=False, rgb565=False):
     bsp = setup()
     project = ROOT / project
     output = ROOT / "build" / target
     output.mkdir(parents=True, exist_ok=True)
+    lock = relocated_lock(project, output, bsp)
     defaults = [project / "sdkconfig.defaults"]
     if rgb565:
         defaults.append(project / "sdkconfig.rgb565")
@@ -71,6 +82,7 @@ def build(project, target, fixture=False, rgb565=False):
         marker.write_text(defaults_hash + "\n")
     env = dict(os.environ, PIXOVUE_D1001_BSP=str(bsp), IDF_TARGET=LOCK["target"])
     command = ["idf.py", "-C", str(project), "-B", str(output),
+               "-D", f"PIXOVUE_DEPENDENCIES_LOCK={lock}",
                "-D", f"SDKCONFIG={config}", "-D", "SDKCONFIG_DEFAULTS=" + ";".join(map(str,defaults)), "-D", f"PIXOVUE_FIXTURE={'ON' if fixture else 'OFF'}", "build"]
     with (output / "build.log").open("w") as log:
         print("+", " ".join(command), flush=True)

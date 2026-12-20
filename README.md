@@ -23,11 +23,13 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 ```
 
 Build outputs include `build/PixovueD1001/pixovue_d1001.bin` and a `manifest.json` that records the flash layout and SHA256 checksum.
+The build uses a relocated copy of the pinned dependency lock for the local BSP checkout, so the repository can be built from different filesystem paths.
 
 ## Controls
 
 - Swipe left or right to move to the next or previous scene. Automatic rotation resumes 120 seconds after manual navigation.
 - Tap to pause or resume. At night, the display brightens for 30 seconds.
+- The top-right status strip shows estimated battery charge, Wi-Fi connection and signal strength, and the current time on non-clock scenes.
 - Press and hold for 800 ms to open settings, where you can save or discard changes.
 - Existing device settings are loaded. Select Wi-Fi from the device settings screen and authenticate the device over USB serial.
 
@@ -50,6 +52,8 @@ Development synthetic data is separated from production data. Production require
 Sifto costs use a server-side cost access token separate from the news token. Pixovue displays estimated USD spend and request counts for today and this month. Journey place names are limited to municipality-level labels derived from privacy-rounded, authorized location data.
 
 The traffic scene summarizes congestion, accidents, restrictions and closures in the configured area. It displays up to five roads with reported maximum delay and affected distance when available.
+
+The indoor temperature chart connects observations in chronological order. Dashed lines identify intervals without measurements.
 
 ## License
 

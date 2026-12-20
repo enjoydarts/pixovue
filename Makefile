@@ -9,6 +9,7 @@ test-pixovue:
 	mkdir -p build/host
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_test.cpp -o build/host/traffic
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_restrictions_test.cpp -o build/host/traffic-restrictions
@@ -20,6 +21,7 @@ test-pixovue:
 	build/host/antialias
 	build/host/core
 	build/host/render
+	build/host/status-overlay
 	for fixture in tests/fixtures/board/*.json; do build/host/board "$$fixture" || exit 1; done
 	build/host/traffic
 	build/host/traffic-restrictions

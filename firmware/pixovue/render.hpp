@@ -159,25 +159,44 @@ inline void paragraph(Canvas& c, int x, int y, int px, int width, int maxLines, 
   }
 }
 template <size_t N>
-inline void graph(Canvas& c, const std::array<float, N>& series, size_t seriesCount, int left, int top,
-                  int width, int height, Color color) {
+inline bool graph(Canvas& c, const std::array<float, N>& series, size_t seriesCount, int left, int top,
+                  int width, int height, Color color, bool connectMissing = false) {
   size_t count = std::min(seriesCount, series.size());
-  if (count < 2) return;
+  if (count < 2) return false;
   float lo = INFINITY, hi = -INFINITY;
   for (size_t i = 0; i < count; ++i)
     if (std::isfinite(series[i])) {
       lo = std::min(lo, series[i]);
       hi = std::max(hi, series[i]);
     }
-  if (!std::isfinite(lo)) return;
+  if (!std::isfinite(lo)) return false;
   auto point = [&](size_t i) {
     float ratio = hi > lo ? (series[i] - lo) / (hi - lo) : 0.5f;
     return Point{left + int(i * width / (count - 1)), top + height - int(ratio * height)};
   };
-  for (size_t i = 1; i < count; ++i)
-    if (std::isfinite(series[i - 1]) && std::isfinite(series[i])) c.line(point(i - 1), point(i), color, 5);
+  size_t previous = count;
+  bool gaps = false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!std::isfinite(series[i])) continue;
+    if (previous < count) {
+      const auto a = point(previous), b = point(i);
+      if (i == previous + 1) c.line(a, b, color, 5);
+      else if (connectMissing) {
+        // The dashed connector compares actual observations without creating samples.
+        gaps = true;
+        const float length = std::hypot(float(b.x - a.x), float(b.y - a.y));
+        auto at = [&](float distance) {
+          const float t = length > 0 ? distance / length : 0.f;
+          return Point{int(std::lround(a.x + (b.x - a.x) * t)), int(std::lround(a.y + (b.y - a.y) * t))};
+        };
+        for (float d = 0; d < length; d += 20) c.line(at(d), at(std::min(d + 13, length)), color, 4);
+      }
+    }
+    previous = i;
+  }
   for (size_t i = 0; i < count; ++i)
     if (std::isfinite(series[i])) c.circle(point(i), i == count - 1 ? 7 : 3, color);
+  return gaps;
 }
 inline void weatherIcon(Canvas& c, Point center, int r, int code, bool night, Color background) {
   using K = WeatherKind;
@@ -392,9 +411,13 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       const int chartTop = cardY + cardH + (compact ? 34 : 56);
       const int chartBottom = height - (compact ? 62 : 88);
       c.text(m, chartTop, compact ? 18 : 22, "過去6時間の室温", label);
-      if (d.indoorSeriesCount >= 2)
-        graph(c, d.indoorSeries, d.indoorSeriesCount, m, chartTop + 28, width - 2 * m,
-              std::max(24, chartBottom - chartTop - 36), rgb(0x73e2bf));
+      if (d.indoorSeriesCount >= 2) {
+        const bool gaps = graph(c, d.indoorSeries, d.indoorSeriesCount, m, chartTop + 28, width - 2 * m,
+                                std::max(24, chartBottom - chartTop - 36), rgb(0x73e2bf), true);
+        if (gaps) c.text(width - m, chartTop, compact ? 14 : 18, "破線は未観測区間", label, true);
+        c.text(m, chartBottom + 22, compact ? 14 : 18, "6時間前", label);
+        c.text(width - m, chartBottom + 22, compact ? 14 : 18, "現在", label, true);
+      }
       else
         c.text(m, chartBottom, compact ? 16 : 18, "履歴データなし", label);
       break;
