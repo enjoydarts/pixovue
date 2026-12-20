@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { handle, hashToken, type Env } from '../src/index.ts';
+
+const now = new Date('2026-12-20T10:15:00Z');
+const deviceToken = 'A'.repeat(43);
+async function authenticatedEnv(extra: Partial<Env> = {}): Promise<Env> {
+  return { MODE: 'fixture', PIXOVUE_DEVICE_TOKEN_HASHES: await hashToken(deviceToken), ...extra };
+}
+function req(path: string, token?: string, method = 'GET') {
+  return new Request(`https://pixovue.test${path}`, {
+    method,
+    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+  });
+}
+
+test('serves fixture scenes only to an allowlisted bearer and does not need upstream credentials', async () => {
+  const env = await authenticatedEnv();
+  for (const scene of ['indoor', 'news', 'journey', 'astronomy', 'cost']) {
+    let called = false;
+    const response = await handle(req(`/v1/pixovue/scenes/${scene}`, deviceToken), env, now, (async () => {
+      called = true;
+      return new Response('unexpected');
+    }) as typeof fetch);
+    assert.equal(response.status, 200);
+    const body = await response.json() as { status: string; payload: { date?: string } | null };
+    assert.equal(body.status, 'ok');
+    assert.ok(body.payload);
+    if (scene === 'journey') assert.equal(body.payload.date, '2026-12-20');
+    assert.equal(called, false);
+  }
+});
+
+test('rejects missing, malformed and unallowlisted bearer tokens', async () => {
+  const env = await authenticatedEnv();
+  assert.equal((await handle(req('/v1/pixovue/scenes/news'), env, now)).status, 401);
+  assert.equal((await handle(req('/v1/pixovue/scenes/news', 'short'), env, now)).status, 401);
+  const other = 'B'.repeat(43);
+  assert.equal((await handle(req('/v1/pixovue/scenes/news', other), env, now)).status, 401);
+  assert.deepEqual(await (await handle(req('/healthz'), {}, now)).json(), { status: 'ok' });
+});
+
+test('enforces methods, scene paths and query allowlists', async () => {
+  const env = await authenticatedEnv();
+  const method = await handle(req('/v1/pixovue/scenes/news', deviceToken, 'POST'), env, now);
+  assert.equal(method.status, 405);
+  assert.equal(method.headers.get('Allow'), 'GET');
+
+  assert.equal((await handle(req('/v1/pixovue/scenes/nope', deviceToken), env, now)).status, 404);
+  assert.equal((await handle(req('/v1/pixovue/scenes/news?extra=1', deviceToken), env, now)).status, 404);
+  assert.equal((await handle(req('/v1/weather?unexpected=1', deviceToken), env, now)).status, 400);
+  assert.equal((await handle(req('/v1/traffic?profile=commute&extra=1', deviceToken), env, now)).status, 400);
+  assert.equal((await handle(req('/v1/traffic?profile=UPPERCASE', deviceToken), env, now)).status, 400);
+  assert.equal((await handle(req('/v1/not-allowlisted', deviceToken), env, now)).status, 404);
+});
+
+test('does not proxy Miruba when fixtures are enabled and rejects a noncanonical upstream origin', async () => {
+  const env = await authenticatedEnv({ MIRUBA_DEVICE_TOKEN: deviceToken });
+  let called = false;
+  const response = await handle(req('/v1/traffic?profile=commute', deviceToken), env, now, (async () => {
+    called = true;
+    return new Response('{}');
+  }) as typeof fetch);
+  assert.equal(response.status, 503);
+  assert.equal(called, false);
+
+  const productionEnv = await authenticatedEnv({ MODE: 'production', MIRUBA_DEVICE_TOKEN: deviceToken,
+    MIRUBA_ORIGIN: 'https://attacker.invalid' });
+  const rejected = await handle(req('/v1/board', deviceToken), productionEnv, now, (async () => {
+    called = true;
+    return new Response('{}');
+  }) as typeof fetch);
+  assert.equal(rejected.status, 503);
+  assert.equal(called, false);
+});
+
+test('returns unavailable journey when disabled and cache-unconfigured instead of fetching providers', async () => {
+  const env = await authenticatedEnv({ MODE: 'production' });
+  const unavailable = await handle(req('/v1/pixovue/scenes/journey', deviceToken), env, now);
+  assert.equal(unavailable.status, 200);
+  const body = await unavailable.json() as { status: string; payload: unknown };
+  assert.equal(body.status, 'unavailable');
+  assert.equal(body.payload, null);
+
+  const enabled = await handle(req('/v1/pixovue/scenes/journey', deviceToken),
+    await authenticatedEnv({ MODE: 'production', GEOLOGKIT_ENABLED: 'true' }), now);
+  assert.equal(enabled.status, 503);
+});
+
+test('keeps Sifto cost enabled independently and requires the owner cost token', async () => {
+  const missing = await authenticatedEnv({ MODE: 'production' });
+  const unavailable = await handle(req('/v1/pixovue/scenes/cost', deviceToken), missing, now);
+  assert.equal((await unavailable.json() as { status: string }).status, 'unavailable');
+  const enabled = await authenticatedEnv({ MODE: 'production', SIFTO_COST_READ_TOKEN: 'pxv_' + 'x'.repeat(43) });
+  assert.equal((await handle(req('/v1/pixovue/scenes/cost', deviceToken), enabled, now)).status, 503);
+});
+
+test('does not treat an upstream Miruba credential failure as a Pixovue device rejection', async () => {
+  const env = await authenticatedEnv({ MODE: 'live', MIRUBA_DEVICE_TOKEN: deviceToken });
+  const response = await handle(req('/v1/board', deviceToken), env, now,
+    (async () => new Response('{}', { status: 401 })) as typeof fetch);
+  assert.equal(response.status, 503);
+});

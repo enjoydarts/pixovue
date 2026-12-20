@@ -1,8 +1,0 @@
-ALTER TABLE providers ADD COLUMN daily_quota INTEGER NOT NULL DEFAULT 1000;
-ALTER TABLE providers ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
-
-CREATE TABLE IF NOT EXISTS device_rate (
-  device_id TEXT PRIMARY KEY REFERENCES devices(id),
-  minute_utc INTEGER NOT NULL,
-  requests INTEGER NOT NULL
-);

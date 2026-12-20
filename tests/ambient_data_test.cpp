@@ -1,0 +1,68 @@
+#include <cassert>
+#include <cmath>
+#include <ctime>
+#include <iostream>
+
+#include "AmbientData.hpp"
+#include "JourneyMapPng.hpp"
+
+using namespace pixovue::ambient;
+static constexpr int64_t NOW = 1797760800; // 2026-12-20 10:00:00Z
+
+template <typename T> bool read(const char* json, T& output) {
+  return decode(reinterpret_cast<const uint8_t*>(json), std::strlen(json), NOW, output);
+}
+
+int main() {
+  Indoor indoor;
+  assert(read(R"({"source":"vistink","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"temperatureC":22.4,"humidityPct":53,"history":[{"at":"2026-12-20T09:59:00Z","temperatureC":22.4}]}})", indoor));
+  assert(indoor.temperatureValid && indoor.humidityValid && indoor.historyCount == 1);
+  assert(!read(R"({"source":"vistink","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"temperatureC":81,"humidityPct":53}})", indoor));
+  assert(!read(R"({"source":"vistink","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T09:59:10Z","status":"ok","payload":{"temperatureC":22}})", indoor));
+
+  News news;
+  const char* newsJson = R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"日本語 headline","summary":"要約です","publisher":"配信元","publishedAt":"2026-12-20T09:30:00.000Z"}]}})";
+  assert(read(newsJson, news));
+  assert(news.itemCount == 1 && std::strcmp(news.items[0].title, "日本語 headline") == 0);
+  assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"same","title":"first","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:30:00Z"},{"id":"same","title":"duplicate","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:31:00Z"}]}})", news));
+  assert(news.itemCount == 1 && std::strcmp(news.items[0].title, "first") == 0);
+  assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"old","summary":"x","publisher":"p","publishedAt":"2026-12-19T09:59:59Z"}]}})", news));
+  assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"\uD800","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:30:00Z"}]}})", news));
+
+  Journey journey;
+  const char* journeyJson = R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"locality":"松戸市","points":[{"x":100,"y":700},{"x":240,"y":550},null,{"x":700,"y":330},{"x":900,"y":200}]}})";
+  assert(read(journeyJson, journey));
+  assert(journey.pointCount == 5 && journey.points[2].separator);
+  assert(read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"routeStatus":"available","map":{"id":"4ea947c0-15b6-4b88-9c10-b9933d1f6301","width":512,"height":512},"points":[{"x":100,"y":700}]}})", journey));
+  assert(std::strcmp(journey.mapId, "4ea947c0-15b6-4b88-9c10-b9933d1f6301") == 0);
+  assert(std::strcmp(journey.routeStatus, "available") == 0 && journey.pointCount == 1);
+  assert(read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"routeStatus":"insufficient"}})", journey));
+  assert(journey.mapId[0] == '\0' && std::strcmp(journey.routeStatus, "insufficient") == 0);
+  assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"map":{"id":"../../secret","width":512,"height":512}}})", journey));
+  assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"routeStatus":"made-up"}})", journey));
+  assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"map":{"id":"4ea947c0-15b6-4b88-9c10-b9933d1f6301","width":256,"height":512}}})", journey));
+  assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-19","distanceKm":12.4}})", journey));
+  assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"points":[null,{"x":3,"y":5}]}})", journey));
+
+  Astronomy astronomy;
+  assert(read(R"({"source":"astronomy","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:59:10Z","status":"ok","payload":{"date":"2026-12-20","sunrise":"2026-12-20T00:00:00Z","sunset":"2026-12-20T08:00:00Z","moonAge":10.2}})", astronomy));
+  assert(astronomy.sunriseValid && astronomy.sunsetValid && astronomy.moonAgeValid);
+  Cost cost;
+  assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"date":"2026-12-20","month":"2026-12","todayUsd":0.42,"monthUsd":12.35,"todayCalls":37,"monthCalls":810}})", cost));
+  assert(std::abs(cost.todayUsd - 0.42) < 0.00001 && std::abs(cost.monthUsd - 12.35) < 0.00001 &&
+         cost.todayCalls == 37 && cost.monthCalls == 810);
+  assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"date":"2026-12-19","month":"2026-12","todayUsd":0,"monthUsd":1,"todayCalls":1,"monthCalls":2}})", cost));
+  assert(read(R"({"source":"vistink","observedAt":null,"fetchedAt":"2026-12-20T10:00:00Z","expiresAt":"2026-12-20T10:01:00Z","status":"unavailable","payload":null})", indoor));
+  assert(!indoor.meta.available && !validAt(indoor.meta, NOW));
+  assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:00:00Z","fetchedAt":"2026-12-20T09:01:00Z","expiresAt":"2026-12-20T09:10:00Z","status":"stale","payload":{"items":[{"id":"old","title":"stale headline","summary":"summary","publisher":"p","publishedAt":"2026-12-20T09:00:00Z"}]}})", news));
+  assert(news.meta.stale && validAt(news.meta, NOW));
+  uint8_t png[24] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+                     0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 2, 0, 0, 0, 2, 0};
+  assert(miruba::transport::validJourneyMapPng(png, sizeof png));
+  assert(!miruba::transport::validJourneyMapPng(png, sizeof png - 1));
+  png[18] = 1;
+  assert(!miruba::transport::validJourneyMapPng(png, sizeof png));
+  png[18] = 2;
+  assert(!miruba::transport::validJourneyMapPng(png, miruba::transport::maxJourneyMapBytes + 1));
+  std::cout << "ambient data: ok\n";
+}

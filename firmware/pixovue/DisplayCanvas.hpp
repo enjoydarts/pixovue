@@ -1,0 +1,321 @@
+#pragma once
+#include <esp_heap_caps.h>
+
+#include "Antialias.hpp"
+#include "DevicePlatform.hpp"
+#include "SmoothFont.hpp"
+#include "render.hpp"
+
+namespace pixovue {
+struct RenderResources {
+  uint8_t* gradient = nullptr;
+  uint64_t gradientKey = 0;
+  uint8_t* clockBase = nullptr;
+  size_t clockCapacity = 0;
+  bool clockValid = false;
+  int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
+  void invalidateClock() { clockValid = false; }
+  ~RenderResources() {
+    if (gradient) heap_caps_free(gradient);
+    if (clockBase) heap_caps_free(clockBase);
+  }
+};
+class DisplayCanvas final : public Canvas, public aa::PixelWriter {
+  miruba::DevicePlatform& platform_;
+  lgfx::LovyanGFX& display_;
+  RenderResources& resources_;
+  quality::Settings quality_;
+  bool cacheClock_ = false;
+  SceneId scene_ = SceneId::Clock;
+  static uint32_t packed(Color c) { return uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b; }
+  static uint32_t packed(aa::Rgb c) { return uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b; }
+  static uint32_t packed(quality::ColorF c) { return packed(color8(c)); }
+  static bool ipaSupports(std::string_view value) {
+    lgfx::FontMetrics metrics{};
+    fonts::lgfxJapanGothic_40.getDefaultMetric(&metrics);
+    for (size_t i = 0; i < value.size();) {
+      uint8_t lead = value[i++];
+      uint32_t cp = lead;
+      unsigned count = 0;
+      if (lead >= 0xf0)
+        return false;
+      else if (lead >= 0xe0) {
+        cp = lead & 15;
+        count = 2;
+      } else if (lead >= 0xc0) {
+        cp = lead & 31;
+        count = 1;
+      }
+      if (i + count > value.size()) return false;
+      for (unsigned j = 0; j < count; ++j) {
+        uint8_t tail = value[i++];
+        if ((tail & 0xc0) != 0x80) return false;
+        cp = cp << 6 | (tail & 63);
+      }
+      if (!fonts::lgfxJapanGothic_40.updateFontMetric(&metrics, cp)) return false;
+    }
+    return true;
+  }
+  bool performance() const { return quality_.mode == quality::RenderQuality::Performance; }
+  uint64_t gradientKey(const std::vector<quality::Stop>& stops, const GradientOptions& options,
+                       quality::Settings q) const {
+    uint64_t hash = 1469598103934665603ULL;
+    auto add = [&](uint32_t value) { hash = (hash ^ value) * 1099511628211ULL; };
+    for (auto stop : stops) {
+      add(uint32_t(stop.position * 100000));
+      add(packed(stop.color));
+    }
+    add(unsigned(q.mode));
+    add(unsigned(q.dither));
+    add(unsigned(q.interpolation));
+    add(q.dithering);
+    add(options.radial);
+    add(options.horizontal);
+    add(options.simulate565);
+    add(options.legacy);
+    add(platform_.colorBits());
+    return hash;
+  }
+
+ public:
+  DisplayCanvas(miruba::DevicePlatform& platform, RenderResources& resources, quality::RenderQuality mode,
+                bool dithering, SceneId scene = SceneId::Clock, bool cacheClock = false)
+      : platform_(platform),
+        display_(platform.display()),
+        resources_(resources),
+        cacheClock_(cacheClock),
+        scene_(scene) {
+    quality_.mode = mode;
+    quality_.dithering = dithering;
+    quality_.interpolation = mode == quality::RenderQuality::Balanced ? quality::Interpolation::LinearRgb
+                                                                      : quality::Interpolation::OKLab;
+    quality_.dither =
+        mode == quality::RenderQuality::Balanced ? quality::Dither::Bayer4 : quality::Dither::Bayer8;
+  }
+  int width() const override { return display_.width(); }
+  int height() const override { return display_.height(); }
+  aa::Rgb read(int x, int y) const override {
+    auto c = platform_.readRgb(x, y);
+    return {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c)};
+  }
+  void write(int x, int y, aa::Rgb c) override {
+    if (x >= 0 && y >= 0 && x < width() && y < height()) platform_.writeRgb(x, y, packed(c));
+  }
+  void span(int x, int y, int count, aa::Rgb c) override { display_.fillRect(x, y, count, 1, packed(c)); }
+  void fill(Color c) override { display_.fillScreen(packed(c)); }
+  void rect(int x, int y, int w, int h, Color c) override { display_.fillRect(x, y, w, h, packed(c)); }
+  bool mapPng(int x, int y, int w, int h, const uint8_t* data, size_t bytes) override {
+    if (!data || !bytes || w <= 0 || h <= 0) return false;
+    // Journey cache PNGs have a validated 512×512 IHDR. LovyanGFX maxWidth/
+    // maxHeight clip rather than resize, so provide explicit uniform zoom.
+    if (w > 512 || h > 512) return false;
+    return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
+  }
+  void circle(Point p, int r, Color c) override {
+    if (performance())
+      display_.fillCircle(p.x, p.y, r, packed(c));
+    else
+      aa::circle(*this, p.x + .5f, p.y + .5f, r, {c.r, c.g, c.b});
+  }
+  void line(Point a, Point b, Color c, int width) override {
+    aa::line(*this, a.x + .5f, a.y + .5f, b.x + .5f, b.y + .5f, width, {c.r, c.g, c.b}, !performance());
+  }
+  void alphaRect(int x, int y, int w, int h, Color c, uint8_t alpha) override {
+    for (int yy = y; yy < y + h; ++yy)
+      for (int xx = x; xx < x + w; ++xx) aa::blend(*this, xx, yy, {c.r, c.g, c.b}, alpha);
+  }
+  void gradientRect(int x, int y, int w, int h, const std::vector<quality::Stop>& stops,
+                    GradientOptions options = {}) override {
+    if (w <= 0 || h <= 0 || stops.empty()) return;
+    auto q = quality_;
+    if (options.interpolation >= 0)
+      q.interpolation = static_cast<quality::Interpolation>(options.interpolation);
+    if (options.dither >= 0) {
+      q.dither = static_cast<quality::Dither>(options.dither);
+      q.dithering = q.dither != quality::Dither::Off;
+    }
+    const bool legacy = options.legacy || performance();
+    bool quant = platform_.colorBits() == 16 || options.simulate565;
+    const bool full = x == 0 && y == 0 && w == width() && h == height();
+    const auto key = gradientKey(stops, options, q);
+    if (full && resources_.gradient && resources_.gradientKey == key) {
+      memcpy(platform_.framebuffer(), resources_.gradient, platform_.framebufferBytes());
+      return;
+    }
+    if (legacy) {
+      for (int i = 0; i < (options.horizontal ? w : h); i += 8) {
+        const int n = options.horizontal ? w : h;
+        auto value = quality::sampleStops(stops, float(i) / n, quality::Interpolation::SRgb);
+        if (quant) {
+          auto rgb565 = quality::packRgb565(value, 0, 0,
+                                            {quality::RenderQuality::Performance, false, quality::Dither::Off,
+                                             quality::Interpolation::SRgb});
+          const uint32_t r = (rgb565 >> 11) & 31, g = (rgb565 >> 5) & 63, b = rgb565 & 31;
+          value = {(r * 255 / 31) / 255.f, (g * 255 / 63) / 255.f, (b * 255 / 31) / 255.f, 1};
+        }
+        if (options.horizontal)
+          rect(x + i, y, std::min(8, n - i), h, color8(value));
+        else
+          rect(x, y + i, w, std::min(8, n - i), color8(value));
+      }
+    } else {
+      quality::GradientLut lut(stops, q.interpolation);
+      if (full && !options.radial && !options.horizontal) {
+        // Logical vertical gradients become physical horizontal scanlines after
+        // rotation 3. Generate one (or eight fixed dither) packed rows, then
+        // copy them in native PSRAM order rather than striding 1280 columns.
+        const int repeat = quant && q.dithering && q.dither != quality::Dither::Off ? 8 : 1;
+        for (int y = 0; y < h; ++y) {
+          const auto c = lut.sample(float(y) / std::max(1, h - 1));
+          for (int row = 0; row < repeat; ++row) {
+            const int logicalX = w - 1 - row;
+            if (quant)
+              platform_.write565(logicalX, y, quality::packRgb565(c, logicalX, y, q));
+            else
+              platform_.writeRgb(logicalX, y, packed(c));
+          }
+        }
+        auto* buffer = static_cast<uint8_t*>(platform_.framebuffer());
+        const size_t stride = size_t(h) * platform_.bytesPerPixel();
+        for (int row = repeat; row < w; ++row)
+          memcpy(buffer + size_t(row) * stride, buffer + size_t(row % repeat) * stride, stride);
+      } else if (!options.radial && !quant) {
+        const int n = options.horizontal ? w : h;
+        for (int i = 0; i < n; ++i) {
+          Color c = color8(lut.sample(float(i) / std::max(1, n - 1)));
+          if (options.horizontal)
+            rect(x + i, y, 1, h, c);
+          else
+            rect(x, y + i, w, 1, c);
+        }
+      } else if (!options.radial && quant) {
+        const int n = options.horizontal ? w : h;
+        for (int i = 0; i < n; ++i) {
+          auto color = lut.sample(float(i) / std::max(1, n - 1));
+          uint16_t values[8];
+          for (int j = 0; j < 8; ++j)
+            values[j] =
+                quality::packRgb565(color, options.horizontal ? x + i : j, options.horizontal ? j : y + i, q);
+          for (int j = 0; j < (options.horizontal ? h : w); ++j) {
+            const int xx = options.horizontal ? x + i : x + j, yy = options.horizontal ? y + j : y + i;
+            platform_.write565(xx, yy, values[(options.horizontal ? yy : xx) & 7]);
+          }
+        }
+      } else {
+        const float cx = x + w * .5f, cy = y + h * .5f, radius = std::max(w, h) * .5f;
+        for (int yy = y; yy < y + h; ++yy)
+          for (int xx = x; xx < x + w; ++xx) {
+            auto c = lut.sampleRadial(xx, yy, cx, cy, radius);
+            if (quant)
+              platform_.write565(xx, yy, quality::packRgb565(c, xx, yy, q));
+            else
+              platform_.writeRgb(xx, yy, packed(c));
+          }
+      }
+    }
+    if (full) {
+      if (!resources_.gradient)
+        resources_.gradient = static_cast<uint8_t*>(
+            heap_caps_malloc(platform_.framebufferBytes(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      if (resources_.gradient) {
+        memcpy(resources_.gradient, platform_.framebuffer(), platform_.framebufferBytes());
+        resources_.gradientKey = key;
+      }
+    }
+  }
+  void text(int x, int y, int px, std::string_view value, Color c, bool right = false,
+            bool center = false) override {
+    std::string str(value);
+    const int span = right ? x - 24 : center ? 2 * std::min(x, width() - x) - 24 : width() - x - 24;
+    if (span <= 0 || str.empty()) return;
+    if (!performance()) {
+      int source = px >= 100 ? aa::SmoothFont::kClockSize : aa::SmoothFont::kUiSize;
+      auto metric = aa::SmoothFont::measureScaled(str, px, source);
+      if (!metric.complete && source == aa::SmoothFont::kClockSize) {
+        source = aa::SmoothFont::kUiSize;
+        metric = aa::SmoothFont::measureScaled(str, px, source);
+      }
+      // Keep the existing complete IPA coverage as a fallback when the new JIS-1 atlas lacks a glyph.
+      if (metric.complete || !ipaSupports(str)) {
+        if (px >= 100 && metric.advance > span) {
+          px = std::max(12, px * span / std::max(1, metric.advance));
+          metric = aa::SmoothFont::measureScaled(str, px, source);
+        }
+        while (metric.advance > span && !str.empty()) {
+          size_t cut = str.size() - 1;
+          while (cut && (static_cast<unsigned char>(str[cut]) & 0xc0) == 0x80) --cut;
+          str.resize(cut);
+          metric = aa::SmoothFont::measureScaled(str, px, source);
+        }
+        const int left = right ? x - metric.advance : center ? x - metric.advance / 2 : x;
+        const int baseline = px >= 100 ? y : y - std::max(2, px / 9);
+        if (px == source)
+          aa::SmoothFont::drawText(*this, left, baseline, str, source, {c.r, c.g, c.b});
+        else
+          aa::SmoothFont::drawScaled(*this, left, baseline, str, px, source, {c.r, c.g, c.b});
+        return;
+      }
+    }
+    // Native IPA sizes for fallback glyphs; large numeric text is upgraded separately.
+    int native = 40;
+    if (px <= 16) {
+      native = 16;
+      display_.setFont(&fonts::lgfxJapanGothic_16);
+    } else if (px <= 24) {
+      native = 24;
+      display_.setFont(&fonts::lgfxJapanGothic_24);
+    } else if (px <= 32) {
+      native = 32;
+      display_.setFont(&fonts::lgfxJapanGothic_32);
+    } else
+      display_.setFont(&fonts::lgfxJapanGothic_40);
+    const float scale = std::max(.25f, float(px) / native);
+    display_.setTextSize(scale, scale);
+    display_.setTextColor(packed(c));
+    display_.setTextDatum(right    ? lgfx::textdatum_t::bottom_right
+                          : center ? lgfx::textdatum_t::bottom_center
+                                   : lgfx::textdatum_t::bottom_left);
+    while (display_.textWidth(str.c_str()) > span && !str.empty()) {
+      size_t cut = str.size() - 1;
+      while (cut && (static_cast<unsigned char>(str[cut]) & 0xc0) == 0x80) --cut;
+      str.resize(cut);
+    }
+    display_.drawString(str.c_str(), x, y);
+    display_.setTextSize(1);
+  }
+  void clockBackdrop() override {
+    if (!cacheClock_) return;
+    auto& r = resources_;
+    r.patchW = scene_ == SceneId::Night ? std::min(width() - 128, 720) : std::min(width() - 128, 960);
+    r.patchX = scene_ == SceneId::Night ? (width() - r.patchW) / 2 : 64;
+    r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : height() * 62 / 100 - 300;
+    r.patchH = scene_ == SceneId::Night ? 320 : height() * 62 / 100 + 16 - r.patchY;
+    const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();
+    if (need > r.clockCapacity) {
+      if (r.clockBase) heap_caps_free(r.clockBase);
+      r.clockBase = static_cast<uint8_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      r.clockCapacity = r.clockBase ? need : 0;
+    }
+    r.clockValid = r.clockBase != nullptr;
+    if (!r.clockValid) return;
+    // Logical rectangle is a contiguous range of physical columns per row.
+    const auto* buffer = static_cast<const uint8_t*>(platform_.framebuffer());
+    const int bytes = platform_.bytesPerPixel();
+    const int start = 1280 - r.patchX - r.patchW;
+    for (int row = 0; row < r.patchW; ++row)
+      memcpy(r.clockBase + size_t(row) * r.patchH * bytes,
+             buffer + (size_t(start + row) * 800 + r.patchY) * bytes, size_t(r.patchH) * bytes);
+  }
+  bool restoreClock() {
+    auto& r = resources_;
+    if (!r.clockValid) return false;
+    auto* buffer = static_cast<uint8_t*>(platform_.framebuffer());
+    const int bytes = platform_.bytesPerPixel();
+    const int start = 1280 - r.patchX - r.patchW;
+    for (int row = 0; row < r.patchW; ++row)
+      memcpy(buffer + (size_t(start + row) * 800 + r.patchY) * bytes,
+             r.clockBase + size_t(row) * r.patchH * bytes, size_t(r.patchH) * bytes);
+    return true;
+  }
+};
+}  // namespace pixovue

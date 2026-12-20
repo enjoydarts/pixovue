@@ -1,0 +1,206 @@
+#pragma once
+#include <ArduinoJson.h>
+#include <Preferences.h>
+
+#include <cstring>
+
+#include "core.hpp"
+
+namespace pixovue {
+inline const char* sceneName(SceneId id) {
+  static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
+                                "news", "journey", "traffic", "astronomy", "cost", "night"};
+  const auto i = static_cast<unsigned>(id);
+  return i < 11 ? names[i] : "unknown";
+}
+inline bool parseScene(const char* value, SceneId& id) {
+  for (unsigned i = 0; value && i < kRotationCount; ++i)
+    if (!strcmp(value, sceneName(static_cast<SceneId>(i)))) {
+      id = static_cast<SceneId>(i);
+      return true;
+    }
+  return false;
+}
+inline std::string minuteText(unsigned minutes) {
+  if (minutes >= 1440) return "--:--";
+  const unsigned h = minutes / 60, m = minutes % 60;
+  const char result[] = {char('0' + h / 10), char('0' + h % 10), ':',
+                         char('0' + m / 10), char('0' + m % 10), 0};
+  return result;
+}
+inline bool parseMinute(const char* value, uint16_t& minute) {
+  if (!value || strlen(value) != 5 || value[2] != ':' || value[0] < '0' || value[0] > '9' || value[1] < '0' ||
+      value[1] > '9' || value[3] < '0' || value[3] > '9' || value[4] < '0' || value[4] > '9')
+    return false;
+  const unsigned h = (value[0] - '0') * 10 + value[1] - '0', m = (value[3] - '0') * 10 + value[4] - '0';
+  if (h >= 24 || m >= 60) return false;
+  minute = h * 60 + m;
+  return true;
+}
+inline const char* qualityName(quality::RenderQuality q) {
+  switch (q) {
+    case quality::RenderQuality::Auto:
+      return "Auto";
+    case quality::RenderQuality::High:
+      return "High";
+    case quality::RenderQuality::Balanced:
+      return "Balanced";
+    case quality::RenderQuality::Performance:
+      return "Performance";
+  }
+  return "Auto";
+}
+inline void encodeSettings(const Settings& s, JsonDocument& d) {
+  d["schemaVersion"] = s.schemaVersion;
+  d["locale"] = "ja-JP";
+  d["timeZone"] = "Asia/Tokyo";
+  d["theme"] = s.theme == Theme::Auto ? "auto" : s.theme == Theme::Light ? "light" : "dark";
+  d["motion"] = s.motion == Motion::Off ? "off" : "gentle";
+  d["renderQuality"] = qualityName(s.renderQuality);
+  d["dithering"] = s.dithering;
+  d["brightnessPct"] = s.brightnessPct;
+  d["transitionMs"] = s.transitionMs;
+  d["resumeAfterSec"] = s.resumeAfterSec;
+  auto entries = d["rotation"].to<JsonArray>();
+  for (const auto& entry : s.rotation) {
+    auto row = entries.add<JsonObject>();
+    row["id"] = sceneName(entry.id);
+    row["enabled"] = entry.enabled;
+    row["seconds"] = entry.seconds;
+  }
+  auto n = d["night"].to<JsonObject>();
+  n["enabled"] = s.nightEnabled;
+  n["from"] = minuteText(s.nightFromMinute);
+  n["until"] = minuteText(s.nightUntilMinute);
+  n["brightnessPct"] = s.nightBrightnessPct;
+  auto c = d["chime"].to<JsonObject>();
+  c["enabled"] = s.chime.enabled;
+  c["from"] = minuteText(s.chime.fromMinute);
+  c["until"] = minuteText(s.chime.untilMinute);
+  c["volumePct"] = s.chime.volumePct;
+  auto p = d["privacy"].to<JsonObject>();
+  p["hidePreciseLocation"] = true;
+  p["allowHeadlines"] = s.allowHeadlines;
+}
+inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
+  if (!bytes || !length || length > 2048) return false;
+  JsonDocument d;
+  if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
+  Settings s;
+  if (!d["schemaVersion"].is<uint16_t>() || d["schemaVersion"].as<uint16_t>() != 1 ||
+      !d["brightnessPct"].is<uint8_t>() || !d["transitionMs"].is<uint16_t>() ||
+      !d["resumeAfterSec"].is<uint16_t>())
+    return false;
+  if (strcmp(d["locale"] | "", "ja-JP") || strcmp(d["timeZone"] | "", "Asia/Tokyo")) return false;
+  const char* theme = d["theme"] | "";
+  const char* motion = d["motion"] | "";
+  if (!strcmp(theme, "auto"))
+    s.theme = Theme::Auto;
+  else if (!strcmp(theme, "light"))
+    s.theme = Theme::Light;
+  else if (!strcmp(theme, "dark"))
+    s.theme = Theme::Dark;
+  else
+    return false;
+  if (!strcmp(motion, "off"))
+    s.motion = Motion::Off;
+  else if (!strcmp(motion, "gentle"))
+    s.motion = Motion::Gentle;
+  else
+    return false;
+  if (!d["renderQuality"].isNull()) {
+    const char* q = d["renderQuality"] | "";
+    bool found = false;
+    for (unsigned i = 0; i < 4; ++i)
+      if (!strcmp(q, qualityName(static_cast<quality::RenderQuality>(i)))) {
+        s.renderQuality = static_cast<quality::RenderQuality>(i);
+        found = true;
+        break;
+      }
+    if (!found) return false;
+  }
+  if (!d["dithering"].isNull()) {
+    if (!d["dithering"].is<bool>()) return false;
+    s.dithering = d["dithering"].as<bool>();
+  }
+  s.brightnessPct = d["brightnessPct"].as<uint8_t>();
+  s.transitionMs = d["transitionMs"].as<uint16_t>();
+  s.resumeAfterSec = d["resumeAfterSec"].as<uint16_t>();
+  auto entries = d["rotation"].as<JsonArrayConst>();
+  const bool legacyRotation = entries.size() == s.rotation.size() - 1;
+  if (!legacyRotation && entries.size() != s.rotation.size()) return false;
+  size_t i = 0;
+  for (auto row : entries) {
+    auto& e = s.rotation[i++];
+    if (!parseScene(row["id"] | "", e.id) || !row["enabled"].is<bool>() || !row["seconds"].is<uint16_t>())
+      return false;
+    e.enabled = row["enabled"].as<bool>();
+    e.seconds = row["seconds"].as<uint16_t>();
+  }
+  if (legacyRotation) s.rotation.back() = {SceneId::Cost, true, 30};
+  auto n = d["night"];
+  auto c = d["chime"];
+  auto p = d["privacy"];
+  if (!n["enabled"].is<bool>() || !n["brightnessPct"].is<uint8_t>() || !c["enabled"].is<bool>() ||
+      !c["volumePct"].is<uint8_t>() || !p["hidePreciseLocation"].is<bool>() ||
+      !p["hidePreciseLocation"].as<bool>() || !p["allowHeadlines"].is<bool>())
+    return false;
+  if (!parseMinute(n["from"] | "", s.nightFromMinute) || !parseMinute(n["until"] | "", s.nightUntilMinute) ||
+      !parseMinute(c["from"] | "", s.chime.fromMinute) || !parseMinute(c["until"] | "", s.chime.untilMinute))
+    return false;
+  s.nightEnabled = n["enabled"].as<bool>();
+  s.nightBrightnessPct = n["brightnessPct"].as<uint8_t>();
+  s.chime.enabled = c["enabled"].as<bool>();
+  s.chime.volumePct = c["volumePct"].as<uint8_t>();
+  s.allowHeadlines = p["allowHeadlines"].as<bool>();
+  if (!valid(s)) return false;
+  output = s;
+  return true;
+}
+class SettingsStore {
+  static bool read(Preferences& p, const char* key, Settings& s) {
+    const size_t size = p.getBytesLength(key);
+    if (!size || size > 2048) return false;
+    char bytes[2049]{};
+    return p.getBytes(key, bytes, size) == size && decodeSettings(bytes, size, s);
+  }
+
+ public:
+  Settings load() {
+    Settings s;
+    Preferences p;
+    if (!p.begin("pixovue", true)) return s;
+    const auto active = p.getUChar("active", 0);
+    if (active == 1 || active == 2) {
+      if (!read(p, active == 1 ? "a" : "b", s)) read(p, active == 1 ? "b" : "a", s);
+    }
+    p.end();
+    return s;
+  }
+  bool save(const Settings& s) {
+    if (!valid(s)) return false;
+    JsonDocument d;
+    encodeSettings(s, d);
+    char bytes[2049]{};
+    const auto length = serializeJson(d, bytes, sizeof bytes);
+    if (!length || length >= sizeof bytes - 1) return false;
+    Preferences p;
+    if (!p.begin("pixovue", false)) return false;
+    const auto active = p.getUChar("active", 0);
+    const auto target = active == 1 ? 2 : 1;
+    const auto key = target == 1 ? "a" : "b";
+    Settings verify;
+    bool ok =
+        p.putBytes(key, bytes, length) == length && read(p, key, verify) && p.putUChar("active", target) == 1;
+    p.end();
+    return ok;
+  }
+  bool reset() {
+    Preferences p;
+    if (!p.begin("pixovue", false)) return false;
+    bool ok = p.clear();
+    p.end();
+    return ok;
+  }
+};
+}  // namespace pixovue

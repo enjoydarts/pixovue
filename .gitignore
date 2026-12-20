@@ -19,3 +19,12 @@ test-results/
 .superpowers/
 apps/*/wrangler.production.toml
 apps/*/wrangler.staging.toml
+.board/
+firmware/**/managed_components/
+firmware/**/sdkconfig
+firmware/**/sdkconfig.old
+**/TrustAnchor.local.hpp
+
+__pycache__/
+
+server/.cloudflare/

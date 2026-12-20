@@ -1,0 +1,296 @@
+#pragma once
+
+#include <Arduino.h>
+#include <M5GFX.h>
+#include <WiFi.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#include "PlatformTypes.hpp"
+#include "display.h"
+#include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp32_p4_re_terminal_d1001.h"
+#include "esp_heap_caps.h"
+#include "esp_io_expander.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_touch.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/semphr.h"
+#include "generated/Layout.hpp"
+#include "touch.h"
+
+// The pinned Seeed BSP owns this I/O expander handle after bsp_power_init.
+extern "C" esp_io_expander_handle_t io_expander;
+
+namespace miruba {
+
+// Use the same USB Serial/JTAG driver for provisioning and ESP-IDF boot logs.
+class UsbProvisioningConsole {
+ public:
+  bool begin() {
+    usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    config.rx_buffer_size = 2048;
+    config.tx_buffer_size = 2048;
+    if (usb_serial_jtag_driver_install(&config) != ESP_OK) return false;
+    usb_serial_jtag_vfs_use_driver();
+    return true;
+  }
+  int available() {
+    if (pending_ >= 0) return 1;
+    uint8_t byte;
+    if (usb_serial_jtag_read_bytes(&byte, 1, 0) != 1) return 0;
+    pending_ = byte;
+    return 1;
+  }
+  int read() {
+    if (!available()) return -1;
+    const int byte = pending_;
+    pending_ = -1;
+    return byte;
+  }
+  int printf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    char buffer[768];
+    const int result = vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    if (result <= 0 || result >= int(sizeof(buffer))) return -1;
+    return usb_serial_jtag_write_bytes(buffer, result, pdMS_TO_TICKS(100));
+  }
+  void println(const char* value) { printf("%s\n", value); }
+
+ private:
+  int pending_ = -1;
+};
+
+class DevicePlatform {
+ public:
+  bool begin() {
+    if (!serial_.begin()) return false;
+    ESP_LOGI("miruba-d1001", "power initialization");
+    if (bsp_power_init() != ESP_OK) return false;
+    ESP_LOGI("miruba-d1001", "display initialization");
+    esp_lcd_panel_io_handle_t panel_io = nullptr;
+    if (bsp_display_new(nullptr, &panel_, &panel_io) != ESP_OK || panel_ == nullptr) return false;
+    ESP_LOGI("miruba-d1001", "touch initialization");
+    // The touch controller retains RAM firmware across P4 warm resets.
+    // Pulse its dedicated reset line before the BSP loads firmware again.
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_io_expander_set_level(io_expander, BSP_LCD_TOUCH_RST, 0));
+    delay(30);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_io_expander_set_level(io_expander, BSP_LCD_TOUCH_RST, 1));
+    delay(120);
+    const esp_err_t touchResult = bsp_touch_new(nullptr, &touch_);
+    if (touchResult != ESP_OK) {
+      touch_ = nullptr;
+      ESP_LOGW("miruba-d1001", "Touch initialization failed: %s", esp_err_to_name(touchResult));
+    }
+    transferDone_ = xSemaphoreCreateBinary();
+    if (!transferDone_) return false;
+    esp_lcd_dpi_panel_event_callbacks_t callbacks{};
+    callbacks.on_color_trans_done = transferComplete;
+    if (esp_lcd_dpi_panel_register_event_callbacks(panel_, &callbacks, transferDone_) != ESP_OK) return false;
+
+    ESP_LOGI("miruba-d1001", "framebuffer allocation");
+    sprite_.setPsram(true);
+#if CONFIG_BSP_LCD_COLOR_FORMAT_RGB888
+    // ESP DPI and LVGL use the native little-endian packed RGB888 representation (B,G,R).
+    sprite_.setColorDepth(lgfx::color_depth_t::rgb888_nonswapped);
+#else
+    sprite_.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
+#endif
+    if (sprite_.createSprite(800, 1280) == nullptr) return false;
+    sprite_.setRotation(3);
+    sprite_.fillScreen(TFT_BLACK);
+    sprite_.setSwapBytes(false);
+    if (esp_lcd_panel_disp_on_off(panel_, true) != ESP_OK) return false;
+    ESP_LOGI("miruba-d1001", "display ready, %dx%d %d-bit", int(sprite_.width()), int(sprite_.height()),
+             colorBits());
+    return setBrightness(13);
+  }
+
+  UsbProvisioningConsole& serial() { return serial_; }
+  lgfx::LovyanGFX& display() {
+    dirty_ = true;
+    return sprite_;
+  }
+
+  static constexpr int colorBits() {
+#if CONFIG_BSP_LCD_COLOR_FORMAT_RGB888
+    return 24;
+#else
+    return 16;
+#endif
+  }
+  static constexpr int bytesPerPixel() { return colorBits() / 8; }
+  static constexpr size_t framebufferBytes() { return size_t(800) * 1280 * bytesPerPixel(); }
+  void* framebuffer() { return sprite_.getBuffer(); }
+  const void* framebuffer() const { return sprite_.getBuffer(); }
+  static constexpr size_t pixelIndex(int x, int y) { return size_t(1279 - x) * 800 + y; }
+  uint32_t readRgb(int x, int y) const {
+    const size_t i = pixelIndex(x, y);
+    if constexpr (colorBits() == 24) {
+      const auto* b = static_cast<const uint8_t*>(framebuffer()) + i * 3;
+      return uint32_t(b[2]) << 16 | uint32_t(b[1]) << 8 | b[0];
+    } else {
+      const auto v = static_cast<const uint16_t*>(framebuffer())[i];
+      const uint32_t r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+      return ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2));
+    }
+  }
+  void writeRgb(int x, int y, uint32_t rgb) {
+    const size_t i = pixelIndex(x, y);
+    if constexpr (colorBits() == 24) {
+      auto* b = static_cast<uint8_t*>(framebuffer()) + i * 3;
+      b[0] = rgb;
+      b[1] = rgb >> 8;
+      b[2] = rgb >> 16;
+    } else
+      static_cast<uint16_t*>(framebuffer())[i] = lgfx::color565(rgb >> 16, rgb >> 8, rgb);
+  }
+  void write565(int x, int y, uint16_t value) {
+    if constexpr (colorBits() == 16)
+      static_cast<uint16_t*>(framebuffer())[pixelIndex(x, y)] = value;
+    else {
+      const uint32_t r = (value >> 11) & 31, g = (value >> 5) & 63, b = value & 31;
+      writeRgb(x, y, ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2)));
+    }
+  }
+  uint32_t transferMicros() const { return transferMicros_; }
+  size_t transferredBytes() const { return transferBytes_; }
+  // A logical rectangle is rotated into physical portrait coordinates. The DPI
+  // API requires packed rows; copy a dirty rectangle into an aligned PSRAM buffer.
+  void update(int x = 0, int y = 0, int w = 1280, int h = 800) {
+    if (!dirty_ || panel_ == nullptr || !framebuffer()) return;
+    dirty_ = false;
+    const int px = std::clamp(y, 0, 800), py = std::clamp(1280 - x - w, 0, 1280);
+    const int pw = std::clamp(h, 0, 800 - px), ph = std::clamp(w, 0, 1280 - py);
+    if (pw <= 0 || ph <= 0) return;
+    auto* source = static_cast<const uint8_t*>(framebuffer());
+    int sx = px, sy = py, sw = pw, sh = ph;
+    if (px || py || pw != 800 || ph != 1280) {
+      // Align rectangles to four physical pixels for DMA2D bursts.
+      sx = px & ~3;
+      sw = std::min(800, (px + pw + 3) & ~3) - sx;
+      const size_t size = size_t(sw) * sh * bytesPerPixel();
+      if (size > partialCapacity_) {
+        if (partial_) heap_caps_free(partial_);
+        partial_ =
+            static_cast<uint8_t*>(heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        partialCapacity_ = partial_ ? size : 0;
+      }
+      if (partial_) {
+        for (int row = 0; row < sh; ++row)
+          memcpy(partial_ + size_t(row) * sw * bytesPerPixel(),
+                 source + (size_t(sy + row) * 800 + sx) * bytesPerPixel(), size_t(sw) * bytesPerPixel());
+        source = partial_;
+      } else {
+        sx = sy = 0;
+        sw = 800;
+        sh = 1280;
+      }
+    }
+    const auto started = esp_timer_get_time();
+    const auto result = esp_lcd_panel_draw_bitmap(panel_, sx, sy, sx + sw, sy + sh, source);
+    if (result != ESP_OK) {
+      ESP_LOGE("pixovue-display", "LCD update failed: %s", esp_err_to_name(result));
+      dirty_ = true;
+      return;
+    }
+    if (xSemaphoreTake(transferDone_, pdMS_TO_TICKS(1000)) != pdTRUE) {
+      ESP_LOGE("pixovue-display", "LCD transfer timed out");
+      xSemaphoreTake(transferDone_, portMAX_DELAY);
+    }
+    transferMicros_ = esp_timer_get_time() - started;
+    transferBytes_ = size_t(sw) * sh * bytesPerPixel();
+  }
+
+  TouchSample touch() {
+    TouchSample sample{};
+    if (!touch_ || esp_lcd_touch_read_data(touch_) != ESP_OK) return sample;
+    esp_lcd_touch_point_data_t points[5]{};
+    uint8_t count = 0;
+    if (esp_lcd_touch_get_data(touch_, points, &count, 5) != ESP_OK) return sample;
+    if (count == 0) {
+      sample.released = previousPressed_;
+      sample.x = lastX_;
+      sample.y = lastY_;
+      previousPressed_ = false;
+      return sample;
+    }
+    sample.rawX = points[0].x;
+    sample.rawY = points[0].y;
+    const auto point = tab5::landscapeFromPortrait(sample.rawX, sample.rawY, 800, 1280);
+    sample.x = point.x;
+    sample.y = point.y;
+    sample.count = count;
+    sample.pressed = true;
+    lastX_ = sample.x;
+    lastY_ = sample.y;
+    previousPressed_ = true;
+    return sample;
+  }
+
+  bool touchEnabled() const { return touch_ != nullptr; }
+  BatteryState battery() const {
+    const int millivolts = bsp_battery_voltage_read();
+    const int percent = bsp_battery_percent_read();
+    // The BSP's static voltage begins at zero before the first task sample.
+    // Report unknown until a plausible cell voltage is available.
+    return {millivolts >= 2500 && millivolts <= 5000 && percent >= 0 && percent <= 100 ? percent : -1,
+            bsp_battery_charge_status_read()};
+  }
+  bool setBrightness(int value) {
+    const int percent = (std::clamp(value, 0, 255) * 100 + 127) / 255;
+    return bsp_display_brightness_set(percent) == ESP_OK;
+  }
+
+  // Override the generic Arduino P4 variant with the D1001 BSP pins. The
+  // Hosted constructor already uses these same sdkconfig values.
+  void beginWireless() {
+    WiFi.setPins(BSP_WIFI_SDIO_CLK, BSP_WIFI_SDIO_CMD, BSP_WIFI_SDIO_D0, BSP_WIFI_SDIO_D1, BSP_WIFI_SDIO_D2,
+                 BSP_WIFI_SDIO_D3, BSP_WIFI_CHIP_PU);
+    // Miruba stores its own network configuration. Avoid the C6's saved
+    // station configuration and use RAM storage for this session.
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    if (WiFi.STA.begin(false)) {
+      esp_wifi_disconnect();
+      WiFi.disconnect(false, true);
+    }
+  }
+
+  bool beginKeyboard() { return false; }
+  KeyboardStatus keyboardStatus() const { return {}; }
+  bool nextKey(KeyEvent&) { return false; }
+
+ private:
+  UsbProvisioningConsole serial_;
+  lgfx::LGFX_Sprite sprite_;
+  esp_lcd_panel_handle_t panel_ = nullptr;
+  esp_lcd_touch_handle_t touch_ = nullptr;
+  bool previousPressed_ = false;
+  int lastX_ = -1;
+  int lastY_ = -1;
+  bool dirty_ = true;
+  uint8_t* partial_ = nullptr;
+  size_t partialCapacity_ = 0;
+  uint32_t transferMicros_ = 0;
+  size_t transferBytes_ = 0;
+  SemaphoreHandle_t transferDone_ = nullptr;
+  static bool transferComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void* context) {
+    BaseType_t wake = pdFALSE;
+    xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(context), &wake);
+    return wake == pdTRUE;
+  }
+};
+
+}  // namespace miruba

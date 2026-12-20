@@ -1,0 +1,86 @@
+import { makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
+
+export type NewsPayload = {
+  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string }[];
+};
+
+/** Dedicated owner-scoped news reader token issued by Sifto. */
+export interface NewsEnv {
+  SIFTO_NEWS_READ_TOKEN?: string;
+  SIFTO_API_ORIGIN?: string;
+}
+
+type RawItem = {
+  id?: unknown;
+  title?: unknown;
+  publisher?: unknown;
+  summary?: unknown;
+  published_at?: unknown;
+};
+
+const DEFAULT_ORIGIN = "https://api.sifto.net";
+const MAX_ITEMS = 10;
+
+function object(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function validOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+function nonempty(value: unknown, max = 512): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (!cleaned) return null;
+  let result = "", size = 0;
+  const encoder = new TextEncoder();
+  for (const character of cleaned) {
+    const bytes = encoder.encode(character).byteLength;
+    if (size + bytes > max) break;
+    result += character;
+    size += bytes;
+  }
+  return result;
+}
+
+export async function fetchNews(
+  env: NewsEnv,
+  now: Date,
+  fetcher: typeof fetch = fetch,
+): Promise<Envelope<NewsPayload> | null> {
+  const token = env.SIFTO_NEWS_READ_TOKEN?.trim();
+  const origin = validOrigin(env.SIFTO_API_ORIGIN ?? DEFAULT_ORIGIN);
+  if (!token || !/^pxn_[A-Za-z0-9_-]{43}$/.test(token) || !origin || !Number.isFinite(now.getTime())) return null;
+  const url = new URL("/api/integrations/pixovue/news", origin);
+  try {
+    const raw = object(await requestJson(url.href, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    }, fetcher, 65_536, 8_000));
+    if (!raw || !Array.isArray(raw.items) || raw.items.length > MAX_ITEMS) return null;
+    const items: NewsPayload["items"] = [];
+    let latest = -Infinity;
+    for (const value of raw.items) {
+      const item = object(value) as RawItem | null;
+      const id = nonempty(item?.id, 95), title = nonempty(item?.title, 192);
+      const publisher = nonempty(item?.publisher, 96);
+      const summary = nonempty(item?.summary);
+      const publishedAt = nonempty(item?.published_at);
+      const timestamp = publishedAt ? Date.parse(publishedAt) : NaN;
+      if (!id || !title || !publisher || !summary || !Number.isFinite(timestamp) || timestamp > now.getTime() || now.getTime() - timestamp > 86_400_000 || items.some(existing => existing.id === id)) continue;
+      latest = Math.max(latest, timestamp);
+      items.push({ id, title, summary, publisher, publishedAt: new Date(timestamp).toISOString() });
+    }
+    if (!items.length) return null;
+    return makeEnvelope("sifto", new Date(latest).toISOString(), now, 900, { items });
+  } catch (error) {
+    if (error instanceof SourceError) throw error;
+    // Auth and upstream failures are intentionally not logged or reflected.
+    return null;
+  }
+}

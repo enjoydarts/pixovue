@@ -1,0 +1,7 @@
+dependencies:
+  idf: "5.4.2"
+  espressif/arduino-esp32: "3.2.1"
+  m5stack/m5gfx: "0.3.1"
+  bblanchon/arduinojson: "7.4.3"
+  espressif/esp_wifi_remote: "0.13.0"
+  espressif/esp_hosted: "2.7.1"

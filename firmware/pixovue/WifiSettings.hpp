@@ -1,0 +1,495 @@
+#pragma once
+
+#include <M5GFX.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "BoardIcons.hpp"
+#include "generated/Layout.hpp"
+
+namespace miruba {
+
+struct WifiAccessPoint {
+  char ssid[33]{};
+  int16_t rssi = 0;
+  bool supported = false;
+  bool saved = false;
+};
+
+class WifiSettings {
+ public:
+  enum class Page { Closed, List, Password, Connecting };
+  enum class Action { None, Back, Scan, Select, Submit, UseSaved };
+
+  struct Input {
+    Action action = Action::None;
+    unsigned index = 0;
+  };
+
+  static constexpr tab5::Rect Entry{752, 640, 232, 64};
+  static constexpr unsigned MaxNetworks = 24;
+
+  Page page = Page::Closed;
+  WifiAccessPoint networks[MaxNetworks]{};
+  unsigned count = 0;
+  unsigned selected = 0;
+  bool scanning = false;
+  const char* notice = nullptr;
+  char password[64]{};
+
+  void setScreen(tab5::ScreenLayout screen, bool keyboardReady) {
+    screen_ = screen;
+    keyboardReady_ = keyboardReady;
+  }
+
+  void clearPassword() {
+    volatile char* bytes = password;
+    for (size_t i = 0; i < sizeof(password); ++i) bytes[i] = 0;
+    passwordLength_ = 0;
+  }
+
+  void open() {
+    page = Page::List;
+    firstVisible_ = 0;
+    keyboardIndex_ = 0;
+    scanning = false;
+    notice = nullptr;
+    clearPassword();
+  }
+
+  void choose(unsigned index) {
+    if (index >= count || !networks[index].supported) return;
+    selected = index;
+    symbolLayer_ = false;
+    shifted_ = false;
+    notice = nullptr;
+    clearPassword();
+    page = Page::Password;
+  }
+
+  void showList() {
+    page = Page::List;
+    notice = nullptr;
+    clearPassword();
+  }
+
+  Input tap(int x, int y) {
+    switch (page) {
+      case Page::Closed:
+        return {};
+      case Page::List:
+        return tapList(x, y);
+      case Page::Password:
+        return tapPassword(x, y);
+      case Page::Connecting:
+        return {};
+    }
+    return {};
+  }
+
+  // USB HID keyboard fallback for onboarding when the touch panel is unavailable.
+  // HID usages are the USB HID Keyboard/Keypad page; modifier bit 1 is either Shift.
+  Input keyEvent(uint8_t code, uint8_t modifier) {
+    const bool shift = (modifier & 0x22) != 0;
+    if (page == Page::List) {
+      if (code == 0x29) return {Action::Back, 0};  // Escape
+      if (code == 0x15) return {Action::Scan, 0};  // R
+      if (code == 0x28) {                         // Enter
+        const unsigned index = keyboardIndex_ < count && networks[keyboardIndex_].supported
+                                   ? keyboardIndex_ : firstSupported(0);
+        keyboardIndex_ = index;
+        return index < count ? Input{Action::Select, index} : Input{};
+      }
+      if (code == 0x52 || code == 0x51) moveKeyboardSelection(code == 0x52);
+      return {};
+    }
+    if (page != Page::Password) return {};
+    if (code == 0x29) {
+      clearPassword();
+      return {Action::Back, selected};
+    }
+    if (code == 0x28)
+      return passwordLength_ >= 8 ? Input{Action::Submit, selected} : Input{};
+    if (code == 0x2a) { erasePassword(); return {}; }
+    const char value = hidAscii(code, shift);
+    if (value) appendPassword(value);
+    return {};
+  }
+
+  void draw(lgfx::LGFXBase& display) const {
+    if (page == Page::Closed) return;
+    display.fillScreen(Background);
+    display.setTextDatum(lgfx::textdatum_t::top_left);
+    display.setTextColor(White, Background);
+    display.setFont(&fonts::lgfxJapanGothic_32);
+    if (page == Page::List) {
+      drawList(display);
+      return;
+    }
+    if (page == Page::Password) {
+      drawPassword(display);
+      return;
+    }
+    display.drawString("Wi-Fi 接続中", 40, 40);
+    display.setFont(&fonts::lgfxJapanGothic_20);
+    display.setTextColor(Muted, Background);
+    char label[80];
+    snprintf(label, sizeof(label), "%s への接続を確認しています", networks[selected].ssid);
+    display.drawString(label, 40, 140);
+    if (notice) display.drawString(notice, 40, 205);
+  }
+
+ private:
+  static constexpr uint16_t Background = 0x08CB;
+  static constexpr uint16_t Panel = 0x1227;
+  static constexpr uint16_t White = 0xEF7F;
+  static constexpr uint16_t Muted = 0xA596;
+  static constexpr uint16_t Green = 0x66F6;
+  static constexpr uint16_t Disabled = 0x528A;
+  static constexpr tab5::Rect Back{1000, 640, 256, 64};
+  static constexpr tab5::Rect Rescan{24, 640, 176, 64};
+  static constexpr tab5::Rect Previous{216, 640, 104, 64};
+  static constexpr tab5::Rect Next{328, 640, 104, 64};
+  static constexpr tab5::Rect Saved{752, 640, 232, 64};
+  static constexpr tab5::Rect PasswordBox{32, 132, 1216, 68};
+  static constexpr int ListTop = 138;
+  static constexpr int ListRowHeight = 76;
+  unsigned visibleNetworks() const { return (screen_.height - 264) / ListRowHeight; }
+  tab5::ScreenLayout screen_ = tab5::tab5Screen;
+  bool keyboardReady_ = false;
+  static constexpr int KeyTop = 246;
+  static constexpr int KeyHeight = 58;
+  static constexpr int KeyGap = 8;
+  static constexpr char AlphaTop[] = "qwertyuiop";
+  static constexpr char AlphaHome[] = "asdfghjkl";
+  static constexpr char AlphaBottom[] = "zxcvbnm";
+  static constexpr char Symbols[][11] = {"!@#$%^&*()", "-_=+[]{};:", "'\",.<>/?\\|"};
+
+  unsigned firstVisible_ = 0;
+  unsigned keyboardIndex_ = 0;
+  size_t passwordLength_ = 0;
+  bool symbolLayer_ = false;
+  bool shifted_ = false;
+
+  static constexpr tab5::Rect listRow(unsigned row) {
+    return {32, static_cast<int16_t>(ListTop + int(row) * ListRowHeight), 1216, 68};
+  }
+
+  tab5::Rect key(unsigned row, unsigned column, unsigned columns = 10) const {
+    const int width = 112;
+    const int gap = 8;
+    const int total = int(columns) * width + int(columns - 1) * gap;
+    const int left = (1280 - total) / 2;
+    return {static_cast<int16_t>(left + int(column) * (width + gap)),
+            static_cast<int16_t>(KeyTop + int(row) * (KeyHeight + KeyGap + (screen_.height - 720) / 5)), width, KeyHeight};
+  }
+
+  tab5::Rect wideKey(unsigned row, unsigned column, unsigned width) const {
+    return {static_cast<int16_t>(32 + int(column) * 124),
+            static_cast<int16_t>(KeyTop + int(row) * (KeyHeight + KeyGap + (screen_.height - 720) / 5)),
+            static_cast<int16_t>(width), KeyHeight};
+  }
+
+  static void drawButton(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
+                         BoardIcon icon = BoardIcon::None) {
+    display.drawRoundRect(rect.x, rect.y, rect.w, rect.h, 9, Muted);
+    display.setFont(&fonts::lgfxJapanGothic_16);
+    display.setTextColor(White, Background);
+    display.setTextDatum(lgfx::textdatum_t::middle_center);
+    if (icon != BoardIcon::None)
+      drawBoardIcon(display, icon, rect.x + 14, rect.y + rect.h / 2 - 10, White);
+    display.drawString(label, rect.x + rect.w / 2 + (icon == BoardIcon::None ? 0 : 12), rect.y + rect.h / 2);
+    display.setTextDatum(lgfx::textdatum_t::top_left);
+  }
+
+  static void drawKey(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
+                      bool enabled = true, BoardIcon icon = BoardIcon::None) {
+    display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 8, enabled ? Panel : Background);
+    display.drawRoundRect(rect.x, rect.y, rect.w, rect.h, 8, enabled ? Muted : Disabled);
+    display.setFont(&fonts::lgfxJapanGothic_16);
+    display.setTextColor(enabled ? White : Disabled, enabled ? Panel : Background);
+    display.setTextDatum(lgfx::textdatum_t::middle_center);
+    if (icon != BoardIcon::None)
+      drawBoardIcon(display, icon, rect.x + 12, rect.y + rect.h / 2 - 10, enabled ? White : Disabled);
+    display.drawString(label, rect.x + rect.w / 2 + (icon == BoardIcon::None ? 0 : 12), rect.y + rect.h / 2);
+    display.setTextDatum(lgfx::textdatum_t::top_left);
+  }
+
+  void drawList(lgfx::LGFXBase& display) const {
+    display.drawString("Wi-Fi ネットワーク", 32, 30);
+    display.setFont(&fonts::lgfxJapanGothic_16);
+    display.setTextColor(Muted, Background);
+    if (scanning) display.drawString("近くのネットワークを検索中", 36, 92);
+    else if (notice) display.drawString(notice, 36, 92);
+    else if (count == 0) display.drawString("見つかったネットワークはありません", 36, 92);
+    else display.drawString(keyboardReady_ ? "タップで選択 / キーボード: ↑↓ 選択・Enter 決定・R 再検索・Esc 戻る" : "タップで選択", 36, 92);
+    const unsigned highlighted = keyboardIndex_ < count && networks[keyboardIndex_].supported
+                                     ? keyboardIndex_ : firstSupported(0);
+
+    for (unsigned row = 0; row < visibleNetworks() && firstVisible_ + row < count; ++row) {
+      const auto& network = networks[firstVisible_ + row];
+      const auto rect = listRow(row);
+      const uint16_t color = network.supported ? White : Disabled;
+      display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 10, Panel);
+      const unsigned index = firstVisible_ + row;
+      if (index == highlighted && network.supported)
+        display.drawRoundRect(rect.x, rect.y, rect.w, rect.h, 10, Green);
+      display.setTextDatum(lgfx::textdatum_t::top_left);
+      display.setFont(&fonts::lgfxJapanGothic_20);
+      display.setTextColor(color, Panel);
+      display.drawString(network.ssid, rect.x + 18, rect.y + 8);
+      char detail[64];
+      snprintf(detail, sizeof(detail), "%d dBm   %s", int(network.rssi),
+               network.supported ? "タップ/Enterで選択" : "非対応");
+      display.setFont(&fonts::lgfxJapanGothic_12);
+      display.setTextColor(network.supported ? Muted : Disabled, Panel);
+      display.drawString(detail, rect.x + 18, rect.y + 42);
+      if (network.saved) {
+        display.setTextDatum(lgfx::textdatum_t::top_right);
+        display.setTextColor(Green, Panel);
+        display.drawString("保存済み", rect.x + rect.w - 18, rect.y + 22);
+        display.setTextDatum(lgfx::textdatum_t::top_left);
+      }
+    }
+    drawButton(display, screen_.footer(Rescan), scanning ? "検索中" : "再検索", BoardIcon::Refresh);
+    if (firstVisible_ > 0) drawButton(display, screen_.footer(Previous), "前へ");
+    if (firstVisible_ + visibleNetworks() < count) drawButton(display, screen_.footer(Next), "次へ");
+    drawButton(display, screen_.footer(Back), "戻る", BoardIcon::Back);
+  }
+
+  void drawPassword(lgfx::LGFXBase& display) const {
+    display.drawString("Wi-Fi パスワード", 32, 24);
+    display.setFont(&fonts::lgfxJapanGothic_20);
+    display.drawString(networks[selected].ssid, 32, 82);
+    display.fillRoundRect(PasswordBox.x, PasswordBox.y, PasswordBox.w, PasswordBox.h, 10, Panel);
+    display.setFont(&fonts::lgfxJapanGothic_24);
+    display.setTextColor(White, Panel);
+    char masked[64]{};
+    const size_t visible = std::min(passwordLength_, sizeof(masked) - 1);
+    std::memset(masked, '*', visible);
+    display.drawString(masked, PasswordBox.x + 18, PasswordBox.y + 17);
+
+    display.setTextColor(Muted, Background);
+    display.setFont(&fonts::lgfxJapanGothic_12);
+    display.drawString(notice ? notice : "ASCII 文字を入力してください", 36, 210);
+    if (keyboardReady_) display.drawString("A164: 入力 / Backspace: 削除 / Enter: 接続 / Esc: 戻る", 650, 210);
+    if (symbolLayer_) {
+      drawSymbolKeys(display);
+    } else {
+      drawAlphaKeys(display);
+    }
+    drawButton(display, screen_.footer(Back), "戻る", BoardIcon::Back);
+    if (networks[selected].saved) drawButton(display, screen_.footer(Saved), "保存済みで接続", BoardIcon::Wifi);
+  }
+
+  void drawAlphaKeys(lgfx::LGFXBase& display) const {
+    for (unsigned column = 0; column < 10; ++column) {
+      char label[2]{static_cast<char>('1' + column), 0};
+      if (column == 9) label[0] = '0';
+      drawKey(display, key(0, column), label);
+      label[0] = withShift(AlphaTop[column]);
+      drawKey(display, key(1, column), label);
+    }
+    for (unsigned column = 0; column < 9; ++column) {
+      char label[2]{withShift(AlphaHome[column]), 0};
+      drawKey(display, key(2, column, 9), label);
+    }
+    drawKey(display, wideKey(3, 0, 112), "Shift");
+    for (unsigned column = 0; column < 7; ++column) {
+      char label[2]{withShift(AlphaBottom[column]), 0};
+      drawKey(display, wideKey(3, column + 1, 112), label);
+    }
+    drawKey(display, wideKey(3, 8, 112), "削除", true, BoardIcon::Erase);
+    drawKey(display, wideKey(4, 0, 248), "記号");
+    drawKey(display, wideKey(4, 2, 744), "Space");
+    drawKey(display, wideKey(4, 8, 240), "完了", passwordLength_ >= 8);
+  }
+
+  void drawSymbolKeys(lgfx::LGFXBase& display) const {
+    for (unsigned row = 0; row < 3; ++row) {
+      for (unsigned column = 0; column < 10; ++column) {
+        const char label[2]{Symbols[row][column], 0};
+        drawKey(display, key(row, column), label);
+      }
+    }
+    drawKey(display, key(3, 0), "`");
+    drawKey(display, key(3, 1), "~");
+    drawKey(display, wideKey(3, 2, 744), "Space");
+    drawKey(display, wideKey(3, 8, 240), "削除", true, BoardIcon::Erase);
+    drawKey(display, wideKey(4, 0, 248), "英字");
+    drawKey(display, wideKey(4, 8, 240), "完了", passwordLength_ >= 8);
+  }
+
+  Input tapList(int x, int y) {
+    if (screen_.footer(Back).has(x, y)) return {Action::Back, 0};
+    if (screen_.footer(Rescan).has(x, y)) {
+      firstVisible_ = 0;
+      keyboardIndex_ = firstSupported(0);
+      return {Action::Scan, 0};
+    }
+    if (screen_.footer(Previous).has(x, y) && firstVisible_ >= visibleNetworks()) {
+      firstVisible_ -= visibleNetworks();
+      if (keyboardIndex_ >= firstVisible_ + visibleNetworks()) {
+        keyboardIndex_ = firstVisible_;
+        skipUnsupported(true);
+      }
+      return {};
+    }
+    if (screen_.footer(Next).has(x, y) && firstVisible_ + visibleNetworks() < count) {
+      firstVisible_ += visibleNetworks();
+      if (keyboardIndex_ < firstVisible_) {
+        keyboardIndex_ = firstVisible_;
+        skipUnsupported(true);
+      }
+      return {};
+    }
+    for (unsigned row = 0; row < visibleNetworks(); ++row) {
+      if (!listRow(row).has(x, y)) continue;
+      const unsigned index = firstVisible_ + row;
+      if (index >= count || !networks[index].supported) return {};
+      keyboardIndex_ = index;
+      return {Action::Select, index};
+    }
+    return {};
+  }
+
+  Input tapPassword(int x, int y) {
+    if (screen_.footer(Back).has(x, y)) {
+      clearPassword();
+      return {Action::Back, selected};
+    }
+    if (networks[selected].saved && screen_.footer(Saved).has(x, y)) return {Action::UseSaved, selected};
+    if (hitKey(x, y, symbolLayer_)) return {};
+    if (wideKey(4, 8, 240).has(x, y)) {
+      return passwordLength_ >= 8 ? Input{Action::Submit, selected} : Input{};
+    }
+    return {};
+  }
+
+  bool hitKey(int x, int y, bool symbols) {
+    if (!symbols) {
+      if (wideKey(3, 0, 112).has(x, y)) { shifted_ = !shifted_; return true; }
+      if (wideKey(4, 0, 248).has(x, y)) { symbolLayer_ = true; return true; }
+      if (wideKey(3, 8, 112).has(x, y)) { erasePassword(); return true; }
+      if (wideKey(4, 2, 744).has(x, y)) { appendPassword(' '); return true; }
+      for (unsigned column = 0; column < 10; ++column) {
+        if (key(0, column).has(x, y)) {
+          appendPassword(column == 9 ? '0' : static_cast<char>('1' + column));
+          return true;
+        }
+        if (key(1, column).has(x, y)) {
+          appendPassword(withShift(AlphaTop[column]));
+          return true;
+        }
+      }
+      for (unsigned column = 0; column < 9; ++column) {
+        if (key(2, column, 9).has(x, y)) {
+          appendPassword(withShift(AlphaHome[column]));
+          return true;
+        }
+      }
+      for (unsigned column = 0; column < 7; ++column) {
+        if (wideKey(3, column + 1, 112).has(x, y)) {
+          appendPassword(withShift(AlphaBottom[column]));
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (wideKey(4, 0, 248).has(x, y)) {
+      symbolLayer_ = false;
+      return true;
+    }
+    if (wideKey(3, 2, 744).has(x, y)) {
+      appendPassword(' ');
+      return true;
+    }
+    if (wideKey(3, 8, 240).has(x, y)) { erasePassword(); return true; }
+    if (key(3, 0).has(x, y)) { appendPassword('`'); return true; }
+    if (key(3, 1).has(x, y)) { appendPassword('~'); return true; }
+    for (unsigned row = 0; row < 3; ++row) {
+      for (unsigned column = 0; column < 10; ++column) {
+        if (key(row, column).has(x, y)) {
+          appendPassword(Symbols[row][column]);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  char withShift(char letter) const {
+    return shifted_ ? static_cast<char>(letter - 'a' + 'A') : letter;
+  }
+
+  unsigned firstSupported(unsigned start) const {
+    for (unsigned i = start; i < count; ++i) if (networks[i].supported) return i;
+    return count;
+  }
+
+  void skipUnsupported(bool forward) {
+    if (keyboardIndex_ >= count) return;
+    for (unsigned n = 0; n < count; ++n) {
+      if (keyboardIndex_ < count && networks[keyboardIndex_].supported) break;
+      if (forward) ++keyboardIndex_;
+      else if (keyboardIndex_) --keyboardIndex_;
+    }
+    if (keyboardIndex_ >= firstVisible_ + visibleNetworks()) firstVisible_ = keyboardIndex_;
+    if (keyboardIndex_ < firstVisible_) firstVisible_ = keyboardIndex_;
+  }
+
+  void moveKeyboardSelection(bool up) {
+    if (count == 0) return;
+    if (keyboardIndex_ >= count) keyboardIndex_ = firstSupported(0);
+    if (keyboardIndex_ >= count) return;
+    for (unsigned n = 0; n < count; ++n) {
+      if (up) {
+        if (keyboardIndex_ == 0) return;
+        --keyboardIndex_;
+      } else {
+        if (keyboardIndex_ + 1 >= count) return;
+        ++keyboardIndex_;
+      }
+      if (networks[keyboardIndex_].supported) break;
+    }
+    if (keyboardIndex_ < firstVisible_) firstVisible_ = keyboardIndex_;
+    if (keyboardIndex_ >= firstVisible_ + visibleNetworks())
+      firstVisible_ = keyboardIndex_ - visibleNetworks() + 1;
+  }
+
+  static char hidAscii(uint8_t code, bool shift) {
+    if (code >= 0x04 && code <= 0x1d) {
+      const char c = static_cast<char>('a' + code - 0x04);
+      return shift ? static_cast<char>(c - 'a' + 'A') : c;
+    }
+    if (code >= 0x1e && code <= 0x27) {
+      static constexpr char plain[] = "1234567890";
+      static constexpr char shifted[] = "!@#$%^&*()";
+      return (shift ? shifted : plain)[code - 0x1e];
+    }
+    if (code == 0x2c) return ' ';
+    static constexpr char plain[] = "-=[]\\;'`,./";
+    static constexpr char shifted[] = "_+{}|:\"~<>?";
+    static constexpr uint8_t usages[] = {0x2d,0x2e,0x2f,0x30,0x31,0x33,0x34,0x35,0x36,0x37,0x38};
+    for (unsigned i = 0; i < sizeof(usages); ++i)
+      if (code == usages[i]) return (shift ? shifted : plain)[i];
+    return 0;
+  }
+
+  void appendPassword(char value) {
+    if (passwordLength_ >= sizeof(password) - 1 || value < 0x20 || value > 0x7e) return;
+    password[passwordLength_++] = value;
+    password[passwordLength_] = 0;
+    if (value >= 'A' && value <= 'Z') shifted_ = false;
+  }
+
+  void erasePassword() {
+    if (passwordLength_ == 0) return;
+    password[--passwordLength_] = 0;
+  }
+};
+
+}  // namespace miruba

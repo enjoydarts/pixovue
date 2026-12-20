@@ -1,0 +1,54 @@
+name: Verify Pixovue
+on:
+  push:
+  pull_request:
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-pixovue
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+  d1001:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: fw-pixovue-d1001
+            output: PixovueD1001
+            artifact: pixovue-d1001-v1
+          - target: fw-pixovue-d1001-rgb565
+            output: PixovueD1001Rgb565
+            artifact: pixovue-d1001-v1-rgb565
+          - target: fw-pixovue-d1001-fixture
+            output: PixovueD1001Fixture
+            artifact: pixovue-d1001-v1-fixture
+    container:
+      image: espressif/idf:v5.4.2@sha256:4317595a911886e04cbc6d731315d5fc2918e510b6733fc7d03381ab2d270082
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'idf-component-manager==2.4.11'
+      - run: make ${{ matrix.target }}
+      - run: make test-settings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            build/${{ matrix.output }}/**/*.bin
+            build/${{ matrix.output }}/flasher_args.json
+            build/${{ matrix.output }}/manifest.json

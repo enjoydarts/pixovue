@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/Seeed-Studio/reTerminal-D1001",
+  "commit": "5074d3b2f45626b261298e305aaf792036febc5a",
+  "idf": "5.4.2",
+  "target": "esp32p4",
+  "board_revision": "v1.0",
+  "chip_revision": "v1.3",
+  "flash_mb": 32,
+  "idf_component_manager": "2.4.11",
+  "arduino_esp32": "3.2.1",
+  "m5gfx": "0.3.1",
+  "arduinojson": "7.4.3",
+  "product": "firmware/D1001",
+  "product_wireless": {
+    "esp_hosted": "2.7.1",
+    "esp_wifi_remote": "0.13.0"
+  },
+  "docker_image": "espressif/idf:v5.4.2@sha256:4317595a911886e04cbc6d731315d5fc2918e510b6733fc7d03381ab2d270082"
+}

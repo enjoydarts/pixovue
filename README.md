@@ -1,61 +1,56 @@
-# Pixovue
+# Pixovue 2.0
 
-![Pixovue](assets/logo-dark.svg)
+Pixovue is an ambient display firmware for the 8-inch reTerminal D1001. It starts with a clock and slowly rotates through information from daily life. The primary target is the 1280 × 800 landscape display.
 
-Pixovue is a configurable 52 × 16 pixel dashboard for the Ulanzi TC002 running AWTRIX NG. It combines clock, weather, market, environment and development-cost cards using a Cloudflare Workers API and a SvelteKit management interface.
+## Build
 
-## Development status
-
-The current build uses synthetic fixtures for local development. Live providers require verified API contracts, credentials, data rights and quota settings before they can be enabled. The device script targets AWTRIX NG for TC002 and needs physical-device qualification. The project does not distribute third-party firmware.
-
-## Start locally
-
-Requirements are Node.js 26.12.1 and pnpm 10.26.0.
+- Targets D1001 V1.0 with ESP32-P4 rev v1.3 and 32 MB flash.
+- ESP-IDF 5.4.2, Arduino ESP32 3.2.1, M5GFX 0.3.1, ArduinoJson 7.4.3
+- Uses RGB888 LCD output with RGB565 fallback support.
+- Integrates existing data sources for clock, weather, markets, and traffic, plus the Pixovue API for indoor conditions, news, journeys, astronomy, and estimated Sifto usage costs.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm --filter @pixovue/api exec wrangler d1 migrations apply pixovue-local --local
-pnpm --filter @pixovue/api exec wrangler d1 execute pixovue-local --local --command "UPDATE providers SET enabled=1 WHERE id LIKE 'fixture.%'"
-pnpm --filter @pixovue/api exec wrangler dev --test-scheduled --ip 127.0.0.1
+make test-pixovue
+# Run the ESP-IDF 5.4.2 export.sh script first
+python -m pip install 'idf-component-manager==2.4.11'
+make fw-pixovue-d1001
+# Firmware using development-only synthetic data
+make fw-pixovue-d1001-fixture
+# RGB565 fallback
+make fw-pixovue-d1001-rgb565
+# Or use the pinned SDK with Docker
+PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 ```
 
-In a second terminal, populate the local fixture snapshot and start the management UI:
+Build outputs include `build/PixovueD1001/pixovue_d1001.bin` and a `manifest.json` that records the flash layout and SHA256 checksum.
+
+## Controls
+
+- Swipe left or right to move to the next or previous scene. Automatic rotation resumes 120 seconds after manual navigation.
+- Tap to pause or resume. At night, the display brightens for 30 seconds.
+- Press and hold for 800 ms to open settings, where you can save or discard changes.
+- Existing device settings are loaded. Select Wi-Fi from the device settings screen and authenticate the device over USB serial.
+
+See `examples/defaults.json` for an example configuration. Select Auto, High, Balanced, or Performance rendering quality from the settings screen. On RGB565 output, background dithering can be enabled or disabled.
+
+## Pixovue API
+
+The dedicated read-only API uses Cloudflare Workers and D1. Use Node.js 24 or later in `server/`.
 
 ```sh
-curl 'http://127.0.0.1:8787/__scheduled?cron=*%20*%20*%20*%20*'
-pnpm dev:admin
+cd server
+npm ci
+npm run typecheck
+npm test
+npm run build
 ```
 
-The local API uses simulated D1 and KV. The admin UI displays synthetic data when configured for the fixture environment. Never use real API keys in fixture mode.
+Development synthetic data is separated from production data. Production requires a dedicated D1 database, a SHA-256 hash of the device token, and read credentials for the services in use. Configure the API endpoint and device token over USB.
 
-## Checks
+Sifto costs use a server-side cost access token separate from the news token. Pixovue displays estimated USD spend and request counts for today and this month. Journey place names are limited to municipality-level labels derived from privacy-rounded, authorized location data.
 
-```sh
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm build
-pnpm exec playwright install chromium
-pnpm test:e2e
-```
+The traffic scene summarizes congestion, accidents, restrictions and closures in the configured area. It displays up to five roads with reported maximum delay and affected distance when available.
 
-## Project structure
+## License
 
-- `apps/api` — Hono Worker, storage, scheduling and authenticated device feed.
-- `apps/admin` — SvelteKit management application.
-- `packages/contracts` — shared data validators.
-- `packages/domain` — metric normalization and display formatting.
-- `device/awtrix-ng` — Berry app and installation guide.
-- `device/tools` — host panel model and local script installer.
-- `contracts` and `examples` — feed schema and synthetic configuration.
-- `migrations` — forward-only D1 migration.
-
-## Device connection
-
-The API accepts a scoped Bearer token on `GET /v1/device/feed`, `GET /v1/device/info` and `POST /v1/device/acks`. A feed contains at most 16 cards, five alerts and 6,144 UTF-8 bytes. The device polls over HTTPS. See [installation and recovery](device/awtrix-ng/README.md).
-
-## Production setup
-
-Deployment is a separate manual step. Create isolated D1, KV, Workers and Cloudflare Access resources with your own resource IDs, configure signed Access JWT verification, and use service bindings for administrative requests. Keep local fixture mode disabled outside local development. Confirm the account's usage limits and data distribution rights before enabling live sources.
-
-AWTRIX NG is distributed separately under the [project's license](https://github.com/Blueforcer/awtrix-ng). Commercial use of its firmware requires the corresponding permission from its rights holder.
+Licenses for bundled third-party materials are available in [docs/licenses](docs/licenses).

@@ -1,0 +1,90 @@
+#include "core.hpp"
+
+#include <cassert>
+#include <iostream>
+using namespace pixovue;
+int main() {
+  assert(marketDate(20261220) == "2026/12/20");
+  assert(marketDate(20260109) == "2026/01/09");
+  assert(marketDate(0) == "—");
+  Settings s;
+  assert(valid(s));
+  assert(s.rotation[5].enabled && !s.rotation[6].enabled && !s.chime.enabled);
+  auto broken = s;
+  broken.rotation[1].id = SceneId::Clock;
+  assert(!valid(broken));
+  broken = s;
+  broken.hidePreciseLocation = false;
+  assert(!valid(broken));
+  assert(isNight(s, 1380) && isNight(s, 419) && !isNight(s, 420));
+  Controller c(s);
+  c.tick(0, 600, false, false);
+  assert(c.scene() == SceneId::Clock && c.brightness() == 5);
+  c.tick(123, 600, true, false);
+  assert(c.scene() == SceneId::Clock);
+  c.tick(60123, 600, true, false);
+  assert(c.scene() == SceneId::Weather);
+  c.next(61000);
+  assert(c.scene() == SceneId::Forecast);
+  c.tick(180999, 600, true, false);
+  assert(c.scene() == SceneId::Forecast);
+  c.tick(181000, 600, true, false);
+  assert(c.scene() == SceneId::Markets);
+  c.togglePause(181002);
+  c.tick(999999, 600, true, false);
+  assert(c.paused());
+  c.tick(1000000, 1380, true, false);
+  assert(c.scene() == SceneId::Night && c.brightness() == 5);
+  c.togglePause(1000001);
+  c.tick(1000002, 1380, true, false);
+  assert(c.brightness() == 55);
+  c.tick(1030001, 1380, true, false);
+  assert(c.brightness() == 5);
+  c.tick(1040000, 420, true, false);
+  assert(c.scene() == SceneId::Clock && !c.paused());
+  bool available[kRotationCount] = {true};
+  c.tick(1100000, 421, true, false, available);
+  assert(c.scene() == SceneId::Clock);
+  c.next(1100001, available);
+  assert(c.scene() == SceneId::Clock);
+  Controller rollover;
+  rollover.tick(UINT32_MAX - 1000, 600, true, false);
+  rollover.tick(59000, 600, true, false);
+  assert(rollover.scene() == SceneId::Weather);
+  s.chime.enabled = true;
+  Controller ch(s);
+  ch.tick(0, 540, true, true, nullptr, 540);
+  assert(!ch.chimeDue());
+  ch.tick(60000, 599, true, true, nullptr, 599);
+  assert(!ch.chimeDue());
+  ch.tick(120000, 600, true, true, nullptr, 600);
+  assert(ch.chimeDue());
+  ch.tick(120001, 600, true, true, nullptr, 600);
+  assert(!ch.chimeDue());
+  ch.tick(180000, 659, true, true, nullptr, 659);
+  assert(!ch.chimeDue());
+  ch.tick(240000, 660, true, true, nullptr, 660);
+  assert(ch.chimeDue());
+  ch.tick(300000, 1260, true, true, nullptr, 1260);
+  assert(!ch.chimeDue());
+  assert(ch.touch(0, 100, -100, 0) == Gesture::Next);
+  assert(ch.touch(0, 800, 0, 0) == Gesture::OpenSettings);
+  assert(ch.touch(0, 900, 100, 0) == Gesture::Previous);
+  uint32_t failures = 0;
+  assert(retryDelayMs(false, 429, 120, failures, 300000, 0) == 120000);
+  assert(retryDelayMs(false, 503, 0, failures, 300000, 100) == 20100);
+  assert(retryDelayMs(false, 401, 0, failures, 300000, 0) == 3600000);
+  assert(retryDelayMs(true, 200, 0, failures, 300000, 0) == 300000 && failures == 0);
+  // Accelerated 8-hour host exercise of the state machine, normal and sparse rotations.
+  Controller longRun;
+  bool all[kRotationCount];
+  std::fill(std::begin(all), std::end(all), true);
+  unsigned changes = 0;
+  for (uint32_t now = 0; now < 8u * 3600000u; now += 1000) {
+    const auto old = longRun.scene();
+    longRun.tick(now, 600 + now / 60000, true, false, all);
+    if (old != longRun.scene()) ++changes;
+  }
+  assert(changes >= 300);
+  std::cout << "core: ok\n";
+}

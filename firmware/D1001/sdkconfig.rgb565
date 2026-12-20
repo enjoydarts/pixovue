@@ -1,0 +1,3 @@
+# Fallback panel format for the same application.
+# CONFIG_BSP_LCD_COLOR_FORMAT_RGB888 is not set
+CONFIG_BSP_LCD_COLOR_FORMAT_RGB565=y

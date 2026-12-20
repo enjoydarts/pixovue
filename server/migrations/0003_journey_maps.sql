@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS journey_maps (
+  area_key TEXT PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  png BLOB NOT NULL,
+  expires_at INTEGER NOT NULL
+);

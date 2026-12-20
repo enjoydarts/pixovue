@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fetchJourney, type JourneyEnv } from "../src/providers/journey.ts";
+
+const NOW = new Date("2026-12-20T10:15:00.000Z"); // 19:15 JST
+const env: JourneyEnv = {
+  GEOLOGKIT_ACCESS_TOKEN: "server-only-token",
+  GEOLOGKIT_DEVICE_ID: "owned-device",
+};
+
+function response(structuredContent: unknown): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: "pixovue", result: { structuredContent } }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+function point(lat: number, lon: number, second: number) {
+  return {
+    observed_at: new Date(Date.parse("2026-12-20T00:00:00Z") + second * 1000).toISOString(),
+    status: "ok", lat, lon, accuracy_m: 8, source: "gnss",
+  };
+}
+function mockFetch(replies: unknown[], requests: RequestInit[]) {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(init ?? {});
+    const item = replies.shift();
+    if (String(input).startsWith("https://geoapi.heartrails.com/")) {
+      return new Response(JSON.stringify(item), { status: 200 });
+    }
+    return response(item);
+  }) as typeof fetch;
+}
+
+test("uses GeoLogKit read-scope trip summary for the current JST day", async () => {
+  const requests: RequestInit[] = [];
+  const result = await fetchJourney(env, NOW, mockFetch([
+    { device_id: "owned-device", period: { from: "x", to: "y" },
+      data: { distance_m: 12_456, moving_seconds: 100, stopped_seconds: null }, missing: [] },
+  ], requests));
+  assert.ok(result);
+  assert.equal(result.payload?.date, "2026-12-20");
+  assert.equal(result.payload?.distanceKm, 12.5);
+  assert.equal(result.payload?.points, undefined);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.headers && (requests[0].headers as Record<string, string>).Authorization,
+    "Bearer server-only-token");
+  const body = JSON.parse(String(requests[0]?.body));
+  assert.deepEqual(body.params.arguments, {
+    device_id: "owned-device", from: "2026-12-19T15:00:00Z", to: "2026-12-20T15:00:00Z",
+  });
+  assert.equal(JSON.stringify(result).includes("server-only-token"), false);
+});
+
+test("redacts segment endpoints and returns bounded relative coordinates only with location consent", async () => {
+  const requests: RequestInit[] = [];
+  const rows = [
+    point(35.000, 139.000, 0), point(35.001, 139.001, 30), point(35.002, 139.002, 60), point(35.003, 139.003, 90),
+    point(35.010, 139.010, 600), point(35.011, 139.011, 630), point(35.012, 139.012, 660), point(35.013, 139.013, 690),
+  ];
+  const locationEnv = { ...env, GEOLOGKIT_LOCATION_CONSENT: "true" };
+  const result = await fetchJourney(locationEnv, NOW, mockFetch([
+    { device_id: "owned-device", period: {}, data: { distance_m: 5000 }, missing: [] },
+    { device_id: "owned-device", period: {}, data: rows, next_cursor: null, has_more: false, missing: [] },
+    { response: { location: [{ prefecture: "千葉県", city: "柏市", town: "柏一丁目", distance: 120 }] } },
+  ], requests));
+  assert.ok(result?.payload?.points);
+  assert.equal(requests.length, 3);
+  const points = result.payload.points;
+  assert.equal(points.length, 5);
+  assert.equal(points[2], null);
+  for (const p of points) if (p) {
+    assert.ok(Number.isInteger(p.x) && p.x >= 0 && p.x <= 1000);
+    assert.ok(Number.isInteger(p.y) && p.y >= 0 && p.y <= 1000);
+  }
+  const encoded = JSON.stringify(result);
+  for (const location of rows) {
+    assert.equal(encoded.includes(String(location.lat)), false);
+    assert.equal(encoded.includes(String(location.lon)), false);
+  }
+  assert.equal(result.payload.locality, "千葉県柏市周辺");
+});
+
+test("omits incomplete history when the bounded first page has more records", async () => {
+  const rows = [point(35, 139, 0), point(35.001, 139.001, 30), point(35.002, 139.002, 60)];
+  const result = await fetchJourney({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, mockFetch([
+    { data: { distance_m: 1_000 } },
+    { device_id: "owned-device", period: {}, data: rows, next_cursor: "next", has_more: true, missing: [] },
+  ], []));
+  assert.ok(result);
+  assert.equal(result.payload?.points, undefined);
+});
+
+test("fails closed for missing credentials or malformed aggregate responses", async () => {
+  assert.equal(await fetchJourney({}, NOW), null);
+  const result = await fetchJourney(env, NOW, mockFetch([{ data: { distance_m: "unknown" } }], []));
+  assert.equal(result, null);
+});
+
+
+test("reads a bounded multi-page day before redacting and simplifying the route", async () => {
+  const requests: RequestInit[] = [];
+  const rows = Array.from({length: 8}, (_, i) => point(35 + i * .001, 139 + i * .001, i * 30));
+  const result = await fetchJourney({...env, GEOLOGKIT_LOCATION_CONSENT:"true"}, NOW, mockFetch([
+    {data:{distance_m:2000}},
+    {data: rows.slice(0,4), next_cursor: "page-2", has_more: true},
+    {data: rows.slice(4), next_cursor:null, has_more:false},
+    { response: { location: [{ prefecture: "東京都", city: "八王子市", town: "長房町", distance: 100 }] } },
+  ],requests));
+  assert.equal(requests.length,4);
+  assert.equal(JSON.parse(String(requests[2]?.body)).params.arguments.cursor,"page-2");
+  assert.ok(result?.payload?.points?.length);
+  assert.ok(result.payload.points.length <= 128);
+});

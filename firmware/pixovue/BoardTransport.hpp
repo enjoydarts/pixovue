@@ -1,0 +1,229 @@
+#pragma once
+
+#include "FirmwareVersion.hpp"
+
+#include "ConfigStore.hpp"
+#include "JourneyMapPng.hpp"
+
+#include <Arduino.h>
+#include <esp_crt_bundle.h>
+#include <esp_http_client.h>
+#include <esp_timer.h>
+#include <strings.h>
+
+#if __has_include("TrustAnchor.local.hpp")
+#include "TrustAnchor.local.hpp"
+#endif
+
+namespace miruba {
+
+enum class FetchError { None, Network, TLS, Timeout, Protocol };
+
+struct FetchResult {
+  FetchError error = FetchError::Network;
+  int status = 0;
+  size_t length = 0;
+  uint32_t retryAfter = 0;
+};
+
+namespace transport {
+
+enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng };
+constexpr size_t maxTrafficBodyBytes = 4u * 1024u * 1024u;
+
+struct Transfer {
+  uint8_t* buffer;
+  size_t capacity;
+  size_t length = 0;
+  size_t declared = 0;
+  uint32_t retryAfter = 0;
+  bool lengthPresent = false;
+  bool retryPresent = false;
+  bool json = false;
+  bool png = false;
+  ContentMode contentMode = ContentMode::Json;
+  char observedAt[21]{};
+  bool connected = false;
+  bool invalid = false;
+};
+
+inline bool decimal(const char* text, size_t limit, size_t& value) {
+  value = 0;
+  if (!text || *text == '\0') return false;
+  for (; *text; ++text) {
+    if (*text < '0' || *text > '9') return false;
+    const unsigned digit = static_cast<unsigned>(*text - '0');
+    if (digit > limit || value > (limit - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  return true;
+}
+
+inline void header(Transfer& transfer, const char* name, const char* value) {
+  if (!name || !value) return;
+  if (strcasecmp(name, "Content-Length") == 0) {
+    if (transfer.lengthPresent || !decimal(value, transfer.capacity, transfer.declared)) {
+      transfer.invalid = true;
+    }
+    transfer.lengthPresent = true;
+  } else if (strcasecmp(name, "Transfer-Encoding") == 0 ||
+             (strcasecmp(name, "Content-Encoding") == 0 && strcasecmp(value, "identity") != 0)) {
+    transfer.invalid = true;
+  } else if (strcasecmp(name, "Content-Type") == 0) {
+    constexpr size_t jsonLength = sizeof("application/json") - 1;
+    transfer.json = strncasecmp(value, "application/json", jsonLength) == 0 &&
+                    (value[jsonLength] == '\0' || value[jsonLength] == ';');
+    constexpr size_t pngLength = sizeof("image/png") - 1;
+    transfer.png = strncasecmp(value, "image/png", pngLength) == 0 &&
+                   (value[pngLength] == '\0' || value[pngLength] == ';');
+  } else if ((transfer.contentMode == ContentMode::Png || transfer.contentMode == ContentMode::JourneyMapPng) &&
+             strcasecmp(name, "X-JMA-Observed-At") == 0 && transfer.contentMode == ContentMode::Png) {
+    if (std::strlen(value) == 20 && value[4] == '-' && value[7] == '-' && value[10] == 'T' &&
+        value[13] == ':' && value[16] == ':' && value[19] == 'Z')
+      std::strncpy(transfer.observedAt, value, sizeof(transfer.observedAt) - 1);
+    else transfer.invalid = true;
+  } else if (strcasecmp(name, "Retry-After") == 0) {
+    size_t seconds;
+    transfer.retryAfter = !transfer.retryPresent && decimal(value, 86400, seconds)
+                            ? static_cast<uint32_t>(seconds) : 0;
+    transfer.retryPresent = true;
+  }
+}
+
+inline esp_err_t receive(esp_http_client_event_t* event) {
+  auto& transfer = *static_cast<Transfer*>(event->user_data);
+  switch (event->event_id) {
+    case HTTP_EVENT_ON_CONNECTED:
+      transfer.connected = true;
+      break;
+    case HTTP_EVENT_ON_HEADER:
+      header(transfer, event->header_key, event->header_value);
+      break;
+    case HTTP_EVENT_ON_DATA:
+      if (esp_http_client_get_status_code(event->client) != 200) break;
+      if (event->data_len == 0) break;
+      if (transfer.invalid || !transfer.lengthPresent || event->data_len < 0 ||
+          static_cast<size_t>(event->data_len) > transfer.declared - transfer.length) {
+        transfer.invalid = true;
+        return ESP_FAIL;
+      }
+      std::memcpy(transfer.buffer + transfer.length, event->data, event->data_len);
+      transfer.length += static_cast<size_t>(event->data_len);
+      break;
+    default:
+      break;
+  }
+  return ESP_OK;
+}
+
+} // namespace transport
+
+inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_http_client_method_t method,
+                            uint8_t* buffer, size_t capacity, int timeoutMs = 5000,
+                            transport::ContentMode contentMode = transport::ContentMode::Json,
+                            char* observedAt = nullptr) {
+  const size_t maxCapacity = (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+                               ? transport::maxJourneyMapBytes :
+                             contentMode == transport::ContentMode::TrafficJson ? transport::maxTrafficBodyBytes : 32768u;
+  if (!buffer || capacity == 0 || capacity > maxCapacity ||
+      std::strncmp(config.origin, "https://", 8) != 0 || !path || path[0] != '/' ||
+      std::strlen(path) > 256) {
+    return {FetchError::Protocol, 0, 0, 0};
+  }
+
+  char url[sizeof(config.origin) + 258];
+  snprintf(url, sizeof url, "%s%s", config.origin, path);
+  transport::Transfer transfer{buffer, capacity};
+  transfer.contentMode = contentMode;
+  esp_http_client_config_t options{};
+  options.url = url;
+  options.method = method;
+  options.transport_type = HTTP_TRANSPORT_OVER_SSL;
+  options.timeout_ms = timeoutMs;
+  options.disable_auto_redirect = true;
+  options.max_authorization_retries = -1;
+  options.event_handler = transport::receive;
+  options.user_data = &transfer;
+  options.is_async = true;
+#ifdef MIRUBA_LOCAL_TRUST_ANCHOR
+  options.cert_pem = MirubaTestRootCA;
+#else
+  options.crt_bundle_attach = esp_crt_bundle_attach;
+#endif
+
+  auto client = esp_http_client_init(&options);
+  if (!client) return {};
+
+  char authorization[7 + sizeof config.token];
+  snprintf(authorization, sizeof authorization, "Bearer %s", config.token);
+  const bool headersSet = esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
+                          esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
+                          esp_http_client_set_header(client, "Accept",
+                              (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+                                ? "image/png" : "application/json") == ESP_OK &&
+                          esp_http_client_set_header(client, "X-Tab5-Firmware", firmwareVersion) == ESP_OK;
+  volatile char* sensitive = authorization;
+  for (size_t i = 0; i < sizeof authorization; ++i) sensitive[i] = '\0';
+
+  FetchResult result;
+  if (headersSet) {
+    const int64_t started = esp_timer_get_time();
+    const int64_t connectedDeadline = timeoutMs > 12000 ? int64_t(timeoutMs) * 1000 : 12000000;
+    esp_err_t code;
+    do {
+      code = esp_http_client_perform(client);
+      if (esp_timer_get_time() - started >= (transfer.connected ? connectedDeadline : 5000000)) {
+        result.error = FetchError::Timeout;
+        break;
+      }
+      if ((code != ESP_ERR_HTTP_EAGAIN && code != ESP_ERR_HTTP_CONNECTING) ||
+          transfer.invalid) break;
+      delay(10);
+    } while (true);
+    if (code == ESP_ERR_HTTP_WRITE_DATA
+#ifdef ESP_ERR_HTTP_READ_TIMEOUT
+        || code == ESP_ERR_HTTP_READ_TIMEOUT
+#endif
+    ) {
+      result.error = FetchError::Timeout;
+    }
+
+    result.status = esp_http_client_get_status_code(client);
+    result.retryAfter = transfer.retryAfter;
+    if (result.status >= 300 && result.status < 400) {
+      result.error = FetchError::TLS;
+    } else if (result.status == 200 && (transfer.invalid ||
+               ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+                  ? !transfer.png : !transfer.json))) {
+      result.error = FetchError::Protocol;
+    } else if (result.status >= 400 && result.status < 600) {
+      result.error = FetchError::None;
+    } else if (result.error != FetchError::Timeout && code == ESP_OK) {
+      if (result.status == 200 && ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+                                    ? transfer.png : transfer.json) &&
+          (contentMode != transport::ContentMode::Png || transfer.observedAt[0]) && transfer.lengthPresent &&
+          transfer.declared != 0 && transfer.length == transfer.declared &&
+          esp_http_client_is_complete_data_received(client) &&
+          (contentMode != transport::ContentMode::JourneyMapPng || transport::validJourneyMapPng(buffer, transfer.length))) {
+        result.error = FetchError::None;
+        result.length = transfer.length;
+        if (observedAt) std::strncpy(observedAt, transfer.observedAt, 21);
+      } else {
+        result.error = FetchError::Protocol;
+      }
+    } else if (result.error != FetchError::Timeout) {
+      int tlsCode = 0;
+      int tlsFlags = 0;
+      esp_http_client_get_and_clear_last_tls_error(client, &tlsCode, &tlsFlags);
+      if (tlsCode != 0 || tlsFlags != 0) result.error = FetchError::TLS;
+    }
+  }
+  esp_http_client_cleanup(client);
+  return result;
+}
+
+inline FetchResult fetchBoard(const DeviceConfig& config, uint8_t* buffer, size_t capacity) {
+  return fetchApi(config, "/v1/board", HTTP_METHOD_GET, buffer, capacity);
+}
+
+} // namespace miruba

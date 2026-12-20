@@ -1,0 +1,51 @@
+PYTHON ?= python3
+D1001_REV ?= v1
+CXX ?= c++
+.PHONY: test test-pixovue setup-fw-d1001 fw-pixovue-d1001 fw-pixovue-d1001-fixture verify-pixovue
+
+test: test-pixovue
+
+test-pixovue:
+	mkdir -p build/host
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
+	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board
+	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_test.cpp -o build/host/traffic
+	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_restrictions_test.cpp -o build/host/traffic-restrictions
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/quality_test.cpp -o build/host/quality
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/antialias_test.cpp -o build/host/antialias
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Ifirmware/pixovue tests/smooth_font_test.cpp -o build/host/smooth-font
+	build/host/smooth-font
+	build/host/quality
+	build/host/antialias
+	build/host/core
+	build/host/render
+	for fixture in tests/fixtures/board/*.json; do build/host/board "$$fixture" || exit 1; done
+	build/host/traffic
+	build/host/traffic-restrictions
+
+setup-fw-d1001:
+	D1001_REV=$(D1001_REV) $(PYTHON) tools/d1001.py --setup
+
+fw-pixovue-d1001:
+	D1001_REV=$(D1001_REV) $(PYTHON) tools/d1001.py --product
+
+verify-pixovue: test-pixovue fw-pixovue-d1001
+	$(MAKE) test-settings
+	$(MAKE) fw-pixovue-d1001-fixture
+
+fw-pixovue-d1001-fixture:
+	D1001_REV=$(D1001_REV) $(PYTHON) tools/d1001.py --fixture
+
+# The firmware build downloads the locked ArduinoJson source used by this host test.
+.PHONY: test-settings
+test-settings:
+	mkdir -p build/host
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/settings_test.cpp -o build/host/settings
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
+	build/host/settings
+	build/host/ambient-data
+
+.PHONY: fw-pixovue-d1001-rgb565
+fw-pixovue-d1001-rgb565:
+	D1001_REV=$(D1001_REV) $(PYTHON) tools/d1001.py --product --rgb565

@@ -1,0 +1,26 @@
+{
+  "name": "pixovue-ambient-api",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@types/node": "24.19.5",
+    "cf": "1.1.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  },
+  "dependencies": {
+    "fast-png": "8.0.0"
+  }
+}

@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.16)
+set(CMAKE_OBJECT_PATH_MAX 512)
+if(NOT DEFINED ENV{PIXOVUE_D1001_BSP})
+    message(FATAL_ERROR "Set PIXOVUE_D1001_BSP to the pinned Seeed D1001 BSP checkout")
+endif()
+set(EXTRA_COMPONENT_DIRS "$ENV{PIXOVUE_D1001_BSP}/components/esp32_p4_re_terminal_d1001")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(pixovue_d1001)
+# The pinned Seeed BSP calls esp_timer_get_time without including its header.
+idf_component_get_property(bsp_lib esp32_p4_re_terminal_d1001 COMPONENT_LIB)
+target_link_libraries(${bsp_lib} PRIVATE idf::esp_timer)
+target_compile_options(${bsp_lib} PRIVATE -include esp_timer.h)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../platform/d1001/patch_touch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../platform/d1001/patch_audio.cmake")

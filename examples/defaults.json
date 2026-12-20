@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "locale": "ja-JP",
+  "timeZone": "Asia/Tokyo",
+  "theme": "auto",
+  "brightnessPct": 55,
+  "motion": "gentle",
+  "transitionMs": 450,
+  "resumeAfterSec": 120,
+  "rotation": [
+    {
+      "id": "clock",
+      "enabled": true,
+      "seconds": 60
+    },
+    {
+      "id": "weather",
+      "enabled": true,
+      "seconds": 45
+    },
+    {
+      "id": "forecast",
+      "enabled": true,
+      "seconds": 30
+    },
+    {
+      "id": "markets",
+      "enabled": true,
+      "seconds": 40
+    },
+    {
+      "id": "indoor",
+      "enabled": true,
+      "seconds": 30
+    },
+    {
+      "id": "news",
+      "enabled": true,
+      "seconds": 35
+    },
+    {
+      "id": "journey",
+      "enabled": false,
+      "seconds": 45
+    },
+    {
+      "id": "traffic",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "astronomy",
+      "enabled": true,
+      "seconds": 30
+    },
+    {
+      "id": "cost",
+      "enabled": true,
+      "seconds": 30
+    }
+  ],
+  "night": {
+    "enabled": true,
+    "from": "23:00",
+    "until": "07:00",
+    "brightnessPct": 5
+  },
+  "chime": {
+    "enabled": false,
+    "volumePct": 10,
+    "from": "09:00",
+    "until": "21:00"
+  },
+  "privacy": {
+    "hidePreciseLocation": true,
+    "allowHeadlines": true
+  },
+  "renderQuality": "Auto",
+  "dithering": true
+}

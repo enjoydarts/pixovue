@@ -1,0 +1,63 @@
+import type { D1Database } from '@cloudflare/workers-types';
+import { type Envelope, type Availability, unavailable, SourceError } from './types.ts';
+
+type Row = {json: string | null; expires_at: number; lease_until: number};
+const staleLimits: Record<string, number> = { indoor: 3600, news: 3600, journey: 3600, astronomy: 86400, cost: 3600 };
+
+function cached(row: Row | null): Envelope<unknown> | null {
+  if (!row?.json) return null;
+  try { return JSON.parse(row.json) as Envelope<unknown>; } catch { return null; }
+}
+
+export async function readScene(db: D1Database, scene: string, source: string, now: Date,
+                                loader: () => Promise<Envelope<unknown> | null>): Promise<Envelope<unknown>> {
+  const time = Math.floor(now.getTime() / 1000);
+  const row = await db.prepare('SELECT json, expires_at, lease_until FROM scene_cache WHERE scene=?1')
+    .bind(scene).first<Row>();
+  const previous = cached(row);
+  const periodMatches = scene !== 'cost' || previous?.payload == null || (() => {
+    const payload = previous.payload as { date?: unknown; month?: unknown };
+    const date = new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+    return payload.date === date && payload.month === date.slice(0, 7);
+  })();
+  const previousFreshEnough = previous?.payload != null &&
+    time - Date.parse(previous.fetchedAt) / 1000 <= (staleLimits[scene] ?? 0) &&
+    periodMatches;
+  if (row && previous && row.expires_at > time) {
+    if (!periodMatches) return unavailable(source, now);
+    if (previous.status !== 'stale' || previousFreshEnough) return previous;
+    return unavailable(source, now);
+  }
+  const stale = (): Envelope<unknown> => {
+    if (previous && previousFreshEnough) {
+      return {...previous, status: 'stale' as Availability};
+    }
+    return unavailable(source, now);
+  };
+  const lease = crypto.randomUUID();
+  const acquired = await db.prepare(`INSERT INTO scene_cache(scene,json,expires_at,lease_until,lease_token)
+    VALUES(?1,NULL,0,?2,?3) ON CONFLICT(scene) DO UPDATE SET lease_until=?2,lease_token=?3
+    WHERE scene_cache.expires_at<=?4 AND scene_cache.lease_until<=?4`).bind(scene,time+(scene === "journey" ? 75 : 45),lease,time).run();
+  if (!acquired.meta.changes) return stale();
+  let result: Envelope<unknown>;
+  let next = time + 60;
+  try {
+    const fetched = await loader();
+    result = fetched ?? stale();
+    if (fetched) {
+      const expiry = Math.floor(Date.parse(fetched.expiresAt) / 1000);
+      next = scene === 'cost' ? expiry : Math.max(time + 30, expiry);
+    }
+  } catch (error) {
+    result = stale();
+    if (error instanceof SourceError) next = time + (error.status === 401 || error.status === 403 ? 3600 : Math.max(60,error.retryAfter));
+  }
+  const body = JSON.stringify(result);
+  if (new TextEncoder().encode(body).byteLength > 30_000) {
+    result = unavailable(source, now);
+    next = time + 60;
+  }
+  await db.prepare('UPDATE scene_cache SET json=?1,expires_at=?2,lease_until=0,lease_token=NULL WHERE scene=?3 AND lease_token=?4')
+    .bind(JSON.stringify(result),next,scene,lease).run();
+  return result;
+}

@@ -1,0 +1,106 @@
+#pragma once
+#include "render.hpp"
+
+namespace pixovue {
+struct DiagnosticInfo {
+  int colorBits = 16;
+  size_t framebufferBytes = 0, internalFree = 0, psramFree = 0, largest = 0, lastTransferBytes = 0;
+  uint32_t frameMicros = 0, transferMicros = 0, frameCount = 0;
+  float fps = 0;
+  const char* mode = "Auto";
+  bool dithering = true;
+};
+inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
+  const auto black = rgb(0x101418), white = rgb(0xeaf5fe), muted = rgb(0xb8cbd9), accent = rgb(0x73e2bf);
+  c.fill(black);
+  c.text(40, 58, 42, "描画品質診断", white);
+  c.text(width - 40, 58, 26, std::to_string(page + 1) + " / 3  タップで次へ・長押しで閉じる", muted, true);
+  auto band = [&](int x, int y, int w, int h, Color a, Color b, GradientOptions o) {
+    c.gradientRect(x, y, w, h, {{0, colorF(a)}, {1, colorF(b)}}, o);
+  };
+  if (page == 0) {
+    const int w = (width - 104) / 2;
+    c.text(40, 107, 26, "従来 RGB565・8px帯", white);
+    c.text(64 + w, 107, 26, "高精度 OKLab", white);
+    GradientOptions base;
+    base.legacy = true;
+    base.simulate565 = true;
+    base.horizontal = true;
+    GradientOptions enhanced;
+    enhanced.horizontal = true;
+    enhanced.interpolation = int(quality::Interpolation::OKLab);
+    band(40, 122, w, 105, rgb(0x000000), rgb(0xffffff), base);
+    band(64 + w, 122, w, 105, rgb(0x000000), rgb(0xffffff), enhanced);
+    c.text(40, 261, 26, "暗色グラデーション", white);
+    band(40, 276, w, 90, rgb(0x05070c), rgb(0x253c52), base);
+    band(64 + w, 276, w, 90, rgb(0x05070c), rgb(0x253c52), enhanced);
+    const int columns = (width - 100) / 3;
+    for (int i = 0; i < 3; ++i)
+      band(40 + i * (columns + 10), 382, columns, 70, rgb(0),
+           rgb(i == 0   ? 0xff0000
+               : i == 1 ? 0x00ff00
+                        : 0x0000ff),
+           enhanced);
+    c.text(40, 494, 28, "RGB565最終変換・ディザリング比較", white);
+    const int dw = (width - 112) / 4;
+    const char* names[] = {"OFF", "Bayer 4×4", "Bayer 8×8", "Blue-noise-like"};
+    for (int i = 0; i < 4; ++i) {
+      GradientOptions o;
+      o.simulate565 = true;
+      o.horizontal = true;
+      o.interpolation = int(quality::Interpolation::OKLab);
+      o.dither = i == 0   ? int(quality::Dither::Off)
+                 : i == 1 ? int(quality::Dither::Bayer4)
+                 : i == 2 ? int(quality::Dither::Bayer8)
+                          : int(quality::Dither::BlueNoiseLike8);
+      int x = 40 + i * (dw + 10);
+      c.text(x, 536, 24, names[i], white);
+      band(x, 548, dw, 94, rgb(0x05070c), rgb(0x2c4559), o);
+    }
+    c.text(40, height - 40, 25, "固定ディザー・背景のみ　出力 " + std::to_string(info.colorBits) + "bit",
+           muted);
+    return;
+  }
+  if (page == 1) {
+    GradientOptions radial;
+    radial.radial = true;
+    radial.interpolation = int(quality::Interpolation::OKLab);
+    c.gradientRect(40, 95, 400, 250,
+                   {{0, colorF(rgb(0xffd3a4))}, {.5f, colorF(rgb(0x9c95ca))}, {1, colorF(rgb(0x142d46))}},
+                   radial);
+    c.text(465, 130, 28, "日本語　情報と時間", white);
+    c.text(465, 183, 40, "日本語　情報と時間", white);
+    c.text(465, 253, 62, "時刻と天気", white);
+    c.circle({140, 480}, 90, accent);
+    c.circle({270, 480}, 66, rgb(0xf5ce84));
+    c.line({45, 620}, {430, 400}, white, 5);
+    c.line({130, 620}, {440, 530}, rgb(0xf99b80), 11);
+    c.text(475, 490, 140, "07:24", white);
+    c.text(475, 555, 42, "-14.5°  156.42", accent);
+    for (int y = 0; y < 80; ++y)
+      for (int x = 0; x < 160; ++x) c.rect(480 + x, 580 + y, 1, 1, ((x + y) & 1) ? white : black);
+    c.alphaRect(740, 580, 200, 86, rgb(0x73e2bf), 170);
+    c.alphaRect(815, 610, 200, 72, rgb(0xf99b80), 130);
+    c.text(40, height - 38, 24, "Radial / グリフ / 曲線・斜線 / 1px / Alpha", muted);
+    return;
+  }
+  c.text(40, 115, 31, "実測レンダリング・メモリ", white);
+  c.text(40, 170, 30, "解像度　" + std::to_string(width) + " × " + std::to_string(height), white);
+  c.text(40, 218, 30, "描画・LCD出力　" + std::to_string(info.colorBits) + "bit", white);
+  c.text(40, 266, 30, "フレームバッファ　" + std::to_string(info.framebufferBytes) + " B", white);
+  c.text(40, 314, 30, "空き内部RAM　" + std::to_string(info.internalFree) + " B", white);
+  c.text(40, 362, 30, "空きPSRAM　" + std::to_string(info.psramFree) + " B", white);
+  c.text(40, 410, 30, "PSRAM最大連続　" + std::to_string(info.largest) + " B", white);
+  c.text(660, 170, 30, std::string("モード  ") + info.mode, accent);
+  c.text(660, 218, 30,
+         std::string("背景ディザー ") +
+             (info.dithering ? (info.colorBits == 16 ? "ON" : "RGB888・不要") : "OFF"),
+         white);
+  c.text(660, 266, 30, "描画 " + std::to_string(info.frameMicros) + " µs", white);
+  c.text(660, 314, 30, "転送 " + std::to_string(info.transferMicros) + " µs", white);
+  c.text(660, 362, 30, "更新 " + std::to_string(info.lastTransferBytes) + " B", white);
+  c.text(660, 410, 30, "FPS " + number(info.fps, 1) + " / frames " + std::to_string(info.frameCount), accent);
+  c.rect(40, 500, width - 80, 150, rgb(0x1a2736));
+  c.text(40, height - 38, 24, "30fps目標の部分更新ベンチマーク", muted);
+}
+}  // namespace pixovue
