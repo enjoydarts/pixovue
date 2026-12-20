@@ -29,7 +29,7 @@ The build uses a relocated copy of the pinned dependency lock for the local BSP 
 
 - Swipe left or right to move to the next or previous scene. Automatic rotation resumes 120 seconds after manual navigation.
 - Tap to pause or resume. At night, the display brightens for 30 seconds.
-- The top-right status strip shows estimated battery charge, Wi-Fi connection and signal strength, and the current time on non-clock scenes.
+- The transparent top-right status overlay shows estimated battery charge, Wi-Fi connection and signal strength, and the current time on non-clock scenes.
 - Press and hold for 800 ms to open settings, where you can save or discard changes.
 - Existing device settings are loaded. Select Wi-Fi from the device settings screen and authenticate the device over USB serial.
 

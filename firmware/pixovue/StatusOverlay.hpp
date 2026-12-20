@@ -46,13 +46,9 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   const auto box = statusOverlayRect(width, height);
   if (box.w < 370 || box.h < 32) return;
 
-  const Color panel = state.dim ? rgb(0x10171e) : rgb(0x151f28);
   const Color foreground = state.dim ? rgb(0x8996a1) : rgb(0xc1ced8);
   const Color muted = state.dim ? rgb(0x52606b) : rgb(0x71818e);
   const Color accent = state.dim ? rgb(0x8e9a88) : rgb(0xd0bd83);
-  const int panelOffset = state.showTime ? 0 : 130;
-  c.rect(box.x + panelOffset, box.y, box.w - panelOffset, box.h, panel);
-
   const int baseline = box.y + 29;
   if (state.showTime) {
     const auto time = state.time.empty() ? std::string("--:--") : state.time;
@@ -61,15 +57,21 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
 
   const int batteryX = box.x + 150;
   const int batteryY = box.y + 11;
-  c.rect(batteryX, batteryY, 27, 17, muted);
-  c.rect(batteryX + 2, batteryY + 2, 23, 13, panel);
+  // Draw only the battery outline. Leaving its interior untouched keeps the
+  // overlay transparent over every scene and avoids a faint rectangular patch.
+  c.rect(batteryX, batteryY, 27, 2, muted);
+  c.rect(batteryX, batteryY + 15, 27, 2, muted);
+  c.rect(batteryX, batteryY + 2, 2, 13, muted);
+  c.rect(batteryX + 25, batteryY + 2, 2, 13, muted);
   c.rect(batteryX + 27, batteryY + 5, 3, 7, muted);
   if (state.batteryPercent >= 0) {
     const int percent = std::clamp(state.batteryPercent, 0, 100);
     if (percent > 0) c.rect(batteryX + 3, batteryY + 3, std::max(1, 21 * percent / 100), 11, accent);
   }
   if (state.charging) {
-    const Color bolt = state.batteryPercent > 0 ? panel : foreground;
+    // A subdued foreground remains legible over the accent fill and the scene
+    // visible through the unfilled part of the battery.
+    const Color bolt = foreground;
     c.line({batteryX + 15, batteryY + 2}, {batteryX + 11, batteryY + 9}, bolt, 2);
     c.line({batteryX + 11, batteryY + 9}, {batteryX + 16, batteryY + 9}, bolt, 2);
     c.line({batteryX + 16, batteryY + 9}, {batteryX + 12, batteryY + 14}, bolt, 2);

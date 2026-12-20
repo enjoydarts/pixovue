@@ -10,6 +10,7 @@ test-pixovue:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/framebuffer_region_test.cpp -o build/host/framebuffer-region
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_test.cpp -o build/host/traffic
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_restrictions_test.cpp -o build/host/traffic-restrictions
@@ -22,6 +23,7 @@ test-pixovue:
 	build/host/core
 	build/host/render
 	build/host/status-overlay
+	build/host/framebuffer-region
 	for fixture in tests/fixtures/board/*.json; do build/host/board "$$fixture" || exit 1; done
 	build/host/traffic
 	build/host/traffic-restrictions

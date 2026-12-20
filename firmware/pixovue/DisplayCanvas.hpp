@@ -3,7 +3,9 @@
 
 #include "Antialias.hpp"
 #include "DevicePlatform.hpp"
+#include "FramebufferRegion.hpp"
 #include "SmoothFont.hpp"
+#include "StatusOverlay.hpp"
 #include "render.hpp"
 
 namespace pixovue {
@@ -14,10 +16,16 @@ struct RenderResources {
   size_t clockCapacity = 0;
   bool clockValid = false;
   int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
+  uint8_t* statusBase = nullptr;
+  size_t statusCapacity = 0;
+  bool statusValid = false;
+  StatusOverlayRect statusRect{};
   void invalidateClock() { clockValid = false; }
+  void invalidateStatus() { statusValid = false; }
   ~RenderResources() {
     if (gradient) heap_caps_free(gradient);
     if (clockBase) heap_caps_free(clockBase);
+    if (statusBase) heap_caps_free(statusBase);
   }
 };
 class DisplayCanvas final : public Canvas, public aa::PixelWriter {
@@ -282,6 +290,30 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     }
     display_.drawString(str.c_str(), x, y);
     display_.setTextSize(1);
+  }
+  bool captureStatusBackdrop() {
+    auto& r = resources_;
+    r.statusValid = false;
+    const auto rect = statusOverlayRect(width(), height());
+    const size_t need = size_t(rect.w) * rect.h * platform_.bytesPerPixel();
+    if (!need) return false;
+    if (need > r.statusCapacity) {
+      if (r.statusBase) heap_caps_free(r.statusBase);
+      r.statusBase = static_cast<uint8_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      r.statusCapacity = r.statusBase ? need : 0;
+    }
+    r.statusRect = rect;
+    r.statusValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()),
+        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity);
+    return r.statusValid;
+  }
+  bool restoreStatusBackdrop() {
+    auto& r = resources_;
+    const auto rect = statusOverlayRect(width(), height());
+    if (!r.statusValid || rect.x != r.statusRect.x || rect.y != r.statusRect.y ||
+        rect.w != r.statusRect.w || rect.h != r.statusRect.h) return false;
+    return restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
+        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity);
   }
   void clockBackdrop() override {
     if (!cacheClock_) return;

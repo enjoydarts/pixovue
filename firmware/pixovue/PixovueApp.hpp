@@ -1799,6 +1799,7 @@ class App {
     refreshDeviceStatus(now, epoch, scene, ui);
     if (diagnosticOpen_) {
       deviceStatusDrawn_ = false;
+      renderResources_.invalidateStatus();
       drawDiagnosticFrame(now);
       return;
     }
@@ -1847,6 +1848,7 @@ class App {
                       true);
 #endif
         }
+        canvas.captureStatusBackdrop();
         drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
         platform_.update();
         drawnDeviceStatus_ = deviceStatus_;
@@ -1862,11 +1864,15 @@ class App {
       lastPhase_ = themePhase(minute);
       lastTrusted_ = trusted_;
     }
-    // The status corner is independent of the scene fingerprint and clock patch.
-    // Its opaque background lets it be refreshed without repainting the scene.
+    // Restore the native scene pixels and redraw the transparent status corner.
+    // The underlying gradient and the clock patch remain independent.
     if (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_) {
       const auto start = esp_timer_get_time();
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene, false);
+      if (!canvas.restoreStatusBackdrop()) {
+        dirty_ = true; // If the backdrop could not be captured, redraw the scene instead of leaving ghost text.
+        return;
+      }
       drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
       const auto rect = statusOverlayRect(canvas.width(), canvas.height());
       platform_.update(rect.x, rect.y, rect.w, rect.h);

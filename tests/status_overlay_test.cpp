@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace pixovue;
@@ -9,13 +10,17 @@ using namespace pixovue;
 struct Mock : Canvas {
   int width = 1280, height = 800, calls = 0;
   std::vector<std::string> texts;
+  std::vector<std::tuple<int, int, int, int>> rects;
   void check(int x, int y, int w, int h) {
     assert(x >= 0 && y >= 0 && w >= 0 && h >= 0);
     assert(x + w <= width && y + h <= height);
     ++calls;
   }
   void fill(Color) override { ++calls; }
-  void rect(int x, int y, int w, int h, Color) override { check(x, y, w, h); }
+  void rect(int x, int y, int w, int h, Color) override {
+    check(x, y, w, h);
+    rects.emplace_back(x, y, w, h);
+  }
   void line(Point a, Point b, Color, int) override {
     assert(a.x >= 0 && a.x <= width && a.y >= 0 && a.y <= height);
     assert(b.x >= 0 && b.x <= width && b.y >= 0 && b.y <= height);
@@ -41,10 +46,14 @@ int main() {
   unknown.time = "12:34";
   drawStatusOverlay(canvas, unknown, canvas.width, canvas.height);
   assert(canvas.calls > 0);
+  for (const auto& [x, y, w, h] : canvas.rects) {
+    assert(w < rect.w || h < rect.h || x > rect.x || y > rect.y);
+  }
   assert(canvas.texts.size() == 3 && canvas.texts[0] == "12:34" && canvas.texts[1] == "--%" &&
          canvas.texts[2] == "WiFi");
 
   canvas.calls = 0;
+  canvas.rects.clear();
   canvas.texts.clear();
   auto full = unknown;
   full.batteryPercent = 100;
@@ -53,6 +62,9 @@ int main() {
   full.wifiBars = 4;
   drawStatusOverlay(canvas, full, canvas.width, canvas.height);
   assert(canvas.calls > 0);
+  for (const auto& [x, y, w, h] : canvas.rects) {
+    assert(w < rect.w || h < rect.h || x > rect.x || y > rect.y);
+  }
   assert(canvas.texts.size() == 3 && canvas.texts[1] == "100%");
   assert(full != unknown && full == full);
 
