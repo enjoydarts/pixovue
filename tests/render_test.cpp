@@ -5,7 +5,9 @@
 #include <set>
 using namespace pixovue;
 struct Mock : Canvas {
+  struct TextCall { int x, y, px; std::string value; };
   int w = 1280, h = 800, calls = 0, mapCalls = 0, lineCalls = 0;
+  std::vector<TextCall> texts;
   uint64_t shape = 0;
   void record(int v) { shape = (shape ^ static_cast<uint32_t>(v)) * 1099511628211ULL; }
   bool mapAvailable = true;
@@ -30,10 +32,11 @@ struct Mock : Canvas {
     ++calls;
     record(3); record(c.x); record(c.y); record(r); record(color.r);
   }
-  void text(int x, int y, int px, std::string_view, Color, bool, bool) override {
+  void text(int x, int y, int px, std::string_view value, Color, bool, bool) override {
     point(x, y);
     assert(y >= px);
     ++calls;
+    texts.push_back({x, y, px, std::string(value)});
   }
   bool mapPng(int x, int y, int width, int height, const uint8_t* data, size_t size) override {
     assert(x >= 0 && y >= 0 && width > 0 && height > 0 && data && size);
@@ -60,7 +63,7 @@ int main() {
   auto fixture = fixtureData();
   for (int h : {800, 720}) {
     c.h = h;
-    for (unsigned i = 0; i < 10; ++i) {
+    for (unsigned i = 0; i <= static_cast<unsigned>(SceneId::Night); ++i) {
       render(c, static_cast<SceneId>(i), fixture, 1280, h);
       render(c, static_cast<SceneId>(i), Data{}, 1280, h);
     }
@@ -74,6 +77,23 @@ int main() {
   fixture.todayCalls = 37;
   fixture.monthCalls = 810;
   fixture.costObserved = "10:00";
+  c.texts.clear();
+  c.h = 800;
+  render(c, SceneId::Cost, fixture, 1280, 800);
+  bool largeToday = false, largeMonth = false;
+  for (const auto& text : c.texts) {
+    if (text.value == "0.42" && text.px == 240) largeToday = true;
+    if (text.value == "12.35" && text.px == 160) largeMonth = true;
+  }
+  assert(largeToday && largeMonth);
+  fixture.todayUsd = 9999999.99;
+  c.texts.clear();
+  render(c, SceneId::Cost, fixture, 1280, 720);
+  bool boundedMaximum = false;
+  for (const auto& text : c.texts)
+    if (text.value == "9999999.99" && text.px <= 174 && text.px >= 48) boundedMaximum = true;
+  assert(boundedMaximum);
+  fixture.todayUsd = 0.42;
   fixture.trafficOverviewValid = true;
   fixture.trafficArea = "東京・主要道路";
   fixture.trafficObserved = "12/20 10:00";
@@ -130,6 +150,7 @@ int main() {
   assert(c.mapCalls == 2 && c.lineCalls == linesBeforeFallback);
   c.w = 800;
   c.h = 480;
+  render(c, SceneId::Cost, fixture, 800, 480);
   render(c, SceneId::Indoor, fixture, 800, 480);
   render(c, SceneId::Indoor, Data{}, 800, 480);
   render(c, SceneId::News, fixture, 800, 480);

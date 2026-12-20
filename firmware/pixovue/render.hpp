@@ -589,22 +589,44 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.text(m, 108, 48, "Sifto 利用コスト", white);
       c.text(width - m, 108, 22, "推定・USD", muted, true);
       if (d.costValid) {
-        const int left = width * 35 / 100, right = width * 70 / 100;
-        const auto money = [](double value) {
-          if (value > 0 && value < .0001) return std::string("<$0.0001");
-          return "$" + number(value, value > 0 && value < .01 ? 4 : 2);
+        // Keep large values numeric: the 240px native atlas has smooth digits and
+        // a decimal point, while currency symbols live in the small UI atlas.
+        const auto amount = [](double value) {
+          if (value > 0 && value < .0001) return std::string("0.0001");
+          return number(value, value > 0 && value < .01 ? 4 : 2);
         };
-        const auto today = money(d.todayUsd), month = money(d.monthUsd);
-        const int figureWidth = (right - left) - 32;
-        const int todaySize = std::min(104, figureWidth * 2 / int(today.size()));
-        const int monthSize = std::min(76, figureWidth * 2 / int(month.size()));
-        c.text(left, height / 2 - 130, 30, "今日　" + (d.costDate.empty() ? std::string("—") : d.costDate), muted, false, true);
-        c.text(left, height / 2 - 10, todaySize, today, rgb(0x8fe2c2), false, true);
-        c.text(left, height / 2 + 82, 26, std::to_string(d.todayCalls) + " 回", muted, false, true);
-        c.text(right, height / 2 - 105, 30, "今月　" + (d.costMonth.empty() ? std::string("—") : d.costMonth), muted, false, true);
-        c.text(right, height / 2 + 10, monthSize, month, white, false, true);
-        c.text(right, height / 2 + 82, 26, std::to_string(d.monthCalls) + " 回", muted, false, true);
-        if (!d.costObserved.empty()) c.text(width / 2, bottom, 20, "更新 " + d.costObserved, muted, false, true);
+        const auto today = amount(d.todayUsd), month = amount(d.monthUsd);
+        const bool compact = height < 600;
+        const int contentWidth = width - 2 * m - 40;
+        // DisplayCanvas measures the real glyph advances and shrinks a line to
+        // fit. This estimate also bounds the requested size for other canvases.
+        const auto fitSize = [contentWidth](const std::string& value, int preferred) {
+          return std::min(preferred, std::max(48, contentWidth * 100 / (62 * int(value.size()))));
+        };
+        const int todayLabelY = compact ? 154 : height * 22 / 100;
+        const int todayValueY = compact ? 260 : height * 47 / 100;
+        const int monthLabelY = compact ? 326 : height * 60 / 100;
+        const int monthValueY = compact ? 418 : height * 79 / 100;
+        const int todaySize = fitSize(today, compact ? 120 : 240);
+        const int monthSize = fitSize(month, compact ? 92 : 160);
+        const auto label = [](std::string_view period, const std::string& date, uint32_t calls) {
+          std::string out(period);
+          if (!date.empty()) out += "　" + date;
+          out += "　・　" + std::to_string(calls) + " 回";
+          return out;
+        };
+        auto todayLabel = label("今日", d.costDate, d.todayCalls);
+        auto monthLabel = label("今月", d.costMonth, d.monthCalls);
+        if (d.todayUsd > 0 && d.todayUsd < .0001) todayLabel += "　・　表示額未満";
+        if (d.monthUsd > 0 && d.monthUsd < .0001) monthLabel += "　・　表示額未満";
+        c.text(width / 2, todayLabelY, compact ? 21 : 27,
+               todayLabel, muted, false, true);
+        c.text(width / 2, todayValueY, todaySize, today, rgb(0x8fe2c2), false, true);
+        c.text(width / 2, monthLabelY, compact ? 20 : 25,
+               monthLabel, muted, false, true);
+        c.text(width / 2, monthValueY, monthSize, month, white, false, true);
+        if (!compact && !d.costObserved.empty())
+          c.text(width / 2, bottom, 20, d.costObserved, muted, false, true);
       } else {
         c.text(width / 2, height / 2, 48, "コストデータ未取得", muted, false, true);
       }
