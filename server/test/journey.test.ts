@@ -111,3 +111,41 @@ test("reads a bounded multi-page day before redacting and simplifying the route"
   assert.ok(result?.payload?.points?.length);
   assert.ok(result.payload.points.length <= 128);
 });
+
+test("shows a labeled last measured locality when today's route has no valid fixes", async () => {
+  const requests: RequestInit[] = [];
+  const lastFix = { device_id: "owned-device", data: { status: "ok", lat: 35.123456, lon: 139.654321,
+    accuracy_m: 55, observed_at: "2026-12-19T22:36:30Z" } };
+  const result = await fetchJourney({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, mockFetch([
+    { data: { distance_m: 0 } },
+    { data: [{ status: "no_fix" }, { status: "timeout" }], next_cursor: null, has_more: false },
+    lastFix,
+    { response: { location: [{ prefecture: "千葉県", city: "柏市", distance: 120 }] } },
+  ], requests));
+  assert.equal(result?.payload?.locality, "前回測位 12/20 07:36 千葉県柏市周辺");
+  assert.equal(result?.payload?.distanceKm, 0);
+  assert.equal(result?.payload?.routeStatus, "insufficient");
+  assert.equal(result?.payload?.map, undefined);
+  assert.equal(result?.payload?.points, undefined);
+  assert.equal(JSON.parse(String(requests[2]?.body)).params.name, "get_latest_location");
+  assert.equal(JSON.stringify(result).includes("35.123456"), false);
+  assert.equal(JSON.stringify(result).includes("139.654321"), false);
+});
+
+test("last measured locality is omitted for stale, future, wrong-device or imprecise position", async () => {
+  for (const [observedAt, accuracy, device] of [
+    ["2026-12-19T10:14:00Z", 55, "owned-device"],
+    ["2026-12-20T10:16:00Z", 55, "owned-device"],
+    ["2026-12-20T09:00:00Z", 1001, "owned-device"],
+    ["2026-12-20T09:00:00Z", 55, "different-device"],
+  ] as const) {
+    const requests: RequestInit[] = [];
+    const result = await fetchJourney({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, mockFetch([
+      { data: { distance_m: 0 } }, { data: [], next_cursor: null, has_more: false },
+      { device_id: device, data: { status: "ok", lat: 35.12, lon: 139.65, accuracy_m: accuracy, observed_at: observedAt } },
+    ], requests));
+    assert.equal(result?.payload?.locality, undefined);
+    assert.equal(result?.payload?.distanceKm, 0);
+    assert.equal(requests.length, 3);
+  }
+});

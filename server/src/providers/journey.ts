@@ -296,6 +296,23 @@ export async function fetchJourney(
       } catch {
         // A history-only failure leaves the consented distance usable.
       }
+      // A stationary device or a day of failed fixes may have no route-eligible
+      // points. Display the last measured municipality explicitly as historical.
+      if (!payload.locality) {
+        try {
+          const latest = await readGeoLogKitLatestLocation(env, now, fetcher, DAY_MS);
+          if (latest && latest.accuracyM !== null && latest.accuracyM <= 1000) {
+            const locality = await resolveCoarseLocality(latest.latitude, latest.longitude, fetcher);
+            if (locality) {
+              const measuredAt = new Date(Date.parse(latest.observedAt) + 9 * 3_600_000);
+              const timeLabel = measuredAt.toISOString().slice(5, 16).replace('-', '/').replace('T', ' ');
+              payload.locality = `前回測位 ${timeLabel} ${locality}`;
+            }
+          }
+        } catch {
+          // A location-only failure must not discard the distance, route or map.
+        }
+      }
       // A missing scope/history error does not discard the coordinate-free
       // daily distance. The history request's error details are never logged.
     }
