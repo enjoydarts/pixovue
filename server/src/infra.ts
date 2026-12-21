@@ -238,7 +238,9 @@ function serviceObservation(source:SourceRow|undefined,state:ReturnType<typeof s
  if(['major_outage','partial_outage','degraded'].includes(state.severity))return {...base,kind:'official_incident',status:state.severity};
  if(specific?.kind==='no_report'||specific?.kind==='report_only')return specific;
  const actual=passive.find(e=>e.status==='self_observed_degraded')??passive.find(e=>e.status==='responding')??passive.find(e=>e.status==='auth_or_quota')??passive.find(e=>e.status==='insufficient');
- if(actual)return {kind:'passive',status:actual.status,scope:`${actual.producer} / ${actual.route} / ${actual.operation}`.slice(0,96),observedAt:actual.windowEnd,expiresAt:new Date(Date.parse(actual.windowEnd)+30*60000).toISOString(),reason:actual.reason};
+ if(actual){const scope=actual.producer==='trendivis'&&actual.operation==='daily_index'?'Trendivis 日次指数・直接':actual.producer==='trendivis'&&actual.operation==='us_live'?'Trendivis 米国ライブ・直接':`${actual.producer} / ${actual.route} / ${actual.operation}`.slice(0,96);
+  return {kind:'passive',status:actual.status,scope,observedAt:actual.status==='responding'?actual.lastSuccess??actual.windowEnd:actual.windowEnd,expiresAt:actual.expiresAt,reason:actual.reason};}
+ const expired=passive.find(e=>e.status==='stale');if(expired&&!specific)return {kind:'stale',status:'stale',scope:`${expired.producer} / ${expired.route} / ${expired.operation}`.slice(0,96),observedAt:expired.lastSuccess??expired.windowEnd,expiresAt:expired.expiresAt,reason:'previous passive observation expired'};
  if(specific)return specific;
  return {...base,kind:state.eventId?'report_only':state.monitoring==='page'&&observedAt?'page_only':'unknown',status:'unknown'};
 }

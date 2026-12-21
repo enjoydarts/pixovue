@@ -57,3 +57,11 @@ test('signed receiver is disabled by default, rejects invalid auth, and stores s
  assert.equal(windows.size,1);
  assert.equal((await acceptPassiveBatch(request(),env,new Date('2026-12-21T08:00:00Z'))).body.accepted,0);
 });
+
+test('market scheduled observations use the exact completed operation rather than inference request frequency',async()=>{
+ const row={producer:'trendivis',provider:'jquants',route:'direct',region:'global',tier:'scheduled',operation:'daily_index',model:'',bucket_id:'daily',window_end:Date.parse('2026-12-21T08:00:00Z')/1000,success_count:1,timeout_count:0,http_5xx:0,rate_limited:0,auth_or_quota:0,invalid_data_count:0,expected_requests:1,p95_ms:900,last_success:Date.parse('2026-12-21T07:59:59Z')/1000,sampled_at:Date.parse('2026-12-21T08:00:00Z')/1000};
+ const db={prepare:()=>({bind:()=>({all:async()=>({results:[row]})})})};
+ const [fresh]=await latestPassiveEvidence(db,['jquants'],new Date('2026-12-21T13:00:00Z'));assert.equal(fresh?.status,'responding');assert.equal(fresh?.operation,'daily_index');assert.equal(fresh?.expiresAt,'2026-12-22T10:00:00.000Z');
+ const [old]=await latestPassiveEvidence(db,['jquants'],new Date('2026-12-22T11:00:00Z'));assert.equal(old?.status,'stale');
+ const incomplete={...row,success_count:0,invalid_data_count:1};const failedDb={prepare:()=>({bind:()=>({all:async()=>({results:[incomplete]})})})};assert.equal((await latestPassiveEvidence(failedDb,['jquants'],new Date('2026-12-21T13:00:00Z')))[0]?.status,'insufficient');
+});

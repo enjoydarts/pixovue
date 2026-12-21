@@ -53,19 +53,49 @@ export function validatePassiveBatch(input:unknown,now?:Date):EvidenceWindow[] {
  return rows;
 }
 
-export interface PassiveEvidenceSummary extends EvidenceVerdict {producer:EvidenceProducer;provider:EvidenceProvider;route:EvidenceRoute;region:string;tier:string;operation:string;model:string|null;windowStart:string;windowEnd:string;successCount:number;timeoutCount:number;http5xx:number;rateLimited:number;authOrQuota:number;invalidDataCount:number;expectedRequests:number;p95Ms:number|null;lastSuccess:string|null;}
+export interface PassiveEvidenceSummary extends EvidenceVerdict {
+ producer:EvidenceProducer;provider:EvidenceProvider;route:EvidenceRoute;region:string;tier:string;operation:string;model:string|null;
+ windowStart:string;windowEnd:string;expiresAt:string;successCount:number;timeoutCount:number;http5xx:number;rateLimited:number;authOrQuota:number;invalidDataCount:number;expectedRequests:number;p95Ms:number|null;lastSuccess:string|null;
+}
 type EvidenceDb={prepare(sql:string):any;batch?(statements:any[]):Promise<any[]>};
+const scheduledValidity=(producer:string,provider:string,route:string,operation:string)=>{
+ if(producer!=='trendivis'||route!=='direct'||!['eodhd','jquants'].includes(provider))return 0;
+ if(operation==='daily_index')return 26*3600_000;
+ if(provider==='eodhd'&&operation==='us_live')return 25*60_000;
+ return 0;
+};
 export async function latestPassiveEvidence(db:EvidenceDb,providerIds:EvidenceProvider[],now=new Date()):Promise<PassiveEvidenceSummary[]> {
- const cutoff=Math.floor((now.getTime()-15*60_000)/1000),ids=[...new Set(providerIds)].filter(id=>enumValue(id,EVIDENCE_PROVIDERS));if(!ids.length)return [];
- const rows=await db.prepare(`SELECT producer,provider,route,region,tier,operation,model,bucket_id,window_end,success_count,timeout_count,http_5xx,rate_limited,auth_or_quota,invalid_data_count,expected_requests,p95_ms,last_success,sampled_at FROM infra_evidence_windows WHERE provider IN (${ids.map((_,i)=>`?${i+1}`).join(',')}) AND window_end>=?${ids.length+1} ORDER BY window_end DESC`).bind(...ids,cutoff).all();
- const groups=new Map<string,any[]>();for(const r of rows.results??[]){const key=[r.producer,r.provider,r.route,r.region,r.tier,r.operation,r.model??''].join('\0');const a=groups.get(key)??[];if(a.length<3)a.push(r);groups.set(key,a)}
- return [...groups.values()].map(a=>{const h=a[0],sum=(k:string)=>a.reduce((n,r)=>n+Number(r[k]??0),0),success=sum('success_count'),timeouts=sum('timeout_count'),fives=sum('http_5xx'),rate=sum('rate_limited'),auth=sum('auth_or_quota'),invalid=sum('invalid_data_count'),attempts=success+timeouts+fives+rate+auth+invalid,last=Math.max(0,...a.map(r=>Number(r.last_success??0))),end=Math.max(...a.map(r=>Number(r.window_end))),age=now.getTime()-end*1000;let verdict:EvidenceVerdict;
-  if(age>30*60_000)verdict={status:'stale',evidenceClass:'passive',reason:'observation window expired'};
+ const ids=[...new Set(providerIds)].filter(id=>enumValue(id,EVIDENCE_PROVIDERS));if(!ids.length)return [];
+ const end=Math.floor(now.getTime()/1000),cutoff=end-900,scheduledCutoff=end-4*86400;
+ // Keep one completed scheduled market window by exact operation, separately
+ // from high-frequency 15-minute inference observations. Future buckets are
+ // accepted for storage but are not displayed until the boundary has elapsed.
+ const rows=await db.prepare(`SELECT producer,provider,route,region,tier,operation,model,bucket_id,window_end,success_count,timeout_count,http_5xx,rate_limited,auth_or_quota,invalid_data_count,expected_requests,p95_ms,last_success,sampled_at FROM infra_evidence_windows WHERE provider IN (${ids.map((_,i)=>`?${i+1}`).join(',')}) AND window_end<=?${ids.length+1} AND (window_end>=?${ids.length+2} OR (producer='trendivis' AND route='direct' AND operation IN ('daily_index','us_live') AND window_end>=?${ids.length+3})) ORDER BY window_end DESC LIMIT 1024`).bind(...ids,end,cutoff,scheduledCutoff).all();
+ const groups=new Map<string,any[]>();
+ for(const row of rows.results??[]){
+  const key=[row.producer,row.provider,row.route,row.region,row.tier,row.operation,row.model??''].join('\0');
+  const windows=groups.get(key)??[];
+  const scheduled=scheduledValidity(row.producer,row.provider,row.route,row.operation);
+  if(windows.length<(scheduled?1:3))windows.push(row);
+  groups.set(key,windows);
+ }
+ return [...groups.values()].map(windows=>{
+  const h=windows[0],sum=(key:string)=>windows.reduce((total,row)=>total+Number(row[key]??0),0);
+  const success=sum('success_count'),timeouts=sum('timeout_count'),fives=sum('http_5xx'),rate=sum('rate_limited'),auth=sum('auth_or_quota'),invalid=sum('invalid_data_count'),expected=sum('expected_requests');
+  const attempts=success+timeouts+fives+rate+auth+invalid,last=Math.max(0,...windows.map(r=>Number(r.last_success??0))),latest=Math.max(...windows.map(r=>Number(r.window_end)));
+  const scheduled=scheduledValidity(h.producer,h.provider,h.route,h.operation),validity=scheduled||15*60_000,expiresAt=new Date(latest*1000+validity).toISOString();
+  const age=now.getTime()-latest*1000;
+  let verdict:EvidenceVerdict;
+  if(age<0||age>validity)verdict={status:'stale',evidenceClass:'passive',reason:'observation window expired'};
   else if(auth>0&&success===0&&timeouts===0&&fives===0&&rate===0&&invalid===0)verdict={status:'auth_or_quota',evidenceClass:'passive',reason:'provider authentication or quota failure'};
   else if(attempts>=20&&(timeouts+fives)/attempts>=0.5||timeouts+fives>=3)verdict={status:'self_observed_degraded',evidenceClass:'passive',reason:'repeated timeout or upstream server failures'};
-  else if(!['jquants','eodhd'].includes(h.provider)&&success>=3&&last>0&&now.getTime()-last*1000<=15*60_000)verdict={status:'responding',evidenceClass:'passive',reason:'recent successful requests observed'};
+  else if(scheduled&&expected>0&&success===expected&&attempts===expected&&last>0&&now.getTime()-last*1000<=validity)verdict={status:'responding',evidenceClass:'passive',reason:'the latest scheduled operation completed successfully; scope limited to that operation'};
+  else if(!['jquants','eodhd'].includes(h.provider)&&success>=3&&last>0&&now.getTime()-last*1000<=validity)verdict={status:'responding',evidenceClass:'passive',reason:'recent successful requests observed'};
   else verdict={status:'insufficient',evidenceClass:'passive',reason:'insufficient recent independent requests'};
-  return {...verdict,producer:h.producer,provider:h.provider,route:h.route,region:h.region,tier:h.tier,operation:h.operation,model:h.model??null,windowStart:new Date(Math.min(...a.map(r=>Number(r.window_end)))*1000).toISOString(),windowEnd:new Date(end*1000).toISOString(),successCount:success,timeoutCount:timeouts,http5xx:fives,rateLimited:rate,authOrQuota:auth,invalidDataCount:invalid,expectedRequests:sum('expected_requests'),p95Ms:null,lastSuccess:last?new Date(last*1000).toISOString():null};});
+  return {...verdict,producer:h.producer,provider:h.provider,route:h.route,region:h.region,tier:h.tier,operation:h.operation,model:h.model??null,
+   windowStart:new Date((Math.min(...windows.map(r=>Number(r.window_end)))-300)*1000).toISOString(),windowEnd:new Date(latest*1000).toISOString(),expiresAt,
+   successCount:success,timeoutCount:timeouts,http5xx:fives,rateLimited:rate,authOrQuota:auth,invalidDataCount:invalid,expectedRequests:expected,p95Ms:null,lastSuccess:last?new Date(last*1000).toISOString():null};
+ });
 }
 export async function prunePassiveEvidence(db:EvidenceDb,now=new Date()):Promise<void>{const cutoff=Math.floor((now.getTime()-30*86400_000)/1000);await db.batch?.([db.prepare('DELETE FROM infra_evidence_windows WHERE window_end<?1').bind(cutoff),db.prepare('DELETE FROM infra_evidence_batches WHERE received_at<?1').bind(cutoff)]);}
 
