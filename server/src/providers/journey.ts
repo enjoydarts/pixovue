@@ -121,6 +121,19 @@ async function callTool(
   return toolData(response);
 }
 
+/** Restricted measured position read shared by location-dependent scenes. */
+export async function readGeoLogKitLatestLocation(env: JourneyEnv, now: Date, fetcher: typeof fetch, maxAgeMs: number): Promise<import('./location.ts').AuthorizedLocation|null> {
+  const token = env.GEOLOGKIT_ACCESS_TOKEN?.trim(), deviceId=env.GEOLOGKIT_DEVICE_ID?.trim();
+  if (!token || !deviceId || env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return null;
+  const raw=object(await callTool(DEFAULT_MCP_URL,token,'get_latest_location',{device_id:deviceId},fetcher));
+  const point=object(raw?.data);
+  if (!point || raw?.device_id!==deviceId || point.status!=='ok' || !finite(point.lat) || !finite(point.lon) ||
+      Math.abs(point.lat)>90 || Math.abs(point.lon)>180) return null;
+  const at=typeof point.observed_at==='string'?Date.parse(point.observed_at):NaN;
+  if(!Number.isFinite(at)||at>now.getTime()||now.getTime()-at>maxAgeMs)return null;
+  return {latitude:point.lat,longitude:point.lon,observedAt:isoSeconds(new Date(at)),accuracyM:finite(point.accuracy_m)&&point.accuracy_m>0?point.accuracy_m:null};
+}
+
 function finite(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
 
 async function completeHistory(url: string, token: string, common: Record<string, unknown>,

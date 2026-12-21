@@ -1,5 +1,6 @@
-import { requestJson, SourceError, isoSeconds } from '../types.ts';
+import { SourceError, isoSeconds } from '../types.ts';
 import type { AstronomyEnv } from './astronomy.ts';
+import { readAuthorizedLocation } from './location.ts';
 
 export type TrafficEnv = AstronomyEnv & {
   TOMTOM_API_KEY?: string;
@@ -295,18 +296,10 @@ export type TrafficArea = { bbox: [number, number, number, number] };
 /** Derive a coarse bounding box in memory; the service and the device never receive the exact fix. */
 export async function fetchTrafficLocation(env: TrafficEnv, now: Date, fetcher: typeof fetch = fetch): Promise<TrafficArea | null> {
   try {
-    const token = env.VISTINK_AMBIENT_READ_TOKEN ?? env.VISTINK_LOCATION_READ_TOKEN;
-    if (!token) return null;
-    const origin = new URL(env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com');
-    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return null;
-    const location = record(await requestJson(new URL('/v1/location', origin).href, {
-      headers: {Accept:'application/json', Authorization:`Bearer ${token}`}, cache:'no-store',
-    }, fetcher, 8192, 6000));
-    const lat = location?.latitude, lon = location?.longitude;
-    const at = typeof location?.observedAt === 'string' ? Date.parse(location.observedAt) : NaN;
-    if (typeof lat !== 'number' || !Number.isFinite(lat) || lat < japan.minLat || lat > japan.maxLat ||
-        typeof lon !== 'number' || !Number.isFinite(lon) || lon < japan.minLon || lon > japan.maxLon ||
-        !Number.isFinite(at) || at > now.getTime() || now.getTime() - at > 86400000) return null;
+    const location = await readAuthorizedLocation(env, now, fetcher, 86400000);
+    if (!location) return null;
+    const {latitude:lat,longitude:lon} = location;
+    if (lat<japan.minLat || lat>japan.maxLat || lon<japan.minLon || lon>japan.maxLon) return null;
     const latitude = Math.round(lat / 0.05) * 0.05, longitude = Math.round(lon / 0.05) * 0.05;
     const halfLat = 30 / 111.195, halfLon = 30 / (111.195 * Math.cos(latitude * Math.PI / 180));
     const bbox: TrafficArea['bbox'] = [Math.max(japan.minLon, longitude-halfLon), Math.max(japan.minLat, latitude-halfLat),

@@ -76,5 +76,21 @@
     "allowHeadlines": true
   },
   "renderQuality": "Auto",
-  "dithering": true
+  "dithering": true,
+  "disaster": {
+    "weatherAlertsEnabled": true,
+    "alertInterruptEnabled": true,
+    "alertNightPolling": true,
+    "eewEnabled": false,
+    "warningSound": true,
+    "forecastSound": true,
+    "nightWarning": true,
+    "nightForecast": false,
+    "nationwideWarning": false,
+    "warningDay": 40,
+    "warningNight": 25,
+    "forecastDay": 20,
+    "forecastNight": 20,
+    "forecastThreshold": 4
+  }
 }

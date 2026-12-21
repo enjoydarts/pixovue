@@ -78,6 +78,22 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   c["from"] = minuteText(s.chime.fromMinute);
   c["until"] = minuteText(s.chime.untilMinute);
   c["volumePct"] = s.chime.volumePct;
+  auto disaster = d["disaster"].to<JsonObject>();
+  const auto& a = s.disaster;
+  disaster["weatherAlertsEnabled"] = a.weatherAlertsEnabled;
+  disaster["alertInterruptEnabled"] = a.alertInterruptEnabled;
+  disaster["alertNightPolling"] = a.alertNightPolling;
+  disaster["eewEnabled"] = a.eewEnabled;
+  disaster["warningSound"] = a.warningSound;
+  disaster["forecastSound"] = a.forecastSound;
+  disaster["nightWarning"] = a.nightWarning;
+  disaster["nightForecast"] = a.nightForecast;
+  disaster["nationwideWarning"] = a.nationwideWarning;
+  disaster["warningDay"] = a.warningDay;
+  disaster["warningNight"] = a.warningNight;
+  disaster["forecastDay"] = a.forecastDay;
+  disaster["forecastNight"] = a.forecastNight;
+  disaster["forecastThreshold"] = a.forecastThreshold;
   auto p = d["privacy"].to<JsonObject>();
   p["hidePreciseLocation"] = true;
   p["allowHeadlines"] = s.allowHeadlines;
@@ -153,6 +169,24 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   s.chime.enabled = c["enabled"].as<bool>();
   s.chime.volumePct = c["volumePct"].as<uint8_t>();
   s.allowHeadlines = p["allowHeadlines"].as<bool>();
+  if (!d["disaster"].isNull()) {
+    auto a = d["disaster"].as<JsonObjectConst>();
+    if (a.isNull()) return false;
+    if (!a["weatherAlertsEnabled"].isNull()) { if (!a["weatherAlertsEnabled"].is<bool>()) return false; s.disaster.weatherAlertsEnabled = a["weatherAlertsEnabled"].as<bool>(); }
+    if (!a["alertInterruptEnabled"].isNull()) { if (!a["alertInterruptEnabled"].is<bool>()) return false; s.disaster.alertInterruptEnabled = a["alertInterruptEnabled"].as<bool>(); }
+    if (!a["alertNightPolling"].isNull()) { if (!a["alertNightPolling"].is<bool>()) return false; s.disaster.alertNightPolling = a["alertNightPolling"].as<bool>(); }
+    if (!a["eewEnabled"].isNull()) { if (!a["eewEnabled"].is<bool>()) return false; s.disaster.eewEnabled = a["eewEnabled"].as<bool>(); }
+    if (!a["warningSound"].isNull()) { if (!a["warningSound"].is<bool>()) return false; s.disaster.warningSound = a["warningSound"].as<bool>(); }
+    if (!a["forecastSound"].isNull()) { if (!a["forecastSound"].is<bool>()) return false; s.disaster.forecastSound = a["forecastSound"].as<bool>(); }
+    if (!a["nightWarning"].isNull()) { if (!a["nightWarning"].is<bool>()) return false; s.disaster.nightWarning = a["nightWarning"].as<bool>(); }
+    if (!a["nightForecast"].isNull()) { if (!a["nightForecast"].is<bool>()) return false; s.disaster.nightForecast = a["nightForecast"].as<bool>(); }
+    if (!a["nationwideWarning"].isNull()) { if (!a["nationwideWarning"].is<bool>()) return false; s.disaster.nationwideWarning = a["nationwideWarning"].as<bool>(); }
+    if (!a["warningDay"].isNull()) { if (!a["warningDay"].is<uint8_t>()) return false; s.disaster.warningDay = a["warningDay"].as<uint8_t>(); }
+    if (!a["warningNight"].isNull()) { if (!a["warningNight"].is<uint8_t>()) return false; s.disaster.warningNight = a["warningNight"].as<uint8_t>(); }
+    if (!a["forecastDay"].isNull()) { if (!a["forecastDay"].is<uint8_t>()) return false; s.disaster.forecastDay = a["forecastDay"].as<uint8_t>(); }
+    if (!a["forecastNight"].isNull()) { if (!a["forecastNight"].is<uint8_t>()) return false; s.disaster.forecastNight = a["forecastNight"].as<uint8_t>(); }
+    if (!a["forecastThreshold"].isNull()) { if (!a["forecastThreshold"].is<uint8_t>()) return false; s.disaster.forecastThreshold = a["forecastThreshold"].as<uint8_t>(); }
+  }
   if (!valid(s)) return false;
   output = s;
   return true;

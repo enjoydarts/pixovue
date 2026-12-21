@@ -18,6 +18,11 @@
 #include "Chime.hpp"
 #include "DevicePlatform.hpp"
 #include "Diagnostic.hpp"
+#include "DisasterData.hpp"
+#include "DmdataTransport.hpp"
+#include "DisasterTelegram.hpp"
+#include "DisasterSnapshot.hpp"
+#include "LiveSeismic.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
 #include "StatusOverlay.hpp"
@@ -116,6 +121,32 @@ class App {
   Controller controller_;
   miruba::DeviceConfig config_{};
   SharedData shared_{};
+  ambient::DisasterState disaster_{};
+  ambient::WeatherAlerts displayedAlerts_{};
+  std::shared_ptr<const ambient::TyphoonSnapshot> typhoons_, displayedTyphoons_;
+  std::shared_ptr<const ambient::SeismicSnapshot> seismic_, displayedSeismic_;
+  std::shared_ptr<const ambient::LiveSeismic> liveQuake_, liveTsunami_, displayedLiveQuake_, displayedLiveTsunami_;
+  bool seismicInterrupt_=false; int seismicTab_=0;
+
+  std::atomic<bool> seismicPending_{false};
+  int disasterTab_=0;
+
+  bool disasterDetail_ = false, disasterBanner_ = false, disasterFresh_ = false;
+  int disasterPage_ = 0;
+  uint32_t disasterRevision_ = 0, displayedDisasterRevision_ = 0, disasterDetailUntil_ = 0;
+  std::atomic<bool> weatherAlertsEnabled_{true}, alertNightPolling_{true}, eewEnabled_{false};
+  eew::State eewState_{};
+  eew::Preferences eewPrefs_{};
+  struct EewNotice { char event[41]{}, hypocenter[121]{}, intensity[16]{}; eew::Kind kind=eew::Kind::Warning; eew::Target target=eew::Target::Unknown; bool canceled=false; int64_t reportedAt=0; uint32_t received=0; } eewNotice_{}, displayedEew_{};
+  std::atomic<uint32_t> eewGeneration_{0}, audioGeneration_{0};
+  std::atomic<bool> eewConnected_{false};
+  bool eewDetail_=false;
+  const char* renderedView_="boot";
+  uint32_t shownEew_=0;
+  struct AudioCommand { uint8_t volume=0; d1001::D1001Chime::Tone tone=d1001::D1001Chime::Tone::Warning; uint32_t generation=0, deadline=0; bool preview=false; char event[41]{}; };
+  QueueHandle_t alarmQueue_=nullptr;
+
+
   AmbientEndpoint ambientEndpoint_{};
   std::atomic<uint32_t> ambientGeneration_{1}, ambientEnabledMask_{0};
   std::atomic<bool> ambientAuthBlocked_{false}, chimeFailed_{false};
@@ -162,15 +193,50 @@ class App {
     static_cast<App*>(context)->ambientNetwork();
     vTaskDelete(nullptr);
   }
+  static void disasterTask(void* context) {
+    static_cast<App*>(context)->disasterNetwork();
+    vTaskDelete(nullptr);
+  }
+  static void eewTask(void* context) {
+    static_cast<App*>(context)->eewNetwork();
+    vTaskDelete(nullptr);
+  }
+  bool audioAllowed(const AudioCommand& cmd) {
+    if(!trusted_||cmd.generation!=audioGeneration_)return false;
+    if(cmd.preview)return true;
+    if(!eewEnabled_||!cmd.event[0])return false;
+    bool active=false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    for(const auto& event:eewState_.events)if(event.used&&event.id==cmd.event){
+      const bool warning=cmd.tone==d1001::D1001Chime::Tone::Warning;
+      const auto& version=warning?event.warning:event.forecast;
+      active=version.active&&!version.muted&&(warning||!event.warning.active);break;
+    }
+    xSemaphoreGive(lock_);
+    return active;
+  }
   static void chimeTask(void* context) {
     auto& app = *static_cast<App*>(context);
     d1001::D1001Chime player;
-    uint8_t volume = 0;
-    while (xQueueReceive(app.chimeQueue_, &volume, portMAX_DELAY) == pdTRUE) {
+    for (;;) {
+      AudioCommand alarm{};
+      if (app.alarmQueue_ && xQueueReceive(app.alarmQueue_, &alarm, 0)==pdTRUE) {
+        if (!alarm.volume || static_cast<int32_t>(millis()-alarm.deadline)>=0 || !app.audioAllowed(alarm)) continue;
+        if (!player.begin() || !player.play(alarm.volume,alarm.tone,[&](){
+          if(!app.audioAllowed(alarm))return false;
+          AudioCommand pending{};
+          if(xQueuePeek(app.alarmQueue_,&pending,0)==pdTRUE&&!pending.preview){
+            if(alarm.preview||(alarm.tone==d1001::D1001Chime::Tone::Forecast&&pending.tone==d1001::D1001Chime::Tone::Warning))return false;
+          }
+          return true;
+        })) app.chimeFailed_=true;
+        continue;
+      }
+      uint8_t volume=0;
+      if (xQueueReceive(app.chimeQueue_, &volume, pdMS_TO_TICKS(20))!=pdTRUE) continue;
       if (!app.chimeEnabled_ || !app.trusted_ || app.night_ || !volume) continue;
-      if (!player.begin() || !player.play(volume)) app.chimeFailed_ = true;
+      if (!player.begin() || !player.play(volume,d1001::D1001Chime::Tone::Chime,[&](){return !app.alarmQueue_ || uxQueueMessagesWaiting(app.alarmQueue_)==0;})) app.chimeFailed_=true;
     }
-    vTaskDelete(nullptr);
   }
   void refreshSceneSettings() {
     uint32_t mask = 0;
@@ -179,6 +245,25 @@ class App {
     ambientEnabledMask_ = mask;
     trafficEnabled_ = enabled(SceneId::Traffic);
     chimeEnabled_ = settings_.chime.enabled;
+    weatherAlertsEnabled_ = settings_.disaster.weatherAlertsEnabled;
+    alertNightPolling_ = settings_.disaster.alertNightPolling;
+    eewEnabled_ = settings_.disaster.eewEnabled;
+    if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    const auto& d = settings_.disaster;
+    eewPrefs_.warning=d.warningSound; eewPrefs_.forecast=d.forecastSound;
+    eewPrefs_.nightWarning=d.nightWarning; eewPrefs_.nightForecast=d.nightForecast; eewPrefs_.nationwideWarning=d.nationwideWarning;
+    eewPrefs_.warningDay=d.warningDay; eewPrefs_.warningNight=d.warningNight; eewPrefs_.forecastDay=d.forecastDay; eewPrefs_.forecastNight=d.forecastNight;
+    eewPrefs_.forecastThreshold=d.forecastThreshold;
+    if (!eewEnabled_) { eewState_.clear(); eewNotice_={}; ++eewGeneration_; ++audioGeneration_; }
+    if (lock_) xSemaphoreGive(lock_);
+    if (lock_ && !weatherAlertsEnabled_) {
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{};
+      typhoons_.reset();
+      ++disasterRevision_;
+      xSemaphoreGive(lock_);
+      disasterDetail_ = false;
+    }
   }
   void refreshDeviceStatus(uint32_t now, time_t epoch, SceneId scene, bool ui) {
     if (!deviceWifiAt_ || now - deviceWifiAt_ >= 1000) {
@@ -628,6 +713,189 @@ class App {
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }
+  template<typename T> static std::shared_ptr<T> disasterStorage(){
+    auto* raw=heap_caps_malloc(sizeof(T),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!raw)return {};
+    return std::shared_ptr<T>(new(raw) T{},[](T* p){p->~T();heap_caps_free(p);});
+  }
+  void mergeTsunami(const ambient::Tsunami* areas,size_t count,const ambient::Region& region,bool allowInterrupt,int64_t now,const char* cancelEvent=nullptr,int64_t cancelAt=0){
+    auto ledger=disasterStorage<ambient::LiveSeismic>();if(!ledger)return;
+    if(liveTsunami_)*ledger=*liveTsunami_;
+    bool newMajor=false;
+    for(size_t i=0;i<count;++i){
+      const auto& area=areas[i];int before=0;
+      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)){before=ambient::tsunamiSeverity(ledger->areas[j]);break;}
+      if(ambient::mergeTsunamiArea(*ledger,area)&&ambient::tsunamiSeverity(area)>before&&now>=ambient::tsunamiTime(area)&&now-ambient::tsunamiTime(area)<=900)newMajor=true;
+    }
+    if(cancelEvent&&*cancelEvent){for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!strcmp(a.id,cancelEvent)&&ambient::tsunamiTime(a)<cancelAt){a.active=false;a.cancel=true;}}}
+    ambient::normalizeTsunamiLedger(*ledger,region,now);liveTsunami_=ledger;++disasterRevision_;
+    if(allowInterrupt&&newMajor&&ledger->major){seismicInterrupt_=true;seismicTab_=3;}
+  }
+  static void receiveEew(void* context,const char* type,const char* id,const uint8_t* bytes,size_t size) {
+    auto& app=*static_cast<App*>(context);
+    if (strcmp(type,"VXSE43") && strcmp(type,"VXSE45")) {
+      app.seismicPending_=true;
+      ambient::Region region{};uint32_t generation;
+      xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;generation=app.ambientGeneration_;xSemaphoreGive(app.lock_);
+      auto live=disasterStorage<ambient::LiveSeismic>();if(!live)return;
+      const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(bytes,size,type,region,now,*live))return;
+      xSemaphoreTake(app.lock_,portMAX_DELAY);
+      if(app.eewEnabled_&&generation==app.ambientGeneration_){
+        if(live->tsunami){
+          if(live->forecastAuthoritative)app.mergeTsunami(live->areas.data(),live->areaCount,region,app.trusted_,now,live->canceled?live->quake.id:nullptr,live->reported);
+        }else{
+          auto& old=app.liveQuake_;
+          const bool newer=!old||live->reported>old->reported;
+          const bool fresh=app.trusted_&&now>=live->reported&&now-live->reported<=900;
+          const bool meaningful=!old||strcmp(old->quake.id,live->quake.id)||(!old->major&&live->major);
+          if(newer){old=live;++app.disasterRevision_;if(fresh&&meaningful&&live->major&&!live->canceled){app.seismicInterrupt_=true;app.seismicTab_=2;}}
+        }
+      }
+      xSemaphoreGive(app.lock_);return;
+    }
+    const uint32_t received=millis(); const int64_t now=time(nullptr);
+    std::vector<std::string> codes;
+    xSemaphoreTake(app.lock_,portMAX_DELAY);
+    const auto& r=app.disaster_.region; int64_t until=0;
+    const uint32_t generation=app.ambientGeneration_;
+    if (app.disaster_.hasRegion && r.meta.available && !strcmp(r.eew,"resolved") && ambient::isoEpoch(r.validUntil,until) && now<until)
+      for(size_t i=0;i<r.eewCount;++i)codes.emplace_back(r.eewCode[i]);
+    xSemaphoreGive(app.lock_);
+    auto parsed=eew::parseTelegram(bytes,size,type,id,codes,now);
+    if(!parsed.valid)return;
+    auto& update=parsed.update;update.receivedMs=received;update.trusted=app.trusted_;
+    xSemaphoreTake(app.lock_,portMAX_DELAY);
+    if(app.eewEnabled_ && generation==app.ambientGeneration_){
+      auto prefs=app.eewPrefs_;prefs.night=app.night_;
+      const auto decision=app.eewState_.apply(update,millis(),now,prefs);
+      if(decision.accepted){
+        const bool warning=update.kind==eew::Kind::Warning;
+        if(warning || app.eewNotice_.event[0]==0 || strcmp(app.eewNotice_.event,update.eventId.c_str()) || app.eewNotice_.kind!=eew::Kind::Warning || app.eewNotice_.canceled){
+          strlcpy(app.eewNotice_.event,update.eventId.c_str(),sizeof(app.eewNotice_.event));
+          strlcpy(app.eewNotice_.hypocenter,parsed.hypocenter.c_str(),sizeof(app.eewNotice_.hypocenter));
+          strlcpy(app.eewNotice_.intensity,update.forecastIntensity.c_str(),sizeof(app.eewNotice_.intensity));
+          app.eewNotice_.kind=update.kind;app.eewNotice_.target=update.target;app.eewNotice_.canceled=update.cancel;
+          app.eewNotice_.reportedAt=update.reportEpoch;app.eewNotice_.received=received;++app.eewGeneration_;
+        }
+        if(decision.sound!=eew::Sound::None&&app.alarmQueue_){
+          AudioCommand command{decision.volume,decision.sound==eew::Sound::Warning?d1001::D1001Chime::Tone::Warning:d1001::D1001Chime::Tone::Forecast,app.audioGeneration_.load(),received+1000};
+          strlcpy(command.event,update.eventId.c_str(),sizeof(command.event));
+          if(decision.sound==eew::Sound::Warning)xQueueSendToFront(app.alarmQueue_,&command,0);else xQueueSend(app.alarmQueue_,&command,0);
+        }
+      }
+    }
+    xSemaphoreGive(app.lock_);
+  }
+  static void eewConnection(void* context,bool connected,const char*) {
+    auto& app=*static_cast<App*>(context);app.eewConnected_=connected;if(connected)app.seismicPending_=true;
+  }
+  void eewNetwork() {
+    miruba::DmdataTransport socket(this,receiveEew,eewConnection);
+    auto* body=static_cast<uint8_t*>(heap_caps_malloc(32769,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
+    AmbientEndpoint endpoint{};uint32_t generation=0,next=0,regionAt=0,failures=0,started=0,snapshotAt=0;
+    bool connecting=false,eligibleBefore=false;
+    for(;;){
+      uint32_t now=millis();
+      if(generation!=ambientGeneration_){socket.stop();connecting=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
+      bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
+      if(!eligible){if(connecting){socket.stop();connecting=false;}eewConnected_=false;}
+      if(eligible&&!eligibleBefore){next=regionAt=now;}
+      eligibleBefore=eligible;
+      if(eligible){
+        if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){socket.stop();connecting=false;eewConnected_=false;next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;}
+        if(!connecting&&static_cast<int32_t>(now-next)>=0){
+          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000);
+          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;connecting=socket.start(reinterpret_cast<char*>(body),time(nullptr));memset(body,0,result.length);started=millis();}
+          if(!connecting)next=millis()+std::max<uint32_t>(30000, backoff(result,failures,60000));
+        }
+        if(socket.subscribed())failures=0;
+        if(static_cast<int32_t>(now-regionAt)>=0){
+          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
+          ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
+          xSemaphoreTake(lock_,portMAX_DELAY);
+          if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();++disasterRevision_;seismicPending_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);}else {disaster_.hasRegion=false;seismic_.reset();++disasterRevision_;}}
+          xSemaphoreGive(lock_);regionAt=millis()+std::max<uint32_t>(ok?240000:30000,result.retryAfter*1000u);
+        }
+        if(socket.subscribed() && seismicPending_ && static_cast<int32_t>(now-snapshotAt)>=0){
+          seismicPending_=false;
+          ambient::Region region{};xSemaphoreTake(lock_,portMAX_DELAY);region=disaster_.region;xSemaphoreGive(lock_);
+          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
+          auto snapshot=disasterStorage<ambient::SeismicSnapshot>();
+          bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeSeismic(body,result.length,time(nullptr),region,*snapshot);
+          xSemaphoreTake(lock_,portMAX_DELAY);
+          if(ok&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){seismic_=snapshot;++disasterRevision_;mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr));}
+          xSemaphoreGive(lock_);
+          if(!ok)seismicPending_=true;
+          snapshotAt=millis()+std::max<uint32_t>(60000,result.retryAfter*1000u);
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(250));
+    }
+  }
+  void disasterNetwork() {
+    constexpr size_t capacity = 32768;
+    auto* body = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    auto* value = static_cast<ambient::WeatherAlerts*>(heap_caps_malloc(sizeof(ambient::WeatherAlerts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!body || !value) { heap_caps_free(body); heap_caps_free(value); return; }
+    new (value) ambient::WeatherAlerts{};
+    uint32_t generation = 0, due = 0, failures = 0, typhoonAt = 0, typhoonFailures = 0;
+    bool eligibleBefore = false, nightBefore = false;
+    AmbientEndpoint endpoint{};
+    for (;;) {
+      const uint32_t now = millis();
+      if (generation != ambientGeneration_) {
+        xSemaphoreTake(lock_, portMAX_DELAY);
+        endpoint = ambientEndpoint_;
+        generation = ambientGeneration_;
+        xSemaphoreGive(lock_);
+        due = typhoonAt = now; failures = typhoonFailures = 0;
+      }
+      const bool night = night_;
+      const bool eligible = endpoint.configured() && trusted_ && !ambientAuthBlocked_ && weatherAlertsEnabled_ &&
+                            WiFi.status() == WL_CONNECTED && (!night || alertNightPolling_);
+      if (eligible && (!eligibleBefore || (nightBefore && !night))) due = typhoonAt = now;
+      eligibleBefore = eligible; nightBefore = night;
+      if (eligible && static_cast<int32_t>(now - due) >= 0) {
+        auto result = miruba::fetchApi(endpoint.transportConfig(), "/v1/pixovue/weather-alerts", HTTP_METHOD_GET, body, capacity, 20000);
+        if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
+        uint32_t interval = night ? 600000 : 300000;
+        if (result.status == 200 && result.error == miruba::FetchError::None) {
+          if (ambient::decodeWeatherAlerts(body, result.length, time(nullptr), *value)) {
+            xSemaphoreTake(lock_, portMAX_DELAY);
+            if (generation == ambientGeneration_ && weatherAlertsEnabled_) {
+              if (!value->meta.available) {
+                const bool areaUnknown = !strcmp(value->reason, "location_unavailable") || !strcmp(value->reason, "location_accuracy_unknown") ||
+                  !strcmp(value->reason, "ambiguous_area") || !strcmp(value->reason, "unresolved_boundary_or_water") || !strcmp(value->reason, "disabled");
+                if (areaUnknown) { disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{}; disaster_.alerts = *value; }
+                else { disaster_.alerts.meta.stale = true; disaster_.interruptPending = false; }
+                if (!strcmp(value->reason, "disabled")) interval = 1800000;
+              } else ambient::reduceAlerts(disaster_, *value);
+              ++disasterRevision_;
+            }
+            xSemaphoreGive(lock_);
+          } else result.error = miruba::FetchError::Protocol;
+        }
+        if (result.error != miruba::FetchError::None || result.status != 200) {
+          xSemaphoreTake(lock_, portMAX_DELAY);
+          if (generation == ambientGeneration_ && disaster_.hasAlerts) {
+            disaster_.alerts.meta.stale = true; disaster_.interruptPending = false; ++disasterRevision_;
+          }
+          xSemaphoreGive(lock_);
+        }
+        due = millis() + backoff(result, failures, interval);
+      }
+      if(eligible && static_cast<int32_t>(millis()-typhoonAt)>=0){
+        auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/typhoons",HTTP_METHOD_GET,body,capacity,25000);
+        auto snapshot=disasterStorage<ambient::TyphoonSnapshot>();
+        bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeTyphoons(body,result.length,time(nullptr),*snapshot);
+        if(result.status==401||result.status==403)ambientAuthBlocked_=true;
+        if(ok){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_&&weatherAlertsEnabled_){typhoons_=snapshot;++disasterRevision_;}xSemaphoreGive(lock_);}
+        else result.error=miruba::FetchError::Protocol;
+        typhoonAt=millis()+backoff(result,typhoonFailures,900000);
+      }
+      vTaskDelay(pdMS_TO_TICKS(500));
+    }
+  }
   void applyAmbientEndpoint(const AmbientEndpoint& candidate) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     ambientEndpoint_ = candidate;
@@ -649,6 +917,10 @@ class App {
     shared_.journeyMapId[0] = 0;
     shared_.astronomy = ambient::Astronomy{};
     shared_.cost = ambient::Cost{};
+    disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{};
+    eewState_.clear(); eewNotice_={}; ++eewGeneration_; ++audioGeneration_;
+    typhoons_.reset(); seismic_.reset();liveQuake_.reset();liveTsunami_.reset();seismicInterrupt_=false;
+    ++disasterRevision_;
     ++ambientGeneration_;
     ++shared_.revision;
     xSemaphoreGive(lock_);
@@ -762,6 +1034,41 @@ class App {
     }
     dirty_ = true;
   }
+#ifdef PIXOVUE_FIXTURE
+  void disasterFixture(const char* mode) {
+    const int64_t now=time(nullptr);
+    auto& a=disaster_.alerts;
+    a.~WeatherAlerts();new(&a)ambient::WeatherAlerts{};
+    a.meta.available=true;a.meta.observedAt=a.meta.fetchedAt=now;a.meta.expiresAt=now+300;
+    strlcpy(a.areaName,"開発用合成地域",sizeof(a.areaName));strlcpy(a.issuer,"開発用合成データ",sizeof(a.issuer));
+    strlcpy(a.revision,"fixture",sizeof(a.revision)); a.fixed=true;disaster_.hasAlerts=true;
+    if(!strcmp(mode,"ADVISORY")||!strcmp(mode,"WARNING")||!strcmp(mode,"MULTIPLE")||!strcmp(mode,"STALE")){
+      a.count=a.total=!strcmp(mode,"MULTIPLE")?3:1;
+      for(size_t i=0;i<a.count;++i){auto& x=a.alerts[i];snprintf(x.key,sizeof(x.key),"fixture-%zu",i);
+        strlcpy(x.name,i==0?(!strcmp(mode,"ADVISORY")?"レベル２大雨注意報":"レベル４大雨危険警報"):i==1?"雷注意報":"強風注意報",sizeof(x.name));
+        strlcpy(x.target,a.areaName,sizeof(x.target));x.severity=i==0&&strcmp(mode,"ADVISORY")?3:1;x.level=x.severity>=3?4:2;x.issuedAt=now;
+      }
+      if(!strcmp(mode,"STALE"))a.meta.stale=true;
+    } else if(!strcmp(mode,"UNAVAILABLE")){a.meta.available=false;a.meta.partial=true;}
+    settings_.disaster.weatherAlertsEnabled=true;disasterDetail_=true;disasterTab_=disasterPage_=0;disasterDetailUntil_=0;
+    if(!strcmp(mode,"BANNER")){disasterDetail_=false;a.count=a.total=1;a.alerts[0].severity=2;strlcpy(a.alerts[0].name,"レベル３大雨警報",sizeof(a.alerts[0].name));}
+    if(!strcmp(mode,"TYPHOON")){auto t=disasterStorage<ambient::TyphoonSnapshot>();if(t){t->meta=a.meta;t->complete=true;t->count=t->activeCount=1;auto& storm=t->storms[0];strlcpy(storm.name,"合成台風",sizeof(storm.name));strlcpy(storm.classification,"強い",sizeof(storm.classification));storm.count=1;auto& point=storm.points[0];strlcpy(point.label,"実況",sizeof(point.label));strlcpy(point.center,"南の海上（合成）",sizeof(point.center));point.pressure=960;point.wind=40;typhoons_=t;}disasterTab_=1;}
+    if(!strcmp(mode,"QUAKE")||!strcmp(mode,"TSUNAMI")){
+      auto l=disasterStorage<ambient::LiveSeismic>();if(l){l->valid=true;l->reported=now;
+        if(!strcmp(mode,"QUAKE")){strlcpy(l->quake.hypocenter,"合成震央",sizeof(l->quake.hypocenter));strlcpy(l->quake.maxIntensity,"5弱",sizeof(l->quake.maxIntensity));strlcpy(l->quake.localName,"合成地域",sizeof(l->quake.localName));strlcpy(l->quake.localIntensity,"4",sizeof(l->quake.localIntensity));l->quake.localObserved=true;liveQuake_=l;disasterTab_=2;}
+        else{l->tsunami=true;l->areaCount=1;l->areas[0].active=true;strlcpy(l->areas[0].kindCode,"51",sizeof(l->areas[0].kindCode));strlcpy(l->areas[0].name,"合成沿岸",sizeof(l->areas[0].name));strlcpy(l->areas[0].kind,"津波警報",sizeof(l->areas[0].kind));strlcpy(l->areas[0].wave,"高い（合成）",sizeof(l->areas[0].wave));liveTsunami_=l;disasterTab_=3;}}
+    }
+    eewDetail_=false;
+    if(!strcmp(mode,"EEW")||!strncmp(mode,"AUDIO",5)){displayedEew_={};displayedEew_.kind=eew::Kind::Warning;displayedEew_.target=eew::Target::In;strlcpy(displayedEew_.hypocenter,"合成震央",sizeof(displayedEew_.hypocenter));displayedEew_.reportedAt=now;displayedEew_.received=millis();eewDetail_=true;disasterDetail_=false;
+      if(!strncmp(mode,"AUDIO",5)&&alarmQueue_){
+        int volume=8;if(mode[5]==' ')volume=std::clamp(atoi(mode+6),0,40);
+        AudioCommand alarm{static_cast<uint8_t>(volume),d1001::D1001Chime::Tone::Warning,audioGeneration_.load(),millis()+1000,true};xQueueSend(alarmQueue_,&alarm,0);
+      }
+    }
+    if(!strcmp(mode,"EXIT")){disasterDetail_=eewDetail_=false;disaster_.hasAlerts=false;a.count=a.total=0;liveQuake_.reset();liveTsunami_.reset();typhoons_.reset();}
+    ++disasterRevision_;dirty_=true;
+  }
+#endif
   // USB is available at first launch or from the settings screen; credentials are never printed.
   void serviceSerial(uint32_t now) {
     if (serialSize_ && now - serialAt_ > 5000) {
@@ -799,6 +1106,12 @@ class App {
             (unsigned long)touchResponseMicros_, sceneMask,
             ambientAuthBlocked_ ? "auth-error" : ambientEndpoint_.configured() ? "configured" : "unconfigured",
             chimeFailed_ ? "unavailable" : chimeEnabled_ ? "enabled" : "off");
+      }
+#ifdef PIXOVUE_FIXTURE
+      else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
+#endif
+      else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
+        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_);
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
@@ -1264,7 +1577,7 @@ class App {
            settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
-                                : settingsPage_ == 2 ? "描画品質" : "チャイム",
+                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : "緊急地震速報の音",
            sub, true);
     if (settingsPage_ == 0) {
       const int rowHeight = std::min<int>(64, (c.height() - 160) / int(draft_.rotation.size()));
@@ -1310,12 +1623,37 @@ class App {
       c.text(80, 360, 35, "LCD出力　" + std::to_string(platform_.colorBits()) + "bit", sub);
       c.text(80, 460, 42, "描画品質診断を開く", accent);
       c.text(80, 550, 28, "保存後の描画設定を診断へ反映", sub);
-    } else {
+    } else if (settingsPage_ == 3) {
       c.text(80, 180, 42, std::string("毎時チャイム　") + (draft_.chime.enabled ? "ON" : "OFF"), ink);
       c.text(80, 270, 38, "音量　" + std::to_string(draft_.chime.volumePct) + "%　 − ＋", ink);
       c.text(80, 360, 38, "開始　" + minuteText(draft_.chime.fromMinute) + "　− ＋", ink);
       c.text(80, 450, 38, "終了　" + minuteText(draft_.chime.untilMinute) + "　− ＋", ink);
       c.text(80, 550, 28, chimeFailed_ ? "音声出力エラー" : "夜間・時刻未同期では鳴りません", sub);
+    }
+    else if (settingsPage_ == 4) {
+      c.text(80, 180, 38, std::string("気象警報　") + (draft_.disaster.weatherAlertsEnabled ? "ON" : "OFF"), ink);
+      c.text(80, 270, 36, std::string("重大警報の割り込み　") + (draft_.disaster.alertInterruptEnabled ? "ON" : "OFF"), ink);
+      c.text(80, 360, 36, std::string("夜間の警報取得　") + (draft_.disaster.alertNightPolling ? "ON" : "OFF"), ink);
+      c.text(80, 450, 34, std::string("緊急地震速報　") + (draft_.disaster.eewEnabled ? "ON" : "OFF"), ink);
+      c.text(640, 450, 28, eewConnected_ ? "受信中" : "未接続", sub);
+      c.text(80, 510, 26, "気象庁の公式情報を確認してください", sub);
+    }
+    else if(settingsPage_==5){
+      const auto& d=draft_.disaster;
+      c.text(80,164,32,std::string("警報音　")+(d.warningSound?"ON":"OFF"),ink);
+      c.text(640,164,32,std::string("予報音　")+(d.forecastSound?"ON":"OFF"),ink);
+      c.text(80,245,32,"警報昼　"+std::to_string(d.warningDay)+"%　− ＋",ink);
+      c.text(640,245,32,"予報昼　"+std::to_string(d.forecastDay)+"%　− ＋",ink);
+      c.text(80,326,32,"警報夜　"+std::to_string(d.warningNight)+"%　− ＋",ink);
+      c.text(640,326,32,"予報夜　"+std::to_string(d.forecastNight)+"%　− ＋",ink);
+      c.text(80,408,32,std::string("夜間警報音　")+(d.nightWarning?"ON":"OFF"),ink);
+      c.text(640,408,32,std::string("夜間予報音　")+(d.nightForecast?"ON":"OFF"),ink);
+      constexpr const char* intensity[]={"0","1","2","3","4","5弱","5強","6弱","6強","7"};
+      c.text(80,490,32,"予報の通知震度　"+std::string(intensity[d.forecastThreshold]),ink);
+      c.text(640,490,30,std::string("全国警報音　")+(d.nationwideWarning?"ON":"OFF"),ink);
+      c.rect(80,528,510,68,rgb(0x394955));c.text(110,574,32,"警報音を試聴（テスト）",accent);
+      c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"予報音を試聴（テスト）",accent);
+      c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
     }
     const int footer = platform_.display().height() - 34;
     c.text(80, footer, 32, "保存", accent);
@@ -1339,7 +1677,7 @@ class App {
       } else if (x < 500) {
         settingsOpen_ = false;
       } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 4;
+        settingsPage_ = (settingsPage_ + 1) % 6;
       return;
     }
     if (settingsPage_ == 0) {
@@ -1369,6 +1707,26 @@ class App {
         diagnosticPage_ = 0;
         settingsOpen_ = false;
       }
+      return;
+    }
+    if (settingsPage_ == 5) {
+      auto& d = draft_.disaster;
+      if (y < 200) { if(x<600)d.warningSound=!d.warningSound;else d.forecastSound=!d.forecastSound; }
+      else if (y < 283) { auto& v=x<600?d.warningDay:d.forecastDay;v=std::clamp<int>(v+(x%600<350?-5:5),0,100); }
+      else if (y < 365) { auto& v=x<600?d.warningNight:d.forecastNight;v=std::clamp<int>(v+(x%600<350?-5:5),0,100); }
+      else if (y < 445) { if(x<600)d.nightWarning=!d.nightWarning;else d.nightForecast=!d.nightForecast; }
+      else if (y < 525) { if(x<600)d.forecastThreshold=3+(d.forecastThreshold-3+1)%7;else d.nationwideWarning=!d.nationwideWarning; }
+      else if (y < 610 && alarmQueue_ && !eewDetail_) {
+        AudioCommand test{x<600?d.warningDay:d.forecastDay,x<600?d1001::D1001Chime::Tone::Warning:d1001::D1001Chime::Tone::Forecast,audioGeneration_.load(),millis()+1000,true};
+        xQueueSend(alarmQueue_,&test,0);editNotice_="テスト音を再生中";
+      }
+      return;
+    }
+    if (settingsPage_ == 4) {
+      if (y < 220) draft_.disaster.weatherAlertsEnabled = !draft_.disaster.weatherAlertsEnabled;
+      else if (y < 310) draft_.disaster.alertInterruptEnabled = !draft_.disaster.alertInterruptEnabled;
+      else if (y < 400) draft_.disaster.alertNightPolling = !draft_.disaster.alertNightPolling;
+      else if (y < 490) draft_.disaster.eewEnabled = !draft_.disaster.eewEnabled;
       return;
     }
     if (settingsPage_ == 3) {
@@ -1403,6 +1761,196 @@ class App {
     }
   }
 
+  void refreshDisaster(uint32_t now, time_t epoch, SceneId scene) {
+    bool interrupt = false; int seismicTab=0;
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    if (displayedDisasterRevision_ != disasterRevision_) {
+      displayedAlerts_ = disaster_.alerts;
+      displayedTyphoons_=typhoons_; displayedSeismic_=seismic_;displayedLiveQuake_=liveQuake_;displayedLiveTsunami_=liveTsunami_;
+      displayedDisasterRevision_ = disasterRevision_;
+      dirty_ = true;
+    }
+#ifndef PIXOVUE_FIXTURE
+    if(shownEew_!=eewGeneration_){displayedEew_=eewNotice_;shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;}
+    if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;dirty_=true;}
+#endif
+    bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || touchDown_;
+    if (!ui && disaster_.interruptPending) { interrupt = true; disaster_.interruptPending = false; }
+    if(!ui&&seismicInterrupt_){seismicInterrupt_=false;seismicTab=seismicTab_;}
+    xSemaphoreGive(lock_);
+    const bool fresh = trusted_ && displayedAlerts_.meta.available && !displayedAlerts_.meta.stale &&
+                       epoch <= displayedAlerts_.meta.expiresAt && epoch >= displayedAlerts_.meta.fetchedAt;
+    const bool liveTsunami=displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled&&eewEnabled_;
+    const bool banner = liveTsunami || (settings_.disaster.weatherAlertsEnabled && (displayedAlerts_.count > 0 || scene == SceneId::Weather || scene == SceneId::Forecast));
+    if (banner != disasterBanner_ || fresh != disasterFresh_) dirty_ = true;
+    disasterBanner_ = banner; disasterFresh_ = fresh;
+    if (interrupt && fresh && settings_.disaster.alertInterruptEnabled && settings_.disaster.weatherAlertsEnabled) {
+      disasterDetail_ = true; disasterPage_ = disasterTab_ = 0; disasterDetailUntil_ = now + 20000; dirty_ = true;
+    }
+    if(seismicTab&&eewEnabled_){disasterDetail_=true;disasterTab_=seismicTab;disasterPage_=0;disasterDetailUntil_=now+20000;dirty_=true;}
+    if (disasterDetail_ && ((!settings_.disaster.weatherAlertsEnabled&&!eewEnabled_) ||
+        (disasterDetailUntil_ && static_cast<int32_t>(now - disasterDetailUntil_) >= 0))) {
+      disasterDetail_ = false; dirty_ = true;
+    }
+  }
+  std::string disasterSummary() const {
+    const auto& a = displayedAlerts_;
+    if(eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)return "津波情報　気象庁発表　現在の状況は公式情報を確認";
+    if (a.count) return std::string(disasterFresh_ ? "" : "旧情報　") + a.alerts[0].name + "　" + a.areaName + "　" + std::to_string(a.total) + "件";
+    if (!disasterFresh_ || !a.meta.available || a.meta.partial) return "防災情報　未確認";
+    return "気象警報　発表なし（対応範囲）";
+  }
+  void drawDisasterBanner(DisplayCanvas& c) {
+    const int y = c.height() - 45;
+    const auto& a = displayedAlerts_;
+    const auto color = eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled ? rgb(0xb64c40) : a.count && disasterFresh_ ? (a.alerts[0].severity >= 2 ? rgb(0xb64c40) : rgb(0xb4a25b)) : rgb(0x657c8b);
+    c.rect(0, y, c.width(), 45, rgb(0x101a26));
+    c.rect(0, y, 6, 45, color);
+    c.text(24, y + 32, 25, disasterSummary(), rgb(0xe6edf4));
+
+  }
+  void drawEewDetail(DisplayCanvas& c) {
+    auto& e=displayedEew_;
+    c.fill(rgb(0x231318));c.rect(0,0,12,c.height(),rgb(0xf07768));
+    c.rect(40,66,1200,138,rgb(0x6b2734));
+    warningTriangle(c,93,135,74,rgb(0xffa196));
+    c.text(160,159,62,e.kind==eew::Kind::Warning?"緊急地震速報（警報）":"緊急地震速報（予報）",rgb(0xffe3db));
+    c.text(70,275,44,e.canceled?"取消":e.target==eew::Target::In?"監視地域が対象です":e.target==eew::Target::Out?"監視地域外の発表": "監視地域を確認できません",rgb(0xf2e7df));
+    c.text(70,365,42,e.hypocenter[0]?std::string("震央　")+e.hypocenter:"震央情報　未確認",rgb(0xf2e7df));
+    if(e.kind==eew::Kind::Forecast&&e.intensity[0])c.text(70,442,36,std::string("予想震度　")+e.intensity,rgb(0xffdcc8));
+    c.text(70,490,30,"気象庁発表　"+marketTimestamp(e.reportedAt),rgb(0xd0b6af));
+    c.text(70,550,26,"受信　"+std::string(eewConnected_?"接続中":"切断・復旧待ち"),rgb(0xd0b6af));
+    c.rect(40,682,720,94,rgb(0x86404a));
+    c.text(400,744,43,"音を止める",rgb(0xffe5df),false,true);
+    c.rect(1008,682,232,94,rgb(0x3a3039));
+    c.text(1124,744,32,"閉じる ×",rgb(0xe9dbd3),false,true);
+  }
+  void disasterNavigation(DisplayCanvas& c) {
+    constexpr const char* labels[]={"気象警報","台風情報","地震情報","津波情報"};
+    for(int i=0;i<4;++i){
+      const int x=40+i*216;const bool selected=disasterTab_==i;
+      c.rect(x,719,202,58,selected?rgb(0x3b4a59):rgb(0x202c38));
+      if(selected)c.rect(x,719,202,4,rgb(0xcbd5e1));
+      c.text(x+101,758,28,labels[i],rgb(selected?0xf1f5f9:0xb8c8d7),false,true);
+    }
+    c.rect(1008,719,232,58,rgb(0x354354));
+    c.text(1124,758,30,"閉じる ×",rgb(0xf1f5f9),false,true);
+  }
+  void warningTriangle(DisplayCanvas& c,int x,int y,int size,Color color){
+    const int half=size/2;
+    c.line({x,y-half},{x-half,y+half},color,6);
+    c.line({x-half,y+half},{x+half,y+half},color,6);
+    c.line({x+half,y+half},{x,y-half},color,6);
+    c.line({x,y-half/3},{x,y+half/3},color,7);
+    c.circle({x,y+half*2/3},4,color);
+  }
+  void drawDisasterDetail(DisplayCanvas& c) {
+    const auto& a=displayedAlerts_;
+    if(disasterTab_!=0){c.fill(rgb(0x101a28));drawDisasterOther(c);return;}
+    const auto ink=rgb(0xf1e9e7), sub=rgb(0xc4afb1);
+    const bool major=a.count&&a.alerts[0].severity>=2&&disasterFresh_;
+    const bool advisory=a.count&&!major&&disasterFresh_;
+    const Color accent=major?rgb(0xf07768):advisory?rgb(0xe9bc5c):rgb(0xa8bac7);
+    const Color bg=major?rgb(0x211217):advisory?rgb(0x241f16):rgb(0x111b27);
+    const Color panel=major?rgb(0x52202b):advisory?rgb(0x43351c):rgb(0x263546);
+    c.fill(bg);
+    c.rect(0,0,12,c.height(),accent);
+    warningTriangle(c,76,95,65,accent);
+    const char* heading=major?"気象警報 発表中":advisory?"気象注意報 発表中":disasterFresh_&&!a.meta.partial?"気象警報・注意報": "気象警報　確認が必要";
+    c.text(132,116,49,heading,accent);
+    if(a.count)c.text(1210,110,30,std::to_string(a.total)+" 件",ink,true);
+    c.rect(40,144,1200,256,panel);
+    c.rect(40,144,1200,6,accent);
+    c.text(72,196,28,disasterFresh_?"気象庁発表":"最終確認時の情報",accent);
+    if(a.count){
+      const auto& top=a.alerts[0];
+      c.text(72,274,62,top.name,ink);
+      c.text(72,334,35,std::string(a.areaName)+(a.fixed?"（固定監視地域）":disasterFresh_?"（現在地）":"（前回の監視地域）"),ink);
+      c.text(72,379,25,top.issuedAt?"発表　"+marketTimestamp(top.issuedAt):"発表時刻　未確認・継続",sub);
+    }else{
+      c.text(72,270,52,disasterFresh_&&!a.meta.partial?"発表なし（対応範囲）":"最新状況を確認できません",ink);
+      c.text(72,334,35,a.areaName[0]?a.areaName:"監視地域未確認",sub);
+    }
+    c.text(1200,379,24,a.meta.fetchedAt?"最終確認　"+marketTimestamp(a.meta.fetchedAt):"最終確認　未取得",sub,true);
+    if(!disasterFresh_ || a.meta.partial)c.text(60,446,29,"注意：最新状況または一部情報が未確認です",rgb(0xe6bb78));
+    const size_t first=1+size_t(disasterPage_)*3;
+    for(size_t i=0;i<3&&first+i<a.count;++i){
+      const auto& item=a.alerts[first+i];int y=478+int(i)*58;
+      c.rect(40,y-26,1200,49,major?rgb(0x361b23):rgb(0x26303a));
+      c.rect(40,y-26,5,49,item.severity>=2?rgb(0xe47969):rgb(0xb8a15e));
+      c.text(62,y+10,31,item.name,ink);
+      c.text(1210,y+10,23,item.issuedAt?marketTimestamp(item.issuedAt):"発表時刻未確認",sub,true);
+    }
+    if(a.count>4){const size_t pages=(a.count-1+2)/3;c.text(1205,666,28,std::to_string(disasterPage_+1)+" / "+std::to_string(pages)+"　次へ ›",ink,true);}
+    c.text(60,695,22,"補助表示　気象庁の公式防災情報を確認してください",sub);
+    disasterNavigation(c);
+  }
+  void drawDisasterOther(DisplayCanvas& c){
+    const auto ink=rgb(0xe9f0f7), sub=rgb(0x9eb3c5), accent=rgb(0xe3bc7c);
+    const int64_t now=time(nullptr);
+    if(disasterTab_==1){
+      c.text(70,100,48,"気象庁　台風情報",ink);
+      const auto& data=displayedTyphoons_;
+      const bool fresh=data&&data->meta.available&&!data->meta.stale&&trusted_&&now<=data->meta.expiresAt;
+      if(!fresh)c.text(70,175,32,"最新状況未確認",accent);
+      if(data&&data->count){
+        const auto& storm=data->storms[std::min<size_t>(disasterPage_,data->count-1)];
+        c.text(70,225,40,std::string(storm.number)+"　"+storm.name+"　"+storm.classification,ink);
+        c.text(70,280,32,std::string(storm.size)+"　"+storm.strength+"　"+storm.reportedAt,sub);
+        for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];int y=350+int(i)*66;
+          c.text(70,y,24,std::string(p.label)+"　"+p.at,sub);
+          c.text(70,y+30,23,p.center,ink);
+          c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
+        }
+        if(data->count>1)c.text(1190,680,28,"次の台風 ›",ink,true);
+      }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
+      else c.text(70,300,36,"台風情報未取得",sub);
+    }else if(disasterTab_==2){
+      c.text(70,100,48,"地震情報　DMDATA.JP",ink);
+      const auto& data=displayedSeismic_;
+      if(displayedLiveQuake_&&displayedLiveQuake_->valid){const auto& live=*displayedLiveQuake_;const auto& q=live.quake;
+        c.text(70,185,28,"ライブ発表　"+std::string(q.reportedAt),sub);
+        c.text(70,268,46,live.canceled?"取消":q.hypocenter[0]?q.hypocenter:"震央未確認",ink);
+        c.text(70,342,34,std::string("全国最大震度　")+(q.maxIntensity[0]?q.maxIntensity:"未確認"),ink);
+        c.text(70,406,30,q.localObserved?std::string(q.localName)+"　観測震度 "+q.localIntensity:"当地の観測震度は未確認",sub);
+        c.text(70,472,28,q.occurredAt[0]?std::string("発生　")+q.occurredAt:"発生時刻未確認",sub);
+      }else if(!data||!data->meta.available)c.text(70,240,38,"地震情報未確認",accent);
+      else{
+        c.text(70,165,26,"履歴情報　最終確認 "+marketTimestamp(data->meta.fetchedAt),sub);
+        for(size_t i=0;i<std::min<size_t>(data->quakeCount,5);++i){auto& q=data->quakes[i];int y=230+int(i)*87;
+          c.text(70,y,30,q.hypocenter[0]?q.hypocenter:"震央未確認",ink);
+          c.text(70,y+34,23,q.reportedAt,sub);
+          c.text(1170,y,28,std::string("最大震度 ")+(q.maxIntensity[0]?q.maxIntensity:"不明")+(q.magnitude>=0?"　M "+number(q.magnitude,1):""),ink,true);
+          c.text(1170,y+34,24,q.localObserved?std::string(q.localName)+"　震度 "+q.localIntensity:"監視地域の観測未確認",sub,true);
+        }
+        if(!data->quakeCount)c.text(70,240,32,"履歴を確認できません",sub);
+      }
+    }else{
+      c.text(70,100,48,"津波情報　DMDATA.JP",ink);
+      const auto& data=displayedSeismic_;
+      c.text(70,166,32,"津波現況は未確認　公式情報を確認してください",accent);
+      if(displayedLiveTsunami_&&displayedLiveTsunami_->valid){const auto& ledger=*displayedLiveTsunami_;
+        size_t displayed=0,skipped=0,total=0;
+        for(size_t i=0;i<ledger.areaCount;++i){const auto& area=ledger.areas[i];if(area.active&&!area.cancel)++total;}
+        for(size_t i=0;i<ledger.areaCount&&displayed<4;++i){const auto& t=ledger.areas[i];if(!t.active||t.cancel)continue;if(skipped++<size_t(disasterPage_*4))continue;
+          int y=245+int(displayed++)*100;
+          c.text(70,y,31,std::string(t.name)+"　"+t.kind,rgb(0xffb3a4));
+          c.text(70,y+35,24,std::string(t.reportedAt)+"　"+t.wave+"　"+t.arrival,sub);
+          c.text(70,y+64,23,t.local?"監視地域の関連沿岸":"全国発表・当地との対応未判定",sub);
+        }
+        if(total==0)c.text(70,280,34,"現在の警報を確認できません",sub);
+        if(total>4)c.text(1200,680,27,std::to_string(disasterPage_+1)+" / "+std::to_string((total+3)/4)+"　次へ ›",ink,true);
+      }else if(data&&data->tsunamiRegionResolved){
+        for(size_t i=0;i<std::min<size_t>(data->tsunamiCount,4);++i){const auto& t=data->tsunami[i];int y=245+int(i)*106;
+          c.text(70,y,30,std::string(t.name)+"　"+(t.cancel?"取消":t.kind),ink);
+          c.text(70,y+35,24,std::string(t.reportedAt)+"　"+t.wave+"　"+t.arrival,sub);
+          c.text(70,y+67,22,std::string(t.station)+"　"+t.stationWave,sub);
+        }
+      }else c.text(70,245,29,data&&data->tsunamiNotApplicable?"監視地域は津波予報区に該当しません":"津波予報区を確認できません",sub);
+    }
+    c.text(70,710,22,"補助表示　気象庁の公式情報を確認してください",sub);
+    disasterNavigation(c);
+  }
   int themePhase(int minute) const {
     return minute < 360 || minute >= 1200 ? 3 : minute < 600 ? 0 : minute < 1020 ? 1 : 2;
   }
@@ -1639,6 +2187,7 @@ class App {
       return;
     }
     chimeQueue_ = xQueueCreate(1, sizeof(uint8_t));
+    alarmQueue_ = xQueueCreate(6, sizeof(AudioCommand));
     if (!chimeQueue_ || xTaskCreatePinnedToCore(chimeTask, "pixovue-chime", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
       chimeFailed_ = true;
     active_ = this;
@@ -1652,6 +2201,10 @@ class App {
     struct timeval t{1797747840, 0};
     settimeofday(&t, nullptr);
 #else
+    if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
+      status("緊急地震速報タスク起動失敗");
+    if (xTaskCreatePinnedToCore(disasterTask, "pixovue-alerts", 49152, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
+      status("防災情報取得タスク起動失敗");
     if (xTaskCreatePinnedToCore(ambientTask, "pixovue-ambient", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
       status("追加データ取得タスク起動失敗");
     if (xTaskCreatePinnedToCore(task, "pixovue-net", 65536, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
@@ -1700,7 +2253,23 @@ class App {
       touchDown_ = false;
       if (touchCancelled_) return;
       pendingTouchMicros_ = esp_timer_get_time();
-      if (diagnosticOpen_) {
+      if(eewDetail_){
+        if(touch.y>platform_.display().height()-140 && touch.x<platform_.display().width()/2){
+          xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
+        }else if(touch.y>platform_.display().height()-140)eewDetail_=false;
+        dirty_=true;
+      } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
+        if(touch.y>=platform_.display().height()-81){
+          if(touch.x>=40&&touch.x<904){disasterTab_=(touch.x-40)/216;disasterPage_=0;disasterDetailUntil_=0;}
+          else if(touch.x>=1008)disasterDetail_=false;
+        }else if(touch.y>=620&&touch.x>=850){
+          if(disasterTab_==0&&displayedAlerts_.count>4)disasterPage_=(disasterPage_+1)%int((displayedAlerts_.count-1+2)/3);
+          else if(disasterTab_==1&&displayedTyphoons_&&displayedTyphoons_->count)disasterPage_=(disasterPage_+1)%int(displayedTyphoons_->count);
+          else if(disasterTab_==3&&displayedLiveTsunami_){size_t count=0;for(size_t i=0;i<displayedLiveTsunami_->areaCount;++i)if(displayedLiveTsunami_->areas[i].active&&!displayedLiveTsunami_->areas[i].cancel)++count;if(count>4)disasterPage_=(disasterPage_+1)%int((count+3)/4);}
+          disasterDetailUntil_=0;
+        }else if(disasterDetailUntil_)disasterDetail_=false;
+        dirty_ = true;
+      } else if (diagnosticOpen_) {
         if (now - downAt_ >= 800) {
           diagnosticOpen_ = false;
           dirty_ = true;
@@ -1713,7 +2282,9 @@ class App {
         editAt_ = now;
       } else if (settingsOpen_)
         changeSettings(touch.x, touch.y, now);
-      else {
+      else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
+        disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:0; dirty_ = true;
+      } else {
         switch (controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_)) {
           case Gesture::Next:
             controller_.next(now, available_);
@@ -1742,6 +2313,7 @@ class App {
       dirty_ = true;
     }
     const auto scene = controller_.scene();
+    refreshDisaster(now, epoch, scene);
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision;
@@ -1765,7 +2337,7 @@ class App {
     }
     const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed;
     refreshDeviceStatus(now, epoch, scene, ui);
-    if (diagnosticOpen_) {
+    if (diagnosticOpen_ && !eewDetail_) {
       deviceStatusDrawn_ = false;
       renderResources_.invalidateStatus();
       drawDiagnosticFrame(now);
@@ -1782,7 +2354,7 @@ class App {
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
       if (unchanged && timed && minute != lastMinute_ && minute >= lastMinute_ &&
-          renderResources_.clockValid) {
+          renderResources_.clockValid && !disasterDetail_ && !eewDetail_) {
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
                              true);
         if (canvas.restoreClock()) {
@@ -1801,13 +2373,17 @@ class App {
         renderResources_.invalidateClock();
         auto& display = platform_.display();
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
-                             !ui);
-        if (wifiUi_.page != miruba::WifiSettings::Page::Closed)
+                             !ui && !disasterDetail_ && !eewDetail_);
+        if (eewDetail_) { drawEewDetail(canvas); renderedView_="eew"; }
+        else if (wifiUi_.page != miruba::WifiSettings::Page::Closed)
           wifiUi_.draw(display);
         else if (settingsOpen_)
           drawSettings(canvas);
+        else if (disasterDetail_) { drawDisasterDetail(canvas); renderedView_="disaster"; }
         else {
           render(canvas, scene, data, display.width(), display.height());
+          renderedView_=sceneName(scene);
+          if (disasterBanner_) drawDisasterBanner(canvas);
           if (!trusted_) canvas.text(80, display.height() - 64, 28, "時刻を確認中", rgb(0x9fb6cc));
           if (controller_.paused() && !controller_.night())
             canvas.text(statusOverlayRect(canvas.width(), canvas.height()).x - 16, 36, 22, "Ⅱ", rgb(0x8693a2), true);
@@ -1816,6 +2392,9 @@ class App {
                       true);
 #endif
         }
+#ifdef PIXOVUE_FIXTURE
+        if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
+#endif
         canvas.captureStatusBackdrop();
         drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
         platform_.update();

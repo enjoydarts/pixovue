@@ -31,34 +31,39 @@ class D1001Chime {
     return true;
   }
 
-  // Writes a short, three-note C major chime. Run this from a dedicated audio
-  // task: codec writes are synchronous and take about half a second.
-  bool play(uint8_t volumePct) {
+  enum class Tone : uint8_t { Chime, Forecast, Warning };
+  template<typename Continue>
+  bool play(uint8_t volumePct, Tone tone, Continue keepPlaying) {
     if (!opened_ || !codec_ || volumePct > 100) return false;
-    if (volumePct == 0) return true;
+    if (!volumePct) return true;
     if (esp_codec_dev_set_out_vol(codec_, volumePct) != ESP_CODEC_DEV_OK) return false;
-    std::array<int16_t, kFrameCount> pcm{};
-    constexpr std::array<float, 3> notes{{523.25f, 659.25f, 783.99f}};
-    constexpr int noteFrames = 2'240;  // 140ms
-    constexpr int gapFrames = 320;     // 20ms
-    constexpr int fadeFrames = 80;
-    size_t frame = 0;
-    for (float frequency : notes) {
-      for (int i = 0; i < noteFrames; ++i, ++frame) {
-        const int envelope = std::min({i + 1, noteFrames - i, fadeFrames});
-        const float phase = 2.0f * 3.14159265358979323846f * frequency * i / kSampleRate;
-        const float amplitude = 7200.0f * envelope / fadeFrames;
-        pcm[frame] = static_cast<int16_t>(std::lround(std::sin(phase) * amplitude));
+    constexpr float chime[] = {523.25f,659.25f,783.99f};
+    constexpr float forecast[] = {440.f,587.33f,440.f};
+    constexpr float warning[] = {880.f,660.f,880.f,660.f,880.f,660.f};
+    const float* notes = tone==Tone::Chime?chime:tone==Tone::Forecast?forecast:warning;
+    const size_t count=tone==Tone::Warning?6:3;
+    constexpr int chunk=320, fade=80;
+    int frames=tone==Tone::Chime?2240:tone==Tone::Forecast?2880:3840;
+    std::array<int16_t,chunk> pcm{};
+    for(size_t note=0;note<count;++note){
+      for(int offset=0;offset<frames;offset+=chunk){
+        if(!keepPlaying())return true;
+        for(int i=0;i<chunk;++i){
+          int frame=offset+i;int envelope=std::min({frame+1,frames-frame,fade});
+          float phase=2.0f*3.14159265358979323846f*notes[note]*frame/kSampleRate;
+          pcm[i]=static_cast<int16_t>(std::lround(std::sin(phase)*7200.f*envelope/fade));
+        }
+        if(esp_codec_dev_write(codec_,pcm.data(),sizeof(pcm))!=ESP_CODEC_DEV_OK)return false;
       }
-      frame += gapFrames;  // pre-zeroed silence between notes
+      if(!keepPlaying())return true;
+      pcm.fill(0);if(esp_codec_dev_write(codec_,pcm.data(),sizeof(pcm))!=ESP_CODEC_DEV_OK)return false;
     }
-    return esp_codec_dev_write(codec_, pcm.data(), static_cast<int>(pcm.size() * sizeof(pcm[0]))) ==
-           ESP_CODEC_DEV_OK;
+    return true;
   }
+  bool play(uint8_t volumePct) { return play(volumePct,Tone::Chime,[](){return true;}); }
 
  private:
   static constexpr uint32_t kSampleRate = 16'000;
-  static constexpr size_t kFrameCount = 3 * (2'240 + 320);
   esp_codec_dev_handle_t codec_ = nullptr;
   bool attempted_ = false, opened_ = false;
 };

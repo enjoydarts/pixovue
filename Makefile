@@ -7,6 +7,7 @@ test: test-pixovue
 
 test-pixovue:
 	mkdir -p build/host
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/eew_state_test.cpp -o build/host/eew-state
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
@@ -21,6 +22,7 @@ test-pixovue:
 	build/host/quality
 	build/host/antialias
 	build/host/core
+	build/host/eew-state
 	build/host/render
 	build/host/status-overlay
 	build/host/framebuffer-region
@@ -50,6 +52,8 @@ test-settings:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
 	build/host/settings
 	build/host/ambient-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
+	build/host/disaster-data
 
 .PHONY: fw-pixovue-d1001-rgb565
 fw-pixovue-d1001-rgb565:

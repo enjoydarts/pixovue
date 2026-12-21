@@ -194,3 +194,31 @@ test("propagates retry-after on 429 and releases its lease", async () => {
     error instanceof SourceError && error.status === 429 && error.retryAfter === 30);
   assert.equal(db.row?.lease_id, null);
 });
+
+test('shared current position uses only GeoLogKit and preserves distinct freshness and accuracy requirements', async () => {
+  const {readAuthorizedLocation}=await import('../src/providers/location.ts');
+  const {resolveDisasterArea}=await import('../src/providers/disaster-area.ts');
+  const db=new MemoryD1();
+  const settings={...env(db),PIXOVUE_LOCATION_SOURCE:'geologkit',GEOLOGKIT_LOCATION_CONSENT:'true',GEOLOGKIT_DEVICE_ID:'synthetic-device',PIXOVUE_DISASTER_LOCATION_CONSENT:'true'};
+  const calls:string[]=[];
+  let when=new Date(now.getTime()-1000).toISOString(), accuracy:number|null=5;
+  const fetcher:typeof fetch=async(input,init)=>{
+    const url=new URL(String(input));calls.push(url.hostname);
+    if(url.pathname==='/oauth/token')return reply(`access-${'a'.repeat(60)}`,`rotated-${'b'.repeat(60)}`,'geologkit:read geologkit:location');
+    assert.equal(url.href,'https://api.geologkit.com/mcp');assert.equal(JSON.parse(String(init?.body)).params.name,'get_latest_location');
+    return Response.json({jsonrpc:'2.0',result:{structuredContent:{device_id:'synthetic-device',data:{status:'ok',lat:35.765,lon:139.895,accuracy_m:accuracy,observed_at:when}}}});
+  };
+  const location=await readAuthorizedLocation(settings,now,fetcher,86400000);
+  assert.equal(location?.accuracyM,5);
+  const region=await resolveDisasterArea(settings,now,fetcher);
+  assert.equal(region.area?.code,'1220700');
+  assert.deepEqual(region.eew.codes,['341']);
+  assert.equal(region.tsunami.state,'not_applicable');
+  when=new Date(now.getTime()-3660000).toISOString();
+  assert.ok(await readAuthorizedLocation(settings,now,fetcher,86400000));
+  assert.equal((await resolveDisasterArea(settings,now,fetcher)).reason,'location_unavailable');
+  when=new Date(now.getTime()-1000).toISOString();accuracy=null;
+  assert.ok(await readAuthorizedLocation(settings,now,fetcher,86400000));
+  assert.equal((await resolveDisasterArea(settings,now,fetcher)).reason,'location_accuracy_unknown');
+  assert.deepEqual(new Set(calls),new Set(['api.geologkit.com']));
+});

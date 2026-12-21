@@ -1,0 +1,29 @@
+#include <cassert>
+#include <cstring>
+#include <string>
+#include "DisasterData.hpp"
+#include "DisasterSnapshot.hpp"
+#include "DisasterTelegram.hpp"
+#include "LiveSeismic.hpp"
+
+// All reports below are synthetic; no live alarm is produced by this test.
+using namespace pixovue::ambient;
+constexpr int64_t now=1797760800;
+static const char* warning=R"(<Report xmlns="http://xml.kishou.go.jp/jmaxml1/"><Control><Title>緊急地震速報（警報）</Title><Status>通常</Status></Control><Head xmlns="http://xml.kishou.go.jp/jmaxml1/informationBasis1/"><Title>緊急地震速報（警報）</Title><ReportDateTime>2026-12-20T18:59:59+09:00</ReportDateTime><EventID>20261220185958</EventID><InfoType>発表</InfoType><Serial>1</Serial><InfoKind>緊急地震速報</InfoKind><Headline><Information type="緊急地震速報（細分区域）"><Item><Kind><Code>31</Code></Kind><Areas><Area><Code>341</Code></Area></Areas></Item></Information></Headline></Head><Body xmlns="http://xml.kishou.go.jp/jmaxml1/body/seismology1/"><Earthquake><Hypocenter><Area><Name>合成震央</Name></Area></Hypocenter></Earthquake></Body></Report>)";
+int main(){
+  WeatherAlerts a{};
+  const char* json=R"({"source":"jma","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"version":1,"areaRevision":"synthetic","area":{"name":"合成地域","mode":"fixed"},"issuer":"合成","coverage":"complete","alerts":[{"key":"synthetic:03","name":"レベル３大雨警報","targetName":"合成地域","kind":"warning","level":3,"issuedAt":"2026-12-20T09:59:00Z"}],"totalActive":1,"truncated":false}})";
+  assert(decodeWeatherAlerts(reinterpret_cast<const uint8_t*>(json),strlen(json),now,a));
+  DisasterState state{};assert(reduceAlerts(state,a)&&state.interruptPending&&state.alerts.count==1);
+  state.interruptPending=false;assert(reduceAlerts(state,a)&&!state.interruptPending);
+  auto partial=a;partial.count=partial.total=0;partial.meta.partial=true;assert(reduceAlerts(state,partial)&&state.alerts.count==1);
+  auto clear=a;clear.count=clear.total=0;assert(reduceAlerts(state,clear)&&state.alerts.count==0);
+  const auto parsed=pixovue::eew::parseTelegram(reinterpret_cast<const uint8_t*>(warning),strlen(warning),"VXSE43","synthetic-id",{"341"},now);
+  assert(parsed.valid&&parsed.update.target==pixovue::eew::Target::In);
+  auto unknown=pixovue::eew::parseTelegram(reinterpret_cast<const uint8_t*>(warning),strlen(warning),"VXSE43","synthetic-id",{},now);
+  assert(unknown.valid&&unknown.update.target==pixovue::eew::Target::Unknown);
+  std::string bad="<!DOCTYPE Report [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+std::string(warning);
+  assert(!pixovue::eew::parseTelegram(reinterpret_cast<const uint8_t*>(bad.data()),bad.size(),"VXSE43","synthetic-id",{},now).valid);
+  Region region{};const char* unavailable=R"({"source":"dmdata","status":"unavailable","payload":null})";
+  SeismicSnapshot seismic{};assert(decodeSeismic(reinterpret_cast<const uint8_t*>(unavailable),strlen(unavailable),now,region,seismic)&&!seismic.meta.available);
+}

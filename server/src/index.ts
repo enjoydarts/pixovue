@@ -8,20 +8,31 @@ import { fetchAstronomy } from './providers/astronomy.ts';
 import { fetchWeather } from './providers/weather.ts';
 import { fetchTraffic, fetchTrafficLocation, type TrafficEnv } from './providers/traffic.ts';
 import { reserveTraffic, deferTraffic, recordTrafficAuthFailure } from './traffic-budget.ts';
+import { resolveDisasterArea, type DisasterEnv } from './providers/disaster-area.ts';
+import { fetchJmaAlerts, acceptsJmaUpdate, type JmaAlertPayload } from './providers/jma-alerts.ts';
+import { fetchTyphoons } from './providers/typhoons.ts';
+import { startDmdataSocket, type DmdataEnv } from './providers/dmdata.ts';
+import { readSeismicSnapshot } from './providers/seismic.ts';
+import { reserveSocket } from './disaster-auth.ts';
 import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
-import { requestJson, SourceError, unavailable, type Envelope } from './types.ts';
+import { requestJson, SourceError, unavailable, makeEnvelope, isoSeconds, type Envelope } from './types.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
-  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & TrafficEnv & {
+  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & TrafficEnv & DisasterEnv & DmdataEnv & {
     DB?: D1Database;
     MODE?: string;
     PIXOVUE_DEVICE_TOKEN_HASHES?: string;
     MIRUBA_DEVICE_TOKEN?: string;
     MIRUBA_ORIGIN?: string;
     GEOLOGKIT_ENABLED?: string;
+    PIXOVUE_JMA_ALERTS_ENABLED?: string;
+    PIXOVUE_TYPHOONS_ENABLED?: string;
+    DMDATA_ENABLED?: string;
+    DMDATA_DEVICE_TOKEN_HASHES?: string;
+    DMDATA_CONTRACT_CONFIRMED?: string;
   };
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
@@ -162,11 +173,80 @@ function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): 
   return json(data.payload);
 }
 
+const disasterPaths=new Set(['/v1/pixovue/disaster-area','/v1/pixovue/weather-alerts','/v1/pixovue/typhoons','/v1/pixovue/seismic-snapshot']);
+const socketPath='/v1/pixovue/dmdata/socket';
+const unavailableReason=(source:string,now:Date,reason:string)=>json({...unavailable(source,now),reason});
+
+async function ownerPermitted(request:Request,env:Env):Promise<boolean>{
+  return permitted(request,{...env,PIXOVUE_DEVICE_TOKEN_HASHES:env.DMDATA_DEVICE_TOKEN_HASHES});
+}
+async function socketResponse(request:Request,env:Env,now:Date,fetcher:typeof fetch):Promise<Response>{
+  if(!await permitted(request,env)||!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
+  if(request.body!==null)return json({error:'bad_request'},400);
+  if(env.MODE==='fixture'||env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DMDATA_API_KEY||!env.DB)
+    return json({error:'dmdata_disabled'},503);
+  try{
+    const token=request.headers.get('Authorization')!.slice(7);
+    if(!await reserveSocket(env.DB,await hashToken(token),Math.floor(now.getTime()/1000)))return json({error:'socket_rate_limited'},429,{'Retry-After':'20'});
+    const socket=await startDmdataSocket(env,now,fetcher);
+    return socket?json(socket):json({error:'socket_unavailable'},503);
+  }catch(error){
+    if(error instanceof SourceError){
+      if(error.status===402)return json({error:'dmdata_contract_required'},503,{'Retry-After':'3600'});
+      if(error.status===409)return json({error:'dmdata_socket_limit'},503,{'Retry-After':'60'});
+      if(error.status===429)return json({error:'dmdata_rate_limited'},429,{'Retry-After':String(Math.max(20,error.retryAfter))});
+    }
+    return json({error:'socket_unavailable'},503,{'Retry-After':'60'});
+  }
+}
+
+async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher:typeof fetch):Promise<Response>{
+  if(url.search)return json({error:'bad_query'},400);
+  if(env.MODE==='fixture'){
+    const at=isoSeconds(now),area={officeCode:'120000',code:'1220700',name:'開発用合成地域',mode:'fixed',locationObservedAt:null};
+    if(url.pathname==='/v1/pixovue/disaster-area')return json(makeEnvelope('jma',at,now,300,{version:1,mode:'fixed',areaRevision:'fixture-area',locationObservedAt:null,validUntil:isoSeconds(new Date(now.getTime()+300000)),weather:{state:'resolved',codes:['1220700']},eew:{state:'unavailable',codes:[]},observed:{state:'unavailable',codes:[]},tsunami:{state:'unavailable',codes:[]},area}));
+    if(url.pathname==='/v1/pixovue/weather-alerts')return json(makeEnvelope('jma',at,now,300,{version:1,areaRevision:'fixture-area',area,issuer:'開発用合成データ',coverage:'complete',alerts:[{key:'1220700:fixture',code:'fixture',name:'レベル３大雨警報（合成）',targetCode:'1220700',targetName:area.name,level:3,kind:'warning',issuedAt:at}],totalActive:1,truncated:false}));
+    if(url.pathname==='/v1/pixovue/typhoons')return json(makeEnvelope('jma',at,now,900,{version:1,coverage:'complete',storms:[],activeCount:0,checkedAt:at}));
+    return unavailableReason('dmdata',now,'fixture_no_live_seismic');
+  }
+  try{
+    if(url.pathname==='/v1/pixovue/seismic-snapshot'){
+      if(!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
+      if(env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DMDATA_API_KEY)return unavailableReason('dmdata',now,'disabled');
+      if(!env.DB)return json({error:'cache_not_configured'},503);
+      return json(await readScene(env.DB,'seismic-snapshot','dmdata',now,()=>readSeismicSnapshot(env,now,fetcher)));
+    }
+    if(url.pathname==='/v1/pixovue/typhoons'){
+      if(env.PIXOVUE_TYPHOONS_ENABLED!=='true')return unavailableReason('jma',now,'disabled');
+      if(!env.DB)return json({error:'cache_not_configured'},503);
+      return json(await readScene(env.DB,'typhoons','jma',now,()=>fetchTyphoons(now,fetcher)));
+    }
+    if(env.PIXOVUE_JMA_ALERTS_ENABLED!=='true' && (url.pathname!=='/v1/pixovue/disaster-area'||env.DMDATA_ENABLED!=='true'))return unavailableReason('jma',now,'disabled');
+    // Resolve on every request before reading any region cache. Never reuse an old area when location is unavailable.
+    const resolved=await resolveDisasterArea(env,now,fetcher);
+    if(url.pathname==='/v1/pixovue/disaster-area')return json(makeEnvelope('jma',resolved.locationObservedAt??isoSeconds(now),now,300,resolved,resolved.area?'ok':'partial'));
+    if(!resolved.area)return unavailableReason('jma',now,resolved.reason??'location_unavailable');
+    if(!env.DB)return json({error:'cache_not_configured'},503);
+    const area=resolved.area;
+    const result=await readScene(env.DB,`jma-alerts:${area.revision}`,'jma',now,
+      ()=>fetchJmaAlerts({...area,locationObservedAt:null},now,fetcher),
+      (next,previous)=>acceptsJmaUpdate(next.payload as JmaAlertPayload,previous.payload as JmaAlertPayload));
+    if(result.payload){const payload=result.payload as JmaAlertPayload;return json({...result,payload:{...payload,area:{...payload.area,locationObservedAt:area.locationObservedAt}}});}
+    return json({...result,reason:'upstream_unavailable'});
+  }catch{return unavailableReason(url.pathname==='/v1/pixovue/seismic-snapshot'?'dmdata':'jma',now,'upstream_unavailable');}
+}
+
 export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {
   const url = new URL(request.url);
+  if(url.pathname===socketPath){
+    if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
+    if(url.search)return json({error:'bad_query'},400);
+    return socketResponse(request,env,now,fetcher);
+  }
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if(disasterPaths.has(url.pathname))return disasterResponse(request,url,env,now,fetcher);
   if (['/v1/pixovue/traffic/nearby', '/v1/traffic/nearby', '/v1/traffic/profiles', '/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname))
     return trafficResponse(url, env, now, fetcher);
   if (isProxyPath(url.pathname)) return proxyMiruba(url, env, fetcher);
@@ -194,7 +274,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if ((scene === 'journey' && env.GEOLOGKIT_ENABLED !== 'true') ||
       (scene === 'news' && !env.SIFTO_NEWS_READ_TOKEN) ||
       (scene === 'cost' && !env.SIFTO_COST_READ_TOKEN) ||
-      ((scene === 'astronomy' || scene === 'weather') && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
+      ((scene === 'astronomy' || scene === 'weather') && env.PIXOVUE_LOCATION_SOURCE!=='geologkit' && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
     return sceneResponse(unavailable(sources[scene], now), legacyWeather);
   }
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
@@ -214,7 +294,8 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     }
   };
   try {
-    const data = await readScene(env.DB, scene, sources[scene], now, loader);
+    const cacheKey=(scene==='weather'||scene==='astronomy')&&env.PIXOVUE_LOCATION_SOURCE==='geologkit'?`${scene}:geologkit`:scene;
+    const data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     // An owner turning off location consent must not receive cached route data.
     if (scene === 'journey' && env.GEOLOGKIT_LOCATION_CONSENT !== 'true' && data.payload && typeof data.payload === 'object') {
       const { points: _points, routeStatus: _routeStatus, map: _map, mapStatus: _mapStatus,

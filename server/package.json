@@ -21,6 +21,7 @@
     "vite": "8.4.2"
   },
   "dependencies": {
-    "fast-png": "8.0.0"
+    "fast-png": "8.0.0",
+    "saxes": "6.0.0"
   }
 }

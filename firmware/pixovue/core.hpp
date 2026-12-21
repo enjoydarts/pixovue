@@ -34,6 +34,17 @@ struct ChimeConfig {
   uint16_t fromMinute = 540;
   uint16_t untilMinute = 1260;
 };
+struct DisasterConfig {
+  bool weatherAlertsEnabled = true;
+  bool alertInterruptEnabled = true;
+  bool alertNightPolling = true;
+  bool eewEnabled = false;
+  bool warningSound = true, forecastSound = true;
+  bool nightWarning = true, nightForecast = false;
+  bool nationwideWarning = false;
+  uint8_t warningDay = 40, warningNight = 25, forecastDay = 20, forecastNight = 20;
+  uint8_t forecastThreshold = 4;
+};
 struct Settings {
   uint16_t schemaVersion = 1;
   Theme theme = Theme::Auto;
@@ -58,6 +69,7 @@ struct Settings {
   uint16_t nightUntilMinute = 420;
   uint8_t nightBrightnessPct = 5;
   ChimeConfig chime{};
+  DisasterConfig disaster{};
   bool allowHeadlines = true;
   bool hidePreciseLocation = true;
 };
@@ -70,7 +82,9 @@ inline bool valid(const Settings& s) {
       s.nightBrightnessPct > 100 || s.resumeAfterSec < 10 || s.resumeAfterSec > 600 ||
       s.transitionMs > 5000 || s.nightFromMinute >= 1440 || s.nightUntilMinute >= 1440 ||
       s.nightFromMinute == s.nightUntilMinute || s.chime.volumePct > 100 || s.chime.fromMinute >= 1440 ||
-      s.chime.untilMinute >= 1440 || s.chime.fromMinute == s.chime.untilMinute)
+      s.chime.untilMinute >= 1440 || s.chime.fromMinute == s.chime.untilMinute ||
+      s.disaster.warningDay > 100 || s.disaster.warningNight > 100 || s.disaster.forecastDay > 100 ||
+      s.disaster.forecastNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
     return false;
   std::array<bool, kRotationCount> seen{};
   for (const auto& e : s.rotation) {

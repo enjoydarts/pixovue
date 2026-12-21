@@ -1,6 +1,7 @@
 import { isoSeconds, makeEnvelope, requestJson, SourceError, type Envelope } from '../types.ts';
 import { resolveCoarseLocality } from './locality.ts';
 import type { AstronomyEnv } from './astronomy.ts';
+import { readAuthorizedLocation } from './location.ts';
 
 export type WeatherPayload = {
   version: 1;
@@ -65,18 +66,11 @@ function indexedRows(section: RecordValue, fields: string[], limit: number): Rec
 
 export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof fetch = fetch): Promise<Envelope<WeatherPayload> | null> {
   try {
-    const token = env.VISTINK_AMBIENT_READ_TOKEN ?? env.VISTINK_LOCATION_READ_TOKEN;
     const nowMs = now.getTime();
-    if (!token || !Number.isFinite(nowMs)) return null;
-    const origin = new URL(env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com');
-    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return null;
-    const location = record(await requestJson(new URL('/v1/location', origin).href, {
-      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-    }, fetcher, 8192, 6000));
-    const lat = location?.latitude, lon = location?.longitude;
-    const locationTime = typeof location?.observedAt === 'string' ? Date.parse(location.observedAt) : NaN;
-    if (!finite(lat, -90, 90) || !finite(lon, -180, 180) || !Number.isFinite(locationTime) ||
-        locationTime > nowMs || nowMs - locationTime > 24 * HOUR) return null;
+    const location = await readAuthorizedLocation(env, now, fetcher, 24 * HOUR);
+    if (!location) return null;
+    const {latitude:lat, longitude:lon} = location;
+    const locationTime = Date.parse(location.observedAt);
 
     const url = new URL('https://api.open-meteo.com/v1/forecast');
     url.searchParams.set('latitude', lat.toFixed(2));
