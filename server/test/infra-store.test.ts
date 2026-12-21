@@ -11,7 +11,7 @@ const ts=now.toISOString();
 const url=(path:string)=>new URL('https://example.test/v1/pixovue/infra/'+path);
 function database(){
  const sqlite=new DatabaseSync(':memory:');
- for(const file of ['0009_infra.sql','0010_infra_logos.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ for(const file of ['0009_infra.sql','0010_infra_logos.sql','0011_infra_evidence.sql','0012_infra_recovery.sql'])sqlite.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
  function prepare(sql:string){
   const stmt=sqlite.prepare(sql);
   const bind=(...values:SQLInputValue[])=>{
@@ -127,5 +127,46 @@ test('logo dimensions, budget reservation and distinct administrator credentials
   const r=await handleInfraAdmin(new Request(u,{headers:{Authorization:'Bearer '+token}}),u,{DB:db,INFRA_ENABLED:'true',INFRA_ADMIN_TOKEN_HASH:hash,PIXOVUE_DEVICE_TOKEN_HASHES:hash},now);
   assert.equal(r.status,401);
   const denied=await handleInfraAdmin(new Request(u),u,{DB:db,INFRA_ENABLED:'true',INFRA_ADMIN_TOKEN_HASH:hash},now);assert.equal(denied.status,401);
+ }finally{close()}
+});
+
+test('recovery observations remain scoped, and explicit untimed resolution does not create guessed end time',async()=>{
+ const {db,sqlite,close}=database();try{
+  const later=new Date(now.getTime()+60000),again=new Date(now.getTime()+120000);
+  await db.prepare("INSERT INTO infra_services(id,source_id,brand,priority,sort,enabled) VALUES('uq','uq','UQ',3,0,1)").run();
+  const incoming={...incident('post-1'),regions:['WiMAX','関東'],services:['uq'],kind:'incident',phase:'active',severity:'partial_outage',startedAt:null,updatedAt:null,observedAt:ts,publishedDate:'2026-12-21',providerTimeLabel:'2026年12月21日 13時42分頃'};
+  const observation={kind:'official_incident' as const,status:'reported_impact',scope:'WiMAX 関東',observedAt:ts,expiresAt:later.toISOString(),reason:'scoped detail',checkedTargets:['https://www.uqwimax.jp/information/maintenance/post-1.html']};
+  await persistInfraResult(db,{...result('uq',[incoming]),observation},now);
+  const a=payload(await readInfraApi(db,'/summary',url('summary'),now,{recovery:true}));assert.equal(a.services[0].observation.kind,'official_incident');assert.equal(a.services[0].severity,'partial_outage');
+  const resolved={...incoming,phase:'resolved',severity:'unknown',observedAt:later.toISOString(),endedObservedAt:later.toISOString(),providerTimeLabel:'2026年12月21日 14時頃'};
+  await persistInfraResult(db,{...result('uq',[resolved],later.toISOString()),observation:{...observation,kind:'report_only',status:'report_only',observedAt:later.toISOString()}},later);
+  const b=payload(await readInfraApi(db,'/summary',url('summary'),later,{recovery:true}));assert.equal(b.services[0].severity,'unknown');assert(b.services[0].eventId);assert.equal(b.services[0].observation.kind,'report_only');
+  const event=sqlite.prepare('SELECT id,ended_at,phase FROM infra_events').get()!;assert.equal(event.ended_at,null);assert.equal(event.phase,'resolved');
+  const detail=payload(await readInfraApi(db,'/events/'+event.id,url('events/'+event.id),later));assert.equal(detail.event.endedAt,null);assert.equal(Date.parse(detail.event.endedObservedAt),later.getTime());assert.equal(detail.event.updatedAt,null);
+  await persistInfraResult(db,{...result('uq',[{...incoming,observedAt:again.toISOString()}],again.toISOString()),observation},again);
+  assert.equal(sqlite.prepare('SELECT phase FROM infra_events').get()?.phase,'resolved');
+ }finally{close()}
+});
+test('Gemini rendered state is separate from page transport and expires',async()=>{
+ const {db,close}=database();try{
+  await db.prepare("INSERT INTO infra_services(id,source_id,brand,priority,sort,enabled) VALUES('gemini','gemini','Gemini',3,0,1)").run();
+  const capture={source:'https://aistudio.google.com/status',observedAt:ts,observations:['all','paid','free'].map(tier=>({tier,status:'ok',components:[{id:'overall:'+tier,name:'Gemini API / Live / AI Studio',tier,state:'operational'}]}))};
+  await db.prepare("INSERT INTO infra_rendered_status(source_id,observed_at,expires_at,payload_json) VALUES('gemini',?1,?2,?3)").bind(Math.floor(now.getTime()/1000),Math.floor(now.getTime()/1000)+2700,JSON.stringify(capture)).run();
+  const a=payload(await readInfraApi(db,'/summary',url('summary'),now,{rendered:true}));assert.equal(a.services[0].severity,'operational');assert.equal(a.services[0].observation.kind,'official_status');
+  const b=payload(await readInfraApi(db,'/summary',url('summary'),new Date(now.getTime()+2800000),{rendered:true}));assert.equal(b.services[0].severity,'unknown');
+ }finally{close()}
+});
+
+test('signed Gemini rendered receiver rejects unknown source and expired or untrusted capture',async()=>{
+ const {acceptGeminiCapture}=await import('../src/infra-rendered-receiver.ts');const {db,close}=database();try{
+  const capture={source:'https://aistudio.google.com/status',observedAt:ts,observations:['all','paid','free'].map(tier=>({tier,status:'ok',components:[{id:'overall:'+tier,name:'Gemini API / Live / AI Studio',tier,state:'operational'}]}))};
+  const stamp=String(Math.floor(now.getTime()/1000)),secret='fixture-only-rendered-key';
+  const sign=async(body:string)=>{const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`${stamp}.${body}`))),n=>n.toString(16).padStart(2,'0')).join('')};
+  const request=async(body:string)=>new Request('https://fixture.test/internal/infra/gemini-rendered',{method:'POST',body,headers:{'x-pixovue-timestamp':stamp,'x-pixovue-signature':await sign(body)}});
+  assert.equal((await acceptGeminiCapture(await request(JSON.stringify(capture)),{DB:db},now)).status,503);
+  const env={DB:db,INFRA_GEMINI_RENDERED_ENABLED:'true',INFRA_GEMINI_RENDERED_KEY:secret};
+  assert.equal((await acceptGeminiCapture(await request(JSON.stringify({...capture,source:'https://example.test/'})),env,now)).status,400);
+  assert.equal((await acceptGeminiCapture(await request(JSON.stringify(capture)),env,now)).status,200);
+  assert.equal((await db.prepare("SELECT source_id FROM infra_rendered_status WHERE source_id='gemini'").first<{source_id:string}>())?.source_id,'gemini');
  }finally{close()}
 });

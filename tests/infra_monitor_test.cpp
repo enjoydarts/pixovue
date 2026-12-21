@@ -50,5 +50,13 @@ int main(){
   assert(pixovue::infra_world::statusFor(worldHistory,"AE")==pixovue::infra_world::ProviderRegion);
   assert(pixovue::infra_world::statusFor(worldHistory,"CO")==pixovue::infra_world::RecentReport);
   assert(pixovue::infra_world::statusFor(worldHistory,"JP")==pixovue::infra_world::None);
+  Service service{};strcpy(service.severity,"unknown");strcpy(service.observationKind,"page_only");
+  assert(!strcmp(serviceLabel(service),"サイト応答・状態不明"));
+  strcpy(service.observationKind,"no_report");assert(!strcmp(serviceLabel(service),"障害公表なし"));
+  strcpy(service.observationKind,"passive");strcpy(service.observationStatus,"responding");assert(!strcmp(serviceLabel(service),"API応答確認（実績）"));
+  strcpy(service.observationKind,"official_status");strcpy(service.severity,"operational");assert(!strcmp(serviceLabel(service),"正常（公式）"));
+  strcpy(service.observationKind,"stale");assert(!strcmp(serviceLabel(service),"更新停止"));
+  strcpy(service.observationKind,"fetch_error");assert(!strcmp(serviceLabel(service),"取得失敗"));
+
 
 }

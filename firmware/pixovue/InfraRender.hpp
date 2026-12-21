@@ -18,11 +18,34 @@ inline const char* severityLabel(const char* s) {
          !strcmp(s,"maintenance")?"メンテナンス":"状態不明";
 }
 inline const char* serviceLabel(const Service& s) {
+  if(!strcmp(s.observationKind,"fetch_error"))return "取得失敗";
+  if(!strcmp(s.observationKind,"stale"))return "更新停止";
+  if(!strcmp(s.observationKind,"official_status"))return !strcmp(s.observationStatus,"under_maintenance")?"メンテナンス":"正常（公式）";
+  if(!strcmp(s.observationKind,"official_incident")){
+    if(!strcmp(s.severity,"major_outage"))return "重大障害（公式）";
+    if(!strcmp(s.severity,"partial_outage"))return "一部障害（公式）";
+    if(!strcmp(s.severity,"degraded"))return "性能低下（公式）";
+    return severityLabel(s.severity);
+  }
+  if(!strcmp(s.observationKind,"no_report"))return "障害公表なし";
+  if(!strcmp(s.observationKind,"report_only"))return "告知あり・状態不明";
+  if(!strcmp(s.observationKind,"page_only"))return "サイト応答・状態不明";
+  if(!strcmp(s.observationKind,"passive")){
+    if(!strcmp(s.observationStatus,"responding"))return "API応答確認（実績）";
+    if(!strcmp(s.observationStatus,"self_observed_degraded"))return "実測異常";
+    if(!strcmp(s.observationStatus,"auth_or_quota"))return "認証・利用枠要確認";
+    return "実績不足・状態不明";
+  }
   if(strcmp(s.severity,"unknown"))return severityLabel(s.severity);
   if(!s.lastSuccess[0])return "未取得";
   if(!strcmp(s.monitoring,"publication"))return s.eventId[0]?"公表あり":"公表なし";
   if(!strcmp(s.monitoring,"page"))return s.eventId[0]?"公表あり":"公開ページ確認";
   return "状態未公表";
+}
+inline Color serviceColor(const Service& s){
+  if(!strcmp(s.observationKind,"passive"))return !strcmp(s.observationStatus,"responding")||!strcmp(s.observationStatus,"self_observed_degraded")?rgb(0x6ea7cf):rgb(0x788899);
+  if(s.observationKind[0]&&strcmp(s.observationKind,"official_status")&&strcmp(s.observationKind,"official_incident"))return rgb(0x788899);
+  return severityColor(s.severity);
 }
 inline const char* qualityLabel(const char* s) {
   return !strcmp(s,"fresh")?"確認済み":!strcmp(s,"partial")?"一部未取得":!strcmp(s,"stale")?"更新停止":
@@ -39,6 +62,7 @@ inline std::string timestamp(const char* at){
   char result[32]{};strftime(result,sizeof(result),"%m/%d %H:%M",&t);return result;
 }
 inline std::string elapsed(const Event& e){
+  if(!e.endedAt[0]&&(!strcmp(e.phase,"resolved")||!strcmp(e.phase,"completed")))return "終了時刻未公表";
   int64_t start=0,end=0;if(e.startedAt[0]&&!ambient::isoEpoch(e.startedAt,start))return "時刻未確認";
   if(!start)return "発生時刻未確認";
   if(!e.endedAt[0]||!ambient::isoEpoch(e.endedAt,end))end=time(nullptr);
@@ -58,7 +82,7 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
   shell(c,"サービス稼働",stale?"stale":s.quality,s.lastSuccess,w,h);
   if(!s.available||!s.serviceCount){c.text(64,170,36,s.available?"登録サービスなし":"サービス状況を取得できません",ink);return;}
   const Service* important=nullptr;
-  for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"major_outage")){important=&s.services[i];break;}
+  for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"major_outage")&&strcmp(s.services[i].observationKind,"fetch_error")&&strcmp(s.services[i].observationKind,"stale")){important=&s.services[i];break;}
   for(size_t i=0;i<12&&offset+i<s.serviceCount;++i){
     const auto& q=s.services[offset+i];const int col=int(i%4),row=int(i/4),x=32+col*308,y=96+row*200;
     c.rect(x,y,292,188,panel);
@@ -68,9 +92,12 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
     if(!drawn){if(const auto* brand=logos::find(q.id)){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+16,y+16,56,brand->png,brand->size);}}
     if(!drawn){c.rect(x+12,y+12,64,64,rgb(0x2d4352));const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+53,20,label,ink,false,true);}
     paragraph(c,x+88,y+36,24,192,2,q.name[0]?q.name:q.id,ink);
-    c.circle({x+23,y+103},8,severityColor(q.severity));c.text(x+42,y+111,26,serviceLabel(q),ink);
-    paragraph(c,x+16,y+143,20,260,1,q.scope[0]?q.scope:"対象範囲未確認",sub);
-    c.text(x+16,y+174,18,stale?"更新停止":std::string(qualityLabel(q.quality))+" "+timestamp(q.lastSuccess),sub);
+    c.circle({x+23,y+103},8,serviceColor(q));c.text(x+42,y+111,q.observationKind[0]?21:26,serviceLabel(q),ink);
+    const char* displayScope=q.observationScope[0]?q.observationScope:q.scope[0]?q.scope:"対象範囲未確認";
+    paragraph(c,x+16,y+143,19,260,1,displayScope,sub);
+    std::string footer=stale?"更新停止":std::string(qualityLabel(q.quality))+" "+timestamp(q.observationAt[0]?q.observationAt:q.lastSuccess);
+    if(!stale&&q.passiveStatus[0]&&strcmp(q.observationKind,"passive"))footer=std::string(!strcmp(q.passiveStatus,"responding")?"API実績あり":"実測異常")+" "+timestamp(q.passiveAt);
+    c.text(x+16,y+174,18,footer,sub);
   }
   if(important)c.text(32,h-62,22,std::string(important->name)+"　重大障害",rgb(0xee9294));
   if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
@@ -166,13 +193,15 @@ inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,b
   return ready&&detail&&selectedId&&selectedId[0]&&strcmp(detail->event.id,selectedId)==0;
 }
 inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
-  shell(c,"障害の詳細","fresh",d.event.updatedAt,w,h);
+  shell(c,"障害の詳細","fresh",d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt,w,h);
   c.rect(32,96,576,h-192,panel);c.rect(624,96,w-656,h-192,panel);
   c.circle({58,126},10,severityColor(d.event.severity));paragraph(c,80,134,30,500,2,d.event.title,ink);
   c.text(52,218,28,severityLabel(d.event.severity),severityColor(d.event.severity));
   c.text(52,255,21,phaseLabel(d.event.phase),sub);
   c.text(52,320,22,"経過時間",sub);c.text(52,374,48,elapsed(d.event),ink);
-  c.text(52,422,21,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),sub);
+  if(d.event.providerTimeLabel[0])paragraph(c,52,422,20,536,2,std::string("公表 ")+d.event.providerTimeLabel,sub);
+  else if(d.event.publishedDate[0])c.text(52,422,21,std::string("掲載 ")+d.event.publishedDate,sub);
+  else c.text(52,422,21,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),sub);
   c.text(52,474,21,"対象地域",sub);
   std::string region;for(size_t i=0;i<d.event.regionCount;++i){if(i)region+=" / ";region+=d.event.regions[i];}
   paragraph(c,52,514,23,536,2,region.empty()?"地域未特定":region,ink);

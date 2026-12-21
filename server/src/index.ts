@@ -21,6 +21,8 @@ import { fixture } from './fixture.ts';
 import { requestJson, SourceError, unavailable, makeEnvelope, isoSeconds, type Envelope } from './types.ts';
 import { readInfraApi, syncInfra, infraFixture, type InfraEnv } from './infra.ts';
 import { handleInfraAdmin, readInfraLogo, syncInfraLogos, type InfraAdminEnv } from './infra-admin.ts';
+import {acceptPassiveBatch,prunePassiveEvidence,type EvidenceEnv} from './infra-evidence.ts';
+import {acceptGeminiCapture,type RenderedEnv} from './infra-rendered-receiver.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -36,7 +38,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_ENABLED?: string;
     DMDATA_DEVICE_TOKEN_HASHES?: string;
     DMDATA_CONTRACT_CONFIRMED?: string;
-  } & InfraEnv & InfraAdminEnv;
+  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
 type Scene = typeof scenes[number];
@@ -249,6 +251,19 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
 
 export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {
   const url = new URL(request.url);
+  if(url.pathname==='/internal/infra/gemini-rendered'){
+    if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
+    if(url.search)return json({error:'bad_query'},400);
+    if(env.MODE!=='live')return json({error:'rendered status disabled'},503);
+    const accepted=await acceptGeminiCapture(request,env,now);return json(accepted.body,accepted.status);
+  }
+  if(url.pathname==='/internal/infra/evidence'){
+    if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
+    if(url.search)return json({error:'bad_query'},400);
+    if(env.MODE!=='live')return json({error:'evidence disabled'},503);
+    const accepted=await acceptPassiveBatch(request,env,now);
+    return json(accepted.body,accepted.status);
+  }
   if(url.pathname==='/admin/infra'||url.pathname.startsWith('/admin/infra/'))return handleInfraAdmin(request,url,env,now,fetcher);
   if(url.pathname===socketPath){
     if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
@@ -262,7 +277,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}
     if(env.INFRA_ENABLED!=='true'||!env.DB)return unavailableReason('infra',now,'disabled');
     if(/^\/v1\/pixovue\/infra\/logos\/[a-f0-9]{64}\.png$/.test(url.pathname))return readInfraLogo(env,url.pathname.split("/").at(-1)!.replace(/\.png$/,""),now);
-    try {const result=await readInfraApi(env.DB,url.pathname,url,now);return infraResponse(request,result);}
+    try {const result=await readInfraApi(env.DB,url.pathname,url,now,{recovery:env.INFRA_RECOVERY_ENABLED==='true',evidence:env.INFRA_EVIDENCE_ENABLED==='true',rendered:env.INFRA_GEMINI_RENDERED_ENABLED==='true'});return infraResponse(request,result);}
     catch{return unavailableReason('infra',now,'upstream_unavailable');}
   }
   if(url.pathname==='/v1/pixovue/seismic-history'||url.pathname.startsWith('/v1/pixovue/seismic-history/')){
@@ -354,6 +369,6 @@ export default {
     if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&controller.scheduledTime%900_000===0){
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
-    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now)]);
+    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
   },
 };

@@ -2,8 +2,11 @@ import type {D1Database,D1PreparedStatement} from '@cloudflare/workers-types';
 import {infraSourceRegistry} from './infra-sources.ts';
 import {fetchInfraSource} from './infra-adapters.ts';
 import {isoSeconds,makeEnvelope,type Envelope} from './types.ts';
+import {fetchRecoveryResult,isRecoveryPublic,type InfraObservation} from './infra-recovery-observation.ts';
+import {geminiCaptureState,type GeminiRenderedCapture} from './infra-gemini-status.ts';
+import {latestPassiveEvidence,type EvidenceProvider,type PassiveEvidenceSummary} from './infra-evidence.ts';
 
-export type InfraEnv={DB?:D1Database;INFRA_ENABLED?:string;INFRA_RADAR_TOKEN?:string;INFRA_POLL_BATCH?:string};
+export type InfraEnv={DB?:D1Database;INFRA_ENABLED?:string;INFRA_RADAR_TOKEN?:string;INFRA_POLL_BATCH?:string;INFRA_RECOVERY_ENABLED?:string;INFRA_JQUANTS_CORRECTIONS_ENABLED?:string;INFRA_EVIDENCE_ENABLED?:string};
 export type Severity='operational'|'degraded'|'partial_outage'|'major_outage'|'unknown';
 export type Quality='fresh'|'partial'|'stale'|'unavailable';
 type Component={id:string;name:string;state?:string;status?:string};
@@ -12,8 +15,9 @@ export type Incident={
  id:string;title:string;kind?:string;severity:string;phase:string;startedAt:string|null;updatedAt:string|null;endedAt?:string|null;
  sourceUrl?:string|null;regions:string[];services:string[];updates:Update[];
  countries?:string[];asns?:(number|string)[];verification?:string|null;linkedId?:string|null;
+ publishedDate?:string|null;providerTimeLabel?:string|null;providerStartedLabel?:string|null;providerEndedLabel?:string|null;providerUpdatedLabel?:string|null;observedAt?:string;endedObservedAt?:string|null;
 };
-export type AdapterResult={sourceId:string;checkedAt:string;quality?:string;complete?:boolean;components?:Component[];incidents:Incident[];etag?:string|null;lastModified?:string|null;notModified?:boolean;retryAfter?:number};
+export type AdapterResult={sourceId:string;checkedAt:string;quality?:string;complete?:boolean;components?:Component[];incidents:Incident[];etag?:string|null;lastModified?:string|null;notModified?:boolean;retryAfter?:number;observation?:InfraObservation};
 type SourceRow={id:string;adapter:string;url:string;interval_s:number;last_success:number|null;last_complete:number|null;last_attempt:number|null;error:string|null;quality:Quality;components_json:string;etag:string|null;last_modified:string|null;failures:number;lease_until:number;disabled:number};
 type ServiceRow={id:string;source_id:string;brand:string;priority:number;scope_json:string;sort:number;logo_hash:string|null};
 type EventRow={id:string;source_id:string;external_id:string;kind:string;severity:Severity;phase:string;started_at:number|null;updated_at:number;ended_at:number|null;title:string;url:string|null;detail_json:string;normal_count:number};
@@ -45,7 +49,7 @@ function sourceQuality(source:SourceRow|undefined,now:number):Quality{
  return source.quality==='fresh'?'fresh':'unavailable';
 }
 async function digest(text:string){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))),x=>x.toString(16).padStart(2,'0')).join('')}
-function affected(event:Incident){return {regions:cleanList(event.regions),services:cleanList(event.services),countries:cleanList(event.countries).filter(x=>/^[A-Z]{2}$/.test(x)),asns:Array.isArray(event.asns)?event.asns.map(Number).filter(x=>Number.isInteger(x)&&x>0).slice(0,40):[],verification:safe(event.verification,16),linkedId:safe(event.linkedId,128)}}
+function affected(event:Incident){return {regions:cleanList(event.regions),services:cleanList(event.services),countries:cleanList(event.countries).filter(x=>/^[A-Z]{2}$/.test(x)),asns:Array.isArray(event.asns)?event.asns.map(Number).filter(x=>Number.isInteger(x)&&x>0).slice(0,40):[],verification:safe(event.verification,16),linkedId:safe(event.linkedId,128),...(event.observedAt?{providerUpdatedAt:event.updatedAt??null,publishedDate:event.publishedDate??null,providerTimeLabel:event.providerTimeLabel??null,providerStartedLabel:event.providerStartedLabel??null,providerEndedLabel:event.providerEndedLabel??null,providerUpdatedLabel:event.providerUpdatedLabel??null,observedAt:event.observedAt,endedObservedAt:event.endedObservedAt??null}:{})}}
 type Affected=ReturnType<typeof affected>;
 function details(e:EventRow):Affected{return parse(e.detail_json,{regions:[],services:[],countries:[],asns:[],verification:'',linkedId:''})}
 function validSourceLink(raw:unknown){try{const u=new URL(String(raw));return u.protocol==='https:'&&!u.username&&!u.password&&!u.port?u.href.slice(0,512):null}catch{return null}}
@@ -61,22 +65,38 @@ export async function persistInfraResult(db:D1Database,result:AdapterResult,now:
   if(!previous||previous.last_success===null)throw Error('invalid_304');
   statements.push(db.prepare('UPDATE infra_sources SET last_success=?2,last_attempt=?2,error=NULL,next_due=?3,failures=0,lease_until=0,revision=revision+1 WHERE id=?1').bind(source.id,at,at+interval),revisionStatement(db));await db.batch(statements);return;
  }
- if(result.quality==='unavailable')throw Error('source_unavailable');
+ if(result.quality==='unavailable'){
+  if(result.observation){const o=result.observation;const failed=(o.failedTargets??[]).slice(0,20);if(failed.length)await db.batch(failed.map(target=>db.prepare(`INSERT INTO infra_source_targets(source_id,target_id,url,last_attempt,next_due,error) VALUES(?1,?2,?2,?3,?4,'fetch_or_schema_failed') ON CONFLICT(source_id,target_id) DO UPDATE SET last_attempt=excluded.last_attempt,next_due=excluded.next_due,error=excluded.error`).bind(source.id,target,at,at+interval)));}
+  throw Error('source_unavailable');
+ }
  const complete=result.quality==='complete'||result.complete===true;
  const components=(result.components??[]).slice(0,512).map(c=>({id:safe(c.id,80),name:safe(c.name,96),state:safe(c.state??c.status,32)})).filter(c=>c.id&&c.name);
  const prior=await db.prepare('SELECT * FROM infra_events WHERE source_id=?1').bind(source.id).all<EventRow>();
  const existing=new Map(prior.results.map(e=>[e.external_id,e])),seen=new Set<string>();
  const incidents=result.incidents.slice(0,100);
  for(const incoming of incidents){
-  const external=safe(incoming.id,160);if(!external)continue;seen.add(external);
+  let external=safe(incoming.id,160);if(!external)continue;
+  if(source.id==='conoha'&&/^ap:\d+$/.test(external)&&!existing.has(external)){const ap=external.slice(3);const oldAlias=prior.results.find(e=>new RegExp('(?:[?&]ap=|^ap:)'+ap+'(?:[&#]|$)').test(e.external_id));if(oldAlias)external=oldAlias.external_id;}
+  seen.add(external);
   const old=existing.get(external);let updated=sec(incoming.updatedAt)??at;
   const eventId=old?.id??source.id+':'+(await digest(external)).slice(0,24);
   const affectedData=affected(incoming);
   const started=sec(incoming.startedAt);const explicitlyEnded=sec(incoming.endedAt);
   const phase=safe(incoming.phase,32)||'unknown';
-  const ended=explicitlyEnded??(phase==='resolved'||phase==='completed'?updated:null);
-  const kind=['outage','anomaly','maintenance'].includes(incoming.kind??'')?incoming.kind!:'incident';
+  const ended=explicitlyEnded??(!incoming.observedAt&&(phase==='resolved'||phase==='completed')?updated:null);
+  const kind=['outage','anomaly','maintenance','notice'].includes(incoming.kind??'')?incoming.kind!:'incident';
   const title=safe(incoming.title,200)||'Untitled report';
+  if(old&&incoming.observedAt){
+   const wasEnded=old.ended_at!==null||['resolved','completed'].includes(old.phase);const nowEnded=ended!==null||['resolved','completed'].includes(phase);
+   if(wasEnded&&!nowEnded)continue;
+   const previousDetails=details(old);
+   const key=(label:string|null|undefined)=>{const values=label?.match(/\d+/g)??[];return values.length>=5&&values[0]!.length===4?values.slice(0,5).map(x=>x.padStart(4,'0')).join(''):null;};
+   const previousKey=key(previousDetails.providerTimeLabel),incomingKey=key(incoming.providerTimeLabel);
+   if(previousKey&&incomingKey&&incomingKey<previousKey)continue;
+   const stable=(a:Affected)=>JSON.stringify({...a,observedAt:null,endedObservedAt:null});
+   if(old.title===title&&old.url===validSourceLink(incoming.sourceUrl)&&old.phase===phase&&old.severity===severity(incoming.severity)&&stable(previousDetails)===stable(affectedData))continue;
+   if(!incoming.updatedAt)updated=Math.max(at,old.updated_at+1);
+  }
   // Radar timestamps describe the anomaly/outage interval, not a revision
   // clock. Accept changed verification or a newly published outage link at
   // the later successful observation time without manufacturing a new event.
@@ -108,6 +128,16 @@ export async function persistInfraResult(db:D1Database,result:AdapterResult,now:
     statements.push(db.prepare("UPDATE infra_events SET normal_count=normal_count+1,ended_at=CASE WHEN normal_count>=1 THEN ?2 ELSE NULL END,phase=CASE WHEN normal_count>=1 THEN 'resolved' ELSE phase END WHERE id=?1 AND ended_at IS NULL").bind(old.id,at));
     if(old.normal_count>=1)statements.push(db.prepare('INSERT OR IGNORE INTO infra_updates(event_id,revision,at,body) VALUES(?1,?2,?3,?4)').bind(old.id,'normal-'+at,at,'Operational status confirmed twice'));
    }else statements.push(db.prepare('UPDATE infra_events SET normal_count=0 WHERE id=?1 AND ended_at IS NULL').bind(old.id));
+  }
+ }
+ if(result.observation){
+  const o=result.observation;
+  statements.push(db.prepare(`INSERT INTO infra_source_observations(source_id,observed_at,expires_at,evidence_json) VALUES(?1,?2,?3,?4)
+   ON CONFLICT(source_id) DO UPDATE SET observed_at=excluded.observed_at,expires_at=excluded.expires_at,evidence_json=excluded.evidence_json WHERE excluded.observed_at>=infra_source_observations.observed_at`).bind(source.id,at,sec(o.expiresAt)??at,JSON.stringify(o)));
+  for(const target of new Set([...(o.checkedTargets??[]),...(o.failedTargets??[])])){
+   const success=(o.checkedTargets??[]).includes(target)&&!(o.failedTargets??[]).includes(target);
+   statements.push(db.prepare(`INSERT INTO infra_source_targets(source_id,target_id,url,last_attempt,last_success,last_complete,next_due,error) VALUES(?1,?2,?2,?3,?4,?5,?6,?7)
+    ON CONFLICT(source_id,target_id) DO UPDATE SET last_attempt=excluded.last_attempt,last_success=COALESCE(excluded.last_success,infra_source_targets.last_success),last_complete=COALESCE(excluded.last_complete,infra_source_targets.last_complete),next_due=excluded.next_due,error=excluded.error`).bind(source.id,target,at,success?at:null,success&&o.kind==='no_report'?at:null,at+interval,success?null:'fetch_or_schema_failed'));
   }
  }
  statements.push(db.prepare("UPDATE infra_sources SET last_attempt=?2,last_success=?2,error=NULL,next_due=?3,etag=?4,last_modified=?5,quality=?6,components_json=?7,failures=0,lease_until=0,revision=revision+1,last_complete=CASE WHEN ?6='fresh' THEN ?2 ELSE last_complete END WHERE id=?1 AND (last_success IS NULL OR last_success<=?2)").bind(source.id,at,at+Math.max(interval,Math.min(86400,result.retryAfter??0)),result.etag??null,result.lastModified??null,complete&&result.incidents.length<=100?'fresh':'partial',JSON.stringify(components)),revisionStatement(db));
@@ -162,6 +192,7 @@ export async function syncInfra(env:InfraEnv,now:Date){
    const active=await env.DB!.prepare('SELECT external_id,started_at FROM infra_events WHERE source_id=?1 AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 100').bind(id).all<{external_id:string;started_at:number|null}>();
    openIds=active.results.map(x=>({id:x.external_id,startedAt:iso(x.started_at)}));
   }
+  if(env.INFRA_RECOVERY_ENABLED==='true'&&isRecoveryPublic(id)&&(id!=='jquants'||env.INFRA_JQUANTS_CORRECTIONS_ENABLED==='true'))return fetchRecoveryResult(id,now);
   return fetchInfraSource(source,{etag:etag??undefined,lastModified:lastModified??undefined,radarToken:env.INFRA_RADAR_TOKEN,lastSuccess,openIds},now);
  },Number(env.INFRA_POLL_BATCH)||8);
 }
@@ -171,19 +202,19 @@ export async function testInfraSource(env:InfraEnv,sourceId:string,now:Date,fetc
  if(source.kind==='radar'&&!env.INFRA_RADAR_TOKEN)throw Error('radar_disabled');
  const at=epoch(now),row=await env.DB.prepare('SELECT etag,last_modified FROM infra_sources WHERE id=?1').bind(sourceId).first<{etag:string|null;last_modified:string|null}>();
  const claimed=await env.DB.prepare('UPDATE infra_sources SET lease_until=?2+60,last_attempt=?2 WHERE id=?1 AND disabled=0 AND lease_until<=?2').bind(sourceId,at).run();if(!claimed.meta.changes)throw Error('source_busy');
- try{const result=await fetchInfraSource(source,{etag:row?.etag??undefined,lastModified:row?.last_modified??undefined,radarToken:env.INFRA_RADAR_TOKEN},now,fetcher);await persistInfraResult(env.DB,result,now);return {quality:result.quality,checkedAt:result.checkedAt,events:result.incidents.length}}catch(e){await markInfraFailure(env.DB,sourceId,now);throw Error('test_fetch_failed')}
+ try{const result=env.INFRA_RECOVERY_ENABLED==='true'&&isRecoveryPublic(sourceId)&&(sourceId!=='jquants'||env.INFRA_JQUANTS_CORRECTIONS_ENABLED==='true')?await fetchRecoveryResult(sourceId,now,fetcher):await fetchInfraSource(source,{etag:row?.etag??undefined,lastModified:row?.last_modified??undefined,radarToken:env.INFRA_RADAR_TOKEN},now,fetcher);await persistInfraResult(env.DB,result,now);return {quality:result.quality,checkedAt:result.checkedAt,events:result.incidents.length}}catch(e){await markInfraFailure(env.DB,sourceId,now);throw Error('test_fetch_failed')}
 }
 function cursorEncode(revision:number,offset:number){return btoa(JSON.stringify({revision,offset})).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
 function cursorDecode(value:string|null,revision:number){if(!value)return 0;try{if(value.length>192||!/^[A-Za-z0-9_-]+$/.test(value))return -1;const c=JSON.parse(atob(value.replace(/-/g,'+').replace(/_/g,'/')));return c.revision===revision&&Number.isInteger(c.offset)&&c.offset>=0&&c.offset<=500?c.offset:-1}catch{return -1}}
-const wire=(e:EventRow)=>{const d=details(e);return {id:e.id,title:e.title,kind:e.kind,severity:e.severity,phase:e.phase,startedAt:iso(e.started_at),updatedAt:iso(e.updated_at),endedAt:iso(e.ended_at),sourceUrl:e.url,...d}};
+const wire=(e:EventRow)=>{const d=details(e);return {id:e.id,title:e.title,kind:e.kind,severity:e.severity,phase:e.phase,startedAt:iso(e.started_at),updatedAt:d.observedAt?d.providerUpdatedAt??null:iso(e.updated_at),endedAt:iso(e.ended_at),sourceUrl:e.url,...d}};
 function view<T>(payload:T,now:Date):Envelope<T>{return makeEnvelope('infra',isoSeconds(now),now,60,payload,'ok')}
-function serviceState(s:ServiceRow,source:SourceRow|undefined,events:EventRow[],at:number){
+function serviceState(s:ServiceRow,source:SourceRow|undefined,events:EventRow[],at:number,showRecent=false){
  const scope=parse<{components?:string[];regions?:string[]}>(s.scope_json,{});
  const components=parse<Component[]>(source?.components_json??'[]',[]);
  const names=scope.components??[],regionNames=scope.regions??[];
  const matchingComponents=components.filter(c=>names.some(n=>c.id===n||c.name.toLowerCase()===n.toLowerCase()||c.name.toLowerCase().startsWith(n.toLowerCase()+" ")));
  const matches=(text:string,list:string[])=>list.some(n=>text.toLowerCase()===n.toLowerCase()||text.toLowerCase().startsWith(n.toLowerCase()+' '));
- const relevant=events.filter(e=>!e.ended_at&&e.kind!=='maintenance'&&(!names.length||details(e).services.some(x=>matches(x,names)||matchingComponents.some(c=>x===c.id||x===c.name)))&&(!regionNames.length||details(e).regions.some(x=>matches(x,regionNames))));
+ const relevant=events.filter(e=>!e.ended_at&&!['resolved','completed'].includes(e.phase)&&e.kind!=='maintenance'&&(!names.length||details(e).services.some(x=>matches(x,names)||matchingComponents.some(c=>x===c.id||x===c.name)))&&(!regionNames.length||details(e).regions.some(x=>matches(x,regionNames))));
  const active=relevant.sort((a,b)=>ranks[b.severity]-ranks[a.severity]||b.updated_at-a.updated_at)[0];
  const awsAffectedRegions=s.source_id==='aws'?cleanList(relevant.flatMap(e=>details(e).regions)).filter(id=>id!=='global'&&id!=='unknown').sort((a,b)=>{
   const aSeverity=Math.max(-1,...relevant.filter(e=>details(e).regions.includes(a)).map(e=>ranks[e.severity]));
@@ -193,19 +224,50 @@ function serviceState(s:ServiceRow,source:SourceRow|undefined,events:EventRow[],
  const allowed=names.length?matchingComponents:components;
  const explicitlyNormal=allowed.length>0&&allowed.every(c=>severity(c.state??c.status??'')==='operational')&&(!names.length||names.every(n=>allowed.some(c=>matches(c.name,[n])||matches(c.id,[n]))));
  const health=sourceQuality(source,at);
+ const recent=showRecent?events.find(e=>['resolved','completed'].includes(e.phase)&&e.updated_at>=at-30*86400):undefined;
  const monitoring=source?.adapter==='official-page'||components.some(c=>c.id==='official-page')?'page':['aws-rss','atom','rss-notices','google','softbank-notices'].includes(source?.adapter??'')?'publication':'status';
  const state=maxSeverity([...(active?[active.severity]:[]),...(explicitlyNormal?['operational' as const]:allowed.map(c=>severity(c.state??c.status??'')).filter(s=>s!=='operational'))]);
- return {id:s.id,name:s.brand,severity:state,quality:health,scope:names.length?names.join(' / '):s.source_id==='aws'&&!active?(source?.last_success?'公表なし':'未確認'):s.source_id==='aws'&&awsAffectedRegions.length?awsAffectedRegions.join(' / '):monitoring==='page'?(['mimo','pikapods','eodhd','otari','jquants'].includes(s.source_id)?'公開サイト応答':'公式ページ'):monitoring==='publication'?'公式告知':regionNames.join(' / ')||'全体',monitoring,lastSuccess:iso(source?.last_success??null),eventId:active?.id??null,logoHash:s.logo_hash,priority:s.priority,maintenance:events.filter(e=>!e.ended_at&&e.kind==='maintenance').length};
+ return {id:s.id,name:s.brand,severity:state,quality:health,scope:names.length?names.join(' / '):s.source_id==='aws'&&!active?(source?.last_success?'公表なし':'未確認'):s.source_id==='aws'&&awsAffectedRegions.length?awsAffectedRegions.join(' / '):monitoring==='page'?(['mimo','pikapods','eodhd','otari','jquants'].includes(s.source_id)?'公開サイト応答':'公式ページ'):monitoring==='publication'?'公式告知':regionNames.join(' / ')||'全体',monitoring,lastSuccess:iso(source?.last_success??null),eventId:active?.id??recent?.id??null,logoHash:s.logo_hash,priority:s.priority,maintenance:events.filter(e=>!e.ended_at&&e.kind==='maintenance').length};
 }
-export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date):Promise<Envelope<unknown>|null>{
- const rev=await db.prepare("SELECT value FROM infra_meta WHERE key='revision'").first<{value:string}>(),revision=Number(rev?.value??0),at=epoch(now);
+function serviceObservation(source:SourceRow|undefined,state:ReturnType<typeof serviceState>,specific:InfraObservation|null,passive:PassiveEvidenceSummary[],now:Date):InfraObservation{
+ const observedAt=state.lastSuccess,expiresAt=source?.last_success?iso(source.last_success+source.interval_s*3):null;
+ const base={scope:specific?.scope??state.scope,observedAt,expiresAt,reason:specific?.reason??'provider data coverage'};
+ if(source?.error)return {...base,kind:'fetch_error',status:'unavailable',reason:'latest fetch failed'};
+ if(state.quality==='stale'||specific?.expiresAt&&Date.parse(specific.expiresAt)<now.getTime())return {...base,kind:'stale',status:'stale',reason:'last observation expired'};
+ if(state.severity==='operational')return {...base,kind:'official_status',status:'operational'};
+ if(['major_outage','partial_outage','degraded'].includes(state.severity))return {...base,kind:'official_incident',status:state.severity};
+ if(specific?.kind==='no_report'||specific?.kind==='report_only')return specific;
+ const actual=passive.find(e=>e.status==='self_observed_degraded')??passive.find(e=>e.status==='responding')??passive.find(e=>e.status==='auth_or_quota')??passive.find(e=>e.status==='insufficient');
+ if(actual)return {kind:'passive',status:actual.status,scope:`${actual.producer} / ${actual.route} / ${actual.operation}`.slice(0,96),observedAt:actual.windowEnd,expiresAt:new Date(Date.parse(actual.windowEnd)+30*60000).toISOString(),reason:actual.reason};
+ if(specific)return specific;
+ return {...base,kind:state.eventId?'report_only':state.monitoring==='page'&&observedAt?'page_only':'unknown',status:'unknown'};
+}
+export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date,options:{recovery?:boolean;evidence?:boolean;rendered?:boolean}={}):Promise<Envelope<unknown>|null>{
+ const rev=await db.prepare("SELECT value FROM infra_meta WHERE key='revision'").first<{value:string}>(),revision=Number(rev?.value??0)+(options.evidence?Number((await db.prepare("SELECT value FROM infra_meta WHERE key='evidence_revision'").first<{value:string}>())?.value??0):0),at=epoch(now);
  const sourceRows=await db.prepare('SELECT * FROM infra_sources').all<SourceRow>();const sources=new Map(sourceRows.results.map(s=>[s.id,s]));
  if(path.endsWith('/summary')){
   if([...url.searchParams.keys()].some(k=>k!=='cursor'||url.searchParams.getAll(k).length!==1))return null;
   const offset=cursorDecode(url.searchParams.get('cursor'),revision);if(offset<0)return null;
   const rows=await db.prepare("SELECT s.*,l.hash AS logo_hash FROM infra_services s LEFT JOIN infra_logos l ON l.service_id=s.id AND l.variant='dark:'||s.id AND l.expires_at>?1 WHERE s.enabled=1 ORDER BY s.sort,s.id LIMIT 13 OFFSET ?2").bind(at,offset).all<ServiceRow>();
-  const eventRows=await db.prepare('SELECT * FROM infra_events WHERE ended_at IS NULL ORDER BY updated_at DESC LIMIT 400').all<EventRow>();
-  const services=rows.results.slice(0,12).map(s=>serviceState(s,sources.get(s.source_id),eventRows.results.filter(e=>e.source_id===s.source_id),at));
+  const eventRows=options.recovery?await db.prepare("SELECT * FROM infra_events WHERE (ended_at IS NULL AND phase NOT IN ('resolved','completed')) OR updated_at>=?1 ORDER BY (ended_at IS NULL AND phase NOT IN ('resolved','completed')) DESC,updated_at DESC LIMIT 400").bind(at-30*86400).all<EventRow>():await db.prepare("SELECT * FROM infra_events WHERE ended_at IS NULL AND phase NOT IN ('resolved','completed') ORDER BY updated_at DESC LIMIT 400").all<EventRow>();
+  const scopedRows=rows.results.slice(0,12);
+  const observations=options.recovery?await db.prepare('SELECT source_id,evidence_json FROM infra_source_observations').all<{source_id:string;evidence_json:string}>():{results:[]};
+  const observationBySource=new Map(observations.results.map(r=>[r.source_id,parse<InfraObservation|null>(r.evidence_json,null)]));
+  const rendered=options.rendered&&scopedRows.some(r=>r.source_id==='gemini')?await db.prepare("SELECT observed_at,expires_at,payload_json FROM infra_rendered_status WHERE source_id='gemini'").first<{observed_at:number;expires_at:number;payload_json:string}>():null;
+  const passive=options.evidence?await latestPassiveEvidence(db,scopedRows.map(r=>r.source_id as EvidenceProvider),now):[];
+  const services=scopedRows.map(s=>{
+   const source=sources.get(s.source_id),state=serviceState(s,source,eventRows.results.filter(e=>e.source_id===s.source_id),at,options.recovery);
+   if(!options.recovery&&!options.evidence&&!options.rendered)return state;
+   const passiveEvidence=passive.filter(e=>e.provider===s.source_id).sort((a,b)=>Number(b.status==='self_observed_degraded')-Number(a.status==='self_observed_degraded')||Number(b.route==='direct')-Number(a.route==='direct')).slice(0,3);
+   const sourceObservation=observationBySource.get(s.source_id)??null;
+   if(s.source_id==='gemini'&&rendered){
+    const capture=parse<GeminiRenderedCapture|null>(rendered.payload_json,null);
+    if(capture){if(rendered.expires_at<=at)return {...state,severity:'unknown' as const,quality:'stale' as const,observation:{kind:'stale' as const,status:'stale',scope:'Gemini API / Live / AI Studio',observedAt:iso(rendered.observed_at),expiresAt:iso(rendered.expires_at),reason:'rendered status expired'},passiveEvidence};const observed=geminiCaptureState(capture);const severityValue=severity(observed);const observation:InfraObservation={kind:severityValue==='operational'||observed==='under_maintenance'?'official_status':severityValue==='unknown'?'unknown':'official_incident',status:observed,scope:'API・Live・Studio 全tier',observedAt:iso(rendered.observed_at),expiresAt:iso(rendered.expires_at),reason:'official rendered tier dashboard'};
+     return {...state,severity:severityValue,quality:'partial' as const,monitoring:'status',observation,passiveEvidence};}
+   }
+   const observation=serviceObservation(source,state,sourceObservation,passiveEvidence,now);
+   return {...state,observation,passiveEvidence};
+  });
   const latest=services.reduce((a,s)=>s.lastSuccess&&s.lastSuccess>a?s.lastSuccess:a,'');
   return view({version:1,revision,services,asOf:latest||null,quality:!services.length||services.every(s=>s.quality==='unavailable')?'unavailable':services.every(s=>s.quality==='fresh')?'fresh':services.every(s=>s.quality==='stale'||s.quality==='unavailable')?'stale':'partial',nextCursor:rows.results.length>12?cursorEncode(revision,offset+12):null},now);
  }

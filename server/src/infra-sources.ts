@@ -1,7 +1,8 @@
 export type InfraSourceKind='statuspage'|'google'|'aws-rss'|'atom'|'radar'|'manual'|'datadog-status'|'instatus'|'overall-status'|'rss-notices'|'official-page'|'softbank-notices';
-export interface InfraSource {id:string;name:string;kind:InfraSourceKind;officialUrl:string;feedUrls:string[];format:string;auth:string;validation:'http-ok'|'page-only'|'unverified'|'schema-docs';checkedAt:string;scope:string;}
+export type EvidenceValidation='transport-ok'|'schema-ok'|'semantics-ok'|'credential-required'|'unsupported';
+export interface InfraSource {id:string;name:string;kind:InfraSourceKind;officialUrl:string;feedUrls:string[];format:string;auth:string;validation:'http-ok'|'page-only'|'unverified'|'schema-docs';checkedAt:string;scope:string;evidenceValidation?:EvidenceValidation;}
 const d='2026-12-21';
-export const infraSourceRegistry:readonly InfraSource[]=[
+const baseRegistry:readonly InfraSource[]=[
  {id:'aws',name:'AWS',kind:'aws-rss',officialUrl:'https://health.aws.amazon.com/health/status',feedUrls:['https://status.aws.amazon.com/rss/all.rss'],format:'RSS 2.0',auth:'none',validation:'http-ok',checkedAt:d,scope:'Public aggregate service health; HTTP 200, RSS 2.0, 38 items, 56,406 bytes.'},
  ...[['github','GitHub','https://www.githubstatus.com'],['cloudflare','Cloudflare','https://www.cloudflarestatus.com'],['vercel','Vercel','https://www.vercel-status.com'],['upstash','Upstash','https://status.upstash.com'],['anthropic','Anthropic','https://status.claude.com'],['docker','Docker','https://www.dockerstatus.com'],['npm','npm','https://status.npmjs.org'],['pypi','PyPI','https://status.python.org'],['sentry','Sentry','https://status.sentry.io']].map(([id,name,base])=>({id,name,kind:'statuspage' as const,officialUrl:base,feedUrls:[`${base}/api/v2/summary.json`],format:'Statuspage JSON v2',auth:'none',validation:'http-ok' as const,checkedAt:d,scope:'Public components and incidents.'})),
  {id:'openai',name:'OpenAI',kind:'statuspage',officialUrl:'https://status.openai.com/',feedUrls:['https://status.openai.com/api/v2/summary.json'],format:'Statuspage JSON v2',auth:'none',validation:'http-ok',checkedAt:d,scope:'Summary endpoint returned components but lacked incidents property; The candidate unresolved endpoint returned 404. Preserve explicit component statuses and mark incomplete incident coverage.'},
@@ -39,4 +40,6 @@ export const infraSourceRegistry:readonly InfraSource[]=[
  ].map(([id,name,url,scope])=>({id,name,kind:'official-page' as const,officialUrl:url,feedUrls:[url],format:'Official HTML',auth:'none',validation:'http-ok' as const,checkedAt:d,scope})),
  ...[['fly','Fly.io','https://status.flyio.net'],['resend','Resend','https://resend-status.com']].map(([id,name,base])=>({id,name,kind:'statuspage' as const,officialUrl:base,feedUrls:[base+'/api/v2/summary.json'],format:'Statuspage-compatible JSON',auth:'none',validation:'http-ok' as const,checkedAt:d,scope:'Components verified; incidents field absent, partial incident coverage.'})),
 ];
+const recoveryValidation:Record<string,EvidenceValidation>={au:'transport-ok',uq:'semantics-ok',gemini:'semantics-ok',conoha:'semantics-ok',jquants:'schema-ok',eodhd:'schema-ok',mimo:'credential-required',pikapods:'credential-required',otari:'credential-required'};
+export const infraSourceRegistry:readonly InfraSource[]=baseRegistry.map(source=>recoveryValidation[source.id]?{...source,evidenceValidation:recoveryValidation[source.id]}:source);
 export function getInfraSource(id:string){return infraSourceRegistry.find(s=>s.id===id);}
