@@ -128,7 +128,7 @@ class App {
   std::atomic<bool> trusted_{false};
   std::atomic<bool> night_{true};
   std::atomic<bool> trafficEnabled_{false};
-  std::atomic<int> trafficProfilesHttp_{0}, trafficRoutesHttp_{0}, trafficIncidentsHttp_{0};
+  std::atomic<int> trafficIncidentsHttp_{0};
   std::atomic<uint32_t> generation_{1};
   std::atomic<uint32_t> networkStackFree_{0};
   std::atomic<int> wifiBars_{0};
@@ -243,6 +243,28 @@ class App {
     xSemaphoreGive(lock_);
     return candidate.meta.available && !candidate.meta.stale;
   }
+  bool decodeNearbyTraffic(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, uint32_t& interval) {
+    auto* storage = heap_caps_malloc(sizeof(tab5::TrafficIncidentSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!storage) return false;
+    auto& data = *new (storage) tab5::TrafficIncidentSnapshot{};
+    const auto now = time(nullptr);
+    const bool decoded = tab5::decodeTrafficIncidents(reinterpret_cast<const char*>(body), length, data, true) &&
+        traffic::displayableNearby(data, now);
+    if (decoded) {
+      int64_t next = 0;
+      if (tab5::detail::timestamp(data.common.nextFetchAt, next) && next > now && next - now < 86400)
+        interval = std::max<uint32_t>(interval, static_cast<uint32_t>(next - now) * 1000u);
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & mask)) {
+        shared_.restrictions = data;
+        ++shared_.revision;
+      }
+      xSemaphoreGive(lock_);
+    }
+    data.~TrafficIncidentSnapshot();
+    heap_caps_free(storage);
+    return decoded;
+  }
   static uint32_t backoff(const miruba::FetchResult& result, uint32_t& failures, uint32_t normal) {
     return retryDelayMs(result.status == 200 && result.error == miruba::FetchError::None, result.status,
                         result.retryAfter, failures, normal, esp_random());
@@ -261,10 +283,9 @@ class App {
     }
     auto& boardScratch = *new (boardStorage) tab5::Board{};
     WiFi.mode(WIFI_STA);
-    uint32_t gen = 0, boardAt = 0, trafficAt = 0, bf = 0, tf = 0;
-    uint32_t favoritesAt = 0, chartAt = 0, ff = 0, cf = 0, restrictionAt = 0, rf = 0;
-    uint32_t profilesAt = 0, pf = 0, signalAt = 0;
-    bool nearbyProfile = false;
+    uint32_t gen = 0, boardAt = 0, bf = 0;
+    uint32_t favoritesAt = 0, chartAt = 0, ff = 0, cf = 0;
+    uint32_t signalAt = 0;
     unsigned chartIndex = 0;
     unsigned wifiIndex = 0;
     uint32_t reconnectAt = 0, reconnectDelay = 5000;
@@ -324,11 +345,9 @@ class App {
         wifiIndex = 0;
         reconnectAt = now;
         reconnectDelay = 5000;
-        boardAt = trafficAt = favoritesAt = chartAt = restrictionAt = profilesAt = now;
-        nearbyProfile = false;
+        boardAt = favoritesAt = chartAt = now;
         chartIndex = 0;
-        ff = cf = rf = 0;
-        bf = tf = pf = 0;
+        ff = cf = bf = 0;
         authBlocked = false;
         ntpStarted = false;
         liveConfirmed = false;
@@ -403,10 +422,6 @@ class App {
               if (generation_.load() == gen) {
                 shared_.board.~Board();
                 new (&shared_.board) tab5::Board{};
-                shared_.traffic.~TrafficSnapshot();
-                new (&shared_.traffic) tab5::TrafficSnapshot{};
-                shared_.restrictions.~TrafficIncidentSnapshot();
-                new (&shared_.restrictions) tab5::TrafficIncidentSnapshot{};
                 shared_.favorites = {};
                 shared_.charts.fill(FavoriteChart{});
                 ++shared_.revision;
@@ -419,58 +434,6 @@ class App {
         }
         boardAt = millis() + backoff(result, bf, poll);
         status(bf ? "市場取得失敗" : "オンライン");
-      } else if (liveConfirmed && trafficEnabled_ && static_cast<int32_t>(now - profilesAt) >= 0) {
-        auto result = fetch("/v1/traffic/profiles");
-        trafficProfilesHttp_ = result.status;
-        tab5::TrafficProfiles profiles{};
-        if (result.status == 200 && result.error == miruba::FetchError::None) {
-          if (tab5::decodeTrafficProfiles(reinterpret_cast<char*>(response), result.length, profiles) &&
-              profiles.mode == tab5::TrafficMode::Live) nearbyProfile = !strcmp(profiles.defaultId, "nearby");
-          else result.error = miruba::FetchError::Protocol;
-        }
-        profilesAt = millis() + backoff(result, pf, 900000);
-      } else if (liveConfirmed && trafficEnabled_ && static_cast<int32_t>(now - trafficAt) >= 0) {
-        auto result = fetch("/v1/traffic", 35000);
-        trafficRoutesHttp_ = result.status;
-        uint32_t poll = 900000;
-        tab5::TrafficSnapshot traffic{};
-        if (result.status == 200 && result.error == miruba::FetchError::None) {
-          if (tab5::decodeTraffic(reinterpret_cast<char*>(response), result.length, traffic) &&
-              traffic.mode == tab5::TrafficMode::Live) {
-            publish(&SharedData::traffic, traffic, gen);
-            int64_t next = 0;
-            const auto utc = time(nullptr);
-            if (tab5::detail::timestamp(traffic.nextFetchAt, next) && next > utc && next - utc < 86400)
-              poll = std::max<uint32_t>(poll, (next - utc) * 1000u);
-          } else
-            result.error = miruba::FetchError::Protocol;
-        }
-        trafficAt = millis() + backoff(result, tf, poll);
-        status(tf ? "交通取得失敗" : "オンライン");
-      } else if (liveConfirmed && trafficEnabled_ && static_cast<int32_t>(now - restrictionAt) >= 0) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
-        const bool nearby = nearbyProfile || (shared_.traffic.valid && !strcmp(shared_.traffic.profileId, "nearby"));
-        xSemaphoreGive(lock_);
-        auto result = fetch(nearby ? "/v1/traffic/nearby" : "/v1/traffic/incidents", 35000);
-        trafficIncidentsHttp_ = result.status;
-        uint32_t poll = 900000;
-        auto* storage = heap_caps_malloc(sizeof(tab5::TrafficIncidentSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (storage) {
-          auto& restrictions = *new (storage) tab5::TrafficIncidentSnapshot{};
-          if (result.status == 200 && result.error == miruba::FetchError::None) {
-            if (tab5::decodeTrafficIncidents(reinterpret_cast<char*>(response), result.length, restrictions, nearby) &&
-                restrictions.common.mode == tab5::TrafficMode::Live) {
-              publish(&SharedData::restrictions, restrictions, gen);
-              int64_t next = 0;
-              const auto utc = time(nullptr);
-              if (tab5::detail::timestamp(restrictions.common.nextFetchAt, next) && next > utc && next - utc < 86400)
-                poll = std::max<uint32_t>(poll, (next - utc) * 1000u);
-            } else result.error = miruba::FetchError::Protocol;
-          }
-          restrictions.~TrafficIncidentSnapshot();
-          heap_caps_free(storage);
-        } else result.error = miruba::FetchError::Protocol;
-        restrictionAt = millis() + backoff(result, rf, poll);
       } else if (liveConfirmed && static_cast<int32_t>(now - favoritesAt) >= 0) {
         auto result = fetch("/v1/favorites/summary");
         miruba::FavoriteSummaryData summary{};
@@ -600,12 +563,14 @@ class App {
     constexpr uint32_t masks[] = {1u << static_cast<unsigned>(SceneId::Indoor), 1u << static_cast<unsigned>(SceneId::News),
                                   1u << static_cast<unsigned>(SceneId::Journey), 1u << static_cast<unsigned>(SceneId::Astronomy),
                                   1u << static_cast<unsigned>(SceneId::Cost),
-                                  (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast))};
+                                  (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast)),
+                                  1u << static_cast<unsigned>(SceneId::Traffic)};
     constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
                                     "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
-                                    "/v1/pixovue/scenes/weather"};
-    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000};
+                                    "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby"};
+    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
+    constexpr unsigned trafficIndex = count - 1;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
     AmbientEndpoint endpoint{};
     for (;;) {
@@ -632,7 +597,9 @@ class App {
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           auto result = miruba::fetchApi(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
-          if (result.status == 429) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
+          if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
+          if (i == trafficIndex) trafficIncidentsHttp_ = result.status;
+          uint32_t interval = intervals[i];
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
             switch (i) {
@@ -645,10 +612,11 @@ class App {
               case 3: ok = decodeAmbient(body, result.length, &SharedData::astronomy, generation, bit); break;
               case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
               case 5: ok = publishWeather(body, result.length, generation, bit); break;
+              case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
-          next[i] = millis() + backoff(result, failures[i], intervals[i]);
+          next[i] = millis() + backoff(result, failures[i], interval);
           break;
         }
         if ((mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
@@ -665,6 +633,11 @@ class App {
     ambientEndpoint_ = candidate;
     shared_.weather = {};
     shared_.weatherFetchedAt = 0;
+    shared_.restrictions.~TrafficIncidentSnapshot();
+    new (&shared_.restrictions) tab5::TrafficIncidentSnapshot{};
+    shared_.traffic.~TrafficSnapshot();
+    new (&shared_.traffic) tab5::TrafficSnapshot{};
+    trafficIncidentsHttp_ = 0;
     shared_.indoor = ambient::Indoor{};
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
@@ -689,14 +662,12 @@ class App {
   void applyConfig(const miruba::DeviceConfig& candidate) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     config_ = candidate;
-    const auto weather = shared_.weather;
-    const auto weatherFetchedAt = shared_.weatherFetchedAt;
-    lastNewsId_[0] = 0;
-    newsSeenCount_ = 0;
-    shared_.~SharedData();
-    new (&shared_) SharedData{};
-    shared_.weather = weather;
-    shared_.weatherFetchedAt = weatherFetchedAt;
+    shared_.board.~Board();
+    new (&shared_.board) tab5::Board{};
+    shared_.favorites = {};
+    shared_.charts.fill(FavoriteChart{});
+    shared_.status = "設定待ち";
+    ++shared_.revision;
     ++generation_;
     ++ambientGeneration_;
     xSemaphoreGive(lock_);
@@ -868,7 +839,7 @@ class App {
         const bool counts = shared_.restrictions.hasCounts;
         xSemaphoreGive(lock_);
         platform_.serial().printf("PIXOVUE TRAFFIC profiles_http=%d routes_http=%d incidents_http=%d nearby=%d nearby_roads=%u counts=%d\n",
-            trafficProfilesHttp_.load(), trafficRoutesHttp_.load(), trafficIncidentsHttp_.load(), nearby, nearbyCount, counts);
+            0, 0, trafficIncidentsHttp_.load(), nearby, nearbyCount, counts);
       } else if (!overflow_ && !strcmp(serialLine_, "COSTSTATUS")) {
         platform_.serial().printf("PIXOVUE COST ready=%d enabled=%d\n",
                                    available_[static_cast<unsigned>(SceneId::Cost)], enabled(SceneId::Cost));

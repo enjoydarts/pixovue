@@ -7,7 +7,7 @@ Pixovue is an ambient display firmware for the 8-inch reTerminal D1001. It start
 - Targets D1001 V1.0 with ESP32-P4 rev v1.3 and 32 MB flash.
 - ESP-IDF 5.4.2, Arduino ESP32 3.2.1, M5GFX 0.3.1, ArduinoJson 7.4.3
 - Uses RGB888 LCD output with RGB565 fallback support.
-- Integrates existing data sources for markets and traffic, plus the Pixovue API for weather, forecasts, indoor conditions, news, journeys, astronomy, and estimated Sifto usage costs.
+- Uses the shared Miruba market data backend and the Pixovue API for weather, forecasts, traffic, indoor conditions, news, journeys, astronomy, and estimated Sifto usage costs.
 
 ```sh
 make test-pixovue
@@ -55,7 +55,9 @@ Weather and Forecast use the independent Pixovue `/v1/pixovue/scenes/weather` en
 
 Municipality labels in Weather, Forecast, and Journey use [HeartRails GeoAPI](https://geoapi.heartrails.com/api.html), derived from the [Ministry of Land, Infrastructure, Transport and Tourism location reference information](https://nlftp.mlit.go.jp/isj/).
 
-The traffic scene summarizes congestion, accidents, restrictions and closures in the configured area. It displays up to five roads with reported maximum delay and affected distance when available.
+The traffic scene uses the independent `/v1/pixovue/traffic/nearby` endpoint and [TomTom Incident Details](https://docs.tomtom.com/traffic-api/documentation/tomtom-orbis-maps/v2/traffic-incidents/incident-details). It summarizes reported congestion, accidents, restrictions and closures on expressways around a coarsened authorized Vistink position. It displays up to five roads with reported maximum delay and affected distance when available. Only dispatch timestamps and provider cooldown metadata are persisted; incident content is relayed directly with no-store and retained in device RAM for the approved display lifetime, capped at 30 minutes.
+
+Live traffic requires a TomTom API key, operator-confirmed license and attribution, and the traffic budget migration. Configure `TRAFFIC_INTERVAL_S` (at least 1800 seconds) and `TRAFFIC_MONTHLY_LIMIT` according to the account's remaining allowance, including usage by other applications. The default independent budget is 750 requests per rolling 31 days and UTC calendar month with a one-hour dispatch interval. See [TomTom plans](https://docs.tomtom.com/platform/documentation/my-tomtom/plans-balance-and-top-ups) and [terms](https://docs.tomtom.com/legal/terms-and-conditions).
 
 The indoor temperature chart connects observations in chronological order. Dashed lines identify intervals without measurements.
 

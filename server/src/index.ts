@@ -6,6 +6,8 @@ import { fetchJourney } from './providers/journey.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchAstronomy } from './providers/astronomy.ts';
 import { fetchWeather } from './providers/weather.ts';
+import { fetchTraffic, fetchTrafficLocation, type TrafficEnv } from './providers/traffic.ts';
+import { reserveTraffic, deferTraffic } from './traffic-budget.ts';
 import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
@@ -13,7 +15,7 @@ import { requestJson, SourceError, unavailable, type Envelope } from './types.ts
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
-  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & {
+  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & TrafficEnv & {
     DB?: D1Database;
     MODE?: string;
     PIXOVUE_DEVICE_TOKEN_HASHES?: string;
@@ -67,18 +69,12 @@ async function permitted(request: Request, env: Env): Promise<boolean> {
 }
 
 function isProxyPath(path: string): boolean {
-  return ['/v1/board', '/v1/favorites/summary', '/v1/traffic', '/v1/traffic/incidents'].includes(path) ||
+  return ['/v1/board', '/v1/favorites/summary'].includes(path) ||
     /^\/v1\/favorites\/[A-Z0-9][A-Z0-9._-]{0,31}\.[A-Z0-9]{2,8}$/.test(path);
 }
 
 async function proxyMiruba(url: URL, env: Env, fetcher: typeof fetch): Promise<Response> {
-  if (url.search) {
-    const profile = url.searchParams.get('profile');
-    if (!['/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname) ||
-        Array.from(url.searchParams.keys()).length !== 1 || !profile || !/^[-a-z0-9]{1,32}$/.test(profile)) {
-      return json({ error: 'bad_query' }, 400);
-    }
-  }
+  if (url.search) return json({ error: 'bad_query' }, 400);
   if (env.MODE === 'fixture') return json({ error: 'miruba_proxy_disabled_in_fixture' }, 503);
   if (!devicePattern.test(env.MIRUBA_DEVICE_TOKEN ?? '')) return json({ error: 'upstream_unavailable' }, 503);
   const origin = env.MIRUBA_ORIGIN ?? 'https://api.miruba.app';
@@ -105,6 +101,58 @@ async function proxyMiruba(url: URL, env: Env, fetcher: typeof fetch): Promise<R
   }
 }
 
+// Live traffic content is relayed directly to the device and never persisted in
+// the ordinary scene cache. Only the global dispatch budget is written to D1.
+async function trafficResponse(url: URL, env: Env, now: Date, fetcher: typeof fetch): Promise<Response> {
+  const profile = url.searchParams.get('profile');
+  if (url.search && (url.pathname.startsWith('/v1/pixovue/') || [...url.searchParams.keys()].length !== 1 || !profile || !/^[-a-z0-9]{1,32}$/.test(profile)))
+    return json({ error: 'bad_query' }, 400);
+  if (env.MODE === 'fixture') {
+    return json({ error: 'traffic_fixture_only_on_device' }, 503);
+  }
+  if (profile && profile !== 'nearby') return json({ error: 'profile_not_found' }, 404);
+  const interval = Number(env.TRAFFIC_INTERVAL_S ?? '3600');
+  const limit = Number(env.TRAFFIC_MONTHLY_LIMIT ?? '750');
+  const maxAge = Number(env.TRAFFIC_DISPLAY_MAX_AGE_S ?? '1800');
+  if (env.TRAFFIC_LICENSE_CONFIRMED !== 'true' || !env.TOMTOM_API_KEY || !env.TRAFFIC_ATTRIBUTION ||
+      !Number.isSafeInteger(interval) || interval < 1800 || interval > 86400 || !Number.isSafeInteger(limit) || limit < 1 || limit > 2500 ||
+      !Number.isSafeInteger(maxAge) || maxAge < 1 || maxAge > 1800 || !env.DB) return json({ error: 'traffic_unavailable' }, 503);
+  if (url.pathname === '/v1/traffic/profiles') return json({ version: 1, mode: 'live', default_profile_id: 'nearby', profiles: [{id: 'nearby', name: '現在地周辺'}] });
+  if (url.pathname === '/v1/traffic') return json({ version: 1, source: 'tomtom', mode: 'live', profile_id: 'nearby', status: 'unavailable',
+    fetched_at: null, display_until: null, next_fetch_at: null, attribution: null, routes: [] });
+  const nowS = Math.floor(now.getTime()/1000);
+  const retry = (next: number) => String(Math.min(86400, Math.max(1, next-nowS)));
+  try {
+    const area = await fetchTrafficLocation(env, now, fetcher);
+    if (!area) return json({ error: 'location_unavailable' }, 503, { 'Retry-After': '300' });
+    const reservation = await reserveTraffic(env.DB, nowS, interval, limit);
+    if (!reservation.allowed) return json({ error: 'traffic_rate_limited' }, 429, { 'Retry-After': retry(reservation.nextAt) });
+    try {
+      const data = await fetchTraffic(env, area, now, fetcher);
+      if (!data) return json({ error: 'traffic_unavailable' }, 503, { 'Retry-After': retry(reservation.nextAt) });
+      data.next_fetch_at = new Date(reservation.nextAt * 1000).toISOString().replace(/\.000Z$/, 'Z');
+      if (url.pathname === '/v1/traffic/incidents') {
+        const { roads: _roads, roads_truncated: _roadsTruncated, restriction_count: _restrictionCount, ...legacy } = data;
+        return json(legacy);
+      }
+      return json(data);
+    } catch (error) {
+      if (error instanceof SourceError) {
+        const next = nowS + Math.max(interval,error.retryAfter);
+        if (error.status === 401 || error.status === 403) {
+          await deferTraffic(env.DB, nowS + 86400);
+          return json({ error: 'traffic_unavailable' }, 503, { 'Retry-After': '86400' });
+        }
+        if (error.status === 429) {
+          await deferTraffic(env.DB, next);
+          return json({ error: 'traffic_rate_limited' }, 429, { 'Retry-After': retry(next) });
+        }
+      }
+      return json({ error: 'traffic_unavailable' }, 503, { 'Retry-After': retry(reservation.nextAt) });
+    }
+  } catch { return json({ error: 'traffic_unavailable' }, 503); }
+}
+
 function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): Response {
   if (!legacyWeather) return json(data);
   // The legacy wire format has no fetch timestamp. Do not let stale data renew
@@ -118,6 +166,8 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if (['/v1/pixovue/traffic/nearby', '/v1/traffic/nearby', '/v1/traffic/profiles', '/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname))
+    return trafficResponse(url, env, now, fetcher);
   if (isProxyPath(url.pathname)) return proxyMiruba(url, env, fetcher);
   const mapMatch = /^\/v1\/pixovue\/journey\/map\/([0-9a-f-]{36})$/.exec(url.pathname);
   if (mapMatch && !url.search) {
