@@ -42,3 +42,9 @@ test('Radar fetches pages, retains partial results, and associates published out
  });
  assert.equal(calls,2);assert.equal(r.quality,'partial');assert.equal(r.incidents.length,25);assert.equal(r.incidents[0]?.linkedId,'outage-7');assert.equal(r.incidents[0]?.verification,'TP');assert.deepEqual(r.incidents[0]?.countries,['JP']);
 });
+
+test('rejects redirects without forwarding headers on Workers compatibility dates before redirect error support',async()=>{
+ const source=getInfraSource('github')!;let calls=0;
+ await assert.rejects(fetchInfraSource(source,{},new Date(0),async(_input,init)=>{calls++;assert.equal(init?.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://example.invalid/'}})}));
+ assert.equal(calls,1);
+});

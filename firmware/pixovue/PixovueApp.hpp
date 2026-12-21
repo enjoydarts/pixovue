@@ -189,6 +189,8 @@ class App {
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
   bool infraDetailReady_=false;
   uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
+  std::atomic<int> infraHttp_{0};
+  std::atomic<unsigned> infraGateWaits_{0};
   uint32_t infraLastGood_=0,infraNoticeUntil_=0;char infraNotice_[96]{};bool infraBaseline_=false;
   struct LogoCacheEntry {char hash[65]{};std::shared_ptr<const uint8_t> bytes;size_t size=0;uint32_t used=0;};
   LogoCacheEntry infraLogos_[8]{};uint32_t logoClock_=0;
@@ -801,11 +803,12 @@ class App {
                                      uint8_t* body,size_t capacity,int timeout,miruba::transport::ContentMode contentMode=miruba::transport::ContentMode::Json){
     // New monitoring requests yield to existing ambient and disaster acquisition.
     const uint32_t started=millis();
-    while(miruba::transport::activeApiRequests.load()!=0||heap_caps_get_free_size(MALLOC_CAP_INTERNAL)<100*1024||heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)<48*1024){
-      if(millis()-started>8000)return {};
+    while(miruba::transport::activeApiRequests.load()!=0||heap_caps_get_free_size(MALLOC_CAP_INTERNAL)<96*1024){
+      if(millis()-started>8000){++infraGateWaits_;return {};}
       vTaskDelay(pdMS_TO_TICKS(200));
     }
-    return miruba::fetchApi(config,path,method,body,capacity,timeout,contentMode);
+    auto response=miruba::fetchApi(config,path,method,body,capacity,timeout,contentMode);
+    infraHttp_=response.status;return response;
   }
   void infraNetwork(){
     uint32_t generation=0,next=0,failures=0,readySince=0;AmbientEndpoint endpoint{};auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
@@ -820,7 +823,7 @@ class App {
         if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
         char selected[192]{},cursor[128]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));xSemaphoreGive(lock_);if(selected[0]){char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);auto dr=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);auto d=disasterStorage<infra::Detail>();if(dr.status==200&&dr.error==miruba::FetchError::None&&d&&infra::decodeDetail(body,dr.length,*d)){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(infraSelectedId_,selected)&&!strcmp(infraDetailCursor_,cursor)){infraDetailPublished_=d;infraDetailReady_=true;}xSemaphoreGive(lock_);}}
         if(static_cast<int32_t>(millis()-next)>=0)downloadInfraLogo(endpoint);
-        if(ok){failures=0;next=millis()+60000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
+        if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
       }vTaskDelay(pdMS_TO_TICKS(1000));
     }
   }
@@ -1355,7 +1358,7 @@ class App {
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"INFRASTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
-        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1));
+        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         xSemaphoreGive(lock_);
       }
 #ifdef PIXOVUE_FIXTURE

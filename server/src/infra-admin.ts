@@ -97,13 +97,13 @@ async function refreshLogo(env:InfraAdminEnv,id:string,domain:string,now:Date,fe
  }
  if(!await reserveLogoCredit(env.DB,now,Number(env.INFRA_LOGO_BUDGET)))throw Error('logo_budget');
  const api=new URL('https://api.logo.dev/v2/brands/logo');api.searchParams.set('domain',domain);
- const response=await fetcher(api,{redirect:'error',headers:{Authorization:'Bearer '+env.LOGO_DEV_SECRET_KEY,Accept:'application/json'},signal:AbortSignal.timeout(8000)});
+ const response=await fetcher(api,{redirect:'manual',headers:{Authorization:'Bearer '+env.LOGO_DEV_SECRET_KEY,Accept:'application/json'},signal:AbortSignal.timeout(8000)});
  if(response.status!==200||!response.headers.get('content-type')?.includes('json'))throw Error('logo_api_unavailable');
  const result=JSON.parse(new TextDecoder().decode(await limited(response,65536))) as {data?:{url?:string;status?:string};metadata?:{resolution?:{type?:string;value?:string}}};
  if(result.data?.status!=='ready'||result.metadata?.resolution?.type!=='domain'||result.metadata.resolution.value!==domain||typeof result.data.url!=='string')throw Error('logo_identity_unverified');
  const download=validDownloadUrl(result.data.url);if(!download)throw Error('logo_download_origin');
  download.searchParams.set('format','png');download.searchParams.set('theme','dark');download.searchParams.set('size','256');
- const png=await fetcher(download,{redirect:'error',headers:{Accept:'image/png'},signal:AbortSignal.timeout(8000)});
+ const png=await fetcher(download,{redirect:'manual',headers:{Accept:'image/png'},signal:AbortSignal.timeout(8000)});
  if(!png.ok||!png.headers.get('content-type')?.includes('image/png'))throw Error('logo_download_failed');
  return publishLogo(env.DB,env.INFRA_LOGOS,id,domain,'dark:'+id,await limited(png,maxImage),false,now);
 }
@@ -145,6 +145,10 @@ export async function handleInfraAdmin(request:Request,url:URL,env:InfraAdminEnv
    await audit(db,now,action,month(now),'ok');return json({ok:true});
   }
   const id=args.id;if(typeof id!=='string'||!idPattern.test(id))return json({error:'bad_service'},400);
+  if(action==='test'&&typeof args.sourceId==='string'){
+   const source=infraSourceRegistry.find(s=>s.id===args.sourceId);if(!source||source.kind==='manual')return json({error:'invalid_source'},400);
+   const checked=await testInfraSource(env,source.id,now,fetcher);await audit(db,now,action,source.id,'ok');return json({ok:true,...checked});
+  }
   if(action==='service'){
    const source=infraSourceRegistry.find(s=>s.id===args.sourceId);
    if(!source||typeof args.brand!=='string'||!args.brand.trim()||args.brand.length>64||typeof args.enabled!=='boolean'||!Number.isInteger(args.priority)||Number(args.priority)<0||Number(args.priority)>9||!Number.isInteger(args.sort)||Number(args.sort)<0||Number(args.sort)>200||!Number.isInteger(args.interval)||Number(args.interval)<(source.id==='soracom'?900:300)||Number(args.interval)>86400||!args.scope||typeof args.scope!=='object'||Array.isArray(args.scope)||JSON.stringify(args.scope).length>1500)return json({error:'invalid_service'},400);

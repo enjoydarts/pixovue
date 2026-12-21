@@ -127,7 +127,7 @@ async function bounded(r:Response,max=1_500_000):Promise<string>{
  const b=new Uint8Array(n);let o=0;for(const x of chunks){b.set(x,o);o+=x.length}return new TextDecoder('utf-8',{fatal:true}).decode(b);
 }
 async function read(url:URL,headers:Headers,signal:AbortSignal,fetcher:typeof fetch){
- const response=await fetcher(url,{headers,redirect:'error',signal});
+ const response=await fetcher(url,{headers,redirect:'manual',signal});
  if(response.status===304)return response;
  if(!response.ok){const error=new Error('upstream HTTP '+response.status) as Error&{retryAfter?:number};const raw=response.headers.get('retry-after');if(raw)error.retryAfter=/^\d+$/.test(raw)?Number(raw):Math.max(0,Math.ceil((Date.parse(raw)-Date.now())/1000));throw error}
  return response;
