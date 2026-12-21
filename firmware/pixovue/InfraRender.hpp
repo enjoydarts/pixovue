@@ -57,7 +57,7 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
     c.rect(x,y,292,188,panel);
     bool drawn=false;
     const uint8_t* logo=cached&&cachedSize?cached[i]:nullptr;const size_t size=cached&&cachedSize?cachedSize[i]:0;
-    if(logo&&size){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+12,y+12,56,logo,size);}
+    if(logo&&size){c.rect(x+12,y+12,64,64,rgb(0x263645));drawn=c.logoPng(x+16,y+16,56,logo,size);}
     if(!drawn){if(const auto* brand=logos::find(q.id)){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+16,y+16,56,brand->png,brand->size);}}
     if(!drawn){c.rect(x+12,y+12,64,64,rgb(0x2d4352));const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+53,20,label,ink,false,true);}
     paragraph(c,x+88,y+36,24,192,2,q.name[0]?q.name:q.id,ink);

@@ -193,7 +193,8 @@ class App {
   std::atomic<unsigned> infraGateWaits_{0};
   uint32_t infraLastGood_=0,infraNoticeUntil_=0;char infraNotice_[96]{};bool infraBaseline_=false;
   struct LogoCacheEntry {char hash[65]{};std::shared_ptr<const uint8_t> bytes;size_t size=0;uint32_t used=0;};
-  LogoCacheEntry infraLogos_[8]{};uint32_t logoClock_=0;
+  static constexpr size_t kInfraLogoCache=16;
+  LogoCacheEntry infraLogos_[kInfraLogoCache]{};uint32_t logoClock_=0;
   std::atomic<uint32_t> ambientGeneration_{1}, ambientEnabledMask_{0};
   std::atomic<bool> ambientAuthBlocked_{false}, chimeFailed_{false};
   std::atomic<bool> chimeEnabled_{false};
@@ -723,7 +724,7 @@ class App {
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     constexpr unsigned trafficIndex = count - 1;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
-    uint32_t infraNext=0,infraFailures=0,infraReadySince=0;
+    uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
@@ -734,7 +735,7 @@ class App {
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
         notBefore = mapAt = now;
-        mapFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;
+        mapFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
       }
       for (unsigned i = 0; i < count; ++i) {
@@ -780,7 +781,13 @@ class App {
           mapAt = millis() + delay;
         }
       }
-      if(!acquired)infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
+      if(!acquired){
+        infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
+        if(endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
+          downloadInfraLogo(endpoint);
+          infraLogoAt=millis()+5000;
+        }
+      }
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }
@@ -825,7 +832,6 @@ class App {
         auto r=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
         if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
         char selected[192]{},cursor[128]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));xSemaphoreGive(lock_);if(selected[0]){char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);auto dr=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);auto d=disasterStorage<infra::Detail>();if(dr.status==200&&dr.error==miruba::FetchError::None&&d&&infra::decodeDetail(body,dr.length,*d)){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(infraSelectedId_,selected)&&!strcmp(infraDetailCursor_,cursor)){infraDetailPublished_=d;infraDetailReady_=true;}xSemaphoreGive(lock_);}}
-        if(static_cast<int32_t>(millis()-next)>=0)downloadInfraLogo(endpoint);
         if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
       }
   }
@@ -833,7 +839,7 @@ class App {
     char hash[65]{};xSemaphoreTake(lock_,portMAX_DELAY);for(size_t i=infraOffset_;infraPublished_&&i<std::min<size_t>(infraPublished_->serviceCount,infraOffset_.load()+12);++i){auto& candidate=infraPublished_->services[i];if(strlen(candidate.logoHash)!=64)continue;bool found=false;for(auto& entry:infraLogos_)if(!strcmp(entry.hash,candidate.logoHash)){entry.used=++logoClock_;found=true;break;}if(!found){strlcpy(hash,candidate.logoHash,sizeof(hash));break;}}xSemaphoreGive(lock_);if(!hash[0])return;
     auto* data=static_cast<uint8_t*>(heap_caps_malloc(65536,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!data)return;char path[112];snprintf(path,sizeof(path),"/v1/pixovue/infra/logos/%s.png",hash);auto r=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,data,65536,20000,miruba::transport::ContentMode::InfraLogoPng);if(r.status!=200||r.error!=miruba::FetchError::None||r.length<64||r.length>65536||memcmp(data,"\x89PNG\r\n\x1a\n",8)||data[16]!=0||data[17]!=0||data[18]!=0||data[19]!=64||data[20]!=0||data[21]!=0||data[22]!=0||data[23]!=64){heap_caps_free(data);return;}
     uint8_t digest[32];if(mbedtls_sha256(data,r.length,digest,0)!=0){heap_caps_free(data);return;}char actual[65];for(size_t i=0;i<32;++i)snprintf(actual+i*2,3,"%02x",digest[i]);if(strcmp(actual,hash)){heap_caps_free(data);return;}
-    auto image=std::shared_ptr<const uint8_t>(data,[r](const uint8_t* p){heap_caps_free(const_cast<uint8_t*>(p));});xSemaphoreTake(lock_,portMAX_DELAY);size_t slot=0;for(size_t i=0;i<8;++i)if(!infraLogos_[i].bytes){slot=i;break;}else if(infraLogos_[i].used<infraLogos_[slot].used)slot=i;infraLogos_[slot].bytes=std::move(image);infraLogos_[slot].size=r.length;infraLogos_[slot].used=++logoClock_;strlcpy(infraLogos_[slot].hash,hash,sizeof(infraLogos_[slot].hash));++infraRevision_;xSemaphoreGive(lock_);
+    auto image=std::shared_ptr<const uint8_t>(data,[r](const uint8_t* p){heap_caps_free(const_cast<uint8_t*>(p));});xSemaphoreTake(lock_,portMAX_DELAY);size_t slot=0;for(size_t i=0;i<kInfraLogoCache;++i)if(!infraLogos_[i].bytes){slot=i;break;}else if(infraLogos_[i].used<infraLogos_[slot].used)slot=i;infraLogos_[slot].bytes=std::move(image);infraLogos_[slot].size=r.length;infraLogos_[slot].used=++logoClock_;strlcpy(infraLogos_[slot].hash,hash,sizeof(infraLogos_[slot].hash));++infraRevision_;xSemaphoreGive(lock_);
   }
   void drawInfra(DisplayCanvas& c,SceneId scene){
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false;
@@ -1360,7 +1366,7 @@ class App {
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"INFRASTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
-        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu logos=%u\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})));
         xSemaphoreGive(lock_);
       }
 #ifdef PIXOVUE_FIXTURE
