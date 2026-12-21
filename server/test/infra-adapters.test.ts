@@ -102,3 +102,14 @@ test('SoftBank official outage JSON preserves explicit recovery and requires val
  const r=await fetchInfraSource(s,{},new Date('2026-12-21T01:00:00Z'),async()=>new Response(JSON.stringify(payload),{headers:{'content-type':'application/json'}}));
  assert.equal(r.quality,'partial');assert.equal(r.incidents[0]?.phase,'resolved');assert.equal(r.incidents[0]?.endedAt,'2026-12-19T15:00:00.000Z');assert.equal(r.incidents[1]?.phase,'reported');assert.equal(r.incidents[1]?.endedAt,null);
 });
+
+test('SoftBank automatically checks the official HTML page when JSON is unavailable',async()=>{
+ const s=extraSource('softbank','softbank-notices','https://www.softbank.jp/mobile/info/personal/important/','https://www.softbank.jp/scsystem/api/CreateJson/?category=mobile&sub_category=important&language=ja-JP');
+ const calls:string[]=[];
+ const r=await fetchInfraSource(s,{etag:'old'},new Date('2026-12-21T01:00:00Z'),async(input,init)=>{
+  calls.push(String(input));if(calls.length===1)return new Response('unavailable',{status:503});
+  assert.equal(new Headers(init?.headers).has('if-none-match'),false);
+  return new Response('<html><title>障害情報</title></html>',{headers:{'content-type':'text/html','etag':'fallback'}});
+ });
+ assert.deepEqual(calls,[s.feedUrls[0],s.officialUrl]);assert.equal(r.quality,'partial');assert.equal(r.etag,undefined);assert.equal(r.components[0]?.state,'unknown');
+});

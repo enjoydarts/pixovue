@@ -219,7 +219,7 @@ async function radarPages(s:InfraSource,url:URL,options:InfraFetchOptions,now:Da
  if(older.length>8||!completed)output.quality='partial';
  return output;
 }
-export async function fetchInfraSource(s:InfraSource,options:InfraFetchOptions={},now=new Date(),fetcher:typeof fetch=fetch):Promise<InfraAdapterResult>{
+async function fetchInfraSourceOnce(s:InfraSource,options:InfraFetchOptions,now:Date,fetcher:typeof fetch):Promise<InfraAdapterResult>{
  if(s.kind==='manual'||!s.feedUrls.length)return {...empty(s,now.toISOString(),'unavailable'),error:'manual source'};
  const url=new URL(s.feedUrls[0]!);if(url.protocol!=='https:'||url.username||url.password||url.port)throw Error('unsafe feed URL');
  if(s.kind==='official-page'){
@@ -257,4 +257,16 @@ export async function fetchInfraSource(s:InfraSource,options:InfraFetchOptions={
   }
   return {...result,etag:r.headers.get('etag')||undefined,lastModified:r.headers.get('last-modified')||undefined};
  }finally{clearTimeout(timer)}
+}
+
+export async function fetchInfraSource(s:InfraSource,options:InfraFetchOptions={},now=new Date(),fetcher:typeof fetch=fetch):Promise<InfraAdapterResult>{
+ try{return await fetchInfraSourceOnce(s,options,now,fetcher)}catch(error){
+  if(s.id!=='softbank'&&s.id!=='conoha')throw error;
+  // Try the provider's other published page after an acquisition failure.
+  // Conditional validators belong only to the primary feed.
+  const fallback=s.id==='softbank'?s.officialUrl:'https://www.conoha.jp/wing/news/';
+  console.warn('Infra primary fetch failed',s.id,error instanceof Error?error.message:'unknown');
+  const result=await fetchInfraSourceOnce({...s,kind:'official-page',feedUrls:[fallback]}, {},now,fetcher);
+  return {...result,quality:'partial',etag:undefined,lastModified:undefined};
+ }
 }

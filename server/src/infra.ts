@@ -142,7 +142,7 @@ export async function runInfraSync(db:D1Database,now:Date,fetchAdapter:(id:strin
   if(performance.now()>deadline)break;
   await Promise.allSettled(rows.results.slice(i,i+4).map(async row=>{
    const claim=await db.prepare('UPDATE infra_sources SET lease_until=?2+60,last_attempt=?2 WHERE id=?1 AND disabled=0 AND next_due<=?2 AND lease_until<=?2').bind(row.id,at).run();if(!claim.meta.changes)return;
-   try{await persistInfraResult(db,await fetchAdapter(row.id,row.etag,row.last_modified),now)}catch(e){await markInfraFailure(db,row.id,now,typeof e==='object'&&e!==null&&'retryAfter' in e?Number(e.retryAfter):undefined)}
+   try{await persistInfraResult(db,await fetchAdapter(row.id,row.etag,row.last_modified),now)}catch(e){console.warn('Infra source fetch failed',row.id,e instanceof Error?e.message:'unknown');await markInfraFailure(db,row.id,now,typeof e==='object'&&e!==null&&'retryAfter' in e?Number(e.retryAfter):undefined)}
   }));
  }
  const expires=at-90*86400;
@@ -193,7 +193,7 @@ function serviceState(s:ServiceRow,source:SourceRow|undefined,events:EventRow[],
  const allowed=names.length?matchingComponents:components;
  const explicitlyNormal=allowed.length>0&&allowed.every(c=>severity(c.state??c.status??'')==='operational')&&(!names.length||names.every(n=>allowed.some(c=>matches(c.name,[n])||matches(c.id,[n]))));
  const health=sourceQuality(source,at);
- const monitoring=source?.adapter==='official-page'?'page':['aws-rss','atom','rss-notices','google','softbank-notices'].includes(source?.adapter??'')?'publication':'status';
+ const monitoring=source?.adapter==='official-page'||components.some(c=>c.id==='official-page')?'page':['aws-rss','atom','rss-notices','google','softbank-notices'].includes(source?.adapter??'')?'publication':'status';
  const state=maxSeverity([...(active?[active.severity]:[]),...(explicitlyNormal?['operational' as const]:allowed.map(c=>severity(c.state??c.status??'')).filter(s=>s!=='operational'))]);
  return {id:s.id,name:s.brand,severity:state,quality:health,scope:names.length?names.join(' / '):s.source_id==='aws'&&!active?(source?.last_success?'公表なし':'未確認'):s.source_id==='aws'&&awsAffectedRegions.length?awsAffectedRegions.join(' / '):monitoring==='page'?(['mimo','pikapods','eodhd','otari','jquants'].includes(s.source_id)?'公開サイト応答':'公式ページ'):monitoring==='publication'?'公式告知':regionNames.join(' / ')||'全体',monitoring,lastSuccess:iso(source?.last_success??null),eventId:active?.id??null,logoHash:s.logo_hash,priority:s.priority,maintenance:events.filter(e=>!e.ended_at&&e.kind==='maintenance').length};
 }

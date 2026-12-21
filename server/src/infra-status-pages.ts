@@ -71,7 +71,7 @@ function rakuten(body:string):OfficialPageResult{
 }
 function conoha(body:string):OfficialPageResult{
  const out=empty();
- // Public news cards include dated, explicit 장애-style prefixes. Treat them
+ // Public news cards include dated, explicit outage prefixes. Treat them
  // as provider notices; a listing title alone is never promoted to live state.
  for(const match of body.matchAll(/<a\b[^>]*href=["']([^"']*\/(?:wing|vps)\/news\/[^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)){
   const title=clean(match[2]!);
