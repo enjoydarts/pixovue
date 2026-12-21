@@ -4,6 +4,7 @@
 #include <esp_heap_caps.h>
 #include <esp_random.h>
 #include <esp_sntp.h>
+#include <freertos/idf_additions.h>
 
 #include <algorithm>
 #include <atomic>
@@ -221,7 +222,7 @@ class App {
     static_cast<App*>(context)->ambientNetwork();
     vTaskDelete(nullptr);
   }
-  static void historyTask(void* context){static_cast<App*>(context)->historyNetwork();vTaskDelete(nullptr);}
+  static void historyTask(void* context){static_cast<App*>(context)->historyNetwork();vTaskDeleteWithCaps(nullptr);}
   static void disasterTask(void* context) {
     static_cast<App*>(context)->disasterNetwork();
     vTaskDelete(nullptr);
@@ -2528,9 +2529,9 @@ class App {
     struct timeval t{1797747840, 0};
     settimeofday(&t, nullptr);
 #else
-    if (xTaskCreatePinnedToCore(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY)!=pdPASS)status("履歴データ取得タスク起動失敗");
+    if (xTaskCreatePinnedToCoreWithCaps(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("履歴データ取得タスク起動失敗");
     seismicQueue_=xQueueCreate(4,sizeof(SeismicMessage));
-    if(!seismicQueue_||xTaskCreatePinnedToCore(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
+    if(!seismicQueue_||xTaskCreatePinnedToCoreWithCaps(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
     if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
       status("緊急地震速報タスク起動失敗");
     if (xTaskCreatePinnedToCore(disasterTask, "pixovue-alerts", 49152, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
