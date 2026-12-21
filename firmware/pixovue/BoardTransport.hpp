@@ -10,6 +10,7 @@
 #include <esp_http_client.h>
 #include <esp_timer.h>
 #include <strings.h>
+#include <atomic>
 
 #if __has_include("TrustAnchor.local.hpp")
 #include "TrustAnchor.local.hpp"
@@ -27,6 +28,12 @@ struct FetchResult {
 };
 
 namespace transport {
+
+inline std::atomic<unsigned> activeApiRequests{0};
+struct ApiRequestScope {
+  ApiRequestScope(){++activeApiRequests;}
+  ~ApiRequestScope(){--activeApiRequests;}
+};
 
 enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng, InfraLogoPng };
 constexpr size_t maxTrafficBodyBytes = 4u * 1024u * 1024u;
@@ -151,6 +158,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
   options.crt_bundle_attach = esp_crt_bundle_attach;
 #endif
 
+  transport::ApiRequestScope requestScope;
   auto client = esp_http_client_init(&options);
   if (!client) return {};
 

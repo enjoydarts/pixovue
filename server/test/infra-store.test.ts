@@ -29,6 +29,12 @@ function database(){
 const incident=(id='synthetic'):Incident=>({id,title:'Synthetic earthquake-free status incident',severity:'major_outage',phase:'investigating',kind:'incident',startedAt:ts,updatedAt:ts,endedAt:null,regions:['ap-northeast-1'],services:['EC2'],updates:[{at:ts,text:'Synthetic update'}],sourceUrl:'https://example.test/notice'});
 const result=(sourceId:string,incidents:Incident[],checkedAt=ts,quality='complete'):AdapterResult=>({sourceId,checkedAt,quality,incidents,components:[]});
 function payload(e:Awaited<ReturnType<typeof readInfraApi>>):any{return e?.payload}
+test('empty monitoring registry reports unavailability before initial synchronization',async()=>{
+ const {db,close}=database();try{
+  const summary=payload(await readInfraApi(db,'/summary',url('summary'),now));
+  assert.deepEqual(summary.services,[]);assert.equal(summary.quality,'unavailable');
+ }finally{close()}
+});
 test('AWS region isolation, idempotence, RSS disappearance and ordered updates',async()=>{
  const {db,sqlite,close}=database();try{
   for(let i=0;i<3;i++)await persistInfraResult(db,result('aws',[incident()]),now);

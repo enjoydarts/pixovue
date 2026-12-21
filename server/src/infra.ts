@@ -192,7 +192,7 @@ export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date):P
   const eventRows=await db.prepare('SELECT * FROM infra_events WHERE ended_at IS NULL ORDER BY updated_at DESC LIMIT 400').all<EventRow>();
   const services=rows.results.slice(0,12).map(s=>serviceState(s,sources.get(s.source_id),eventRows.results.filter(e=>e.source_id===s.source_id),at));
   const latest=services.reduce((a,s)=>s.lastSuccess&&s.lastSuccess>a?s.lastSuccess:a,'');
-  return view({version:1,revision,services,asOf:latest||null,quality:services.every(s=>s.quality==='fresh')?'fresh':'partial',nextCursor:rows.results.length>12?cursorEncode(revision,offset+12):null},now);
+  return view({version:1,revision,services,asOf:latest||null,quality:!services.length||services.every(s=>s.quality==='unavailable')?'unavailable':services.every(s=>s.quality==='fresh')?'fresh':services.every(s=>s.quality==='stale'||s.quality==='unavailable')?'stale':'partial',nextCursor:rows.results.length>12?cursorEncode(revision,offset+12):null},now);
  }
  if(path.endsWith('/regions')){
   if(url.searchParams.size!==1||url.searchParams.get('service')!=='aws')return null;

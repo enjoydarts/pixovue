@@ -27,3 +27,6 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # DMDATA raw XML is parsed without DTD/general entity expansion.
 CONFIG_EXPAT_XML_GE=n
 CONFIG_EXPAT_XML_DTD=n
+
+# Avoid an allocation failure when the AES peripheral needs an interrupt on a busy P4 core.
+CONFIG_MBEDTLS_AES_USE_INTERRUPT=n
