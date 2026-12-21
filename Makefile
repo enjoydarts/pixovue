@@ -44,9 +44,10 @@ fw-pixovue-d1001-fixture:
 # The firmware build downloads the locked ArduinoJson source used by this host test.
 .PHONY: test-settings
 test-settings:
-	mkdir -p build/host
+	mkdir -p build/host/generated
+	cp firmware/shared/*.hpp build/host/generated/
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/settings_test.cpp -o build/host/settings
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
 	build/host/settings
 	build/host/ambient-data
 

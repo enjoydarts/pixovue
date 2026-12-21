@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "Weather.hpp"
+
 namespace pixovue::ambient {
 
 enum class Scene { Indoor, News, Journey, Astronomy, Cost };
@@ -54,6 +56,10 @@ struct Cost {
   char date[11]{}, month[8]{};
   double todayUsd = 0, monthUsd = 0;
   uint32_t todayCalls = 0, monthCalls = 0;
+};
+struct Weather {
+  Meta meta{};
+  miruba::WeatherData data{};
 };
 
 inline bool object(JsonVariantConst value) { return value.is<JsonObjectConst>(); }
@@ -363,6 +369,25 @@ inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Cost& value
   JsonDocument doc;
   if (deserializeJson(doc, bytes, length, DeserializationOption::NestingLimit(6))) return false;
   return decodeCost(doc.as<JsonObjectConst>(), now, value);
+}
+
+inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Weather& value) {
+  if (!validInput(bytes, length)) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, bytes, length, DeserializationOption::NestingLimit(8))) return false;
+  const auto root = doc.as<JsonObjectConst>();
+  Weather candidate{};
+  if (!parseMeta(root, now, candidate.meta, "open-meteo")) return false;
+  if (candidate.meta.available) {
+    if (!object(root["payload"]) || now - candidate.meta.fetchedAt > 10800) return false;
+    std::string payload;
+    serializeJson(root["payload"], payload);
+    if (!miruba::parseWeather(payload.data(), payload.size(), candidate.data) ||
+        candidate.data.observedAtEpoch > candidate.meta.fetchedAt ||
+        (!candidate.data.current.valid && !candidate.data.dailyCount && !candidate.data.hourlyCount)) return false;
+  }
+  value = candidate;
+  return true;
 }
 
 inline bool validAt(const Meta& meta, int64_t now) {

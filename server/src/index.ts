@@ -5,14 +5,15 @@ import { fetchSiftoCost } from './providers/sifto-cost.ts';
 import { fetchJourney } from './providers/journey.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchAstronomy } from './providers/astronomy.ts';
+import { fetchWeather } from './providers/weather.ts';
 import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
-import { requestJson, SourceError, unavailable } from './types.ts';
+import { requestJson, SourceError, unavailable, type Envelope } from './types.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
-  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & GeoLogKitAuthEnv & {
+  Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & {
     DB?: D1Database;
     MODE?: string;
     PIXOVUE_DEVICE_TOKEN_HASHES?: string;
@@ -21,9 +22,9 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     GEOLOGKIT_ENABLED?: string;
   };
 
-const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost'] as const;
+const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
 type Scene = typeof scenes[number];
-const sources = { indoor: 'vistink', news: 'sifto', journey: 'geologkit', astronomy: 'astronomy', cost: 'sifto' } as const;
+const sources = { indoor: 'vistink', news: 'sifto', journey: 'geologkit', astronomy: 'astronomy', cost: 'sifto', weather: 'open-meteo' } as const;
 const devicePattern = /^[A-Za-z0-9_-]{43}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 
@@ -66,7 +67,7 @@ async function permitted(request: Request, env: Env): Promise<boolean> {
 }
 
 function isProxyPath(path: string): boolean {
-  return ['/v1/board', '/v1/weather', '/v1/favorites/summary', '/v1/traffic', '/v1/traffic/incidents'].includes(path) ||
+  return ['/v1/board', '/v1/favorites/summary', '/v1/traffic', '/v1/traffic/incidents'].includes(path) ||
     /^\/v1\/favorites\/[A-Z0-9][A-Z0-9._-]{0,31}\.[A-Z0-9]{2,8}$/.test(path);
 }
 
@@ -104,6 +105,14 @@ async function proxyMiruba(url: URL, env: Env, fetcher: typeof fetch): Promise<R
   }
 }
 
+function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): Response {
+  if (!legacyWeather) return json(data);
+  // The legacy wire format has no fetch timestamp. Do not let stale data renew
+  // the old client's freshness timer.
+  if (!data?.payload || data.status === 'stale') return json({ error: 'upstream_unavailable' }, 503);
+  return json(data.payload);
+}
+
 export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {
   const url = new URL(request.url);
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
@@ -124,16 +133,18 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     } catch { return json({ error: 'temporarily_unavailable' }, 503); }
   }
 
-  const match = /^\/v1\/pixovue\/scenes\/(indoor|news|journey|astronomy|cost)$/.exec(url.pathname);
-  if (!match || url.search) return json({ error: 'not_found' }, 404);
-  const scene = match[1] as Scene;
+  const legacyWeather = url.pathname === '/v1/weather';
+  if (legacyWeather && url.search) return json({ error: 'bad_query' }, 400);
+  const match = /^\/v1\/pixovue\/scenes\/(indoor|news|journey|astronomy|cost|weather)$/.exec(url.pathname);
+  if ((!match && !legacyWeather) || url.search) return json({ error: 'not_found' }, 404);
+  const scene = legacyWeather ? 'weather' : match![1] as Scene;
   if (!scenes.includes(scene)) return json({ error: 'not_found' }, 404);
-  if (env.MODE === 'fixture') return json(fixture(scene, now));
+  if (env.MODE === 'fixture') return sceneResponse(fixture(scene, now), legacyWeather);
   if ((scene === 'journey' && env.GEOLOGKIT_ENABLED !== 'true') ||
       (scene === 'news' && !env.SIFTO_NEWS_READ_TOKEN) ||
       (scene === 'cost' && !env.SIFTO_COST_READ_TOKEN) ||
-      (scene === 'astronomy' && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
-    return json(unavailable(sources[scene], now));
+      ((scene === 'astronomy' || scene === 'weather') && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
+    return sceneResponse(unavailable(sources[scene], now), legacyWeather);
   }
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
   const loader = async () => {
@@ -148,6 +159,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
           GEOLOGKIT_LOCATION_CONSENT: String(access.scopes.includes('geologkit:location')) }, now, fetcher);
       }
       case 'astronomy': return fetchAstronomy(env, now, fetcher);
+      case 'weather': return fetchWeather(env, now, fetcher);
     }
   };
   try {
@@ -158,7 +170,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
         locality: _locality, ...payload } = data.payload as Record<string, unknown>;
       return json({ ...data, payload });
     }
-    return json(data);
+    return sceneResponse(data, legacyWeather);
   } catch {
     return json({ error: 'temporarily_unavailable' }, 503);
   }

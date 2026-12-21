@@ -289,11 +289,13 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
         b = rgb(0x31425c);
       }
       gradient(c, width, height, a, b);
-      weatherIcon(c, {width - 300, height / 2 - 110}, 150, d.weatherValid ? d.weatherCode : 0, afterDark, mix(a, b, 0.36f));
+      if (d.weatherValid)
+        weatherIcon(c, {width - 300, height / 2 - 110}, 150, d.weatherCode, afterDark, mix(a, b, 0.36f));
       c.text(m, 112, 34, d.date, foreground);
       if (d.weatherValid)
         c.text(m, height * 62 / 100 + 75, 40,
                d.location + "　" + d.condition + "　" + number(d.temperature) + "°", foreground);
+      if (d.weatherValid) c.text(width - m, bottom, 20, "Open-Meteo", secondary, true);
       c.clockBackdrop();
       c.text(m, height * 62 / 100, 268, d.time, foreground);
       break;
@@ -335,6 +337,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.fill(nightTheme ? rgb(0x091320) : rgb(0x142433));
       c.text(m, 110, 50, "週間予報", foreground);
       c.text(width - m, 110, 32, d.location, secondary, true);
+      c.text(width - m, bottom, 20, "Open-Meteo", secondary, true);
       const int column = (width - 2 * m) / 5;
       for (size_t i = 0; i < d.forecast.size(); ++i) {
         auto f = d.forecast[i];

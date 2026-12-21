@@ -7,7 +7,7 @@ Pixovue is an ambient display firmware for the 8-inch reTerminal D1001. It start
 - Targets D1001 V1.0 with ESP32-P4 rev v1.3 and 32 MB flash.
 - ESP-IDF 5.4.2, Arduino ESP32 3.2.1, M5GFX 0.3.1, ArduinoJson 7.4.3
 - Uses RGB888 LCD output with RGB565 fallback support.
-- Integrates existing data sources for clock, weather, markets, and traffic, plus the Pixovue API for indoor conditions, news, journeys, astronomy, and estimated Sifto usage costs.
+- Integrates existing data sources for markets and traffic, plus the Pixovue API for weather, forecasts, indoor conditions, news, journeys, astronomy, and estimated Sifto usage costs.
 
 ```sh
 make test-pixovue
@@ -50,6 +50,10 @@ npm run build
 Development synthetic data is separated from production data. Production requires a dedicated D1 database, a SHA-256 hash of the device token, and read credentials for the services in use. Configure the API endpoint and device token over USB.
 
 Sifto costs use a server-side cost access token separate from the news token. Pixovue displays estimated USD spend and request counts for today and this month. Journey place names are limited to municipality-level labels derived from privacy-rounded, authorized location data.
+
+Weather and Forecast use the independent Pixovue `/v1/pixovue/scenes/weather` endpoint. The Worker obtains an authorized recent Vistink position, queries [Open-Meteo](https://open-meteo.com/) with rounded coordinates, and caches forecasts for 30 minutes. Weather data is attributed to Open-Meteo ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); free API access is intended for non-commercial use under the [provider's terms](https://open-meteo.com/en/terms). Only municipality-level location labels and weather data are returned to devices.
+
+Municipality labels in Weather, Forecast, and Journey use [HeartRails GeoAPI](https://geoapi.heartrails.com/api.html), derived from the [Ministry of Land, Infrastructure, Transport and Tourism location reference information](https://nlftp.mlit.go.jp/isj/).
 
 The traffic scene summarizes congestion, accidents, restrictions and closures in the configured area. It displays up to five roads with reported maximum delay and affected distance when available.
 

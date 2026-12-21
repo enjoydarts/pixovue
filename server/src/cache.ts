@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { type Envelope, type Availability, unavailable, SourceError } from './types.ts';
 
 type Row = {json: string | null; expires_at: number; lease_until: number};
-const staleLimits: Record<string, number> = { indoor: 3600, news: 3600, journey: 3600, astronomy: 86400, cost: 3600 };
+const staleLimits: Record<string, number> = { indoor: 3600, news: 3600, journey: 3600, astronomy: 86400, cost: 3600, weather: 10800 };
 
 function cached(row: Row | null): Envelope<unknown> | null {
   if (!row?.json) return null;

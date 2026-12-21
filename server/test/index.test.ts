@@ -16,7 +16,7 @@ function req(path: string, token?: string, method = 'GET') {
 
 test('serves fixture scenes only to an allowlisted bearer and does not need upstream credentials', async () => {
   const env = await authenticatedEnv();
-  for (const scene of ['indoor', 'news', 'journey', 'astronomy', 'cost']) {
+  for (const scene of ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather']) {
     let called = false;
     const response = await handle(req(`/v1/pixovue/scenes/${scene}`, deviceToken), env, now, (async () => {
       called = true;
@@ -29,6 +29,22 @@ test('serves fixture scenes only to an allowlisted bearer and does not need upst
     if (scene === 'journey') assert.equal(body.payload.date, '2026-12-20');
     assert.equal(called, false);
   }
+});
+
+test('weather uses the independent route and legacy payload format, without a Miruba token', async () => {
+  const env = await authenticatedEnv();
+  const neverFetch: typeof fetch = async () => { throw new Error('unexpected upstream'); };
+  const response = await handle(req('/v1/weather', deviceToken), env, now, neverFetch);
+  assert.equal(response.status, 200);
+  const legacy = await response.json() as { version: number; current: unknown; daily: unknown[] };
+  assert.equal(legacy.version, 1);
+  assert.ok(legacy.current);
+  assert.equal(legacy.daily.length, 5);
+  const live = await authenticatedEnv({ MODE: 'live', MIRUBA_DEVICE_TOKEN: deviceToken });
+  const independent = await handle(req('/v1/pixovue/scenes/weather', deviceToken), live, now, neverFetch);
+  assert.deepEqual((await independent.json() as {status: string; source: string}).status, 'unavailable');
+  assert.equal((await handle(req('/v1/weather', deviceToken), live, now, neverFetch)).status, 503);
+  assert.equal((await handle(req('/v1/pixovue/scenes/weather'), env, now, neverFetch)).status, 401);
 });
 
 test('rejects missing, malformed and unallowlisted bearer tokens', async () => {

@@ -14,6 +14,18 @@ template <typename T> bool read(const char* json, T& output) {
 }
 
 int main() {
+  Weather weather;
+  const char* weatherJson = R"({"source":"open-meteo","observedAt":"2026-12-20T09:45:00Z","fetchedAt":"2026-12-20T09:59:00Z","expiresAt":"2026-12-20T10:29:00Z","status":"ok","payload":{"version":1,"status":"ok","location":{"label":"周辺","observed_at":"2026-12-20T09:00:00Z"},"current":{"temperature_c":12,"weather_code":61,"humidity_pct":70},"hourly":[{"time":"2026-12-20T19:00","temperature_c":12,"weather_code":61,"precipitation_pct":80}],"daily":[{"date":"2026-12-20","min_c":8,"max_c":15,"weather_code":61,"precipitation_pct":80}],"jma":null}})";
+  assert(read(weatherJson, weather));
+  assert(weather.data.current.valid && weather.data.current.weatherCode == 61 && weather.data.dailyCount == 1);
+  assert(weather.meta.fetchedAt == NOW - 60);
+  std::string staleWeather = weatherJson;
+  staleWeather.replace(staleWeather.find("\"status\":\"ok\""), 13, "\"status\":\"stale\"");
+  assert(read(staleWeather.c_str(), weather) && weather.meta.stale && weather.meta.fetchedAt == NOW - 60);
+  assert(read(R"({"source":"open-meteo","status":"unavailable","payload":null})", weather));
+  assert(!weather.meta.available && !weather.data.current.valid);
+  assert(!read(R"({"source":"miruba","status":"unavailable","payload":null})", weather));
+
   Indoor indoor;
   assert(read(R"({"source":"vistink","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"temperatureC":22.4,"humidityPct":53,"history":[{"at":"2026-12-20T09:59:00Z","temperatureC":22.4}]}})", indoor));
   assert(indoor.temperatureValid && indoor.humidityValid && indoor.historyCount == 1);

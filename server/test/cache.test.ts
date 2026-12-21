@@ -79,6 +79,15 @@ test('uses the provider retry delay to suppress repeated requests', async () => 
   assert.equal(calls, 2);
 });
 
+test('weather cache preserves the original fetch time and expires after three hours', async () => {
+  const { db } = d1();
+  await readScene(db, 'weather', source, baseTime, async () => ok(baseTime, 'forecast', 1800));
+  const stale = await readScene(db, 'weather', source, instant(1801), async () => null);
+  assert.equal(stale.status, 'stale');
+  assert.equal(stale.fetchedAt, baseTime.toISOString().replace('.000Z', 'Z'));
+  assert.equal((await readScene(db, 'weather', source, instant(10801), async () => null)).status, 'unavailable');
+});
+
 test('only one concurrent request owns the lease and the lease is released after fetch', async () => {
   const { db } = d1();
   let finish!: (value: Envelope<unknown>) => void;

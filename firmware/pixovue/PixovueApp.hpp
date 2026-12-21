@@ -231,20 +231,17 @@ class App {
     xSemaphoreGive(lock_);
     return accepted;
   }
-  bool publishWeather(const miruba::WeatherData& candidate, uint32_t generation, time_t now) {
+  bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask) {
+    ambient::Weather candidate{};
+    if (!ambient::decode(body, length, time(nullptr), candidate)) return false;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    // Miruba's location.observed_at describes the Vistink position, not the
-    // weather observation. The response has no separate observation time;
-    // its bounded server cache is represented by our actual fetch timestamp.
-    const bool hasWeather = candidate.current.valid || candidate.dailyCount || candidate.hourlyCount;
-    const bool accepted = generation_.load() == generation && hasWeather && candidate.observedAtEpoch <= now;
-    if (accepted) {
-      shared_.weather = candidate;
-      shared_.weatherFetchedAt = now;
+    if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & mask)) {
+      shared_.weather = candidate.data;
+      shared_.weatherFetchedAt = candidate.meta.available ? candidate.meta.fetchedAt : 0;
       ++shared_.revision;
     }
     xSemaphoreGive(lock_);
-    return accepted;
+    return candidate.meta.available && !candidate.meta.stale;
   }
   static uint32_t backoff(const miruba::FetchResult& result, uint32_t& failures, uint32_t normal) {
     return retryDelayMs(result.status == 200 && result.error == miruba::FetchError::None, result.status,
@@ -264,7 +261,7 @@ class App {
     }
     auto& boardScratch = *new (boardStorage) tab5::Board{};
     WiFi.mode(WIFI_STA);
-    uint32_t gen = 0, weatherAt = 0, boardAt = 0, trafficAt = 0, wf = 0, bf = 0, tf = 0;
+    uint32_t gen = 0, boardAt = 0, trafficAt = 0, bf = 0, tf = 0;
     uint32_t favoritesAt = 0, chartAt = 0, ff = 0, cf = 0, restrictionAt = 0, rf = 0;
     uint32_t profilesAt = 0, pf = 0, signalAt = 0;
     bool nearbyProfile = false;
@@ -327,11 +324,11 @@ class App {
         wifiIndex = 0;
         reconnectAt = now;
         reconnectDelay = 5000;
-        weatherAt = boardAt = trafficAt = favoritesAt = chartAt = restrictionAt = profilesAt = now;
+        boardAt = trafficAt = favoritesAt = chartAt = restrictionAt = profilesAt = now;
         nearbyProfile = false;
         chartIndex = 0;
         ff = cf = rf = 0;
-        wf = bf = tf = pf = 0;
+        bf = tf = pf = 0;
         authBlocked = false;
         ntpStarted = false;
         liveConfirmed = false;
@@ -390,17 +387,7 @@ class App {
         if (r.status == 429) apiNotBefore = millis() + std::max<uint32_t>(30000, r.retryAfter * 1000u);
         return r;
       };
-      if (liveConfirmed && static_cast<int32_t>(now - weatherAt) >= 0) {
-        auto result = fetch("/v1/weather");
-        miruba::WeatherData weather{};
-        if (result.status == 200 && result.error == miruba::FetchError::None) {
-          if (!miruba::parseWeather(reinterpret_cast<char*>(response), result.length, weather) ||
-              !publishWeather(weather, gen, time(nullptr)))
-            result.error = miruba::FetchError::Protocol;
-        }
-        weatherAt = millis() + backoff(result, wf, 1800000);
-        status(wf ? "天気取得失敗" : "オンライン");
-      } else if (static_cast<int32_t>(now - boardAt) >= 0) {
+      if (static_cast<int32_t>(now - boardAt) >= 0) {
         auto result = fetch("/v1/board");
         auto& board = boardScratch;
         uint32_t poll = 300000;
@@ -414,8 +401,6 @@ class App {
             } else {
               xSemaphoreTake(lock_, portMAX_DELAY);
               if (generation_.load() == gen) {
-                shared_.weather = {};
-                shared_.weatherFetchedAt = 0;
                 shared_.board.~Board();
                 new (&shared_.board) tab5::Board{};
                 shared_.traffic.~TrafficSnapshot();
@@ -612,11 +597,15 @@ class App {
   void ambientNetwork() {
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!body) return;
-    constexpr SceneId ids[] = {SceneId::Indoor, SceneId::News, SceneId::Journey, SceneId::Astronomy, SceneId::Cost};
+    constexpr uint32_t masks[] = {1u << static_cast<unsigned>(SceneId::Indoor), 1u << static_cast<unsigned>(SceneId::News),
+                                  1u << static_cast<unsigned>(SceneId::Journey), 1u << static_cast<unsigned>(SceneId::Astronomy),
+                                  1u << static_cast<unsigned>(SceneId::Cost),
+                                  (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast))};
     constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
-                                    "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost"};
-    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000};
-    constexpr unsigned count = sizeof(ids) / sizeof(ids[0]);
+                                    "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
+                                    "/v1/pixovue/scenes/weather"};
+    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000};
+    constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
     AmbientEndpoint endpoint{};
     for (;;) {
@@ -632,14 +621,14 @@ class App {
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
       }
       for (unsigned i = 0; i < count; ++i) {
-        const uint32_t bit = 1u << static_cast<unsigned>(ids[i]);
+        const uint32_t bit = masks[i];
         if ((mask & bit) && !(previousMask & bit)) next[i] = now;
       }
       previousMask = mask;
       if (endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
           static_cast<int32_t>(now - notBefore) >= 0) {
         for (unsigned i = 0; i < count; ++i) {
-          const uint32_t bit = 1u << static_cast<unsigned>(ids[i]);
+          const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           auto result = miruba::fetchApi(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
@@ -655,6 +644,7 @@ class App {
                 break;
               case 3: ok = decodeAmbient(body, result.length, &SharedData::astronomy, generation, bit); break;
               case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
+              case 5: ok = publishWeather(body, result.length, generation, bit); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
@@ -673,6 +663,8 @@ class App {
   void applyAmbientEndpoint(const AmbientEndpoint& candidate) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     ambientEndpoint_ = candidate;
+    shared_.weather = {};
+    shared_.weatherFetchedAt = 0;
     shared_.indoor = ambient::Indoor{};
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
@@ -697,10 +689,14 @@ class App {
   void applyConfig(const miruba::DeviceConfig& candidate) {
     xSemaphoreTake(lock_, portMAX_DELAY);
     config_ = candidate;
+    const auto weather = shared_.weather;
+    const auto weatherFetchedAt = shared_.weatherFetchedAt;
     lastNewsId_[0] = 0;
     newsSeenCount_ = 0;
     shared_.~SharedData();
     new (&shared_) SharedData{};
+    shared_.weather = weather;
+    shared_.weatherFetchedAt = weatherFetchedAt;
     ++generation_;
     ++ambientGeneration_;
     xSemaphoreGive(lock_);
@@ -1063,11 +1059,12 @@ class App {
     d.temperature = w.current.temperatureC;
     d.weatherCode = w.current.weatherCode;
     d.condition = weatherLabel(d.weatherCode);
-    d.observedAt =
-        clockText(shared_.weatherFetchedAt) + (now - shared_.weatherFetchedAt > 5400 ? " 旧データ" : " 取得");
+    d.observedAt = "Open-Meteo  " + clockText(shared_.weatherFetchedAt) +
+        (now - shared_.weatherFetchedAt > 5400 ? " 旧データ" : " 取得");
     const std::string date = localDate(now), hour = clockText(now);
+    const bool weatherFresh = notExpired(shared_.weatherFetchedAt, now, 10800);
     unsigned slot = 0;
-    for (unsigned i = 0; i < w.hourlyCount && slot < d.hours.size(); ++i) {
+    for (unsigned i = 0; weatherFresh && i < w.hourlyCount && slot < d.hours.size(); ++i) {
       const auto& h = w.hourly[i];
       std::string local = h.time;
       if (local >= date + "T" + hour) {
@@ -1075,7 +1072,7 @@ class App {
       }
     }
     slot = 0;
-    for (unsigned i = 0; i < w.dailyCount && slot < d.forecast.size(); ++i) {
+    for (unsigned i = 0; weatherFresh && i < w.dailyCount && slot < d.forecast.size(); ++i) {
       const auto& day = w.daily[i];
       if (date <= day.date)
         d.forecast[slot++] = {forecastDate(day.date), weatherLabel(day.weatherCode), float(day.maxC),
