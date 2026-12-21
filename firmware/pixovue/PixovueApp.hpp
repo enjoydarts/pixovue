@@ -186,6 +186,7 @@ class App {
   infra::View infraView_=infra::View::Services;
   infra::View infraPreviousView_=infra::View::Services;
   std::atomic<size_t> infraOffset_{0};
+  size_t infraAwsOffset_=0,infraAutoPage_=0;
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
   bool infraDetailReady_=false;
   uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
@@ -848,7 +849,7 @@ class App {
     xSemaphoreGive(lock_);if(!snap){c.fill(rgb(0x101923));c.text(60,130,28,"稼働情報を待っています",rgb(0xeaf1f5));return;}
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
-    else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale);
+    else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
     else if(view==infra::View::Detail&&detail)infra::renderDetail(c,*detail,c.width(),c.height());
     else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale);
     if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
@@ -1540,12 +1541,14 @@ class App {
     available_[0] = true;
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
+    controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
     return;
 #endif
     if (!trusted_) return;
     xSemaphoreTake(lock_, portMAX_DELAY);
     available_[static_cast<unsigned>(SceneId::Infra)] = bool(infraPublished_);
     available_[static_cast<unsigned>(SceneId::InfraWorld)] = bool(infraPublished_);
+    controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
     const auto& weather = shared_.weather;
     const auto& board = shared_.board;
     available_[1] = weather.current.valid && notExpired(shared_.weatherFetchedAt, now, 10800);
@@ -2731,10 +2734,28 @@ class App {
         }else if(touch.y>platform_.display().height()-140){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&(controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
+        controller_.holdCurrent(now);
         if(touchTravel_>50){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;dirty_=true;}
-        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){strlcpy(infraSelectedId_,infraPublished_->events[i].id,sizeof(infraSelectedId_));infraPreviousView_=infra::View::World;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;controller_.previous(now,available_);}dirty_=true;}
-        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000)infraView_=infra::View::Aws;}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws"))infraView_=infra::View::Aws;else if(infraPublished_->services[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->services[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Services;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}}xSemaphoreGive(lock_);}dirty_=true;}
-        else if(infraView_==infra::View::Aws){if(touch.y>platform_.display().height()-100){if(touch.x<600){xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&infraPublished_->regionCount>6&&infraPublished_->regions[6].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->regions[6].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}xSemaphoreGive(lock_);}else infraView_=infra::View::Services;}else if(touch.y>=96&&touch.y<696){size_t i=std::min<size_t>(5,(touch.y-96)/200*2+(touch.x>=640));xSemaphoreTake(lock_,portMAX_DELAY);if(i<(infraPublished_?infraPublished_->regionCount:0)&&infraPublished_->regions[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->regions[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}xSemaphoreGive(lock_);}dirty_=true;}
+        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){strlcpy(infraSelectedId_,infraPublished_->events[i].id,sizeof(infraSelectedId_));infraPreviousView_=infra::View::World;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;}dirty_=true;}
+        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->services[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Services;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}}xSemaphoreGive(lock_);}dirty_=true;}
+        else if(infraView_==infra::View::Aws){
+          xSemaphoreTake(lock_,portMAX_DELAY);
+          const size_t count=infraPublished_?infraPublished_->regionCount:0;
+          if(infraAwsOffset_>=count)infraAwsOffset_=0;
+          size_t selected=count;
+          if(touch.y>=760){infraView_=infra::View::Services;}
+          else if(touch.y>=704){
+            if(touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
+            else selected=touch.x<360?6:7;
+          } else if(touch.y>=96&&touch.y<696){
+            selected=infraAwsOffset_+std::min<size_t>(5,(touch.y-96)/200*2+(touch.x>=640));
+          }
+          if(selected<count&&infraPublished_->regions[selected].eventId[0]){
+            strlcpy(infraSelectedId_,infraPublished_->regions[selected].eventId,sizeof(infraSelectedId_));
+            infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;
+          }
+          xSemaphoreGive(lock_);dirty_=true;
+        }
         else {if(touch.y>platform_.display().height()-100){if((infraDetailPublished_?infraDetailPublished_->nextCursor:"")[0]){strlcpy(infraDetailCursor_,(infraDetailPublished_?infraDetailPublished_->nextCursor:""),sizeof(infraDetailCursor_));infraDetailReady_=false;}else infraView_=infraPreviousView_;dirty_=true;}else if(touch.x<612&&touch.y<170){infraView_=infraPreviousView_;dirty_=true;}}
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
@@ -2825,7 +2846,10 @@ class App {
     }
     const auto scene = controller_.scene();
     refreshDisaster(now, epoch, scene);
-    if(scene==SceneId::Infra||scene==SceneId::InfraWorld){if(scene!=lastScene_)infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;xSemaphoreTake(lock_,portMAX_DELAY);if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
+    if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
+      if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();if(scene==SceneId::Infra)infraOffset_=infraAutoPage_*12;}
+      else if(scene==SceneId::Infra&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=infraAutoPage_*12;infraView_=infra::View::Services;dirty_=true;}
+      xSemaphoreTake(lock_,portMAX_DELAY);if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision;

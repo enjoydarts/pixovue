@@ -1,4 +1,4 @@
-export type InfraSourceKind='statuspage'|'google'|'aws-rss'|'atom'|'radar'|'manual';
+export type InfraSourceKind='statuspage'|'google'|'aws-rss'|'atom'|'radar'|'manual'|'datadog-status'|'instatus'|'overall-status'|'rss-notices'|'official-page'|'softbank-notices';
 export interface InfraSource {id:string;name:string;kind:InfraSourceKind;officialUrl:string;feedUrls:string[];format:string;auth:string;validation:'http-ok'|'page-only'|'unverified'|'schema-docs';checkedAt:string;scope:string;}
 const d='2026-12-21';
 export const infraSourceRegistry:readonly InfraSource[]=[
@@ -10,8 +10,33 @@ export const infraSourceRegistry:readonly InfraSource[]=[
  {id:'gcp',name:'Google Cloud',kind:'google',officialUrl:'https://status.cloud.google.com/',feedUrls:['https://status.cloud.google.com/incidents.json'],format:'JSON incident list',auth:'none',validation:'http-ok',checkedAt:d,scope:'Explicit product/location only.'},
  {id:'radar-outages',name:'Cloudflare Radar Outage Center',kind:'radar',officialUrl:'https://developers.cloudflare.com/radar/investigate/outages/',feedUrls:['https://api.cloudflare.com/client/v4/radar/annotations/outages?limit=100&offset=0&dateRange=7d&format=json'],format:'Cloudflare API JSON',auth:'Bearer API token required',validation:'schema-docs',checkedAt:d,scope:'Global outage annotations; credentialed API.'},
  {id:'radar-anomalies',name:'Cloudflare Radar anomalies',kind:'radar',officialUrl:'https://developers.cloudflare.com/api/radar/traffic-anomalies/methods/list/',feedUrls:['https://api.cloudflare.com/client/v4/radar/traffic_anomalies'],format:'Cloudflare API JSON',auth:'Bearer API token required',validation:'schema-docs',checkedAt:d,scope:'Possible outage signals; credentialed API; numeric ASNs.'},
- ...[['iij','IIJ','https://www.iijmio.jp/'],['softbank','SoftBank','https://www.softbank.jp/'],['docomo','NTT Docomo','https://www.docomo.ne.jp/'],['au','au','https://www.au.com/'],['uq','UQ','https://www.uqwimax.jp/'],['rakuten','Rakuten Mobile','https://network.mobile.rakuten.co.jp/']].map(([id,name,url])=>({id,name,kind:'manual' as const,officialUrl:url,feedUrls:[],format:'HTML announcement/status page',auth:'none',validation:'page-only' as const,checkedAt:d,scope:'Manual candidate; no stable anonymous machine feed verified.'})),
- ...[['mimo','MiMo','https://mimo.mi.com/platform/docs/en-US/quick-start/first-api-call'],['pikapods','PikaPods','https://help.pikapods.com/manage/debug'],['eodhd','EODHD','https://eodhd.com/financial-apis/quick-start-with-our-financial-data-apis'],['jquants','J-Quants','https://jpx-jquants.com/ja/help/incident'],['azure','Azure','https://azure.status.microsoft/'],['oci','Oracle Cloud','https://ocistatus.oraclecloud.com/'],['deepseek','DeepSeek','https://status.deepseek.com/'],['openrouter','OpenRouter','https://status.openrouter.ai/'],['posthog','PostHog','https://status.posthog.com/'],['gemini','Gemini API','https://ai.google.dev/'],['otari','Otari','https://otari.ai/'],['conoha','ConoHa','https://support.conoha.jp/common/faq/support-q/'],['fastmail','Fastmail','https://fastmailstatus.com/']].map(([id,name,url])=>({id,name,kind:'manual' as const,officialUrl:url,feedUrls:[],format:'Manual reference',auth:'none',validation:'unverified' as const,checkedAt:d,scope:'Official product or status reference; stable incident feed not verified.'})),
+ // Verified public carrier reporting pages. Partial coverage remains explicit when a provider publishes notices only.
+ ...[
+  ['iij','IIJmio','https://www.iijmio.jp/info/trouble/','Official trouble notice list; report lifecycle is partial.'],
+  ['docomo','NTT Docomo','https://www.docomo.ne.jp/info/status/','Official current nationwide and prefectural mobile network status.'],
+  ['au','au','https://www.kddi.com/personal/notice','Official KDDI personal mobile disruption notices; dynamic page coverage is partial.'],
+  ['uq','UQ','https://www.uqwimax.jp/information/maintenance/','Official UQ outage notices; WiMAX and mobile coverage differ.'],
+  ['rakuten','Rakuten Mobile','https://network.mobile.rakuten.co.jp/information/failure/','Official outage notices; explicit recovery is preserved.'],
+ ].map(([id,name,url,scope])=>({id,name,kind:'official-page' as const,officialUrl:url,feedUrls:[url],format:'Official HTML',auth:'none',validation:'http-ok' as const,checkedAt:d,scope})),
+ {id:'softbank',name:'SoftBank',kind:'softbank-notices',officialUrl:'https://www.softbank.jp/mobile/info/personal/important/',feedUrls:['https://www.softbank.jp/scsystem/api/CreateJson/?category=mobile&sub_category=important&language=ja-JP'],format:'Official mobile outage JSON',auth:'none',validation:'http-ok',checkedAt:d,scope:'Public data used by the official mobile outage page; explicit recovery notices are preserved.'},
+ {id:'oci',name:'Oracle Cloud',kind:'overall-status',officialUrl:'https://ocistatus.oraclecloud.com/',feedUrls:['https://ocistatus.oraclecloud.com/api/v2/status.json'],format:'Official overall status JSON',auth:'none',validation:'http-ok',checkedAt:d,scope:'Oracle documents this aggregate status endpoint; explicit indicator. Regional and event coverage is partial.'},
+ {id:'fastmail',name:'Fastmail',kind:'instatus',officialUrl:'https://fastmailstatus.com/',feedUrls:['https://api.instatus.com/status/fastmailstatus.com/v3/components.json'],format:'Instatus v3 components JSON',auth:'none',validation:'http-ok',checkedAt:d,scope:'Official public API documents the endpoint; explicit component state.'},
+ {id:'openrouter',name:'OpenRouter',kind:'datadog-status',officialUrl:'https://status.openrouter.ai/',feedUrls:['https://status.openrouter.ai/config.json'],format:'Datadog published status JSON',auth:'none',validation:'http-ok',checkedAt:d,scope:'Public page configuration includes component groups, incident histories and maintenance.'},
+ ...[
+  ['azure','Azure','https://azure.status.microsoft/en-us/status/','https://azure.status.microsoft/en-us/status/feed/','Official Azure public service-health RSS.'],
+  ['deepseek','DeepSeek','https://status.deepseek.com/','https://status.deepseek.com/feed.rss','Official incident and affected-component RSS.'],
+  ['posthog','PostHog','https://www.posthogstatus.com/','https://www.posthogstatus.com/feed.rss','Official cross-environment incident and maintenance RSS.'],
+ ].map(([id,name,officialUrl,feed,scope])=>({id,name,kind:'rss-notices' as const,officialUrl,feedUrls:[feed],format:'Official RSS notifications',auth:'none',validation:'http-ok' as const,checkedAt:d,scope})),
+ // Official pages are polled for public availability and publication coverage. They never establish product operational status from HTTP success.
+ ...[
+  ['mimo','MiMo','https://mimo.mi.com/platform/docs/en-US/quick-start/first-api-call','Official API platform; public page availability only.'],
+  ['pikapods','PikaPods','https://www.pikapods.com/','Official PikaPods public website. Private pod status requires account authorization.'],
+  ['eodhd','EODHD','https://eodhd.com/financial-apis/quick-start-with-our-financial-data-apis','Official API platform documentation; public page availability only.'],
+  ['jquants','J-Quants','https://jpx-jquants.com/ja','Official J-Quants product website; public page availability only.'],
+  ['gemini','Gemini API','https://aistudio.google.com/status','Official Google AI Studio and Gemini API status page; client-rendered coverage is partial.'],
+  ['otari','Otari','https://otari.ai/','Official Otari website; public page availability only.'],
+  ['conoha','ConoHa','https://www.conoha.jp/news/','Official news and service disruption notices; detailed control-panel notices require authentication.'],
+ ].map(([id,name,url,scope])=>({id,name,kind:'official-page' as const,officialUrl:url,feedUrls:[url],format:'Official HTML',auth:'none',validation:'http-ok' as const,checkedAt:d,scope})),
  ...[['fly','Fly.io','https://status.flyio.net'],['resend','Resend','https://resend-status.com']].map(([id,name,base])=>({id,name,kind:'statuspage' as const,officialUrl:base,feedUrls:[base+'/api/v2/summary.json'],format:'Statuspage-compatible JSON',auth:'none',validation:'http-ok' as const,checkedAt:d,scope:'Components verified; incidents field absent, partial incident coverage.'})),
 ];
 export function getInfraSource(id:string){return infraSourceRegistry.find(s=>s.id===id);}

@@ -50,6 +50,19 @@ test('AWS region isolation, idempotence, RSS disappearance and ordered updates',
   assert.equal(sqlite.prepare('SELECT severity FROM infra_events').get()?.severity,'major_outage');
  }finally{close()}
 });
+test('AWS incidents outside the default region list are exposed and named in the summary',async()=>{
+ const {db,close}=database();try{
+  const incidents=['me-south-1','me-central-1'].map((region,i)=>({...incident('middle-east-'+i),regions:[region],title:'AWS Middle East regional incident'}));
+  await persistInfraResult(db,result('aws',incidents),now);
+  await db.prepare("INSERT INTO infra_services(id,source_id,brand,priority,scope_json,sort,enabled) VALUES('aws','aws','AWS',9,'{}',0,1)").run();
+  const regionsResult=payload(await readInfraApi(db,'/regions',url('regions?service=aws'),now));
+  assert.deepEqual(regionsResult.regions.slice(8).map((r:any)=>[r.id,r.name]),[['me-central-1','アラブ首長国連邦'],['me-south-1','バーレーン']]);
+  assert(regionsResult.regions.slice(8).every((r:any)=>r.severity==='major_outage'));
+  const summary=payload(await readInfraApi(db,'/summary',url('summary'),now));
+  assert.equal(summary.services[0].scope,'UAE / バーレーン');
+  assert.equal(summary.services[0].severity,'major_outage');
+ }finally{close()}
+});
 test('statuspage complete explicit normal twice closes an incident; partial does not',async()=>{
  const {db,sqlite,close}=database();try{
   const r={...incident(),regions:[],services:['API']};

@@ -79,7 +79,7 @@ Official references: [JMA warning display](https://www.jma.go.jp/bosai/warning/)
 
 ## Infrastructure monitoring (experimental)
 
-The services and world connectivity views are available in the D1001 rotation when monitoring data is configured. They use the existing authenticated device API and display the provider's reported status, independent acquisition quality, and last successful check. AWS regions are separate. Cloudflare Radar outage annotations and traffic anomalies are distinct. The display is supplementary information and does not establish the cause or exact location of an outage.
+The services and world connectivity views are available in the D1001 rotation when monitoring data is configured. Every registered source is polled automatically using its official status API, feed, or public page. The display presents reported status, publication or page-check coverage, and the last successful check. The service pages rotate in sequence. AWS regions include additional regions with published active events. Cloudflare Radar outage annotations and traffic anomalies are distinct. The display is supplementary information and does not establish the cause or exact location of an outage.
 
 - A deployment may set `PIXOVUE_API_DOMAIN` to its configured custom hostname. The production custom domain is `api.pixovue.com`.
 - Apply the additive D1 migrations `0009_infra.sql` and `0010_infra_logos.sql` only to an authorized deployment. Enable the `infra` provider in `PIXOVUE_PROVIDERS`; disabling it leaves the existing ambient and disaster routes available. The private R2 bucket is configured by `INFRA_R2_BUCKET`. No new production resources are created by running local tests.

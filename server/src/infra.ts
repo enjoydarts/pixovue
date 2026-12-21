@@ -31,7 +31,12 @@ function maxSeverity(values:Severity[]):Severity{return values.reduce((a,b)=>ran
 const regions=[
  ['ap-northeast-1','東京'],['ap-northeast-3','大阪'],['us-east-1','バージニア北部'],['us-west-2','オレゴン'],['ap-southeast-1','シンガポール'],['eu-central-1','フランクフルト'],['global','グローバル'],['unknown','地域未特定'],
 ] as const;
-const sourceInterval=(id:string)=>/^(soracom|iij|iijmio|softbank|uq|docomo|au|rakuten)$/.test(id)?900:300;
+const regionLabels:Record<string,string>={
+ 'me-central-1':'アラブ首長国連邦','me-south-1':'バーレーン',
+};
+function regionName(id:string){return regionLabels[id]??regions.find(([code])=>code===id)?.[1]??id}
+function regionShortName(id:string){return id==='me-central-1'?'UAE':regionName(id)}
+const sourceInterval=(id:string)=>/^(soracom|iij|iijmio|softbank|uq|docomo|au|rakuten|mimo|pikapods|eodhd|jquants|gemini|otari|conoha)$/.test(id)?900:300;
 const revisionStatement=(db:D1Database)=>db.prepare("UPDATE infra_meta SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) WHERE key='revision'");
 function sourceQuality(source:SourceRow|undefined,now:number):Quality{
  if(!source||source.last_success===null)return 'unavailable';
@@ -95,7 +100,7 @@ export async function persistInfraResult(db:D1Database,result:AdapterResult,now:
  if(!complete)statements.push(db.prepare('UPDATE infra_events SET normal_count=0 WHERE source_id=?1 AND ended_at IS NULL').bind(source.id));
  // A missing RSS or partial response never closes an event. Complete
  // Statuspage component snapshots can independently confirm recovery twice.
- if(complete&&source.kind==='statuspage'&&components.length&&result.incidents.length<=100){
+ if(complete&&(source.kind==='statuspage'||source.id==='docomo'||source.kind==='datadog-status')&&components.length&&result.incidents.length<=100){
   for(const old of prior.results.filter(e=>!e.ended_at&&!seen.has(e.external_id)&&e.kind==='incident')){
    const names=details(old).services;
    const target=names.length?components.filter(c=>names.includes(c.id)||names.includes(c.name)):components;
@@ -117,7 +122,11 @@ async function seed(db:D1Database){
  const statements:D1PreparedStatement[]=[];
  for(const [i,s] of infraSourceRegistry.entries()){
   const manual=s.kind==='manual'||!s.feedUrls.length;
-  statements.push(db.prepare('INSERT OR IGNORE INTO infra_sources(id,adapter,url,interval_s,disabled) VALUES(?1,?2,?3,?4,?5)').bind(s.id,s.kind,s.feedUrls[0]??s.officialUrl,sourceInterval(s.id),Number(manual)));
+  statements.push(db.prepare(`INSERT INTO infra_sources(id,adapter,url,interval_s,disabled) VALUES(?1,?2,?3,?4,?5)
+    ON CONFLICT(id) DO UPDATE SET adapter=excluded.adapter,url=excluded.url,disabled=excluded.disabled,
+    interval_s=CASE WHEN infra_sources.interval_s=300 THEN excluded.interval_s ELSE infra_sources.interval_s END,
+    next_due=0,lease_until=0,last_success=NULL,last_complete=NULL,quality='unavailable',error=NULL,components_json='[]',etag=NULL,last_modified=NULL,failures=0
+    WHERE infra_sources.adapter<>excluded.adapter OR infra_sources.url<>excluded.url`).bind(s.id,s.kind,s.feedUrls[0]??s.officialUrl,sourceInterval(s.id),Number(manual)));
   if(!s.id.startsWith('radar-'))statements.push(db.prepare('INSERT OR IGNORE INTO infra_services(id,source_id,brand,priority,sort,scope_json) VALUES(?1,?1,?2,?3,?4,?5)').bind(s.id,s.name,s.id==='aws'?9:3,i*3,s.id==='kimi'?JSON.stringify({components:['8psr5dfdld0s']}):'{}'));
  }
  for(const [id,source,name,component,sort] of [['openai-api','openai','OpenAI API','Chat Completions',8],['openai-chatgpt','openai','ChatGPT','Conversations',9],['cf-workers','cloudflare','Cloudflare Workers','Workers',5],['cf-d1','cloudflare','Cloudflare D1','D1',6],['cf-r2','cloudflare','Cloudflare R2','R2',7]]){
@@ -127,8 +136,8 @@ async function seed(db:D1Database){
 }
 export async function runInfraSync(db:D1Database,now:Date,fetchAdapter:(id:string,etag:string|null,lastModified:string|null)=>Promise<AdapterResult>,batchSize=8):Promise<void>{
  const at=epoch(now);await seed(db);
- const rows=await db.prepare('SELECT id,etag,last_modified FROM infra_sources WHERE disabled=0 AND next_due<=?1 AND lease_until<=?1 ORDER BY next_due,id LIMIT ?2').bind(at,Math.min(24,Math.max(1,batchSize))).all<{id:string;etag:string|null;last_modified:string|null}>();
- const deadline=performance.now()+24000;
+ const rows=await db.prepare('SELECT id,etag,last_modified FROM infra_sources WHERE disabled=0 AND next_due<=?1 AND lease_until<=?1 ORDER BY next_due,id LIMIT ?2').bind(at,Math.min(40,Math.max(1,batchSize))).all<{id:string;etag:string|null;last_modified:string|null}>();
+ const deadline=performance.now()+100000;
  for(let i=0;i<rows.results.length;i+=4){
   if(performance.now()>deadline)break;
   await Promise.allSettled(rows.results.slice(i,i+4).map(async row=>{
@@ -176,11 +185,17 @@ function serviceState(s:ServiceRow,source:SourceRow|undefined,events:EventRow[],
  const matches=(text:string,list:string[])=>list.some(n=>text.toLowerCase()===n.toLowerCase()||text.toLowerCase().startsWith(n.toLowerCase()+' '));
  const relevant=events.filter(e=>!e.ended_at&&e.kind!=='maintenance'&&(!names.length||details(e).services.some(x=>matches(x,names)||matchingComponents.some(c=>x===c.id||x===c.name)))&&(!regionNames.length||details(e).regions.some(x=>matches(x,regionNames))));
  const active=relevant.sort((a,b)=>ranks[b.severity]-ranks[a.severity]||b.updated_at-a.updated_at)[0];
+ const awsAffectedRegions=s.source_id==='aws'?cleanList(relevant.flatMap(e=>details(e).regions)).filter(id=>id!=='global'&&id!=='unknown').sort((a,b)=>{
+  const aSeverity=Math.max(-1,...relevant.filter(e=>details(e).regions.includes(a)).map(e=>ranks[e.severity]));
+  const bSeverity=Math.max(-1,...relevant.filter(e=>details(e).regions.includes(b)).map(e=>ranks[e.severity]));
+  return bSeverity-aSeverity||regionName(a).localeCompare(regionName(b));
+ }).slice(0,3).map(regionShortName):[];
  const allowed=names.length?matchingComponents:components;
  const explicitlyNormal=allowed.length>0&&allowed.every(c=>severity(c.state??c.status??'')==='operational')&&(!names.length||names.every(n=>allowed.some(c=>matches(c.name,[n])||matches(c.id,[n]))));
  const health=sourceQuality(source,at);
- const state=active?.severity??(explicitlyNormal?'operational':maxSeverity(allowed.map(c=>severity(c.state??c.status??'')).filter(s=>s!=='operational')));
- return {id:s.id,name:s.brand,severity:state,quality:health,scope:names.length?names.join(' / '):source?.disabled?'手動確認':s.source_id==='aws'&&!active?(source?.last_success?'公表なし':'未確認'):regionNames.join(' / ')||'全体',lastSuccess:iso(source?.last_success??null),eventId:active?.id??null,logoHash:s.logo_hash,priority:s.priority,maintenance:events.filter(e=>!e.ended_at&&e.kind==='maintenance').length};
+ const monitoring=source?.adapter==='official-page'?'page':['aws-rss','atom','rss-notices','google','softbank-notices'].includes(source?.adapter??'')?'publication':'status';
+ const state=maxSeverity([...(active?[active.severity]:[]),...(explicitlyNormal?['operational' as const]:allowed.map(c=>severity(c.state??c.status??'')).filter(s=>s!=='operational'))]);
+ return {id:s.id,name:s.brand,severity:state,quality:health,scope:names.length?names.join(' / '):s.source_id==='aws'&&!active?(source?.last_success?'公表なし':'未確認'):s.source_id==='aws'&&awsAffectedRegions.length?awsAffectedRegions.join(' / '):monitoring==='page'?(['mimo','pikapods','eodhd','otari','jquants'].includes(s.source_id)?'公開サイト応答':'公式ページ'):monitoring==='publication'?'公式告知':regionNames.join(' / ')||'全体',monitoring,lastSuccess:iso(source?.last_success??null),eventId:active?.id??null,logoHash:s.logo_hash,priority:s.priority,maintenance:events.filter(e=>!e.ended_at&&e.kind==='maintenance').length};
 }
 export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date):Promise<Envelope<unknown>|null>{
  const rev=await db.prepare("SELECT value FROM infra_meta WHERE key='revision'").first<{value:string}>(),revision=Number(rev?.value??0),at=epoch(now);
@@ -196,8 +211,13 @@ export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date):P
  }
  if(path.endsWith('/regions')){
   if(url.searchParams.size!==1||url.searchParams.get('service')!=='aws')return null;
-  const source=sources.get('aws');const rows=await db.prepare("SELECT * FROM infra_events WHERE source_id='aws' AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 100").all<EventRow>();
-  return view({version:1,revision,lastSuccess:iso(source?.last_success??null),quality:sourceQuality(source,at),regions:regions.map(([id,name])=>{
+  const source=sources.get('aws');const rows=await db.prepare("SELECT * FROM infra_events WHERE source_id='aws' AND ended_at IS NULL AND kind!='maintenance' ORDER BY updated_at DESC LIMIT 100").all<EventRow>();
+  const knownIds=new Set<string>(regions.map(([id])=>id));const extraIds=[...new Set(rows.results.flatMap(e=>details(e).regions).filter(id=>id!=='global'&&id!=='unknown'&&!knownIds.has(id)&&/^[a-z][a-z0-9-]{1,30}-\d+$/.test(id)))].sort((a,b)=>{
+   const aSeverity=Math.max(-1,...rows.results.filter(e=>details(e).regions.includes(a)).map(e=>ranks[e.severity]));
+   const bSeverity=Math.max(-1,...rows.results.filter(e=>details(e).regions.includes(b)).map(e=>ranks[e.severity]));
+   return bSeverity-aSeverity||regionName(a).localeCompare(regionName(b));
+  }).slice(0,16);const allRegions:Array<readonly [string,string]>=[...regions,...extraIds.map(id=>[id,regionName(id)] as const)];
+  return view({version:1,revision,lastSuccess:iso(source?.last_success??null),quality:sourceQuality(source,at),regions:allRegions.map(([id,name])=>{
    const events=rows.results.filter(e=>details(e).regions.includes(id)||(id==='unknown'&&!details(e).regions.length));const e=events.sort((a,b)=>ranks[b.severity]-ranks[a.severity])[0];return {id,name,severity:e?.severity??'unknown',quality:sourceQuality(source,at),lastSuccess:iso(source?.last_success??null),eventId:e?.id??null,affectedCount:new Set(events.flatMap(e=>details(e).services)).size,coveredCount:source?.last_success?1:0}
   })},now);
  }

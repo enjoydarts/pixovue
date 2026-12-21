@@ -17,6 +17,13 @@ inline const char* severityLabel(const char* s) {
          !strcmp(s,"degraded")?"性能低下":!strcmp(s,"operational")?"正常":
          !strcmp(s,"maintenance")?"メンテナンス":"状態不明";
 }
+inline const char* serviceLabel(const Service& s) {
+  if(strcmp(s.severity,"unknown"))return severityLabel(s.severity);
+  if(!s.lastSuccess[0])return "未取得";
+  if(!strcmp(s.monitoring,"publication"))return s.eventId[0]?"公表あり":"公表なし";
+  if(!strcmp(s.monitoring,"page"))return s.eventId[0]?"公表あり":"公開ページ確認";
+  return "状態未公表";
+}
 inline const char* qualityLabel(const char* s) {
   return !strcmp(s,"fresh")?"確認済み":!strcmp(s,"partial")?"一部未取得":!strcmp(s,"stale")?"更新停止":
          !strcmp(s,"unavailable")?"取得失敗":"状態不明";
@@ -61,27 +68,45 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
     if(!drawn){if(const auto* brand=logos::find(q.id)){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+16,y+16,56,brand->png,brand->size);}}
     if(!drawn){c.rect(x+12,y+12,64,64,rgb(0x2d4352));const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+53,20,label,ink,false,true);}
     paragraph(c,x+88,y+36,24,192,2,q.name[0]?q.name:q.id,ink);
-    c.circle({x+23,y+103},8,severityColor(q.severity));c.text(x+42,y+111,26,severityLabel(q.severity),ink);
+    c.circle({x+23,y+103},8,severityColor(q.severity));c.text(x+42,y+111,26,serviceLabel(q),ink);
     paragraph(c,x+16,y+143,20,260,1,q.scope[0]?q.scope:"対象範囲未確認",sub);
     c.text(x+16,y+174,18,stale?"更新停止":std::string(qualityLabel(q.quality))+" "+timestamp(q.lastSuccess),sub);
   }
   if(important)c.text(32,h-62,22,std::string(important->name)+"　重大障害",rgb(0xee9294));
-  if(s.serviceCount>12)c.text(w-32,h-62,20,"次の一覧",accent,true);
+  if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
   c.text(w-32,h-28,20,"AWS　世界地図",accent,true);
 }
-inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false) {
-  shell(c,"AWS　リージョン",stale?"stale":s.quality,s.lastSuccess,w,h);
+inline const char* awsRegionLabel(const Region& region) {
+  if(!strcmp(region.severity,"unknown")&&region.covered&&!region.eventId[0])return "公表なし";
+  return severityLabel(region.severity);
+}
+inline size_t nextAwsPage(size_t offset,size_t count) {
+  if(count<=8)return 0;
+  if(offset==0)return 8;
+  return offset+6<count?offset+6:0;
+}
+inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,size_t offset=0) {
+  if(offset>=s.regionCount)offset=0;
+  const Region* first=s.regionCount?&s.regions[0]:nullptr;
+  shell(c,offset?"AWS　その他リージョン":"AWS　リージョン",stale?"stale":first?first->quality:s.quality,first?first->lastSuccess:s.lastSuccess,w,h);
   if(!s.available||!s.regionCount){c.text(64,170,30,"AWS の地域状況を取得できません",ink);return;}
-  for(size_t i=0;i<6&&i<s.regionCount;++i){
-    const auto& r=s.regions[i];const int col=int(i%2),row=int(i/2),x=32+col*608,y=96+row*200;
+  const size_t count=std::min<size_t>(6,s.regionCount-offset);
+  for(size_t i=0;i<count;++i){
+    const auto& r=s.regions[offset+i];const int col=int(i%2),row=int(i/2),x=32+col*608,y=96+row*200;
     c.rect(x,y,592,188,panel);c.circle({x+30,y+35},12,severityColor(r.severity));
-    c.text(x+54,y+44,30,r.name,ink);c.text(x+54,y+75,20,r.id,sub);
-    c.text(x+20,y+123,29,severityLabel(r.severity),ink);
+    paragraph(c,x+54,y+44,30,510,1,r.name,ink);c.text(x+54,y+75,20,r.id,sub);
+    c.text(x+20,y+123,29,awsRegionLabel(r),ink);
     c.text(x+20,y+163,21,std::to_string(r.affected)+" 影響サービス　取得対象 "+std::to_string(r.covered),sub);
     c.text(x+570,y+163,19,stale?"更新停止":qualityLabel(r.quality),sub,true);
   }
   if(s.regionCount>6){
-    const auto& global=s.regions[6];c.text(32,h-62,22,std::string("グローバル　")+severityLabel(global.severity),severityColor(global.severity));
+    const auto& global=s.regions[6];c.text(32,h-62,20,std::string("グローバル　")+awsRegionLabel(global),severityColor(global.severity));
+  }
+  if(s.regionCount>7&&s.regions[7].eventId[0])c.text(376,h-62,20,std::string("未特定　")+severityLabel(s.regions[7].severity),severityColor(s.regions[7].severity));
+  if(s.regionCount>8){
+    const Region* major=nullptr;for(size_t i=8;i<s.regionCount;++i)if(!strcmp(s.regions[i].severity,"major_outage")){major=&s.regions[i];break;}
+    if(offset==0){c.text(w-32,h-62,22,std::string("その他 ")+std::to_string(s.regionCount-8)+"地域　"+(major?"重大障害":"障害公表あり"),major?severityColor(major->severity):accent,true);}
+    else {c.text(w-32,h-62,22,nextAwsPage(offset,s.regionCount)?"次の地域一覧":"優先6地域に戻る",accent,true);}
   }
   c.text(w-32,h-28,22,"一覧に戻る",accent,true);
 }

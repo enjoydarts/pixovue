@@ -47,6 +47,32 @@ int main() {
   assert(c.scene() == SceneId::Clock);
   c.next(1100001, available);
   assert(c.scene() == SceneId::Clock);
+  Controller held;
+  held.tick(0,600,true,false);
+  held.previous(1);
+  const auto heldScene=held.scene();
+  held.holdCurrent(30000);
+  held.tick(30001,600,true,false);
+  assert(held.scene()==heldScene);
+  held.tick(30000+uint32_t(Settings{}.resumeAfterSec)*1000-1,600,true,false);
+  assert(held.scene()==heldScene);
+  held.tick(30000+uint32_t(Settings{}.resumeAfterSec)*1000,600,true,false);
+  assert(held.scene()!=heldScene);
+  Controller paged;
+  bool pageAvailable[13]{};
+  pageAvailable[static_cast<unsigned>(SceneId::Clock)]=true;
+  pageAvailable[static_cast<unsigned>(SceneId::Infra)]=true;
+  pageAvailable[static_cast<unsigned>(SceneId::InfraWorld)]=true;
+  paged.setInfraPageCount(4);
+  paged.tick(0,600,true,false,pageAvailable);
+  paged.tick(60000,600,true,false,pageAvailable);
+  assert(paged.scene()==SceneId::Infra&&paged.infraPage()==0);
+  for(size_t page=1;page<4;++page){
+    paged.tick(60000+30000*page,600,true,false,pageAvailable);
+    assert(paged.scene()==SceneId::Infra&&paged.infraPage()==page);
+  }
+  paged.tick(180000,600,true,false,pageAvailable);
+  assert(paged.scene()==SceneId::InfraWorld&&paged.infraPage()==0);
   Controller rollover;
   rollover.tick(UINT32_MAX - 1000, 600, true, false);
   rollover.tick(59000, 600, true, false);

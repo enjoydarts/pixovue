@@ -136,6 +136,11 @@ class Controller {
   bool night() const { return night_; }
   bool chimeDue() const { return chimeDue_; }
   bool ready() const { return trusted_; }
+  size_t infraPage() const { return infraPage_; }
+  void setInfraPageCount(size_t pages) {
+    infraPages_=std::max<size_t>(1,pages);
+    if(infraPage_>=infraPages_)infraPage_=0;
+  }
   uint8_t brightness() const {
     return !trusted_ ? 5 : night_ && !wakeBoost() ? settings_.nightBrightnessPct : settings_.brightnessPct;
   }
@@ -191,12 +196,18 @@ class Controller {
       return;
     }
     if (now - started_ >= uint32_t(duration()) * 1000u) {
-      advance(1, available);
+      if(scene_==SceneId::Infra&&infraPage_+1<infraPages_)++infraPage_;
+      else advance(1, available);
       started_ = now;
     }
   }
   void next(uint32_t now, const bool* available = nullptr) { step(1, now, available); }
   void previous(uint32_t now, const bool* available = nullptr) { step(-1, now, available); }
+  void holdCurrent(uint32_t now) {
+    if(night_||!trusted_)return;
+    manual_=true;
+    started_=now;
+  }
   void togglePause(uint32_t now) {
     if (night_) {
       awake_ = true;
@@ -216,11 +227,13 @@ class Controller {
  private:
   Settings settings_;
   SceneId scene_ = SceneId::Clock;
+  size_t infraPage_=0,infraPages_=1;
   uint32_t started_ = 0, lastNow_ = 0, wakeAt_ = 0, previousChange_ = 0;
   int64_t previousEpoch_ = -1, lastChime_ = -1;
   bool trusted_ = false, paused_ = false, manual_ = false, night_ = false, chimeDue_ = false, awake_ = false;
   void reset(uint32_t now) {
     scene_ = SceneId::Clock;
+    infraPage_=0;
     started_ = now;
     paused_ = false;
     manual_ = false;
@@ -247,6 +260,7 @@ class Controller {
     manual_ = true;
   }
   void advance(int direction, const bool* availability) {
+    infraPage_=0;
     const int n = settings_.rotation.size();
     const int start = index();
     for (int count = 1; count <= n; ++count) {

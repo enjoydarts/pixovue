@@ -9,4 +9,11 @@ int main(){
   assert(!decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),s));
   Snapshot worldSnapshot{};assert(decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),worldSnapshot));assert(worldSnapshot.eventCount==1&&worldSnapshot.events[0].countryCount==1&&!strcmp(worldSnapshot.events[0].countries[0],"JP"));
   assert(!decodeSummary(reinterpret_cast<const uint8_t*>("{}"),2,s));
+  Region region{};strcpy(region.severity,"unknown");strcpy(region.quality,"partial");
+  assert(!strcmp(awsRegionLabel(region),"状態不明"));
+  region.covered=1;assert(!strcmp(awsRegionLabel(region),"公表なし"));
+  strcpy(region.severity,"major_outage");assert(!strcmp(awsRegionLabel(region),"重大障害"));
+  assert(nextAwsPage(0,8)==0 && nextAwsPage(0,10)==8 && nextAwsPage(8,10)==0);
+  assert(nextAwsPage(8,20)==14 && nextAwsPage(14,20)==0);
+
 }

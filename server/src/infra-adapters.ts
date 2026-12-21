@@ -1,5 +1,6 @@
 import {SaxesParser} from 'saxes';
 import type {InfraSource} from './infra-sources.ts';
+import {parseOfficialPage} from './infra-status-pages.ts';
 
 export interface InfraAdapterIncident {
  id:string;title:string;phase:string;severity:string;kind:string;startedAt:string|null;updatedAt:string|null;
@@ -33,6 +34,49 @@ function normalizeStatus(s:InfraSource,d:any,at:string):InfraAdapterResult {
   countries:[],asns:[],verification:'provider-reported',linkedId:null,sourceUrl:t(i.shortlink)||s.officialUrl
  }));
  return {...empty(s,at,complete?'complete':'partial'),components,incidents};
+}
+function normalizeInstatus(s:InfraSource,d:any,at:string):InfraAdapterResult {
+ if(!Array.isArray(d?.components)||d.components.some((c:any)=>!t(c.id)||!t(c.name)||!t(c.status)))throw Error('invalid Instatus payload');
+ const statuses:Record<string,string>={OPERATIONAL:'operational',DEGRADED_PERFORMANCE:'degraded_performance',PARTIAL_OUTAGE:'partial_outage',MAJOR_OUTAGE:'major_outage',UNDER_MAINTENANCE:'under_maintenance'};
+ const components=d.components.map((c:any)=>({id:t(c.id),name:t(c.name),status:statuses[t(c.status).toUpperCase()]??'unknown'}));
+ // Some v3 component responses omit incidents. Preserve explicit component
+ // states, but don't imply that incident history was checked in that case.
+ return normalizeStatus(s,{...d,components},at);
+}
+function normalizeOverallStatus(s:InfraSource,d:any,at:string):InfraAdapterResult {
+ const indicator=t(d?.status?.indicator).toLowerCase();
+ const states:Record<string,string>={none:'operational',minor:'degraded_performance',major:'major_outage',critical:'major_outage',maintenance:'under_maintenance'};
+ if(!t(d?.page?.name)||!indicator||!states[indicator])throw Error('invalid overall status payload');
+ // OCI status.json is an aggregate indicator, not regional/service coverage.
+ return {...empty(s,at,'partial'),components:[{id:'overall',name:t(d.page.name),state:states[indicator]}]};
+}
+function normalizeDatadogStatus(s:InfraSource,d:any,at:string):InfraAdapterResult {
+ if(!Array.isArray(d?.components)||!Array.isArray(d?.incidents))throw Error('invalid Datadog status payload');
+ const status=(value:string)=>({operational:'operational',degraded:'degraded_performance',degraded_performance:'degraded_performance',partial_outage:'partial_outage',major_outage:'major_outage',under_maintenance:'under_maintenance'} as Record<string,string>)[value.toLowerCase()]??'unknown';
+ const components:Array<{id:string;name:string;state:string}>=[];
+ const flatten=(rows:any[],prefix='')=>{for(const c of rows){if(!t(c.id)||!t(c.name))continue;const name=prefix?`${prefix} / ${t(c.name)}`:t(c.name);if(Array.isArray(c.components)&&c.components.length)flatten(c.components,name);else components.push({id:t(c.id),name,state:status(t(c.status))})}};
+ flatten(d.components);
+ const incidents:InfraAdapterIncident[]=[];
+ const append=(rows:any[],kind:'incident'|'maintenance')=>{for(const i of rows){if(!t(i.id))continue;const resolved=i.resolved===true||['resolved','completed','complete'].includes(t(i.currentStatus).toLowerCase());const updates=arr(i.timeline).map((u:any)=>({at:date(u.createdAt)||date(u.lastModifiedAt)||at,text:plain(t(u.description))}));incidents.push({id:t(i.id),title:plain(t(i.title))||`${s.name} ${kind}`,phase:resolved?'resolved':t(i.currentStatus)||'unknown',severity:'unknown',kind,startedAt:date(i.publishedDate),updatedAt:date(i.lastModifiedAt),endedAt:resolved?(date(i.resolvedDate)||date(i.completedDate)||date(i.lastModifiedAt)):null,updates,regions:[],services:arr(i.componentsAffected).map((c:any)=>t(c.name)||t(c.id)).filter(Boolean),countries:[],asns:[],verification:'provider-reported',linkedId:null,sourceUrl:s.officialUrl})}};
+ append(d.incidents,'incident');append(arr(d.maintenances),'maintenance');
+ return {...empty(s,at,'complete'),components,incidents};
+}
+function softbankNotices(s:InfraSource,d:any,at:string):InfraAdapterResult {
+ if(!Number.isInteger(d?.total_count)||!Array.isArray(d.data)||d.data.some((group:any)=>!Array.isArray(group.list)))throw Error('invalid SoftBank notices');
+ const rows=d.data.flatMap((group:any)=>group.list);
+ const incidents:InfraAdapterIncident[]=rows.filter((row:any)=>t(row.title)&&/^\/mobile\/info\/personal\/important\//.test(t(row.url))).map((row:any)=>{
+  const title=plain(t(row.title)),resolved=/^【復旧】/.test(title),raw=t(row.date);
+  const updated=/^\d{8}$/.test(raw)?date(`${raw.slice(0,4)}-${raw.slice(4,6)}-${raw.slice(6,8)}T00:00:00+09:00`):null;
+  return {id:t(row.url),title,phase:resolved?'resolved':'reported',severity:'unknown',kind:'incident',startedAt:null,updatedAt:updated,endedAt:resolved?updated:null,updates:[],regions:[],services:[],countries:[],asns:[],verification:'provider-reported',linkedId:null,sourceUrl:new URL(t(row.url),s.officialUrl).href};
+ });
+ return {...empty(s,at,'partial'),incidents};
+}
+function officialPage(s:InfraSource,body:string,at:string):InfraAdapterResult {
+ // An HTML page being reachable says nothing reliable about the monitored
+ // vendor service itself. This marker records only that the official page was
+ // fetched successfully; consumers must not present it as operational.
+ const parsed=parseOfficialPage(s.id,body,new Date(at));
+ return {...empty(s,at,parsed.quality),...parsed,components:parsed.components.length?parsed.components:[{id:'official-page',name:'Official page checked',state:'unknown'}]};
 }
 export function adaptGoogleIncidents(s:InfraSource,rows:unknown,at=new Date().toISOString()):InfraAdapterResult {
  if(!Array.isArray(rows))throw Error('invalid Google incident list');
@@ -106,6 +150,16 @@ function rss(s:InfraSource,xml:string,at:string):InfraAdapterResult {
    const regions=services.includes('日本カバレッジ')?['JP']:services.includes('グローバルカバレッジ')?['global']:[];
    const impact=marker?.[1]==='障害'||/outage/i.test(marker?.[1]??'')?'partial_outage':'unknown';
    incidents.push({id,title,kind,phase:ended?'resolved':started&&Date.parse(started)>Date.parse(at)?'scheduled':'reported',severity:impact,startedAt:started,updatedAt:updated,endedAt:ended,updates:[{at:updated??at,text:plain(item.description)}],regions,services,countries:[],asns:[],verification:'provider-reported',linkedId:null,sourceUrl:item.link||s.officialUrl});
+  }else if(s.kind==='rss-notices'){
+   const description=plain(item.description);
+   const statusMatch=/<(?:strong|b)>\s*Status:\s*(?:<\/(?:strong|b)>\s*)?([^<]+)/i.exec(item.description);
+   const explicitStatus=plain(statusMatch?.[1]??'').replace(/\s*\(.*$/,'');
+   const maintenance=/^Maintenance:/i.test(title);
+   const allowed=maintenance?['scheduled','in progress','complete','completed','resolved']:['investigating','identified','monitoring','resolved'];
+   const status=allowed.find(x=>x===explicitStatus.toLowerCase());
+   const phase=status==='complete'||status==='completed'?'resolved':status??'reported';
+   const impact=maintenance?'unknown':/degraded performance/i.test(title)?'partial_outage':/major outage|unavailable/i.test(title)?'major_outage':'unknown';
+   incidents.push({id,title,kind:maintenance?'maintenance':status?'incident':'notice',phase,severity:impact,startedAt:started,updatedAt:updated,endedAt:phase==='resolved'?updated:null,updates:[{at:updated??at,text:description}],regions:[],services:[],countries:[],asns:[],verification:'provider-reported',linkedId:null,sourceUrl:item.link||s.officialUrl});
   }else{
    // The official AWS feed's GUID contains the provider's service/region
    // code and a publication identifier. Preserve each distinct GUID.
@@ -168,8 +222,12 @@ async function radarPages(s:InfraSource,url:URL,options:InfraFetchOptions,now:Da
 export async function fetchInfraSource(s:InfraSource,options:InfraFetchOptions={},now=new Date(),fetcher:typeof fetch=fetch):Promise<InfraAdapterResult>{
  if(s.kind==='manual'||!s.feedUrls.length)return {...empty(s,now.toISOString(),'unavailable'),error:'manual source'};
  const url=new URL(s.feedUrls[0]!);if(url.protocol!=='https:'||url.username||url.password||url.port)throw Error('unsafe feed URL');
- const xml=s.kind==='aws-rss'||s.kind==='atom';
- const headers=new Headers({accept:xml?'application/atom+xml,application/rss+xml,application/xml,text/xml,*/*':'application/json','user-agent':'Mozilla/5.0 (compatible; Pixovue status display)'});
+ if(s.kind==='official-page'){
+  const approvedHost=new URL(s.officialUrl).hostname;
+  if(url.hostname!==approvedHost&&!url.hostname.endsWith('.'+approvedHost))throw Error('unapproved official page host');
+ }
+ const xml=s.kind==='aws-rss'||s.kind==='atom'||s.kind==='rss-notices';
+ const headers=new Headers({accept:xml?'application/atom+xml,application/rss+xml,application/xml,text/xml,*/*':s.kind==='official-page'?'text/html,application/xhtml+xml':'application/json','user-agent':'Mozilla/5.0 (compatible; Pixovue status display)'});
  if(options.etag)headers.set('if-none-match',options.etag);
  if(options.lastModified)headers.set('if-modified-since',options.lastModified);
  if(s.kind==='radar'){
@@ -182,13 +240,20 @@ export async function fetchInfraSource(s:InfraSource,options:InfraFetchOptions={
   if(s.kind==='radar')return await radarPages(s,url,options,now,headers,ac.signal,fetcher);
   const r=await read(url,headers,ac.signal,fetcher);const at=now.toISOString();
   if(r.status===304)return {...empty(s,at,'not-modified'),etag:r.headers.get('etag')||undefined,lastModified:r.headers.get('last-modified')||undefined};
-  const content=r.headers.get('content-type')??'';if(xml?!/xml/i.test(content):!/json/i.test(content))throw Error('unknown response format');
+  const content=r.headers.get('content-type')??'';
+  if(s.kind==='official-page'){
+   if(!/text\/html/i.test(content))throw Error('unknown response format');
+   const body=await bounded(r,2_500_000);
+   if(/<!ENTITY|<!DOCTYPE[^>]*\[/i.test(body))throw Error('unsafe HTML document');
+   return {...officialPage(s,body,now.toISOString()),etag:r.headers.get('etag')||undefined,lastModified:r.headers.get('last-modified')||undefined};
+  }
+  if(xml?!/xml/i.test(content):s.kind==='datadog-status'?!/(?:json|text\/plain)/i.test(content):!/json/i.test(content))throw Error('unknown response format');
   const body=await bounded(r);if(xml&&/<!DOCTYPE/i.test(body))throw Error('DTD forbidden');
   let result:InfraAdapterResult;
   if(xml)result=rss(s,body,at);
   else{
    const data=JSON.parse(body);
-   result=s.kind==='statuspage'?normalizeStatus(s,data,at):adaptGoogleIncidents(s,data,at);
+   result=s.kind==='statuspage'?normalizeStatus(s,data,at):s.kind==='instatus'?normalizeInstatus(s,data,at):s.kind==='overall-status'?normalizeOverallStatus(s,data,at):s.kind==='datadog-status'?normalizeDatadogStatus(s,data,at):s.kind==='softbank-notices'?softbankNotices(s,data,at):adaptGoogleIncidents(s,data,at);
   }
   return {...result,etag:r.headers.get('etag')||undefined,lastModified:r.headers.get('last-modified')||undefined};
  }finally{clearTimeout(timer)}
