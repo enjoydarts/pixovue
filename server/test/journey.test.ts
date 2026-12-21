@@ -61,10 +61,12 @@ test("redacts segment endpoints and returns bounded relative coordinates only wi
   const result = await fetchJourney(locationEnv, NOW, mockFetch([
     { device_id: "owned-device", period: {}, data: { distance_m: 5000 }, missing: [] },
     { device_id: "owned-device", period: {}, data: rows, next_cursor: null, has_more: false, missing: [] },
+    { device_id: "owned-device", data: { status: "ok", lat: 35.1, lon: 139.2, accuracy_m: 55, observed_at: "2026-12-20T10:00:00Z" } },
     { response: { location: [{ prefecture: "千葉県", city: "柏市", town: "柏一丁目", distance: 120 }] } },
   ], requests));
   assert.ok(result?.payload?.points);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
+  assert.equal(JSON.parse(String(requests[2]?.body)).params.name, "get_latest_location");
   const points = result.payload.points;
   assert.equal(points.length, 5);
   assert.equal(points[2], null);
@@ -77,7 +79,7 @@ test("redacts segment endpoints and returns bounded relative coordinates only wi
     assert.equal(encoded.includes(String(location.lat)), false);
     assert.equal(encoded.includes(String(location.lon)), false);
   }
-  assert.equal(result.payload.locality, "千葉県柏市周辺");
+  assert.equal(result.payload.locality, "最終測位 12/20 19:00 千葉県柏市周辺");
 });
 
 test("omits incomplete history when the bounded first page has more records", async () => {
@@ -104,9 +106,10 @@ test("reads a bounded multi-page day before redacting and simplifying the route"
     {data:{distance_m:2000}},
     {data: rows.slice(0,4), next_cursor: "page-2", has_more: true},
     {data: rows.slice(4), next_cursor:null, has_more:false},
+    { device_id: "owned-device", data: { status: "no_fix" } },
     { response: { location: [{ prefecture: "東京都", city: "八王子市", town: "長房町", distance: 100 }] } },
   ],requests));
-  assert.equal(requests.length,4);
+  assert.equal(requests.length,5);
   assert.equal(JSON.parse(String(requests[2]?.body)).params.arguments.cursor,"page-2");
   assert.ok(result?.payload?.points?.length);
   assert.ok(result.payload.points.length <= 128);
@@ -122,7 +125,7 @@ test("shows a labeled last measured locality when today's route has no valid fix
     lastFix,
     { response: { location: [{ prefecture: "千葉県", city: "柏市", distance: 120 }] } },
   ], requests));
-  assert.equal(result?.payload?.locality, "前回測位 12/20 07:36 千葉県柏市周辺");
+  assert.equal(result?.payload?.locality, "最終測位 12/20 07:36 千葉県柏市周辺");
   assert.equal(result?.payload?.distanceKm, 0);
   assert.equal(result?.payload?.routeStatus, "insufficient");
   assert.equal(result?.payload?.map, undefined);
@@ -132,9 +135,8 @@ test("shows a labeled last measured locality when today's route has no valid fix
   assert.equal(JSON.stringify(result).includes("139.654321"), false);
 });
 
-test("last measured locality is omitted for stale, future, wrong-device or imprecise position", async () => {
+test("last measured locality is omitted for future, wrong-device or imprecise position", async () => {
   for (const [observedAt, accuracy, device] of [
-    ["2026-12-19T10:14:00Z", 55, "owned-device"],
     ["2026-12-20T10:16:00Z", 55, "owned-device"],
     ["2026-12-20T09:00:00Z", 1001, "owned-device"],
     ["2026-12-20T09:00:00Z", 55, "different-device"],
@@ -148,4 +150,18 @@ test("last measured locality is omitted for stale, future, wrong-device or impre
     assert.equal(result?.payload?.distanceKm, 0);
     assert.equal(requests.length, 3);
   }
+});
+
+
+test("displays the last successful fix even from a prior year without assigning it to today's route", async () => {
+  const requests: RequestInit[] = [];
+  const result = await fetchJourney({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, mockFetch([
+    { data: { distance_m: 0 } }, { data: [], next_cursor: null, has_more: false },
+    { device_id: "owned-device", data: { status: "ok", lat: 35.12, lon: 139.65, accuracy_m: 55,
+      observed_at: "2025-12-19T10:10:00Z" } },
+    { response: { location: [{ prefecture: "千葉県", city: "柏市", distance: 120 }] } },
+  ], requests));
+  assert.equal(result?.payload?.locality, "最終測位 2025/12/19 19:10 千葉県柏市周辺");
+  assert.equal(result?.payload?.points, undefined);
+  assert.equal(result?.payload?.routeStatus, "insufficient");
 });

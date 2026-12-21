@@ -251,15 +251,12 @@ export async function fetchJourney(
     const payload: JourneyPayload = { date: day.date, distanceKm: Math.round(summaryData.distance_m / 100) / 10 };
     if (env.GEOLOGKIT_LOCATION_CONSENT === "true") {
       payload.routeStatus = "unavailable";
+      let historyLatest: RecordPoint | undefined;
       try {
         const history = await completeHistory(url, token, common, fetcher);
         const runs = pointRuns(history);
         if (runs) {
-          const latest = runs.flat().at(-1);
-          if (latest) {
-            const locality = await resolveCoarseLocality(latest.lat as number, latest.lon as number, fetcher);
-            if (locality) payload.locality = locality;
-          }
+          historyLatest = runs.flat().at(-1);
           const points = redactedRelativePath(runs);
           if (points) {
             payload.points = points;
@@ -296,21 +293,30 @@ export async function fetchJourney(
       } catch {
         // A history-only failure leaves the consented distance usable.
       }
-      // A stationary device or a day of failed fixes may have no route-eligible
-      // points. Display the last measured municipality explicitly as historical.
-      if (!payload.locality) {
-        try {
-          const latest = await readGeoLogKitLatestLocation(env, now, fetcher, DAY_MS);
-          if (latest && latest.accuracyM !== null && latest.accuracyM <= 1000) {
-            const locality = await resolveCoarseLocality(latest.latitude, latest.longitude, fetcher);
-            if (locality) {
-              const measuredAt = new Date(Date.parse(latest.observedAt) + 9 * 3_600_000);
-              const timeLabel = measuredAt.toISOString().slice(5, 16).replace('-', '/').replace('T', ' ');
-              payload.locality = `前回測位 ${timeLabel} ${locality}`;
-            }
-          }
-        } catch {
-          // A location-only failure must not discard the distance, route or map.
+      // The latest successful fix is independent of the route-quality filter.
+      // Its age is displayed explicitly; only this display lookup has no age limit.
+      let location: import('./location.ts').AuthorizedLocation | null = null;
+      try {
+        location = await readGeoLogKitLatestLocation(env, now, fetcher, Number.MAX_SAFE_INTEGER);
+      } catch {
+        // The history and distance remain usable when the latest-location call fails.
+      }
+      if (!location || location.accuracyM === null || location.accuracyM > 1000) {
+        const at = Date.parse(String(historyLatest?.observed_at));
+        location = historyLatest && Number.isFinite(at) && at <= now.getTime()
+          ? { latitude: historyLatest.lat as number, longitude: historyLatest.lon as number,
+              observedAt: isoSeconds(new Date(at)), accuracyM: historyLatest.accuracy_m as number }
+          : null;
+      }
+      if (location) {
+        const locality = await resolveCoarseLocality(location.latitude, location.longitude, fetcher);
+        if (locality) {
+          const offset = 9 * 3_600_000;
+          const measuredAt = new Date(Date.parse(location.observedAt) + offset);
+          const currentJst = new Date(now.getTime() + offset);
+          const dateStart = measuredAt.getUTCFullYear() === currentJst.getUTCFullYear() ? 5 : 0;
+          const timeLabel = measuredAt.toISOString().slice(dateStart, 16).replace(/-/g, '/').replace('T', ' ');
+          payload.locality = `最終測位 ${timeLabel} ${locality}`;
         }
       }
       // A missing scope/history error does not discard the coordinate-free
