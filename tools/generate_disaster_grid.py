@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate conservative 0.01-degree interior cells from JMA's official
+"""Generate conservative high-resolution interior cells from JMA's official
 2026-12-02 AreaInformationCity_weather_GIS (JGD2011). Requires pyshp, numpy,
 shapely. A cell must be entirely inside a real, valid polygon; boundary cells,
 invalid shapes, and ambiguous overlaps are omitted. Never simplify boundaries.
@@ -16,11 +16,11 @@ import shapefile
 import shapely
 from shapely.geometry import shape
 
-SCALE = 100
+SCALE = 400
 
 
 def build(archive, known):
-    grid = {}
+    raw_rows = {}
     invalid = set()
     with tempfile.TemporaryDirectory() as tmp:
         with zipfile.ZipFile(archive) as src:
@@ -54,24 +54,40 @@ def build(archive, known):
                     # No approximation or substituted labels: every cell's full box must lie in the polygon.
                     cells = shapely.box(xs/SCALE, y/SCALE, (xs+1)/SCALE, (y+1)/SCALE)
                     inside = shapely.contains_properly(polygon, cells)
-                    for x in xs[inside]:
-                        key = (y, int(x))
-                        old = grid.get(key)
-                        if old is None:
-                            grid[key] = code
-                        elif old != code:
-                            grid[key] = ''
+                    selected = xs[inside]
+                    if selected.size:
+                        breaks = np.flatnonzero(np.diff(selected) != 1) + 1
+                        for part in np.split(selected, breaks):
+                            raw_rows.setdefault(y, []).append((int(part[0]), int(part[-1]), code))
         reader.close()
     rows = {}
-    for (y,x),code in sorted(grid.items()):
-        if not code or code in invalid:
-            continue
-        runs = rows.setdefault(str(y), [])
-        if runs and runs[-1][1] + 1 == x and runs[-1][2] == code:
-            runs[-1][1] = x
-        else:
-            runs.append([x,x,code])
-    return {'version':'20261202','scale':SCALE,'sourceSha256':hashlib.file_digest(archive.open('rb'),'sha256').hexdigest(),
+    for y, runs in sorted(raw_rows.items()):
+        # Sweep interval endpoints so overlapping polygons never resolve to an
+        # arbitrary municipality; retain contiguous intervals of one code only.
+        events = {}
+        for left, right, code in runs:
+            if code in invalid:
+                continue
+            events.setdefault(left, []).append((code, 1))
+            events.setdefault(right + 1, []).append((code, -1))
+        active = {}
+        previous = None
+        output = []
+        for x, changes in sorted(events.items()):
+            if previous is not None and previous < x and len(active) == 1:
+                code = next(iter(active))
+                if output and output[-1][1] + 1 == previous and output[-1][2] == code:
+                    output[-1][1] = x - 1
+                else:
+                    output.append([previous, x - 1, code])
+            for code, delta in changes:
+                active[code] = active.get(code, 0) + delta
+                if active[code] == 0:
+                    del active[code]
+            previous = x
+        if output:
+            rows[str(y)] = output
+    return {'version':'20261202-400','scale':SCALE,'sourceSha256':hashlib.file_digest(archive.open('rb'),'sha256').hexdigest(),
             'omittedInvalidShapes':len(invalid),'rows':rows}
 
 if __name__=='__main__':

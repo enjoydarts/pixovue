@@ -5,6 +5,7 @@
 #include "DisasterSnapshot.hpp"
 #include "DisasterTelegram.hpp"
 #include "LiveSeismic.hpp"
+#include "DisasterHistory.hpp"
 
 // All reports below are synthetic; no live alarm is produced by this test.
 using namespace pixovue::ambient;
@@ -25,5 +26,19 @@ int main(){
   std::string bad="<!DOCTYPE Report [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+std::string(warning);
   assert(!pixovue::eew::parseTelegram(reinterpret_cast<const uint8_t*>(bad.data()),bad.size(),"VXSE43","synthetic-id",{},now).valid);
   Region region{};const char* unavailable=R"({"source":"dmdata","status":"unavailable","payload":null})";
+  LiveSeismic ledger{};
+  Tsunami area{};strcpy(area.id,"synthetic");strcpy(area.code,"310");strcpy(area.kindCode,"62");strcpy(area.reportedAt,"2026-12-20T18:59:55+09:00");area.active=true;
+  assert(tsunamiSeverity(area)==1);
+  assert(mergeTsunamiArea(ledger,area));assert(!mergeTsunamiArea(ledger,area));
+  normalizeTsunamiLedger(ledger,region,now);assert(ledger.major&&!ledger.areas[0].local);
+  auto raised=area;strcpy(raised.kindCode,"51");strcpy(raised.reportedAt,"2026-12-20T18:59:56+09:00");
+  assert(mergeTsunamiArea(ledger,raised)&&tsunamiSeverity(ledger.areas[0])==2);
+  assert(!mergeTsunamiArea(ledger,area));
+  auto cleared=raised;cleared.active=false;strcpy(cleared.reportedAt,"2026-12-20T18:59:57+09:00");
+  assert(mergeTsunamiArea(ledger,cleared));normalizeTsunamiLedger(ledger,region,now);assert(!ledger.major);
+  const char* history=R"({"source":"dmdata","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"partial","payload":{"version":1,"kind":"earthquake","coverage":"partial","coveredFrom":null,"asOf":"2026-12-20T09:59:10Z","nextCursor":null,"items":[{"id":"small","reportedAt":"2026-12-20T09:59:00Z","maxIntensity":"1","hypocenter":null},{"id":"provisional","maxIntensity":null}]}})";
+  pixovue::history::Page page{};
+  assert(pixovue::history::decodePage(reinterpret_cast<const uint8_t*>(history),strlen(history),now,page));
+  assert(page.count==2&&!strcmp(page.entries[0].intensity,"1")&&!page.entries[1].intensity[0]);
   SeismicSnapshot seismic{};assert(decodeSeismic(reinterpret_cast<const uint8_t*>(unavailable),strlen(unavailable),now,region,seismic)&&!seismic.meta.available);
 }

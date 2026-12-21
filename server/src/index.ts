@@ -12,7 +12,8 @@ import { resolveDisasterArea, type DisasterEnv } from './providers/disaster-area
 import { fetchJmaAlerts, acceptsJmaUpdate, type JmaAlertPayload } from './providers/jma-alerts.ts';
 import { fetchTyphoons } from './providers/typhoons.ts';
 import { startDmdataSocket, type DmdataEnv } from './providers/dmdata.ts';
-import { readSeismicSnapshot } from './providers/seismic.ts';
+import { readSeismicSnapshot, backfillSeismicHistory } from './providers/seismic.ts';
+import {historyQuery,listSeismicHistory,seismicHistoryDetail} from './seismic-history.ts';
 import { reserveSocket } from './disaster-auth.ts';
 import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
@@ -246,6 +247,21 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if(url.pathname==='/v1/pixovue/seismic-history'||url.pathname.startsWith('/v1/pixovue/seismic-history/')){
+    if(!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
+    if(env.MODE==='fixture'||env.DMDATA_ENABLED!=='true'||!env.DB)return unavailableReason('dmdata',now,'disabled');
+    try {
+      const region=await resolveDisasterArea(env,now,fetcher);
+      if(url.pathname==='/v1/pixovue/seismic-history'){
+        const query=historyQuery(url);if(!query)return json({error:'bad_query'},400);
+        return json(await listSeismicHistory(env.DB,query,region,now));
+      }
+      const id=/^\/v1\/pixovue\/seismic-history\/([0-9A-Za-z_-]{1,40})$/.exec(url.pathname)?.[1];
+      if(!id||[...url.searchParams.keys()].some(k=>k!=='cursor'||url.searchParams.getAll(k).length!==1))return json({error:'bad_query'},400);
+      const result=await seismicHistoryDetail(env.DB,id,url.searchParams.get('cursor'),region,now);
+      return result?json(result):json({error:'not_found'},404);
+    }catch{return unavailableReason('dmdata',now,'upstream_unavailable');}
+  }
   if(disasterPaths.has(url.pathname))return disasterResponse(request,url,env,now,fetcher);
   if (['/v1/pixovue/traffic/nearby', '/v1/traffic/nearby', '/v1/traffic/profiles', '/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname))
     return trafficResponse(url, env, now, fetcher);
@@ -311,5 +327,10 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
 export default {
   fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     return handle(request, env);
+  },
+  async scheduled(controller: {scheduledTime:number}, env:Env, _ctx:ExecutionContext) {
+    if(env.MODE!=='live'||env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DB)return;
+    const now=new Date(controller.scheduledTime);
+    await readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;});
   },
 };

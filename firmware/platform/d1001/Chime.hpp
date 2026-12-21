@@ -31,7 +31,18 @@ class D1001Chime {
     return true;
   }
 
-  enum class Tone : uint8_t { Chime, Forecast, Warning };
+  enum class Tone : uint8_t { Chime, Forecast, Warning, TsunamiWarning, TsunamiAdvisory };
+  static int priority(Tone tone, bool preview=false) {
+    if (preview) return 1;
+    switch(tone) {
+      case Tone::Warning: return 5;
+      case Tone::TsunamiWarning: return 4;
+      case Tone::Forecast: return 3;
+      case Tone::TsunamiAdvisory: return 2;
+      default: return 0;
+    }
+  }
+  static bool tsunami(Tone tone) {return tone==Tone::TsunamiWarning||tone==Tone::TsunamiAdvisory;}
   template<typename Continue>
   bool play(uint8_t volumePct, Tone tone, Continue keepPlaying) {
     if (!opened_ || !codec_ || volumePct > 100) return false;
@@ -40,10 +51,12 @@ class D1001Chime {
     constexpr float chime[] = {523.25f,659.25f,783.99f};
     constexpr float forecast[] = {440.f,587.33f,440.f};
     constexpr float warning[] = {880.f,660.f,880.f,660.f,880.f,660.f};
-    const float* notes = tone==Tone::Chime?chime:tone==Tone::Forecast?forecast:warning;
-    const size_t count=tone==Tone::Warning?6:3;
+    constexpr float tsunamiWarning[] = {392.f,294.f,392.f,294.f,392.f,294.f};
+    constexpr float tsunamiAdvisory[] = {330.f,392.f,330.f};
+    const float* notes = tone==Tone::Chime?chime:tone==Tone::Forecast?forecast:tone==Tone::TsunamiWarning?tsunamiWarning:tone==Tone::TsunamiAdvisory?tsunamiAdvisory:warning;
+    const size_t count=tone==Tone::Warning||tone==Tone::TsunamiWarning?6:3;
     constexpr int chunk=320, fade=80;
-    int frames=tone==Tone::Chime?2240:tone==Tone::Forecast?2880:3840;
+    int frames=tone==Tone::Chime?2240:tone==Tone::Forecast?2880:tone==Tone::TsunamiWarning?5120:3840;
     std::array<int16_t,chunk> pcm{};
     for(size_t note=0;note<count;++note){
       for(int offset=0;offset<frames;offset+=chunk){

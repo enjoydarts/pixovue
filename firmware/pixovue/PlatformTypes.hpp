@@ -6,6 +6,7 @@ namespace miruba {
 struct TouchSample {
   int x = -1, y = -1;
   int rawX = -1, rawY = -1;
+  int x2 = -1, y2 = -1;
   unsigned count = 0;
   bool pressed = false, released = false;
 };

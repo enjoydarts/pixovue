@@ -29,3 +29,9 @@ test('recovery uses official datetime format and never assumes complete tsunami 
  let calls=0;const result=await readSeismicSnapshot({DMDATA_API_KEY:'synthetic'},now,async(input)=>{calls++;const url=new URL(String(input));assert.equal(url.hostname,'api.dmdata.jp');assert.match(url.searchParams.get('datetime')??'',/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d~\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/);return Response.json({status:'ok',items:[]});});
  assert.equal(calls,2);assert.equal(result?.payload?.earthquakes.coverage,'complete');assert.equal(result?.payload?.tsunami.coverage,'partial');assert.equal(result?.status,'partial');
 });
+test('official-style typhoon probability circle and offshore tsunami observations preserve geometry and text',()=>{
+ const typhoon=report('<MeteorologicalInfos><MeteorologicalInfo><DateTime type="予報">2026-12-21T18:00:00+09:00</DateTime><Item><Kind><Property><CenterPart><ProbabilityCircle type="予報円"><BasePoint type="中心位置（度）">+28.2+138.4/</BasePoint><Circle type="予報円"><Axes><Axis><Direction condition="全域"/><Radius unit="km">120</Radius></Axis></Axes></Circle></ProbabilityCircle></CenterPart></Property></Kind></Item></MeteorologicalInfo></MeteorologicalInfos>','通常','meteorology1').replace('20261221125900','TC2601');
+ const p=parseTyphoon(typhoon)?.storm.points[0];assert.equal(p?.latitude,28.2);assert.equal(p?.longitude,138.4);assert.equal(p?.radiusKm,120);
+ const observation=report('<Tsunami><Observation><Item><Area><Name/><Code/></Area><Station><Name>合成沖合観測点</Name><MaxHeight><DateTime>2026-12-21T12:58:00+09:00</DateTime><TsunamiHeight description="観測中">NaN</TsunamiHeight></MaxHeight></Station></Item></Observation></Tsunami>');
+ const t=parseTsunami(observation,'VTSE52');assert.equal(t?.areas[0]?.code,'');assert.equal(t?.areas[0]?.observations[0]?.name,'合成沖合観測点');assert.equal(t?.areas[0]?.observations[0]?.wave,'観測中');
+});

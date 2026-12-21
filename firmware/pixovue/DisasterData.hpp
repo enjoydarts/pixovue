@@ -7,7 +7,7 @@ namespace pixovue::ambient {
 enum class AlertKind : uint8_t { Other=0, Advisory=1, Warning=2, DangerWarning=3, EmergencyWarning=4 };
 struct WeatherAlert { char key[64]{}, name[97]{}, target[97]{}; int severity=0, level=0; int64_t issuedAt=0; };
 struct WeatherAlerts { Meta meta{}; char revision[160]{}, areaName[97]{}, issuer[97]{}, reason[64]{}; bool fixed=false, truncated=false; WeatherAlert alerts[32]{}; size_t count=0, total=0; };
-struct Region { Meta meta{}; char revision[160]{}, validUntil[25]{}, eew[16]{}, observed[16]{}, tsunami[16]{}; char eewCode[8][8]{}, observedCode[8][8]{}, tsunamiCode[8][8]{}; size_t eewCount=0, observedCount=0, tsunamiCount=0; };
+struct Region { Meta meta{}; char revision[160]{}, validUntil[25]{}, weatherCode[8]{}, areaName[97]{}, eew[16]{}, observed[16]{}, tsunami[16]{}; char eewCode[8][8]{}, observedCode[8][8]{}, tsunamiCode[8][8]{}; size_t eewCount=0, observedCount=0, tsunamiCount=0; bool fixed=false; };
 struct DisasterState { WeatherAlerts alerts{}; Region region{}; bool hasAlerts=false, hasRegion=false, interruptPending=false; };
 
 inline bool decodeRegion(const uint8_t* bytes,size_t length,int64_t now,Region& out) {
@@ -18,6 +18,11 @@ inline bool decodeRegion(const uint8_t* bytes,size_t length,int64_t now,Region& 
   JsonObjectConst p=r["payload"].as<JsonObjectConst>(); int64_t until=0;
   if(p.isNull()||p["version"]!=1||!copyText(p["areaRevision"],c.revision,sizeof(c.revision))||
      !copyText(p["validUntil"],c.validUntil,sizeof(c.validUntil))||!isoEpoch(c.validUntil,until) ) return false;
+  const auto area=p["area"].as<JsonObjectConst>();
+  if(!area.isNull()){
+    if(!copyText(area["code"],c.weatherCode,sizeof(c.weatherCode))||!copyText(area["name"],c.areaName,sizeof(c.areaName)))return false;
+    const char* mode=area["mode"]|"";if(strcmp(mode,"fixed")&&strcmp(mode,"current"))return false;c.fixed=!strcmp(mode,"fixed");
+  }
   auto read=[&](const char* name,char* state,char codes[][8],size_t& count)->bool {
     JsonObjectConst x=p[name].as<JsonObjectConst>(); const char* s=x["state"]|"";
     if(strcmp(s,"resolved")&&strcmp(s,"ambiguous")&&strcmp(s,"unavailable")&&strcmp(s,"not_applicable"))return false;

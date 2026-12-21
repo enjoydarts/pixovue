@@ -6,7 +6,7 @@ export type RecoveryGroup = {
   checkedAt: string | null;
   seen: string[];
 };
-export type TsunamiAreaState = TsunamiArea & { eventId: string; reportedAt: string; reportType: string; active: boolean; canceled: boolean; comment: string | null };
+export type TsunamiAreaState = TsunamiArea & { eventId: string; reportedAt: string; reportType: string; observationReportedAt?: string; active: boolean; canceled: boolean; comment: string | null };
 export type SeismicRecovery = {
   version: 1;
   earthquakes: EarthquakeEvent[];
@@ -55,8 +55,8 @@ export function mergeTsunami(state:SeismicRecovery,incoming:TsunamiReport,now:Da
       const value:TsunamiAreaState={...area,eventId:incoming.id,reportedAt:incoming.reportedAt,reportType:incoming.type,
         active:category==='active'&&!incoming.cancel,canceled:incoming.cancel,comment:incoming.comment};
       if(i>=0)state.areas[i]=value;else state.areas.push(value);
-    }else if(previous&&area.observations.length&&incoming.reportedAt>=previous.reportedAt){
-      previous.observations=area.observations.slice(0,4);
+    }else if(previous&&previous.eventId===incoming.id&&area.observations.length&&incoming.reportedAt>=previous.reportedAt&&incoming.reportedAt>(previous.observationReportedAt??"")){
+      previous.observations=area.observations.slice(0,4);previous.observationReportedAt=incoming.reportedAt;
     }
   }
   if(incoming.type==='VTSE41'&&incoming.cancel){

@@ -93,6 +93,12 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   disaster["warningNight"] = a.warningNight;
   disaster["forecastDay"] = a.forecastDay;
   disaster["forecastNight"] = a.forecastNight;
+  disaster["tsunamiWarningSound"] = a.tsunamiWarningSound;
+  disaster["tsunamiAdvisorySound"] = a.tsunamiAdvisorySound;
+  disaster["tsunamiWarningDay"] = a.tsunamiWarningDay;
+  disaster["tsunamiWarningNight"] = a.tsunamiWarningNight;
+  disaster["tsunamiAdvisoryDay"] = a.tsunamiAdvisoryDay;
+  disaster["tsunamiAdvisoryNight"] = a.tsunamiAdvisoryNight;
   disaster["forecastThreshold"] = a.forecastThreshold;
   auto p = d["privacy"].to<JsonObject>();
   p["hidePreciseLocation"] = true;
@@ -185,6 +191,12 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     if (!a["warningNight"].isNull()) { if (!a["warningNight"].is<uint8_t>()) return false; s.disaster.warningNight = a["warningNight"].as<uint8_t>(); }
     if (!a["forecastDay"].isNull()) { if (!a["forecastDay"].is<uint8_t>()) return false; s.disaster.forecastDay = a["forecastDay"].as<uint8_t>(); }
     if (!a["forecastNight"].isNull()) { if (!a["forecastNight"].is<uint8_t>()) return false; s.disaster.forecastNight = a["forecastNight"].as<uint8_t>(); }
+    if (!a["tsunamiWarningSound"].isNull()) { if (!a["tsunamiWarningSound"].is<bool>()) return false; s.disaster.tsunamiWarningSound = a["tsunamiWarningSound"].as<bool>(); }
+    if (!a["tsunamiAdvisorySound"].isNull()) { if (!a["tsunamiAdvisorySound"].is<bool>()) return false; s.disaster.tsunamiAdvisorySound = a["tsunamiAdvisorySound"].as<bool>(); }
+    if (!a["tsunamiWarningDay"].isNull()) { if (!a["tsunamiWarningDay"].is<uint8_t>()) return false; s.disaster.tsunamiWarningDay = a["tsunamiWarningDay"].as<uint8_t>(); }
+    if (!a["tsunamiWarningNight"].isNull()) { if (!a["tsunamiWarningNight"].is<uint8_t>()) return false; s.disaster.tsunamiWarningNight = a["tsunamiWarningNight"].as<uint8_t>(); }
+    if (!a["tsunamiAdvisoryDay"].isNull()) { if (!a["tsunamiAdvisoryDay"].is<uint8_t>()) return false; s.disaster.tsunamiAdvisoryDay = a["tsunamiAdvisoryDay"].as<uint8_t>(); }
+    if (!a["tsunamiAdvisoryNight"].isNull()) { if (!a["tsunamiAdvisoryNight"].is<uint8_t>()) return false; s.disaster.tsunamiAdvisoryNight = a["tsunamiAdvisoryNight"].as<uint8_t>(); }
     if (!a["forecastThreshold"].isNull()) { if (!a["forecastThreshold"].is<uint8_t>()) return false; s.disaster.forecastThreshold = a["forecastThreshold"].as<uint8_t>(); }
   }
   if (!valid(s)) return false;

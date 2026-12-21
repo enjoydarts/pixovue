@@ -23,6 +23,8 @@ test-pixovue:
 	build/host/antialias
 	build/host/core
 	build/host/eew-state
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/disaster_map_test.cpp -o build/host/disaster-map
+	build/host/disaster-map
 	build/host/render
 	build/host/status-overlay
 	build/host/framebuffer-region

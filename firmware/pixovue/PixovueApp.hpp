@@ -23,6 +23,8 @@
 #include "DisasterTelegram.hpp"
 #include "DisasterSnapshot.hpp"
 #include "LiveSeismic.hpp"
+#include "DisasterHistory.hpp"
+#include "DisasterMap.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
 #include "StatusOverlay.hpp"
@@ -126,12 +128,38 @@ class App {
   std::shared_ptr<const ambient::TyphoonSnapshot> typhoons_, displayedTyphoons_;
   std::shared_ptr<const ambient::SeismicSnapshot> seismic_, displayedSeismic_;
   std::shared_ptr<const ambient::LiveSeismic> liveQuake_, liveTsunami_, displayedLiveQuake_, displayedLiveTsunami_;
+  std::shared_ptr<const ambient::LiveSeismic> recentQuake_,shownRecentQuake_,localQuake_,shownLocalQuake_;
   bool seismicInterrupt_=false; int seismicTab_=0;
+  std::atomic<bool> historyArrival_{false};
+  std::atomic<uint32_t> localQuakeNoticeUntil_{0};
+  DisasterConfig disasterAudio_{};
+  bool tsunamiMuted_=false;
 
   std::atomic<bool> seismicPending_{false};
+  struct SeismicMessage {char type[8]{};uint8_t* body=nullptr;size_t size=0;uint32_t generation=0;};
+  QueueHandle_t seismicQueue_=nullptr;
   int disasterTab_=0;
+  ambient::Region displayedRegion_{};
+  std::shared_ptr<const history::Page> historyPage_,shownHistoryPage_;
+  std::shared_ptr<const history::Detail> historyDetail_,shownHistoryDetail_;
+  std::shared_ptr<const history::TsunamiPage> tsunamiHistory_,shownTsunamiHistory_;
+  unsigned tsunamiHistoryOffset_=0,tsunamiAreaOffset_=0,quakeObservationOffset_=0;
+  char tsunamiSelectedCode_[8]{};
+  struct HistoryRequest {bool detail=false,tsunami=false;int days=1,minimum=1;bool local=false;char cursor[513]{},id[41]{};};
+  HistoryRequest historyRequest_{};std::atomic<uint32_t> historyRequestId_{0};
+  uint32_t historyShownRevision_=0,historyRevision_=0;
+  std::atomic<bool> historyBusy_{false},historyFailed_{false};
+  bool historyMap_=false,historyNew_=false;
+  int historyDays_=1,historyMinimum_=1,historyOffset_=0;bool historyLocal_=false;
+  std::vector<std::string> historyCursors_{};size_t historyCursorIndex_=0;
+  history::Entry selectedHistory_{};
+  disaster_map::Viewport quakeViewport_{},tsunamiViewport_{};
+  bool quakeViewportReady_=false,tsunamiViewportReady_=false,mapGesture_=false;
+  bool weatherMap_=false,typhoonMap_=false;
+  float pinchDistance_=0;int mapTouchX_=0,mapTouchY_=0;
 
-  bool disasterDetail_ = false, disasterBanner_ = false, disasterFresh_ = false;
+
+  bool disasterDetail_ = false, disasterBanner_ = false, disasterFresh_ = false, recentQuakeBanner_=false, localQuakeBanner_=false;
   int disasterPage_ = 0;
   uint32_t disasterRevision_ = 0, displayedDisasterRevision_ = 0, disasterDetailUntil_ = 0;
   std::atomic<bool> weatherAlertsEnabled_{true}, alertNightPolling_{true}, eewEnabled_{false};
@@ -193,6 +221,7 @@ class App {
     static_cast<App*>(context)->ambientNetwork();
     vTaskDelete(nullptr);
   }
+  static void historyTask(void* context){static_cast<App*>(context)->historyNetwork();vTaskDelete(nullptr);}
   static void disasterTask(void* context) {
     static_cast<App*>(context)->disasterNetwork();
     vTaskDelete(nullptr);
@@ -207,6 +236,15 @@ class App {
     if(!eewEnabled_||!cmd.event[0])return false;
     bool active=false;
     xSemaphoreTake(lock_,portMAX_DELAY);
+    if(d1001::D1001Chime::tsunami(cmd.tone)){
+      const int minimum=cmd.tone==d1001::D1001Chime::Tone::TsunamiWarning?2:1;
+      const bool enabled=minimum==2?disasterAudio_.tsunamiWarningSound:disasterAudio_.tsunamiAdvisorySound;
+      if(enabled&&!tsunamiMuted_&&liveTsunami_)for(size_t i=0;i<liveTsunami_->areaCount;++i){
+        const auto& area=liveTsunami_->areas[i];
+        if(!strcmp(area.id,cmd.event)&&ambient::tsunamiSeverity(area)>=minimum&&(minimum==2||area.local)){active=true;break;}
+      }
+      xSemaphoreGive(lock_);return active;
+    }
     for(const auto& event:eewState_.events)if(event.used&&event.id==cmd.event){
       const bool warning=cmd.tone==d1001::D1001Chime::Tone::Warning;
       const auto& version=warning?event.warning:event.forecast;
@@ -217,25 +255,34 @@ class App {
   }
   static void chimeTask(void* context) {
     auto& app = *static_cast<App*>(context);
-    d1001::D1001Chime player;
+    using Player=d1001::D1001Chime;
+    Player player;
+    std::vector<AudioCommand> pending;
+    auto priority=[](const AudioCommand& c){return Player::priority(c.tone,c.preview);};
+    auto collect=[&](){
+      AudioCommand next{};
+      while(app.alarmQueue_&&xQueueReceive(app.alarmQueue_,&next,0)==pdTRUE)pending.push_back(next);
+      pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const AudioCommand& c){
+        return !c.volume||static_cast<int32_t>(millis()-c.deadline)>=0||!app.audioAllowed(c);
+      }),pending.end());
+      std::stable_sort(pending.begin(),pending.end(),[&](const AudioCommand& a,const AudioCommand& b){return priority(a)>priority(b);});
+      if(pending.size()>6)pending.resize(6);
+    };
     for (;;) {
-      AudioCommand alarm{};
-      if (app.alarmQueue_ && xQueueReceive(app.alarmQueue_, &alarm, 0)==pdTRUE) {
-        if (!alarm.volume || static_cast<int32_t>(millis()-alarm.deadline)>=0 || !app.audioAllowed(alarm)) continue;
-        if (!player.begin() || !player.play(alarm.volume,alarm.tone,[&](){
+      collect();
+      if(!pending.empty()){
+        AudioCommand alarm=pending.front();pending.erase(pending.begin());
+        if(!player.begin()||!player.play(alarm.volume,alarm.tone,[&](){
           if(!app.audioAllowed(alarm))return false;
-          AudioCommand pending{};
-          if(xQueuePeek(app.alarmQueue_,&pending,0)==pdTRUE&&!pending.preview){
-            if(alarm.preview||(alarm.tone==d1001::D1001Chime::Tone::Forecast&&pending.tone==d1001::D1001Chime::Tone::Warning))return false;
-          }
-          return true;
-        })) app.chimeFailed_=true;
+          collect();
+          return pending.empty()||priority(pending.front())<=priority(alarm);
+        }))app.chimeFailed_=true;
         continue;
       }
       uint8_t volume=0;
-      if (xQueueReceive(app.chimeQueue_, &volume, pdMS_TO_TICKS(20))!=pdTRUE) continue;
-      if (!app.chimeEnabled_ || !app.trusted_ || app.night_ || !volume) continue;
-      if (!player.begin() || !player.play(volume,d1001::D1001Chime::Tone::Chime,[&](){return !app.alarmQueue_ || uxQueueMessagesWaiting(app.alarmQueue_)==0;})) app.chimeFailed_=true;
+      if(xQueueReceive(app.chimeQueue_,&volume,pdMS_TO_TICKS(20))!=pdTRUE)continue;
+      if(!app.chimeEnabled_||!app.trusted_||app.night_||!volume)continue;
+      if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return pending.empty();}))app.chimeFailed_=true;
     }
   }
   void refreshSceneSettings() {
@@ -250,6 +297,7 @@ class App {
     eewEnabled_ = settings_.disaster.eewEnabled;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
     const auto& d = settings_.disaster;
+    disasterAudio_=d;
     eewPrefs_.warning=d.warningSound; eewPrefs_.forecast=d.forecastSound;
     eewPrefs_.nightWarning=d.nightWarning; eewPrefs_.nightForecast=d.nightForecast; eewPrefs_.nationwideWarning=d.nationwideWarning;
     eewPrefs_.warningDay=d.warningDay; eewPrefs_.warningNight=d.warningNight; eewPrefs_.forecastDay=d.forecastDay; eewPrefs_.forecastNight=d.forecastNight;
@@ -718,40 +766,139 @@ class App {
     if(!raw)return {};
     return std::shared_ptr<T>(new(raw) T{},[](T* p){p->~T();heap_caps_free(p);});
   }
+  void requestHistory(bool detail=false,const char* id=nullptr,const char* cursor=nullptr,bool tsunami=false){
+#ifndef PIXOVUE_FIXTURE
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    historyRequest_={};historyRequest_.detail=detail;historyRequest_.tsunami=tsunami;historyRequest_.days=historyDays_;historyRequest_.local=historyLocal_;historyRequest_.minimum=historyMinimum_;
+    if(id)strlcpy(historyRequest_.id,id,sizeof(historyRequest_.id));
+    if(cursor)strlcpy(historyRequest_.cursor,cursor,sizeof(historyRequest_.cursor));
+    ++historyRequestId_;historyBusy_=true;historyFailed_=false;
+    xSemaphoreGive(lock_);
+#endif
+    dirty_=true;
+  }
+  void resetHistoryFilter(){historyOffset_=0;historyCursorIndex_=0;historyCursors_.clear();historyCursors_.push_back("");requestHistory();}
+  void openHistoryEntry(const history::Entry& entry){quakeObservationOffset_=0;selectedHistory_=entry;historyMap_=true;quakeViewportReady_=false;requestHistory(true,entry.id);}
+  void historyNetwork(){
+    auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
+    uint32_t handled=0;
+    constexpr const char* minimum[]={"0","1","2","3","4","5-","5%2B","6-","6%2B","7"};
+    for(;;){
+      const auto requestId=historyRequestId_.load();
+      if(requestId!=handled&&trusted_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED){
+        HistoryRequest request;AmbientEndpoint endpoint;uint32_t generation;
+        xSemaphoreTake(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;xSemaphoreGive(lock_);
+        if(endpoint.configured()){
+          auto regionResult=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
+          ambient::Region region{};bool regionOk=regionResult.status==200&&regionResult.error==miruba::FetchError::None&&ambient::decodeRegion(body,regionResult.length,time(nullptr),region);
+          if(regionOk){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_){ambient::reduceRegion(disaster_,region);++disasterRevision_;}xSemaphoreGive(lock_);}
+          std::string path="/v1/pixovue/seismic-history";
+          if(request.detail){path+="/";path+=request.id;if(request.cursor[0])path+="?cursor="+std::string(request.cursor);}
+          else if(request.tsunami){path+="?kind=tsunami&days=30&region=all";if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
+          else{path+="?kind=earthquake&days="+std::to_string(request.days)+"&region="+(request.local?"local":"all")+"&minIntensity="+minimum[std::clamp(request.minimum,1,9)];if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
+          auto result=miruba::fetchApi(endpoint.transportConfig(),path.c_str(),HTTP_METHOD_GET,body,32768,30000);
+          bool ok=false;
+          if(result.status==200&&result.error==miruba::FetchError::None){
+            if(request.detail){
+              auto value=disasterStorage<history::Detail>();ok=value&&history::decodeDetail(body,result.length,time(nullptr),*value);
+              if(ok&&value->nextCursor[0]){
+                auto extra=disasterStorage<history::Detail>();
+                for(int page=1;extra&&page<8&&value->nextCursor[0]&&requestId==historyRequestId_;++page){
+                  const auto nextPath=std::string("/v1/pixovue/seismic-history/")+request.id+"?cursor="+value->nextCursor;
+                  auto next=miruba::fetchApi(endpoint.transportConfig(),nextPath.c_str(),HTTP_METHOD_GET,body,32768,15000);
+                  if(next.status!=200||next.error!=miruba::FetchError::None||!history::decodeDetail(body,next.length,time(nullptr),*extra)||strcmp(value->event.id,extra->event.id))break;
+                  for(size_t n=0;n<extra->count&&value->count<800;++n)value->observations[value->count++]=extra->observations[n];
+                  strlcpy(value->nextCursor,extra->nextCursor,sizeof(value->nextCursor));
+                }
+              }
+              xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyDetail_=value;xSemaphoreGive(lock_);
+            }
+            else if(request.tsunami){auto value=disasterStorage<history::TsunamiPage>();ok=value&&history::decodeTsunamiPage(body,result.length,time(nullptr),*value);xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)tsunamiHistory_=value;xSemaphoreGive(lock_);}
+            else{auto value=disasterStorage<history::Page>();ok=value&&history::decodePage(body,result.length,time(nullptr),*value);xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyPage_=value;xSemaphoreGive(lock_);}
+          }
+          xSemaphoreTake(lock_,portMAX_DELAY);if(requestId==historyRequestId_){historyBusy_=false;historyFailed_=!ok;++historyRevision_;}xSemaphoreGive(lock_);handled=requestId;
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(250));
+    }
+  }
   void mergeTsunami(const ambient::Tsunami* areas,size_t count,const ambient::Region& region,bool allowInterrupt,int64_t now,const char* cancelEvent=nullptr,int64_t cancelAt=0){
     auto ledger=disasterStorage<ambient::LiveSeismic>();if(!ledger)return;
     if(liveTsunami_)*ledger=*liveTsunami_;
     bool newMajor=false;
+    int soundSeverity=0;char soundEvent[41]{};
     for(size_t i=0;i<count;++i){
-      const auto& area=areas[i];int before=0;
-      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)){before=ambient::tsunamiSeverity(ledger->areas[j]);break;}
-      if(ambient::mergeTsunamiArea(*ledger,area)&&ambient::tsunamiSeverity(area)>before&&now>=ambient::tsunamiTime(area)&&now-ambient::tsunamiTime(area)<=900)newMajor=true;
+      auto area=areas[i];int before=0;bool previousLocal=false;bool sameEvent=false;
+      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)){
+        before=ambient::tsunamiSeverity(ledger->areas[j]);previousLocal=ledger->areas[j].local;sameEvent=!strcmp(ledger->areas[j].id,area.id);break;
+      }
+      int64_t validUntil=0;
+      area.local=region.meta.available&&ambient::isoEpoch(region.validUntil,validUntil)&&now<validUntil&&ambient::matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);
+      const int severity=ambient::tsunamiSeverity(area);
+      const int64_t reported=ambient::tsunamiTime(area);
+      const bool fresh=reported>0&&now>=reported&&now-reported<=15;
+      const bool change=severity>0&&(!sameEvent||severity>before||(area.local&&!previousLocal));
+      if(ambient::mergeTsunamiArea(*ledger,area)&&fresh&&change){
+        newMajor=true;
+        if((severity>=2||area.local)&&severity>soundSeverity){soundSeverity=severity;strlcpy(soundEvent,area.id,sizeof(soundEvent));}
+      }
+      ledger->reported=std::max(ledger->reported,reported);
     }
     if(cancelEvent&&*cancelEvent){for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!strcmp(a.id,cancelEvent)&&ambient::tsunamiTime(a)<cancelAt){a.active=false;a.cancel=true;}}}
     ambient::normalizeTsunamiLedger(*ledger,region,now);liveTsunami_=ledger;++disasterRevision_;
-    if(allowInterrupt&&newMajor&&ledger->major){seismicInterrupt_=true;seismicTab_=3;}
+    if(allowInterrupt&&newMajor&&ledger->major){
+      tsunamiMuted_=false;seismicInterrupt_=true;seismicTab_=3;
+      const auto& d=disasterAudio_;
+      uint8_t volume=soundSeverity>=2&&d.tsunamiWarningSound?(night_?d.tsunamiWarningNight:d.tsunamiWarningDay):soundSeverity==1&&d.tsunamiAdvisorySound?(night_?d.tsunamiAdvisoryNight:d.tsunamiAdvisoryDay):0;
+      if(volume&&alarmQueue_){AudioCommand command{volume,soundSeverity>=2?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000};strlcpy(command.event,soundEvent,sizeof(command.event));xQueueSend(alarmQueue_,&command,0);}
+    }
   }
-  static void receiveEew(void* context,const char* type,const char* id,const uint8_t* bytes,size_t size) {
-    auto& app=*static_cast<App*>(context);
-    if (strcmp(type,"VXSE43") && strcmp(type,"VXSE45")) {
-      app.seismicPending_=true;
-      ambient::Region region{};uint32_t generation;
-      xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;generation=app.ambientGeneration_;xSemaphoreGive(app.lock_);
+  static void processSeismic(App& app,const SeismicMessage& message){
+      ambient::Region region{};const auto generation=message.generation;
+      xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;xSemaphoreGive(app.lock_);
       auto live=disasterStorage<ambient::LiveSeismic>();if(!live)return;
-      const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(bytes,size,type,region,now,*live))return;
+      const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(message.body,message.size,message.type,region,now,*live))return;
       xSemaphoreTake(app.lock_,portMAX_DELAY);
       if(app.eewEnabled_&&generation==app.ambientGeneration_){
         if(live->tsunami){
           if(live->forecastAuthoritative)app.mergeTsunami(live->areas.data(),live->areaCount,region,app.trusted_,now,live->canceled?live->quake.id:nullptr,live->reported);
+          else if(app.liveTsunami_&&!live->canceled){
+            auto updated=disasterStorage<ambient::LiveSeismic>();if(updated){*updated=*app.liveTsunami_;bool changed=false;
+              for(size_t i=0;i<live->areaCount;++i)changed|=ambient::mergeTsunamiObservation(*updated,live->areas[i]);
+              if(changed){app.liveTsunami_=updated;++app.disasterRevision_;}
+            }
+          }
         }else{
           auto& old=app.liveQuake_;
           const bool newer=!old||live->reported>old->reported;
-          const bool fresh=app.trusted_&&now>=live->reported&&now-live->reported<=900;
+          const bool fresh=app.trusted_&&now>=live->reported&&now-live->reported<=15;
           const bool meaningful=!old||strcmp(old->quake.id,live->quake.id)||(!old->major&&live->major);
-          if(newer){old=live;++app.disasterRevision_;if(fresh&&meaningful&&live->major&&!live->canceled){app.seismicInterrupt_=true;app.seismicTab_=2;}}
+          if(newer){
+            const bool newEvent=!old||strcmp(old->quake.id,live->quake.id);
+            old=live;if(live->canceled&&app.recentQuake_&&!strcmp(live->quake.id,app.recentQuake_->quake.id))app.recentQuake_.reset();if(live->canceled&&app.localQuake_&&!strcmp(live->quake.id,app.localQuake_->quake.id)){app.localQuake_.reset();app.localQuakeNoticeUntil_=0;}++app.disasterRevision_;if(newEvent)app.historyArrival_=true;
+            if(fresh&&meaningful&&!live->canceled){
+              if(live->major){app.recentQuake_=live;if(!app.liveTsunami_||!app.liveTsunami_->major){app.seismicInterrupt_=true;app.seismicTab_=2;}}
+              else if(live->quake.localObserved&&eew::intensityRank(live->quake.localIntensity)>=1){app.localQuake_=live;app.localQuakeNoticeUntil_=millis()+8000;}
+            }
+          }
         }
       }
-      xSemaphoreGive(app.lock_);return;
+      xSemaphoreGive(app.lock_);
+  }
+  static void seismicTask(void* context){
+    auto& app=*static_cast<App*>(context);SeismicMessage message{};
+    for(;;)if(xQueueReceive(app.seismicQueue_,&message,portMAX_DELAY)==pdTRUE){processSeismic(app,message);heap_caps_free(message.body);}
+  }
+  static void receiveEew(void* context,const char* type,const char* id,const uint8_t* bytes,size_t size) {
+    auto& app=*static_cast<App*>(context);
+    if(strcmp(type,"VXSE43")&&strcmp(type,"VXSE45")){
+      app.seismicPending_=true;
+      if(!app.seismicQueue_||!bytes||!size||size>2*1024*1024)return;
+      auto* copy=static_cast<uint8_t*>(heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!copy)return;
+      memcpy(copy,bytes,size);SeismicMessage message{};strlcpy(message.type,type,sizeof(message.type));message.body=copy;message.size=size;message.generation=app.ambientGeneration_;
+      const auto queued=!strcmp(type,"VTSE41")?xQueueSendToFront(app.seismicQueue_,&message,0):xQueueSend(app.seismicQueue_,&message,0);
+      if(queued!=pdTRUE)heap_caps_free(copy);
+      return;
     }
     const uint32_t received=millis(); const int64_t now=time(nullptr);
     std::vector<std::string> codes;
@@ -1035,6 +1182,7 @@ class App {
     dirty_ = true;
   }
 #ifdef PIXOVUE_FIXTURE
+  static std::string isoFixtureTime(int64_t at){time_t value=at;struct tm t{};gmtime_r(&value,&t);char text[25]{};strftime(text,sizeof(text),"%Y-%m-%dT%H:%M:%SZ",&t);return text;}
   void disasterFixture(const char* mode) {
     const int64_t now=time(nullptr);
     auto& a=disaster_.alerts;
@@ -1050,14 +1198,28 @@ class App {
       }
       if(!strcmp(mode,"STALE"))a.meta.stale=true;
     } else if(!strcmp(mode,"UNAVAILABLE")){a.meta.available=false;a.meta.partial=true;}
-    settings_.disaster.weatherAlertsEnabled=true;disasterDetail_=true;disasterTab_=disasterPage_=0;disasterDetailUntil_=0;
+    settings_.disaster.weatherAlertsEnabled=true;weatherMap_=typhoonMap_=false;disasterDetail_=true;disasterTab_=disasterPage_=0;disasterDetailUntil_=0;
     if(!strcmp(mode,"BANNER")){disasterDetail_=false;a.count=a.total=1;a.alerts[0].severity=2;strlcpy(a.alerts[0].name,"レベル３大雨警報",sizeof(a.alerts[0].name));}
-    if(!strcmp(mode,"TYPHOON")){auto t=disasterStorage<ambient::TyphoonSnapshot>();if(t){t->meta=a.meta;t->complete=true;t->count=t->activeCount=1;auto& storm=t->storms[0];strlcpy(storm.name,"合成台風",sizeof(storm.name));strlcpy(storm.classification,"強い",sizeof(storm.classification));storm.count=1;auto& point=storm.points[0];strlcpy(point.label,"実況",sizeof(point.label));strlcpy(point.center,"南の海上（合成）",sizeof(point.center));point.pressure=960;point.wind=40;typhoons_=t;}disasterTab_=1;}
+    if(!strcmp(mode,"TYPHOON")){auto t=disasterStorage<ambient::TyphoonSnapshot>();if(t){t->meta=a.meta;t->complete=true;t->count=t->activeCount=1;auto& storm=t->storms[0];strlcpy(storm.name,"合成台風",sizeof(storm.name));strlcpy(storm.classification,"強い",sizeof(storm.classification));storm.count=1;auto& point=storm.points[0];strlcpy(point.label,"実況",sizeof(point.label));strlcpy(point.center,"南の海上（合成）",sizeof(point.center));point.pressure=960;point.wind=40;point.coordinates=true;point.latitude=25.2;point.longitude=137.3;point.stormRadius=90;storm.count=2;storm.points[1]=point;strlcpy(storm.points[1].label,"24時間後（合成）",sizeof(storm.points[1].label));storm.points[1].latitude=28.3;storm.points[1].longitude=136.8;storm.points[1].radius=180;storm.points[1].stormRadius=-1;typhoons_=t;}disasterTab_=1;}
     if(!strcmp(mode,"QUAKE")||!strcmp(mode,"TSUNAMI")){
       auto l=disasterStorage<ambient::LiveSeismic>();if(l){l->valid=true;l->reported=now;
         if(!strcmp(mode,"QUAKE")){strlcpy(l->quake.hypocenter,"合成震央",sizeof(l->quake.hypocenter));strlcpy(l->quake.maxIntensity,"5弱",sizeof(l->quake.maxIntensity));strlcpy(l->quake.localName,"合成地域",sizeof(l->quake.localName));strlcpy(l->quake.localIntensity,"4",sizeof(l->quake.localIntensity));l->quake.localObserved=true;liveQuake_=l;disasterTab_=2;}
         else{l->tsunami=true;l->areaCount=1;l->areas[0].active=true;strlcpy(l->areas[0].kindCode,"51",sizeof(l->areas[0].kindCode));strlcpy(l->areas[0].name,"合成沿岸",sizeof(l->areas[0].name));strlcpy(l->areas[0].kind,"津波警報",sizeof(l->areas[0].kind));strlcpy(l->areas[0].wave,"高い（合成）",sizeof(l->areas[0].wave));liveTsunami_=l;disasterTab_=3;}}
     }
+    if(!strcmp(mode,"HISTORY")||!strcmp(mode,"QUAKEMAP")){
+      auto page=disasterStorage<history::Page>();auto detail=disasterStorage<history::Detail>();
+      if(page&&detail){page->meta=a.meta;page->count=5;strlcpy(page->coverage,"partial",sizeof(page->coverage));strlcpy(page->coveredFrom,"2026-12-20T04:00:00Z",sizeof(page->coveredFrom));
+        constexpr const char* places[]={"合成震央・東北沖","合成記録・山間部","合成記録・南西沖","合成記録・北部","合成記録・内陸"};constexpr const char* intensity[]={"4","1","2","3","1"};
+        for(size_t i=0;i<page->count;++i){auto& e=page->entries[i];snprintf(e.id,sizeof(e.id),"synthetic-%zu",i);strlcpy(e.hypocenter,places[i],sizeof(e.hypocenter));strlcpy(e.intensity,intensity[i],sizeof(e.intensity));auto timestamp=isoFixtureTime(now-i*3600);strlcpy(e.occurred,timestamp.c_str(),sizeof(e.occurred));e.magnitude=3.5f+float(i)/3;e.depth=20+float(i)*5;}
+        auto& e=page->entries[0];e.coordinates=true;e.latitude=38.15;e.longitude=141.3;strlcpy(e.local,"合成監視地域",sizeof(e.local));strlcpy(e.localIntensity,"2",sizeof(e.localIntensity));detail->event=e;detail->meta=a.meta;detail->count=5;
+        const char* codes[]={"0410100","0420200","0420300","0420600","0420700"};for(size_t i=0;i<detail->count;++i){auto& o=detail->observations[i];strlcpy(o.code,codes[i],sizeof(o.code));strlcpy(o.unit,"municipality",sizeof(o.unit));snprintf(o.name,sizeof(o.name),"合成観測地域 %zu",i+1);strlcpy(o.intensity,intensity[i],sizeof(o.intensity));}
+        historyPage_=page;historyDetail_=detail;selectedHistory_=e;++historyRevision_;disasterTab_=2;historyMap_=!strcmp(mode,"QUAKEMAP");historyOffset_=0;quakeViewportReady_=false;
+      }
+    }
+    if(!strcmp(mode,"TSUNAMI")){auto page=disasterStorage<history::TsunamiPage>();if(page){page->meta=a.meta;page->count=1;strlcpy(page->coverage,"partial",sizeof(page->coverage));auto& e=page->entries[0];strlcpy(e.id,"synthetic-tsunami",sizeof(e.id));strlcpy(e.type,"VTSE41",sizeof(e.type));strlcpy(e.kind,"津波警報（合成）",sizeof(e.kind));strlcpy(e.area,"合成沿岸",sizeof(e.area));strlcpy(e.reported,isoFixtureTime(now).c_str(),sizeof(e.reported));e.areas=1;tsunamiHistory_=page;++historyRevision_;}}
+    if(!strcmp(mode,"TSUNAMI")&&liveTsunami_){auto example=disasterStorage<ambient::LiveSeismic>();if(example){*example=*liveTsunami_;strlcpy(example->areas[0].code,"310",sizeof(example->areas[0].code));example->areas[0].local=true;example->areas[0].active=true;example->major=true;liveTsunami_=example;}tsunamiViewportReady_=false;}
+    // Synthetic region uses an official reference point, never a private coordinate.
+    disaster_.region.meta.available=true;strlcpy(disaster_.region.weatherCode,!strcmp(mode,"TSUNAMI")?"1220200":"0410001",sizeof(disaster_.region.weatherCode));strlcpy(disaster_.region.validUntil,"2099-01-01T00:00:00Z",sizeof(disaster_.region.validUntil));
     eewDetail_=false;
     if(!strcmp(mode,"EEW")||!strncmp(mode,"AUDIO",5)){displayedEew_={};displayedEew_.kind=eew::Kind::Warning;displayedEew_.target=eew::Target::In;strlcpy(displayedEew_.hypocenter,"合成震央",sizeof(displayedEew_.hypocenter));displayedEew_.reportedAt=now;displayedEew_.received=millis();eewDetail_=true;disasterDetail_=false;
       if(!strncmp(mode,"AUDIO",5)&&alarmQueue_){
@@ -1111,7 +1273,7 @@ class App {
       else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
-        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_);
+        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
@@ -1577,7 +1739,7 @@ class App {
            settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
-                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : "緊急地震速報の音",
+                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : "津波の音",
            sub, true);
     if (settingsPage_ == 0) {
       const int rowHeight = std::min<int>(64, (c.height() - 160) / int(draft_.rotation.size()));
@@ -1655,6 +1817,18 @@ class App {
       c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"予報音を試聴（テスト）",accent);
       c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
     }
+    else if(settingsPage_==6){
+      const auto& d=draft_.disaster;
+      c.text(80,164,32,std::string("津波警報音　")+(d.tsunamiWarningSound?"ON":"OFF"),ink);
+      c.text(640,164,32,std::string("津波注意報音　")+(d.tsunamiAdvisorySound?"ON":"OFF"),ink);
+      c.text(80,245,32,"警報昼　"+std::to_string(d.tsunamiWarningDay)+"%　− ＋",ink);
+      c.text(640,245,32,"注意報昼　"+std::to_string(d.tsunamiAdvisoryDay)+"%　− ＋",ink);
+      c.text(80,326,32,"警報夜　"+std::to_string(d.tsunamiWarningNight)+"%　− ＋",ink);
+      c.text(640,326,32,"注意報夜　"+std::to_string(d.tsunamiAdvisoryNight)+"%　− ＋",ink);
+      c.rect(80,528,510,68,rgb(0x394955));c.text(110,574,32,"津波警報音を試聴",accent);
+      c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"津波注意報音を試聴",accent);
+      c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
+    }
     const int footer = platform_.display().height() - 34;
     c.text(80, footer, 32, "保存", accent);
     c.text(325, footer, 32, "破棄", ink);
@@ -1677,7 +1851,7 @@ class App {
       } else if (x < 500) {
         settingsOpen_ = false;
       } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 6;
+        settingsPage_ = (settingsPage_ + 1) % 7;
       return;
     }
     if (settingsPage_ == 0) {
@@ -1706,6 +1880,17 @@ class App {
         diagnosticOpen_ = true;
         diagnosticPage_ = 0;
         settingsOpen_ = false;
+      }
+      return;
+    }
+    if(settingsPage_==6){
+      auto& d=draft_.disaster;
+      if(y<200){if(x<600)d.tsunamiWarningSound=!d.tsunamiWarningSound;else d.tsunamiAdvisorySound=!d.tsunamiAdvisorySound;}
+      else if(y<283){auto& v=x<600?d.tsunamiWarningDay:d.tsunamiAdvisoryDay;v=std::clamp<int>(v+(x%600<350?-5:5),0,100);}
+      else if(y<365){auto& v=x<600?d.tsunamiWarningNight:d.tsunamiAdvisoryNight;v=std::clamp<int>(v+(x%600<350?-5:5),0,100);}
+      else if(y>=528&&y<610&&alarmQueue_&&!eewDetail_){
+        AudioCommand test{x<600?d.tsunamiWarningDay:d.tsunamiAdvisoryDay,x<600?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000,true};
+        xQueueSend(alarmQueue_,&test,0);editNotice_="テスト音を再生中";
       }
       return;
     }
@@ -1761,33 +1946,39 @@ class App {
     }
   }
 
-  void refreshDisaster(uint32_t now, time_t epoch, SceneId scene) {
+  void refreshDisaster(uint32_t now, time_t epoch, SceneId) {
     bool interrupt = false; int seismicTab=0;
     xSemaphoreTake(lock_, portMAX_DELAY);
     if (displayedDisasterRevision_ != disasterRevision_) {
       displayedAlerts_ = disaster_.alerts;
-      displayedTyphoons_=typhoons_; displayedSeismic_=seismic_;displayedLiveQuake_=liveQuake_;displayedLiveTsunami_=liveTsunami_;
+      displayedRegion_=disaster_.region;
+      displayedTyphoons_=typhoons_; displayedSeismic_=seismic_;displayedLiveQuake_=liveQuake_;displayedLiveTsunami_=liveTsunami_;shownRecentQuake_=recentQuake_;shownLocalQuake_=localQuake_;
       displayedDisasterRevision_ = disasterRevision_;
       dirty_ = true;
     }
 #ifndef PIXOVUE_FIXTURE
     if(shownEew_!=eewGeneration_){displayedEew_=eewNotice_;shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;}
-    if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;dirty_=true;}
+    if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}dirty_=true;}
 #endif
+    if(historyArrival_.exchange(false)&&disasterDetail_&&disasterTab_==2)historyNew_=true;
+    if(historyShownRevision_!=historyRevision_){shownHistoryPage_=historyPage_;shownHistoryDetail_=historyDetail_;shownTsunamiHistory_=tsunamiHistory_;historyShownRevision_=historyRevision_;dirty_=true;}
     bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || touchDown_;
     if (!ui && disaster_.interruptPending) { interrupt = true; disaster_.interruptPending = false; }
-    if(!ui&&seismicInterrupt_){seismicInterrupt_=false;seismicTab=seismicTab_;}
+    if(!ui&&seismicInterrupt_){seismicInterrupt_=false;if(disasterDetail_&&disasterTab_==2&&historyMap_&&seismicTab_==2)historyNew_=true;else seismicTab=seismicTab_;}
     xSemaphoreGive(lock_);
     const bool fresh = trusted_ && displayedAlerts_.meta.available && !displayedAlerts_.meta.stale &&
                        epoch <= displayedAlerts_.meta.expiresAt && epoch >= displayedAlerts_.meta.fetchedAt;
     const bool liveTsunami=displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled&&eewEnabled_;
-    const bool banner = liveTsunami || (settings_.disaster.weatherAlertsEnabled && (displayedAlerts_.count > 0 || scene == SceneId::Weather || scene == SceneId::Forecast));
-    if (banner != disasterBanner_ || fresh != disasterFresh_) dirty_ = true;
+    const bool recentQuake=shownRecentQuake_&&epoch>=shownRecentQuake_->reported&&epoch-shownRecentQuake_->reported<=1800;
+    const bool localNotice=localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0;
+    const bool banner = liveTsunami || recentQuake || localNotice || (settings_.disaster.weatherAlertsEnabled || eewEnabled_);
+    if (banner != disasterBanner_ || fresh != disasterFresh_ || recentQuake!=recentQuakeBanner_ || localNotice!=localQuakeBanner_) dirty_ = true;
+    recentQuakeBanner_=recentQuake;localQuakeBanner_=localNotice;
     disasterBanner_ = banner; disasterFresh_ = fresh;
-    if (interrupt && fresh && settings_.disaster.alertInterruptEnabled && settings_.disaster.weatherAlertsEnabled) {
+    if (interrupt && !liveTsunami && fresh && settings_.disaster.alertInterruptEnabled && settings_.disaster.weatherAlertsEnabled) {
       disasterDetail_ = true; disasterPage_ = disasterTab_ = 0; disasterDetailUntil_ = now + 20000; dirty_ = true;
     }
-    if(seismicTab&&eewEnabled_){disasterDetail_=true;disasterTab_=seismicTab;disasterPage_=0;disasterDetailUntil_=now+20000;dirty_=true;}
+    if(seismicTab&&eewEnabled_&&(!liveTsunami||seismicTab==3)){disasterDetail_=true;disasterTab_=seismicTab;historyMap_=false;tsunamiViewportReady_=false;if(seismicTab==2)requestHistory();disasterPage_=0;disasterDetailUntil_=seismicTab==3?0:now+20000;dirty_=true;}
     if (disasterDetail_ && ((!settings_.disaster.weatherAlertsEnabled&&!eewEnabled_) ||
         (disasterDetailUntil_ && static_cast<int32_t>(now - disasterDetailUntil_) >= 0))) {
       disasterDetail_ = false; dirty_ = true;
@@ -1796,6 +1987,8 @@ class App {
   std::string disasterSummary() const {
     const auto& a = displayedAlerts_;
     if(eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)return "津波情報　気象庁発表　現在の状況は公式情報を確認";
+    if(shownLocalQuake_&&localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-millis())>0)return "地震情報　当地観測震度 "+std::string(shownLocalQuake_->quake.localIntensity);
+    if(shownRecentQuake_&&time(nullptr)>=shownRecentQuake_->reported&&time(nullptr)-shownRecentQuake_->reported<=1800)return "地震情報　"+std::string(shownRecentQuake_->quake.hypocenter)+"　全国最大震度 "+shownRecentQuake_->quake.maxIntensity;
     if (a.count) return std::string(disasterFresh_ ? "" : "旧情報　") + a.alerts[0].name + "　" + a.areaName + "　" + std::to_string(a.total) + "件";
     if (!disasterFresh_ || !a.meta.available || a.meta.partial) return "防災情報　未確認";
     return "気象警報　発表なし（対応範囲）";
@@ -1820,6 +2013,7 @@ class App {
     if(e.kind==eew::Kind::Forecast&&e.intensity[0])c.text(70,442,36,std::string("予想震度　")+e.intensity,rgb(0xffdcc8));
     c.text(70,490,30,"気象庁発表　"+marketTimestamp(e.reportedAt),rgb(0xd0b6af));
     c.text(70,550,26,"受信　"+std::string(eewConnected_?"接続中":"切断・復旧待ち"),rgb(0xd0b6af));
+    if(displayedLiveTsunami_&&displayedLiveTsunami_->major){c.rect(40,582,1200,72,rgb(0x71353f));c.text(60,629,30,"津波情報発表中　海岸・河川の周辺では公式情報を確認",rgb(0xffe4ce));}
     c.rect(40,682,720,94,rgb(0x86404a));
     c.text(400,744,43,"音を止める",rgb(0xffe5df),false,true);
     c.rect(1008,682,232,94,rgb(0x3a3039));
@@ -1846,6 +2040,7 @@ class App {
   }
   void drawDisasterDetail(DisplayCanvas& c) {
     const auto& a=displayedAlerts_;
+    if(disasterTab_==0&&weatherMap_){drawWeatherMap(c);return;}
     if(disasterTab_!=0){c.fill(rgb(0x101a28));drawDisasterOther(c);return;}
     const auto ink=rgb(0xf1e9e7), sub=rgb(0xc4afb1);
     const bool major=a.count&&a.alerts[0].severity>=2&&disasterFresh_;
@@ -1883,11 +2078,161 @@ class App {
     }
     if(a.count>4){const size_t pages=(a.count-1+2)/3;c.text(1205,666,28,std::to_string(disasterPage_+1)+" / "+std::to_string(pages)+"　次へ ›",ink,true);}
     c.text(60,695,22,"補助表示　気象庁の公式防災情報を確認してください",sub);
+    c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"区域地図",ink,false,true);
     disasterNavigation(c);
+  }
+  std::string historyTime(const char* value) const {int64_t epoch=0;return value&&*value&&eew::detail::epoch(value,epoch)?marketTimestamp(epoch):"時刻未確認";}
+  void intensityBadge(DisplayCanvas& c,int x,int y,const char* value,int radius=22){int rank=eew::intensityRank(value);c.circle({x,y},radius,rank<0?rgb(0x526575):disaster_map::intensityColor(rank));const int size=rank>=5?19:28;c.text(x,y+size/2,size,rank<0?"?":disaster_map::intensityLabel(rank),rgb(0x10222e),false,true);}
+  bool mapRepresentative(disaster_map::GeoPoint& p) const {int64_t until=0;return displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,until)&&time(nullptr)<until&&disaster_map::representative(displayedRegion_.weatherCode,0,p);}
+  void drawHistoryList(DisplayCanvas& c){
+    auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
+    c.text(42,90,42,"地震情報",ink);
+    if(historyNew_)c.text(1230,90,26,"新着あり　更新 ›",accent,true);
+    const auto page=shownHistoryPage_;
+    if(page&&page->count){const auto& e=page->entries[0];c.rect(30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);intensityBadge(c,960,172,e.intensity,23);c.text(1220,180,28,"地図を見る ›",accent,true);}
+    constexpr int days[]={1,7,30};constexpr const char* labels[]={"24時間","7日間","30日間"};
+    for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0x55cfc2):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
+    c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
+    c.rect(967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
+    c.text(52,342,23,"最大震度",sub);c.text(225,342,23,"発生時刻",sub);c.text(460,342,23,"震央地名",sub);c.text(885,342,23,"規模",sub);c.text(1050,342,23,"当地の観測",sub);
+    if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
+    else{
+      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.rect(30,y,1220,54,i%2==0?panel:rgb(0x132333));intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);c.text(460,y+36,29,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);c.text(1050,y+36,23,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",sub);c.text(1225,y+36,22,"›",accent,true);}
+      if(!page->count)c.text(60,410,32,strcmp(page->coverage,"complete")?"収集済み範囲に該当データなし":"対象期間の地震なし",sub);
+      c.text(45,690,20,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
+      if(historyOffset_>0||historyCursorIndex_>0)c.text(900,690,27,"‹ 前へ",accent,true);
+      if(size_t(historyOffset_+5)<page->count||page->nextCursor[0])c.text(1220,690,27,"次へ ›",accent,true);
+    }
+    disasterNavigation(c);
+  }
+  void drawQuakeMap(DisplayCanvas& c){
+    auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
+    const auto detail=shownHistoryDetail_;const bool matching=detail&&!strcmp(detail->event.id,selectedHistory_.id);
+    const auto& e=matching?detail->event:selectedHistory_;
+    c.text(42,87,38,"地震情報　震度地図",ink);c.rect(30,107,1220,74,panel);
+    c.text(53,156,36,(e.canceled||(displayedLiveQuake_&&displayedLiveQuake_->canceled&&!strcmp(e.id,displayedLiveQuake_->quake.id)))?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",ink);
+    c.text(785,150,26,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),ink,true);
+    c.text(1224,150,24,historyTime(e.occurred[0]?e.occurred:e.reported),sub,true);
+    std::vector<disaster_map::MapPoint> points;std::vector<disaster_map::GeoPoint> nearby;
+    if(matching)for(size_t i=0;i<detail->count;++i){const auto& o=detail->observations[i];disaster_map::GeoPoint p;
+      uint8_t kind=!strcmp(o.unit,"region")?2:1;
+      if(strcmp(o.unit,"station")&&disaster_map::representative(o.code,kind,p)){int rank=eew::intensityRank(o.intensity);if(rank>=0){points.push_back({p,rank,1,disaster_map::intensityColor(rank)});nearby.push_back(p);}}}
+    disaster_map::GeoPoint local,epicenter{e.latitude,e.longitude};const bool localValid=mapRepresentative(local);
+    if(!quakeViewportReady_){disaster_map::automatic(quakeViewport_,localValid?&local:nullptr,e.coordinates?&epicenter:nullptr,nearby,736./465.);quakeViewportReady_=true;}
+    const disaster_map::Rect map{30,194,736,465};disaster_map::renderBase(c,quakeViewport_,map);
+    disaster_map::renderPoints(c,quakeViewport_,points,map.x,map.y,map.w,map.h);
+    if(e.coordinates)disaster_map::renderMarker(c,quakeViewport_,map,epicenter,true);
+    if(localValid)disaster_map::renderMarker(c,quakeViewport_,map,local,false);
+    c.rect(784,194,466,465,panel);c.text(807,236,27,"全国最大震度",sub);intensityBadge(c,1171,256,e.intensity,28);
+    c.text(807,320,26,e.local[0]?e.local:"監視地域の観測",sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
+    c.line({805,396},{1225,396},rgb(0x33495a),1);
+    c.text(807,435,24,"津波に関する情報",sub);c.text(807,482,35,displayedLiveTsunami_&&displayedLiveTsunami_->major?"発表情報あり":"確認中",ink);
+    c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)c.text(1220,541,20,"次へ ›",accent,true);
+    if(matching){for(size_t i=0;i<2&&quakeObservationOffset_+i<detail->count;++i){const auto& obs=detail->observations[quakeObservationOffset_+i];int y=580+int(i)*37;c.text(807,y,23,obs.name,sub);c.text(1222,y,23,std::string("震度 ")+obs.intensity,ink,true);}}
+    else c.text(807,580,23,"観測値取得中",sub);
+    const char* controls[]={"自動",displayedRegion_.fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;c.rect(x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
+    c.rect(1000,667,250,43,panel);c.text(1125,697,27,"一覧に戻る",ink,false,true);disasterNavigation(c);
+  }
+  void drawTsunamiMap(DisplayCanvas& c){
+    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
+    auto ledger=displayedLiveTsunami_;std::vector<disaster_map::Coast> coasts;const ambient::Tsunami* selected=nullptr;unsigned counts[4]{};
+    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){const auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;int severity=!strcmp(a.kindCode,"52")||!strcmp(a.kindCode,"53")?3:!strcmp(a.kindCode,"51")?2:1;counts[severity]++;coasts.push_back({static_cast<uint32_t>(strtoul(a.code,nullptr,10)),severity});if(!selected||(!selected->local&&a.local))selected=&a;if(tsunamiSelectedCode_[0]&&!strcmp(tsunamiSelectedCode_,a.code))selected=&a;}
+    if(ledger&&tsunamiSelectedCode_[0])for(size_t i=0;i<ledger->areaCount;++i)if(ledger->areas[i].active&&!ledger->areas[i].cancel&&!strcmp(tsunamiSelectedCode_,ledger->areas[i].code)){selected=&ledger->areas[i];break;}
+    c.text(42,87,38,"津波情報",ink);if(selected)c.text(1220,87,20,std::string("発表 ")+historyTime(selected->reportedAt),sub,true);c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
+    c.text(50,156,34,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
+    if(selected&&ambient::tsunamiSeverity(*selected)>=2)c.text(1225,152,27,"海岸や川から離れ、高い所へ避難",rgb(0xffc1b2),true);
+    if(!tsunamiViewportReady_){tsunamiViewport_.bounds={20,122,46,154};tsunamiViewport_.zoom=1;tsunamiViewport_.panX=tsunamiViewport_.panY=0;tsunamiViewport_.mode=disaster_map::Mode::Automatic;
+      if(selected&&(selected->local||tsunamiSelectedCode_[0])){std::vector<disaster_map::GeoPoint> bounds;uint32_t code=strtoul(selected->code,nullptr,10);for(const auto& path:disaster_map::assets::paths)if(path.kind==2&&path.code==code){bounds.push_back({path.south/10000.,path.west/10000.});bounds.push_back({path.north/10000.,path.east/10000.});}if(!bounds.empty())tsunamiViewport_.bounds=disaster_map::boundsOf(bounds,.3);}
+      tsunamiViewportReady_=true;
+    }
+    disaster_map::Rect map{30,194,736,465};disaster_map::renderBase(c,tsunamiViewport_,map,coasts);disaster_map::GeoPoint local;if(mapRepresentative(local))disaster_map::renderMarker(c,tsunamiViewport_,map,local,false);
+    c.rect(784,194,466,465,panel);c.text(807,233,24,"第1波到達予想 / 予報区",sub);
+    c.text(807,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(807,332,24,"予想される最大の波の高さ",sub);c.text(807,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
+    c.text(807,432,23,"観測情報 / 観測地点",sub);c.text(807,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
+    int64_t validUntil=0;const bool resolved=displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,validUntil)&&time(nullptr)<validUntil&&displayedRegion_.tsunamiCount;
+    c.text(807,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
+    c.text(807,567,24,"全国の発表情報　一覧 ›",accent);
+    c.text(807,605,23,"大津波警報",rgb(0xd394ff));c.text(1220,605,23,std::to_string(counts[3])+" 区",ink,true);
+    c.text(807,635,23,"津波警報",rgb(0xf16b6d));c.text(1220,635,23,std::to_string(counts[2])+" 区",ink,true);
+    c.text(807,665,23,"津波注意報",rgb(0xffda66));c.text(1220,665,23,std::to_string(counts[1])+" 区",ink,true);
+    c.rect(30,667,150,43,panel);c.text(105,697,25,"全国",accent,false,true);c.text(206,696,23,"紫 大津波　赤 警報　黄 注意報",sub);c.text(735,696,18,eewConnected_?"受信中":"更新停止",sub,true);
+    c.rect(785,679,145,31,panel);c.text(857,703,22,"消音",ink,false,true);
+    c.rect(935,679,145,31,panel);c.text(1007,703,22,"既読",ink,false,true);
+    c.rect(1085,679,165,31,panel);c.text(1167,703,22,"発表履歴",ink,false,true);disasterNavigation(c);
+  }
+  void drawTsunamiHistory(DisplayCanvas& c){
+    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce);
+    c.text(42,90,42,"津波情報　発表履歴",ink);
+    c.text(42,140,24,"直近30日間　全国の発表・観測",sub);
+    auto page=shownTsunamiHistory_;
+    if(page&&page->meta.available){
+      for(size_t i=0;i<5&&tsunamiHistoryOffset_+i<page->count;++i){
+        const auto& e=page->entries[tsunamiHistoryOffset_+i];const int y=180+int(i)*90;
+        c.rect(30,y,1220,80,rgb(0x172a3b));
+        c.text(50,y+35,28,historyTime(e.reported),ink);
+        c.text(470,y+35,30,e.canceled?"発表取消":!strcmp(e.type,"VTSE41")?(e.kind[0]?e.kind:"津波予報更新"):"観測更新",accent);
+        c.text(1220,y+35,24,std::to_string(e.areas)+" 予報区",sub,true);
+        c.text(50,y+66,24,e.area,sub);c.text(1220,y+66,24,e.wave,sub,true);
+      }
+      if(!page->count)c.text(50,260,32,strcmp(page->coverage,"complete")?"収集済み範囲に発表なし":"対象期間に発表なし",sub);
+      c.text(45,659,21,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
+      if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])c.text(950,700,26,"次へ ›",accent,true);
+    }else c.text(50,260,32,historyBusy_?"取得中":historyFailed_?"履歴取得に失敗":"履歴未取得",sub);
+    c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
+  }
+  void drawWeatherMap(DisplayCanvas& c){
+    c.fill(rgb(0x101a28));const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9);
+    c.text(42,90,42,"気象警報　区域地図",ink);
+    disaster_map::GeoPoint local;disaster_map::Viewport viewport;
+    const bool known=mapRepresentative(local);if(known)viewport.bounds=disaster_map::centered(local,100,1.58);
+    disaster_map::Rect map{30,135,736,525};
+    const auto& a=displayedAlerts_;int severity=a.count?a.alerts[0].severity:0;
+    uint32_t code=known&&disasterFresh_&&severity?strtoul(displayedRegion_.weatherCode,nullptr,10):0;
+    disaster_map::renderBase(c,viewport,map,{},code,severity>=3?3:severity);
+    if(known)disaster_map::renderMarker(c,viewport,map,local,false);
+    c.text(800,180,27,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",ink);
+    for(size_t i=0;i<std::min<size_t>(a.count,5);++i)c.text(800,240+int(i)*67,28,a.alerts[i].name,disaster_map::coastColor(a.alerts[i].severity));
+    c.text(800,615,24,disasterFresh_?"区域単位の発表情報":"最新状況未確認",sub);
+    c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
+  }
+  void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
+    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9);c.text(42,90,42,"台風情報　予報地図",ink);
+    std::vector<disaster_map::GeoPoint> points;
+    for(size_t i=0;i<storm.count;++i)if(storm.points[i].coordinates)points.push_back({storm.points[i].latitude,storm.points[i].longitude});
+    disaster_map::Viewport viewport;if(!points.empty())viewport.bounds=disaster_map::boundsOf(points,4.);
+    disaster_map::Rect map{30,135,736,525};disaster_map::renderBase(c,viewport,map);
+    for(size_t i=0;i<storm.count;++i){const auto& p=storm.points[i];if(!p.coordinates)continue;disaster_map::GeoPoint center{p.latitude,p.longitude};
+      disaster_map::renderRadius(c,viewport,map,center,p.radius,rgb(0x8ad9ff),2);
+      disaster_map::renderRadius(c,viewport,map,center,p.stormRadius,rgb(0xf07768),3);
+      disaster_map::renderRadius(c,viewport,map,center,p.warningRadius,rgb(0xf3be67),2);
+      disaster_map::renderMarker(c,viewport,map,center,i==0);
+    }
+    c.text(800,185,30,std::string(storm.number)+"　"+storm.name,ink);c.text(800,225,24,storm.classification,sub);
+    for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];c.text(800,276+int(i)*62,22,std::string(p.label)+"　"+historyTime(p.at),sub);c.text(800,302+int(i)*62,23,p.center,ink);}
+    c.text(42,695,20,"水色 予報円　赤 暴風域　黄 暴風警戒域",sub);
+    c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"台風本文",ink,false,true);disasterNavigation(c);
+  }
+  void drawTsunamiAreas(DisplayCanvas& c){
+    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce);c.text(42,90,42,"津波情報　全国の発表区",ink);
+    auto ledger=displayedLiveTsunami_;unsigned active=0,shown=0;
+    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;
+      if(active++<tsunamiAreaOffset_||shown>=5)continue;
+      int y=150+int(shown++)*96;c.rect(30,y,1220,87,rgb(0x172a3b));
+      c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
+      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);c.text(1220,y+72,22,"地図 ›",accent,true);
+    }
+    if(!active)c.text(50,260,32,"発表区は未確認です",sub);
+    if(tsunamiAreaOffset_>0)c.text(260,696,26,"‹ 前へ",accent,true);
+    if(tsunamiAreaOffset_+5<active)c.text(950,696,26,"次へ ›",accent,true);
+    c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
   }
   void drawDisasterOther(DisplayCanvas& c){
     const auto ink=rgb(0xe9f0f7), sub=rgb(0x9eb3c5), accent=rgb(0xe3bc7c);
     const int64_t now=time(nullptr);
+    if(disasterTab_==2){if(historyMap_)drawQuakeMap(c);else drawHistoryList(c);return;}
+    if(disasterTab_==3&&disasterPage_==0){drawTsunamiMap(c);return;}
+    if(disasterTab_==3&&disasterPage_==1){drawTsunamiHistory(c);return;}
+    if(disasterTab_==3&&disasterPage_==2){drawTsunamiAreas(c);return;}
     if(disasterTab_==1){
       c.text(70,100,48,"気象庁　台風情報",ink);
       const auto& data=displayedTyphoons_;
@@ -1895,6 +2240,7 @@ class App {
       if(!fresh)c.text(70,175,32,"最新状況未確認",accent);
       if(data&&data->count){
         const auto& storm=data->storms[std::min<size_t>(disasterPage_,data->count-1)];
+        if(typhoonMap_){drawTyphoonMap(c,storm);return;}
         c.text(70,225,40,std::string(storm.number)+"　"+storm.name+"　"+storm.classification,ink);
         c.text(70,280,32,std::string(storm.size)+"　"+storm.strength+"　"+storm.reportedAt,sub);
         for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];int y=350+int(i)*66;
@@ -1902,29 +2248,10 @@ class App {
           c.text(70,y+30,23,p.center,ink);
           c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
         }
-        if(data->count>1)c.text(1190,680,28,"次の台風 ›",ink,true);
+        if(data->count>1){c.text(1190,642,28,"次の台風 ›",ink,true);}
+        c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
       }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
       else c.text(70,300,36,"台風情報未取得",sub);
-    }else if(disasterTab_==2){
-      c.text(70,100,48,"地震情報　DMDATA.JP",ink);
-      const auto& data=displayedSeismic_;
-      if(displayedLiveQuake_&&displayedLiveQuake_->valid){const auto& live=*displayedLiveQuake_;const auto& q=live.quake;
-        c.text(70,185,28,"ライブ発表　"+std::string(q.reportedAt),sub);
-        c.text(70,268,46,live.canceled?"取消":q.hypocenter[0]?q.hypocenter:"震央未確認",ink);
-        c.text(70,342,34,std::string("全国最大震度　")+(q.maxIntensity[0]?q.maxIntensity:"未確認"),ink);
-        c.text(70,406,30,q.localObserved?std::string(q.localName)+"　観測震度 "+q.localIntensity:"当地の観測震度は未確認",sub);
-        c.text(70,472,28,q.occurredAt[0]?std::string("発生　")+q.occurredAt:"発生時刻未確認",sub);
-      }else if(!data||!data->meta.available)c.text(70,240,38,"地震情報未確認",accent);
-      else{
-        c.text(70,165,26,"履歴情報　最終確認 "+marketTimestamp(data->meta.fetchedAt),sub);
-        for(size_t i=0;i<std::min<size_t>(data->quakeCount,5);++i){auto& q=data->quakes[i];int y=230+int(i)*87;
-          c.text(70,y,30,q.hypocenter[0]?q.hypocenter:"震央未確認",ink);
-          c.text(70,y+34,23,q.reportedAt,sub);
-          c.text(1170,y,28,std::string("最大震度 ")+(q.maxIntensity[0]?q.maxIntensity:"不明")+(q.magnitude>=0?"　M "+number(q.magnitude,1):""),ink,true);
-          c.text(1170,y+34,24,q.localObserved?std::string(q.localName)+"　震度 "+q.localIntensity:"監視地域の観測未確認",sub,true);
-        }
-        if(!data->quakeCount)c.text(70,240,32,"履歴を確認できません",sub);
-      }
     }else{
       c.text(70,100,48,"津波情報　DMDATA.JP",ink);
       const auto& data=displayedSeismic_;
@@ -2201,6 +2528,9 @@ class App {
     struct timeval t{1797747840, 0};
     settimeofday(&t, nullptr);
 #else
+    if (xTaskCreatePinnedToCore(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY)!=pdPASS)status("履歴データ取得タスク起動失敗");
+    seismicQueue_=xQueueCreate(4,sizeof(SeismicMessage));
+    if(!seismicQueue_||xTaskCreatePinnedToCore(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
     if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
       status("緊急地震速報タスク起動失敗");
     if (xTaskCreatePinnedToCore(disasterTask, "pixovue-alerts", 49152, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
@@ -2237,6 +2567,16 @@ class App {
       xQueueOverwrite(chimeQueue_, &volume);
     }
     const auto touch = platform_.touch();
+    const bool mapOpen=disasterDetail_&&((disasterTab_==2&&historyMap_)||(disasterTab_==3&&disasterPage_==0))&&!eewDetail_;
+    if(mapOpen&&touch.pressed&&touch.x<765&&touch.y>=190&&touch.y<650){
+      auto& viewport=disasterTab_==3?tsunamiViewport_:quakeViewport_;
+      if(touch.count>=2&&touch.x2>=0){float distance=std::hypot(float(touch.x-touch.x2),float(touch.y-touch.y2));if(pinchDistance_>8&&distance>8){disaster_map::zoom(viewport,distance/pinchDistance_);dirty_=true;}pinchDistance_=distance;mapGesture_=true;}
+      else if(touch.count==1&&mapGesture_&&pinchDistance_==0){disaster_map::pan(viewport,touch.x-mapTouchX_,touch.y-mapTouchY_);dirty_=true;}
+      else if(touch.count==1&&!mapGesture_){mapGesture_=true;}
+      mapTouchX_=touch.x;mapTouchY_=touch.y;pinchDistance_=touch.count>=2?pinchDistance_:0;
+    }
+    if(mapGesture_&&touch.released){mapGesture_=false;pinchDistance_=0;touchDown_=false;return;}
+
     if (touch.pressed && !touchDown_ && touch.count == 1) {
       touchDown_ = true;
       downX_ = touch.x;
@@ -2256,11 +2596,44 @@ class App {
       if(eewDetail_){
         if(touch.y>platform_.display().height()-140 && touch.x<platform_.display().width()/2){
           xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
-        }else if(touch.y>platform_.display().height()-140)eewDetail_=false;
+        }else if(touch.y>platform_.display().height()-140){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
-        if(touch.y>=platform_.display().height()-81){
-          if(touch.x>=40&&touch.x<904){disasterTab_=(touch.x-40)/216;disasterPage_=0;disasterDetailUntil_=0;}
+        if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
+        else if(disasterTab_==2&&touch.y<719){
+          if(historyMap_){
+            if(touch.y>=660&&touch.x<490){if(touch.x<180)quakeViewportReady_=false;else if(touch.x<334){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
+            else if(touch.y>=660&&touch.x>=1000)historyMap_=false;
+            else if(touch.y>=520&&touch.y<660&&touch.x>=784&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
+          }else if(touch.y<110&&touch.x>=900&&historyNew_){historyNew_=false;resetHistoryFilter();}
+          else if(touch.y>=241&&touch.y<=307){
+            if(touch.x<465){int i=std::clamp((touch.x-30)/145,0,2);constexpr int days[]={1,7,30};historyDays_=days[i];}
+            else if(touch.x>=800&&touch.x<950)historyLocal_=!historyLocal_;
+            else if(touch.x>=960)historyMinimum_=historyMinimum_%9+1;
+            resetHistoryFilter();
+          }else if(shownHistoryPage_){
+            if(touch.y>=112&&touch.y<230&&shownHistoryPage_->count){openHistoryEntry(shownHistoryPage_->entries[0]);}
+            else if(touch.y>=352&&touch.y<655){int index=historyOffset_+std::max(0,(touch.y-360)/59);if(index<int(shownHistoryPage_->count))openHistoryEntry(shownHistoryPage_->entries[index]);}
+            else if(touch.y>=655&&touch.x>=820){
+              if(touch.x>=1000){if(size_t(historyOffset_+5)<shownHistoryPage_->count)historyOffset_+=5;else if(shownHistoryPage_->nextCursor[0]){if(historyCursors_.size()>historyCursorIndex_+1)historyCursors_.resize(historyCursorIndex_+1);historyCursors_.push_back(shownHistoryPage_->nextCursor);++historyCursorIndex_;historyOffset_=0;requestHistory(false,nullptr,historyCursors_.back().c_str());}}
+              else if(historyOffset_>=5)historyOffset_-=5;else if(historyCursorIndex_>0){--historyCursorIndex_;historyOffset_=0;requestHistory(false,nullptr,historyCursors_[historyCursorIndex_].c_str());}
+            }
+          }
+          dirty_=true;
+        }else if(disasterTab_==3&&disasterPage_==2&&touch.y>=150&&touch.y<630&&displayedLiveTsunami_){
+          unsigned index=tsunamiAreaOffset_+unsigned((touch.y-150)/96),seen=0;
+          for(size_t i=0;i<displayedLiveTsunami_->areaCount;++i){const auto& a=displayedLiveTsunami_->areas[i];if(!a.active||a.cancel)continue;if(seen++==index){strlcpy(tsunamiSelectedCode_,a.code,sizeof(tsunamiSelectedCode_));tsunamiViewportReady_=false;disasterPage_=0;break;}}
+          dirty_=true;
+        }else if(disasterTab_==3&&disasterPage_==0&&touch.x>=784&&touch.y>=545&&touch.y<675){disasterPage_=2;tsunamiAreaOffset_=0;dirty_=true;}
+        else if(disasterTab_==3&&disasterPage_==2&&touch.y>=660&&touch.y<719){
+          if(touch.x>=1085)disasterPage_=0;else if(touch.x>=785)tsunamiAreaOffset_+=5;else if(touch.x<300&&tsunamiAreaOffset_>=5)tsunamiAreaOffset_-=5;dirty_=true;
+        }else if(disasterTab_==3&&touch.y>=660&&touch.y<719){if(touch.x<180){tsunamiSelectedCode_[0]=0;tsunamiViewport_.bounds={20,122,46,154};tsunamiViewport_.zoom=1;tsunamiViewport_.panX=tsunamiViewport_.panY=0;tsunamiViewportReady_=true;disasterPage_=0;}else if(touch.x>=1085){if(disasterPage_==1)disasterPage_=0;else{disasterPage_=1;tsunamiHistoryOffset_=0;requestHistory(false,nullptr,nullptr,true);}}
+          else if(disasterPage_==1&&touch.x>=785&&shownTsunamiHistory_){if(tsunamiHistoryOffset_+5<shownTsunamiHistory_->count)tsunamiHistoryOffset_+=5;else if(shownTsunamiHistory_->nextCursor[0]){tsunamiHistoryOffset_=0;requestHistory(false,nullptr,shownTsunamiHistory_->nextCursor,true);}}
+          else if(touch.x>=935){disasterDetail_=false;disasterDetailUntil_=0;}
+          else if(touch.x>=785){xSemaphoreTake(lock_,portMAX_DELAY);tsunamiMuted_=true;xSemaphoreGive(lock_);}
+          dirty_=true;}
+        else if(touch.y>=platform_.display().height()-81){
+          if(touch.x>=40&&touch.x<904){disasterTab_=(touch.x-40)/216;weatherMap_=typhoonMap_=false;historyMap_=false;tsunamiViewportReady_=false;disasterPage_=0;disasterDetailUntil_=0;if(disasterTab_==2&&(!shownHistoryPage_||historyNew_)){historyNew_=false;resetHistoryFilter();}}
           else if(touch.x>=1008)disasterDetail_=false;
         }else if(touch.y>=620&&touch.x>=850){
           if(disasterTab_==0&&displayedAlerts_.count>4)disasterPage_=(disasterPage_+1)%int((displayedAlerts_.count-1+2)/3);
@@ -2283,7 +2656,7 @@ class App {
       } else if (settingsOpen_)
         changeSettings(touch.x, touch.y, now);
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
-        disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:0; dirty_ = true;
+        disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else {
         switch (controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_)) {
           case Gesture::Next:
@@ -2335,7 +2708,7 @@ class App {
       platform_.setBrightness(brightness);
       lastBrightness_ = brightness;
     }
-    const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed;
+    const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     refreshDeviceStatus(now, epoch, scene, ui);
     if (diagnosticOpen_ && !eewDetail_) {
       deviceStatusDrawn_ = false;

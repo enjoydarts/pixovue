@@ -12,12 +12,17 @@ int main() {
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
   assert(defaults.brightnessPct == 55 && defaults.rotation[5].enabled && !defaults.rotation[6].enabled);
+  assert(!defaults.disaster.tsunamiWarningSound&&!defaults.disaster.tsunamiAdvisorySound);
+  assert(defaults.disaster.tsunamiWarningDay==40&&defaults.disaster.tsunamiWarningNight==25);
+  defaults.disaster.tsunamiWarningSound=true;
+  defaults.disaster.tsunamiAdvisoryNight=17;
   JsonDocument encoded;
   encodeSettings(defaults, encoded);
   std::string roundTrip;
   serializeJson(encoded, roundTrip);
   Settings restored;
   assert(decodeSettings(roundTrip.data(), roundTrip.size(), restored));
+  assert(restored.disaster.tsunamiWarningSound&&restored.disaster.tsunamiAdvisoryNight==17);
   assert(restored.rotation.size() == 10 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   JsonDocument legacyDoc;
   assert(!deserializeJson(legacyDoc, roundTrip));

@@ -2,11 +2,11 @@
 #include "DisasterData.hpp"
 
 namespace pixovue::ambient {
-struct TyphoonPoint { char at[25]{},label[32]{},center[96]{},direction[32]{}; int pressure=-1,wind=-1,gust=-1,speed=-1,radius=-1,stormRadius=-1,warningRadius=-1; };
-struct TyphoonStorm { char id[16]{},number[16]{},name[48]{},classification[48]{},strength[48]{},size[48]{},reportedAt[25]{}; TyphoonPoint points[8]{}; size_t count=0; };
+struct TyphoonPoint { char at[25]{},label[32]{},center[96]{},direction[32]{}; double latitude=0,longitude=0;bool coordinates=false;int pressure=-1,wind=-1,gust=-1,speed=-1,radius=-1,stormRadius=-1,warningRadius=-1; };
+struct TyphoonStorm { char id[16]{},number[16]{},name[48]{},classification[48]{},strength[48]{},size[48]{},reportedAt[32]{}; TyphoonPoint points[8]{}; size_t count=0; };
 struct TyphoonSnapshot { Meta meta{}; TyphoonStorm storms[4]{}; size_t count=0,activeCount=0; bool complete=false; };
-struct Quake { char id[32]{},reportedAt[25]{},occurredAt[25]{},hypocenter[96]{},maxIntensity[12]{},localName[96]{},localIntensity[12]{}; float magnitude=-1,depth=-1; bool localObserved=false; };
-struct Tsunami { char id[32]{},reportedAt[25]{},code[8]{},kindCode[8]{},name[96]{},kind[96]{},arrival[64]{},wave[64]{},station[96]{},stationWave[64]{},stationTime[25]{}; bool cancel=false, active=false, local=false; };
+struct Quake { char id[32]{},reportedAt[32]{},occurredAt[32]{},hypocenter[96]{},maxIntensity[12]{},localName[96]{},localIntensity[12]{}; float magnitude=-1,depth=-1; bool localObserved=false; };
+struct Tsunami { char id[32]{},reportedAt[32]{},code[8]{},kindCode[8]{},name[96]{},kind[96]{},arrival[64]{},wave[64]{},station[96]{},stationWave[64]{},stationTime[32]{}; bool cancel=false, active=false, local=false; };
 inline constexpr size_t kTsunamiRegions=80;
 struct SeismicSnapshot { Meta meta{}; Quake quakes[10]{}; size_t quakeCount=0; Tsunami tsunami[8]{},current[kTsunamiRegions]{}; size_t tsunamiCount=0,currentCount=0; bool earthquakeComplete=false,tsunamiRegionResolved=false,tsunamiNotApplicable=false; };
 inline int optionalNumber(JsonVariantConst value,int limit){double v=0;return finiteNumber(value,0,limit,v)?static_cast<int>(std::lround(v)):-1;}
@@ -29,6 +29,7 @@ inline bool decodeTyphoons(const uint8_t* b,size_t n,int64_t now,TyphoonSnapshot
       if(s.count==8){out.complete=false;break;}
       auto& z=s.points[s.count++];if(!copyText(q["at"],z.at,sizeof(z.at))||!copyText(q["label"],z.label,sizeof(z.label)))return false;
       copyText(q["center"],z.center,sizeof(z.center),false);copyText(q["direction"],z.direction,sizeof(z.direction),false);
+      z.coordinates=finiteNumber(q["latitude"],-90,90,z.latitude)&&finiteNumber(q["longitude"],-180,180,z.longitude);
       z.pressure=optionalNumber(q["pressureHpa"],1200);z.wind=optionalNumber(q["windMps"],150);z.gust=optionalNumber(q["gustMps"],200);z.speed=optionalNumber(q["speedKmh"],300);
       z.radius=optionalNumber(q["radiusKm"],3000);z.stormRadius=optionalNumber(q["stormRadiusKm"],3000);z.warningRadius=optionalNumber(q["warningRadiusKm"],3000);
     }

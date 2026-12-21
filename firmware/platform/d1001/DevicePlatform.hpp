@@ -231,6 +231,7 @@ class DevicePlatform {
     const auto point = tab5::landscapeFromPortrait(sample.rawX, sample.rawY, 800, 1280);
     sample.x = point.x;
     sample.y = point.y;
+    if(count>=2){const auto second=tab5::landscapeFromPortrait(points[1].x,points[1].y,800,1280);sample.x2=second.x;sample.y2=second.y;}
     sample.count = count;
     sample.pressed = true;
     lastX_ = sample.x;

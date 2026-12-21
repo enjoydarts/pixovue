@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from 'cf/config';
+import { bindings, defineConfig, triggers } from 'cf/config';
 const fixtureDb='00000000-0000-4000-8000-000000000001';
 export default defineConfig(({mode})=>{
   const live=mode==='live';
@@ -14,6 +14,7 @@ export default defineConfig(({mode})=>{
   return {worker:{
     name:live?'pixovue-ambient-api':'pixovue-ambient-fixture',
     entrypoint:'./src/index.ts',compatibilityDate:'2026-12-20',workersDev:live,previewUrls:false,
+    triggers:enabled('dmdata')?[triggers.scheduled({schedule:'*/15 * * * *'})]:[],
     observability:{enabled:true,logs:{enabled:true,invocationLogs:false},traces:{enabled:false}},
     env:{
       DB:bindings.d1({id:live?databaseId!:fixtureDb}),MODE:bindings.text(live?'live':'fixture'),

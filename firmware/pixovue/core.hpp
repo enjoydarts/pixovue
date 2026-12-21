@@ -43,6 +43,8 @@ struct DisasterConfig {
   bool nightWarning = true, nightForecast = false;
   bool nationwideWarning = false;
   uint8_t warningDay = 40, warningNight = 25, forecastDay = 20, forecastNight = 20;
+  bool tsunamiWarningSound = false, tsunamiAdvisorySound = false;
+  uint8_t tsunamiWarningDay = 40, tsunamiWarningNight = 25, tsunamiAdvisoryDay = 20, tsunamiAdvisoryNight = 15;
   uint8_t forecastThreshold = 4;
 };
 struct Settings {
@@ -84,7 +86,8 @@ inline bool valid(const Settings& s) {
       s.nightFromMinute == s.nightUntilMinute || s.chime.volumePct > 100 || s.chime.fromMinute >= 1440 ||
       s.chime.untilMinute >= 1440 || s.chime.fromMinute == s.chime.untilMinute ||
       s.disaster.warningDay > 100 || s.disaster.warningNight > 100 || s.disaster.forecastDay > 100 ||
-      s.disaster.forecastNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
+      s.disaster.forecastNight > 100 || s.disaster.tsunamiWarningDay > 100 || s.disaster.tsunamiWarningNight > 100 ||
+      s.disaster.tsunamiAdvisoryDay > 100 || s.disaster.tsunamiAdvisoryNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
     return false;
   std::array<bool, kRotationCount> seen{};
   for (const auto& e : s.rotation) {

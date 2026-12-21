@@ -4,12 +4,19 @@ import {isoSeconds,makeEnvelope,type Envelope} from '../types.ts';
 
 const feedBase='https://www.data.jma.go.jp/developer/xml/feed/';
 const currentUrl='https://www.jma.go.jp/bosai/typhoon/data/targetTc.json';
-export type TyphoonPoint={at:string;label:string;center:string|null;pressureHpa:number|null;windMps:number|null;gustMps:number|null;direction:string|null;speedKmh:number|null;radiusKm:number|null;stormRadiusKm:number|null;warningRadiusKm:number|null};
+export type TyphoonPoint={at:string;label:string;center:string|null;latitude?:number|null;longitude?:number|null;pressureHpa:number|null;windMps:number|null;gustMps:number|null;direction:string|null;speedKmh:number|null;radiusKm:number|null;stormRadiusKm:number|null;warningRadiusKm:number|null};
 export type Typhoon={id:string;number:string|null;name:string|null;classification:string|null;strength:string|null;size:string|null;reportedAt:string;points:TyphoonPoint[]};
 export type TyphoonPayload={version:1;coverage:'complete'|'partial';storms:Typhoon[];activeCount:number;checkedAt:string;reason?:string};
 function number(n:XmlNode|undefined):number|null {const t=text(n),v=t===null?NaN:Number(t);return Number.isFinite(v)&&v>=0?v:null;}
 function typed(n:XmlNode|undefined,local:string,type:string,unit?:string):XmlNode|undefined{return descendants(n,local).find(x=>x.attrs.type===type&&(!unit||x.attrs.unit===unit));}
-function radius(n:XmlNode|undefined,type:string):number|null {const circle=descendants(n,'Circle').find(c=>c.attrs.type===type);return number(descendants(circle,'Radius').find(x=>x.attrs.unit==='km'));}
+function radius(n:XmlNode|undefined,type:string):number|null {
+ const circle=descendants(n,'Circle').find(c=>c.attrs.type===type)??descendants(descendants(n,'WarningAreaPart').find(c=>c.attrs.type===type),'Circle')[0];
+ const axes=descendants(circle,'Axis');
+ // Directional radii describe an asymmetric wind field. Only an explicit
+ // all-direction radius can be rendered as a circle around its center.
+ if(axes.length!==1||child(axes[0],'Direction')?.attrs.condition!=='全域')return null;
+ return number(descendants(axes[0],'Radius').find(x=>x.attrs.unit==='km'));
+}
 export function parseTyphoon(xml:string):{storm:Typhoon;cancel:boolean}|null {
  const report=reportParts(xml,'meteorology1');if(!report||!/^TC\d{4}$/.test(report.eventId))return null;
  if(report.kind==='取消')return {storm:{id:report.eventId,number:null,name:null,classification:null,strength:null,size:null,reportedAt:report.at,points:[]},cancel:true};
@@ -19,8 +26,9 @@ export function parseTyphoon(xml:string):{storm:Typhoon;cancel:boolean}|null {
   const label=time?.attrs.type??'';if(!label)continue;
   const center=descendants(info,'CenterPart')[0],wind=descendants(info,'WindPart')[0];
   const current=label==='実況';if(current){const call=descendants(info,'TyphoonNamePart')[0],classes=descendants(info,'ClassPart')[0];name=text(call,'NameKana')??text(call,'Name');numberText=text(call,'Number');classification=text(classes,'TyphoonClass');strength=text(classes,'IntensityClass');size=text(classes,'AreaClass');}
-  const coordinate=typed(center,'Coordinate','中心位置（度）')??descendants(center,'BasePoint').find(x=>x.attrs.type==='中心位置（度）');
-  points.push({at:isoSeconds(new Date(at)),label,center:coordinate?.attrs.description??text(coordinate),pressureHpa:number(typed(center,'Pressure','中心気圧','hPa')),
+  const coordinate=typed(center,'Coordinate','中心位置（度）')??descendants(info,'BasePoint').find(x=>x.attrs.type==='中心位置（度）');
+  const match=coordinate?.text.match(/^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)\/$/);const lat=match?Number(match[1]):NaN,lon=match?Number(match[2]):NaN;
+  points.push({at:isoSeconds(new Date(at)),label,center:coordinate?.attrs.description??text(coordinate),latitude:Number.isFinite(lat)&&Math.abs(lat)<=90?lat:null,longitude:Number.isFinite(lon)&&Math.abs(lon)<=180?lon:null,pressureHpa:number(typed(center,'Pressure','中心気圧','hPa')),
     windMps:number(typed(wind,'WindSpeed','最大風速','m/s')),gustMps:number(typed(wind,'WindSpeed','最大瞬間風速','m/s')),direction:text(typed(center,'Direction','移動方向')),
     speedKmh:number(typed(center,'Speed','移動速度','km/h')),radiusKm:radius(info,'予報円'),stormRadiusKm:radius(info,'暴風域'),warningRadiusKm:radius(info,'暴風警戒域')});
  }

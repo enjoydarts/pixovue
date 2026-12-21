@@ -40,7 +40,7 @@ inline void start(void* arg,const XML_Char* name,const XML_Char** attrs){
   if(x.stack.empty()&&(c.name!="Report"||c.ns!=eew::detail::rootNs)){x.reject();return;}
   for(;attrs&&*attrs;attrs+=2)if(!strcmp(attrs[0],"description"))c.type=attrs[1];
   x.stack.push_back(std::move(c));
-  if(x.path({"Report","Body","Tsunami","Forecast","Item"})){x.area={};x.code.clear();x.kindCode.clear();}
+  if(x.path({"Report","Body","Tsunami","Forecast","Item"})||x.path({"Report","Body","Tsunami","Observation","Item"})){x.area={};x.code.clear();x.kindCode.clear();}
   if(x.path({"Report","Body","Intensity","Observation","Pref","Area"})){x.areaCode.clear();x.areaName.clear();x.areaIntensity.clear();}
   if(x.path({"Report","Body","Intensity","Observation","Pref","Area","City"})){x.cityCode.clear();x.cityName.clear();x.cityIntensity.clear();}
 }
@@ -73,6 +73,13 @@ inline void end(void* arg,const XML_Char*){
     };
     if(x.path({"Report","Body","Intensity","Observation","Pref","Area"}))match(x.areaCode,x.areaName,x.areaIntensity);
     if(x.path({"Report","Body","Intensity","Observation","Pref","Area","City"}))match(x.cityCode,x.cityName,x.cityIntensity);
+    if(x.path({"Report","Body","Tsunami","Observation","Item","Area","Code"}))x.code=c.text;
+    if(x.path({"Report","Body","Tsunami","Observation","Item","Area","Name"}))copy(x.area.name,sizeof(x.area.name),c.text);
+    if(x.path({"Report","Body","Tsunami","Observation","Item","Station","Name"})&&!x.area.stationWave[0])copy(x.area.station,sizeof(x.area.station),c.text);
+    if(x.path({"Report","Body","Tsunami","Observation","Item","Station","MaxHeight","DateTime"})&&!x.area.stationWave[0])copy(x.area.stationTime,sizeof(x.area.stationTime),c.text);
+    if(x.path({"Report","Body","Tsunami","Observation","Item"})&&x.area.station[0]&&x.area.stationWave[0]&&x.result->areaCount<x.result->areas.size()){
+      copy(x.area.code,sizeof(x.area.code),x.code);x.result->areas[x.result->areaCount++]=x.area;
+    }
     if(x.path({"Report","Body","Tsunami","Forecast","Item","Area","Code"}))x.code=c.text;
     if(x.path({"Report","Body","Tsunami","Forecast","Item","Area","Name"}))copy(x.area.name,sizeof(x.area.name),c.text);
     if(x.path({"Report","Body","Tsunami","Forecast","Item","Category","Kind","Name"}))copy(x.area.kind,sizeof(x.area.kind),c.text);
@@ -81,16 +88,16 @@ inline void end(void* arg,const XML_Char*){
     if(x.path({"Report","Body","Tsunami","Forecast","Item"})){
       bool active=x.kindCode=="51"||x.kindCode=="52"||x.kindCode=="53"||x.kindCode=="62";
       bool inactive=x.kindCode=="00"||x.kindCode=="50"||x.kindCode=="60"||x.kindCode=="71";
-      bool major=active&&x.kindCode!="62";
       bool local=matchesRegion(x.code.c_str(),x.region.tsunamiCode,x.region.tsunamiCount);
       if((active||inactive)&&x.code.size()==3&&x.area.name[0]&&x.area.kind[0]&&x.result->areaCount<x.result->areas.size()){
         copy(x.area.code,sizeof(x.area.code),x.code);copy(x.area.kindCode,sizeof(x.area.kindCode),x.kindCode);
         x.area.active=active;x.area.local=local;
-        x.result->areas[x.result->areaCount++]=x.area;x.result->major|=major||(local&&active);
+        x.result->areas[x.result->areaCount++]=x.area;x.result->major|=active;
       }
     }
   }
   if(c.ns==std::string(eew::detail::rootNs)+"elementBasis1/"){
+    if(x.path({"Report","Body","Tsunami","Observation","Item","Station","MaxHeight","TsunamiHeight"})&&!x.area.stationWave[0])copy(x.area.stationWave,sizeof(x.area.stationWave),c.type.empty()?c.text:c.type);
     if(x.path({"Report","Body","Tsunami","Forecast","Item","MaxHeight","TsunamiHeight"}))copy(x.area.wave,sizeof(x.area.wave),c.type.empty()?c.text:c.type);
     if(x.path({"Report","Body","Earthquake","Magnitude"})){char* tail=nullptr;float value=strtof(c.text.c_str(),&tail);if(tail&&!*tail&&std::isfinite(value)&&value>=0&&value<=10)q.magnitude=value;}
   }
@@ -120,7 +127,7 @@ inline int tsunamiSeverity(const Tsunami& area){
   if(!area.active||area.cancel)return 0;
   if(!strcmp(area.kindCode,"52")||!strcmp(area.kindCode,"53"))return 3;
   if(!strcmp(area.kindCode,"51"))return 2;
-  return !strcmp(area.kindCode,"62")&&area.local?1:0;
+  return !strcmp(area.kindCode,"62")?1:0;
 }
 inline int64_t tsunamiTime(const Tsunami& area){int64_t value=0;return eew::detail::epoch(area.reportedAt,value)?value:0;}
 // Merge explicit updates by official forecast-area code. A partial response or
@@ -128,12 +135,33 @@ inline int64_t tsunamiTime(const Tsunami& area){int64_t value=0;return eew::deta
 inline bool mergeTsunamiArea(LiveSeismic& ledger,const Tsunami& next){
   if(!next.code[0]||!tsunamiTime(next))return false;
   for(size_t i=0;i<ledger.areaCount;++i){auto& old=ledger.areas[i];if(strcmp(old.code,next.code))continue;
-    if(tsunamiTime(next)<=tsunamiTime(old))return false;
+    if(tsunamiTime(next)<=tsunamiTime(old)){
+      // Recovery can carry a newer measurement with the same forecast version.
+      // Update the observation alone; the warning state stays authoritative.
+      if(tsunamiTime(next)==tsunamiTime(old)&&!strcmp(next.id,old.id)&&next.station[0]&&next.stationWave[0]){
+        int64_t incoming=0,previous=0;
+        eew::detail::epoch(next.stationTime,incoming);eew::detail::epoch(old.stationTime,previous);
+        if(incoming>=previous&&(!old.stationWave[0]||strcmp(old.stationWave,next.stationWave)||strcmp(old.stationTime,next.stationTime))){
+          live_detail::copy(old.station,sizeof(old.station),next.station);live_detail::copy(old.stationWave,sizeof(old.stationWave),next.stationWave);live_detail::copy(old.stationTime,sizeof(old.stationTime),next.stationTime);
+          return true;
+        }
+      }
+      return false;
+    }
     if(next.cancel&&strcmp(old.id,next.id))return false;
     old=next;if(next.cancel)old.active=false;return true;
   }
   if(ledger.areaCount>=ledger.areas.size()||next.cancel)return false;
   ledger.areas[ledger.areaCount++]=next;return true;
+}
+inline bool mergeTsunamiObservation(LiveSeismic& ledger,const Tsunami& next){
+ if(next.cancel||!next.station[0]||!next.stationWave[0])return false;
+ for(size_t i=0;i<ledger.areaCount;++i){
+   auto& old=ledger.areas[i];if(strcmp(old.code,next.code)||strcmp(old.id,next.id)||tsunamiTime(next)<tsunamiTime(old))continue;
+   int64_t newer=0,prior=0;eew::detail::epoch(next.stationTime,newer);eew::detail::epoch(old.stationTime,prior);if(newer<prior)return false;
+   live_detail::copy(old.station,sizeof(old.station),next.station);live_detail::copy(old.stationWave,sizeof(old.stationWave),next.stationWave);live_detail::copy(old.stationTime,sizeof(old.stationTime),next.stationTime);return true;
+ }
+ return false;
 }
 inline void normalizeTsunamiLedger(LiveSeismic& ledger,const Region& region,int64_t now){
   int64_t until=0;const bool valid=region.meta.available&&isoEpoch(region.validUntil,until)&&now<until;
