@@ -14,6 +14,7 @@ export default defineConfig(({mode})=>{
   return {worker:{
     name:live?'pixovue-ambient-api':'pixovue-ambient-fixture',
     entrypoint:'./src/index.ts',compatibilityDate:'2026-12-20',workersDev:live,previewUrls:false,
+    domains:live&&process.env.PIXOVUE_API_DOMAIN?[process.env.PIXOVUE_API_DOMAIN]:undefined,
     triggers:enabled("infra")?[triggers.scheduled({schedule:"*/5 * * * *"})]:enabled("dmdata")?[triggers.scheduled({schedule:"*/15 * * * *"})]:[],
     observability:{enabled:true,logs:{enabled:true,invocationLogs:false},traces:{enabled:false}},
     env:{

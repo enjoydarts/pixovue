@@ -239,7 +239,6 @@ class App {
     static_cast<App*>(context)->ambientNetwork();
     vTaskDelete(nullptr);
   }
-  static void infraTask(void* context) { static_cast<App*>(context)->infraNetwork(); vTaskDeleteWithCaps(nullptr); }
   static void historyTask(void* context){static_cast<App*>(context)->historyNetwork();vTaskDeleteWithCaps(nullptr);}
   static void disasterTask(void* context) {
     static_cast<App*>(context)->disasterNetwork();
@@ -724,6 +723,7 @@ class App {
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     constexpr unsigned trafficIndex = count - 1;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
+    uint32_t infraNext=0,infraFailures=0,infraReadySince=0;
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
@@ -734,7 +734,7 @@ class App {
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
         notBefore = mapAt = now;
-        mapFailures = 0;
+        mapFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
       }
       for (unsigned i = 0; i < count; ++i) {
@@ -742,11 +742,13 @@ class App {
         if ((mask & bit) && !(previousMask & bit)) next[i] = now;
       }
       previousMask = mask;
+      bool acquired=false;
       if (endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
           static_cast<int32_t>(now - notBefore) >= 0) {
         for (unsigned i = 0; i < count; ++i) {
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
+          acquired=true;
           auto result = miruba::fetchApi(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
@@ -773,10 +775,12 @@ class App {
         }
         if ((mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - mapAt) >= 0) {
+          acquired=true;
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
         }
       }
+      if(!acquired)infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }
@@ -810,13 +814,12 @@ class App {
     auto response=miruba::fetchApi(config,path,method,body,capacity,timeout,contentMode);
     infraHttp_=response.status;return response;
   }
-  void infraNetwork(){
-    uint32_t generation=0,next=0,failures=0,readySince=0;AmbientEndpoint endpoint{};auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
-    for(;;){uint32_t now=millis();if(generation!=ambientGeneration_){xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;xSemaphoreGive(lock_);next=now;failures=0;readySince=0;}
+  void infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
+    const uint32_t now=millis();
       const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
       if(!connected)readySince=0;
       else if(!readySince)readySince=now;
-      const bool networkSettled=readySince&&now-readySince>=45000;
+      const bool networkSettled=readySince&&now-readySince>=15000;
       xSemaphoreTake(lock_,portMAX_DELAY);const bool detailPending=infraSelectedId_[0]&&!infraDetailReady_;xSemaphoreGive(lock_);
       if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&networkSettled&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&(static_cast<int32_t>(now-next)>=0||detailPending)){
         auto r=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
@@ -824,8 +827,7 @@ class App {
         char selected[192]{},cursor[128]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));xSemaphoreGive(lock_);if(selected[0]){char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);auto dr=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);auto d=disasterStorage<infra::Detail>();if(dr.status==200&&dr.error==miruba::FetchError::None&&d&&infra::decodeDetail(body,dr.length,*d)){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(infraSelectedId_,selected)&&!strcmp(infraDetailCursor_,cursor)){infraDetailPublished_=d;infraDetailReady_=true;}xSemaphoreGive(lock_);}}
         if(static_cast<int32_t>(millis()-next)>=0)downloadInfraLogo(endpoint);
         if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
-      }vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+      }
   }
   void downloadInfraLogo(const AmbientEndpoint& endpoint){
     char hash[65]{};xSemaphoreTake(lock_,portMAX_DELAY);for(size_t i=infraOffset_;infraPublished_&&i<std::min<size_t>(infraPublished_->serviceCount,infraOffset_.load()+12);++i){auto& candidate=infraPublished_->services[i];if(strlen(candidate.logoHash)!=64)continue;bool found=false;for(auto& entry:infraLogos_)if(!strcmp(entry.hash,candidate.logoHash)){entry.used=++logoClock_;found=true;break;}if(!found){strlcpy(hash,candidate.logoHash,sizeof(hash));break;}}xSemaphoreGive(lock_);if(!hash[0])return;
@@ -2644,7 +2646,6 @@ class App {
     settimeofday(&t, nullptr);
 #else
     if (xTaskCreatePinnedToCoreWithCaps(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("履歴データ取得タスク起動失敗");
-    if (xTaskCreatePinnedToCoreWithCaps(infraTask,"pixovue-infra",32768,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("稼働情報タスク起動失敗");
     seismicQueue_=xQueueCreate(4,sizeof(SeismicMessage));
     if(!seismicQueue_||xTaskCreatePinnedToCoreWithCaps(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
     if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)

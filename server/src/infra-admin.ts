@@ -107,7 +107,7 @@ async function refreshLogo(env:InfraAdminEnv,id:string,domain:string,now:Date,fe
  if(!png.ok||!png.headers.get('content-type')?.includes('image/png'))throw Error('logo_download_failed');
  return publishLogo(env.DB,env.INFRA_LOGOS,id,domain,'dark:'+id,await limited(png,maxImage),false,now);
 }
-const officialDomains:Record<string,string>={aws:'aws.amazon.com',github:'github.com',cloudflare:'cloudflare.com',openai:'openai.com',gcp:'cloud.google.com',soracom:'soracom.io',vercel:'vercel.com',upstash:'upstash.com',anthropic:'anthropic.com',docker:'docker.com',npm:'npmjs.com',pypi:'pypi.org',sentry:'sentry.io',fly:'fly.io',resend:'resend.com',posthog:'posthog.com',fastmail:'fastmail.com',kimi:'kimi.ai',openrouter:'openrouter.ai',deepseek:'deepseek.com',otari:'otari.ai',conoha:'conoha.jp',pikapods:'pikapods.com',eodhd:'eodhd.com',jquants:'jpx-jquants.com'};
+const officialDomains:Record<string,string>={aws:'aws.amazon.com',github:'github.com',cloudflare:'cloudflare.com',openai:'openai.com',gcp:'cloud.google.com',soracom:'soracom.io',vercel:'vercel.com',upstash:'upstash.com',anthropic:'anthropic.com',docker:'docker.com',npm:'npmjs.com',pypi:'pypi.org',sentry:'sentry.io',fly:'fly.io',resend:'resend.com',posthog:'posthog.com',fastmail:'fastmail.com',kimi:'kimi.ai',openrouter:'openrouter.ai',deepseek:'deepseek.com',otari:'otari.ai',conoha:'conoha.jp',pikapods:'pikapods.com',eodhd:'eodhd.com',jquants:'jpx-jquants.com',iij:'iijmio.jp',softbank:'softbank.jp',docomo:'docomo.ne.jp',au:'au.com',uq:'uqwimax.jp',rakuten:'network.mobile.rakuten.co.jp'};
 function domainFor(sourceId:string){return officialDomains[sourceId]??new URL(infraSourceRegistry.find(s=>s.id===sourceId)!.officialUrl).hostname.replace(/^www\./,'')}
 function adminPage(nonce:string){
  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pixovue infrastructure</title>
@@ -175,8 +175,9 @@ export async function handleInfraAdmin(request:Request,url:URL,env:InfraAdminEnv
 export async function syncInfraLogos(env:InfraAdminEnv,now:Date,fetcher:typeof fetch=fetch){
  if(env.INFRA_ENABLED!=="true"||!env.DB||!env.INFRA_LOGOS||!env.LOGO_DEV_SECRET_KEY||Number(env.INFRA_LOGO_BUDGET)<2)return;
  const db=env.DB,at=epoch(now);
- const rows=await db.prepare("SELECT s.id,s.source_id FROM infra_services s LEFT JOIN infra_logos l ON l.service_id=s.id AND l.variant='dark:'||s.id LEFT JOIN infra_logo_attempts a ON a.service_id=s.id WHERE s.enabled=1 AND (l.manual IS NULL OR l.manual=0) AND (l.expires_at IS NULL OR l.expires_at<=?1) AND (a.next_due IS NULL OR a.next_due<=?1) ORDER BY s.sort,s.id LIMIT 20").bind(at).all<{id:string;source_id:string}>();
- const row=rows.results.find(s=>officialDomains[s.source_id]&&!['aws','gcp','azure','oci','cf-workers','cf-d1','cf-r2','openai-api','openai-chatgpt','gemini'].includes(s.id));
+ const rows=await db.prepare("SELECT s.id,s.source_id FROM infra_services s LEFT JOIN infra_logos l ON l.service_id=s.id AND l.variant='dark:'||s.id LEFT JOIN infra_logo_attempts a ON a.service_id=s.id WHERE s.enabled=1 AND (l.manual IS NULL OR l.manual=0) AND (l.expires_at IS NULL OR l.expires_at<=?1) AND (a.next_due IS NULL OR a.next_due<=?1) ORDER BY s.sort,s.id LIMIT 64").bind(at).all<{id:string;source_id:string}>();
+ const bundled=new Set(['github','cloudflare','cf-workers','gcp','vercel','upstash','anthropic','docker','npm','pypi','sentry','resend','posthog','openrouter','deepseek','kimi','fly']);
+ const row=rows.results.find(s=>!bundled.has(s.id)&&officialDomains[s.source_id]&&!['aws','gcp','azure','oci','cf-workers','cf-d1','cf-r2','openai-api','openai-chatgpt','gemini'].includes(s.id));
  if(row){
   // Reserve the attempt slot before awaiting the API so overlapping schedules
   // cannot repeatedly charge the same expired logo.
