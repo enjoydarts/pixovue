@@ -4,9 +4,10 @@ import {fetchInfraSource} from './infra-adapters.ts';
 import {isoSeconds,makeEnvelope,type Envelope} from './types.ts';
 import {fetchRecoveryResult,isRecoveryPublic,type InfraObservation} from './infra-recovery-observation.ts';
 import {geminiCaptureState,type GeminiRenderedCapture} from './infra-gemini-status.ts';
+import {readPikaPodsObservation,type PodEnv} from './infra-pikapods.ts';
 import {latestPassiveEvidence,type EvidenceProvider,type PassiveEvidenceSummary} from './infra-evidence.ts';
 
-export type InfraEnv={DB?:D1Database;INFRA_ENABLED?:string;INFRA_RADAR_TOKEN?:string;INFRA_POLL_BATCH?:string;INFRA_RECOVERY_ENABLED?:string;INFRA_JQUANTS_CORRECTIONS_ENABLED?:string;INFRA_EVIDENCE_ENABLED?:string};
+export type InfraEnv={DB?:D1Database;INFRA_ENABLED?:string;INFRA_RADAR_TOKEN?:string;INFRA_POLL_BATCH?:string;INFRA_RECOVERY_ENABLED?:string;INFRA_JQUANTS_CORRECTIONS_ENABLED?:string;INFRA_EVIDENCE_ENABLED?:string}&PodEnv;
 export type Severity='operational'|'degraded'|'partial_outage'|'major_outage'|'unknown';
 export type Quality='fresh'|'partial'|'stale'|'unavailable';
 type Component={id:string;name:string;state?:string;status?:string};
@@ -244,7 +245,7 @@ function serviceObservation(source:SourceRow|undefined,state:ReturnType<typeof s
  if(specific)return specific;
  return {...base,kind:state.eventId?'report_only':state.monitoring==='page'&&observedAt?'page_only':'unknown',status:'unknown'};
 }
-export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date,options:{recovery?:boolean;evidence?:boolean;rendered?:boolean}={}):Promise<Envelope<unknown>|null>{
+export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date,options:{recovery?:boolean;evidence?:boolean;rendered?:boolean;pikapods?:boolean}={}):Promise<Envelope<unknown>|null>{
  const rev=await db.prepare("SELECT value FROM infra_meta WHERE key='revision'").first<{value:string}>(),revision=Number(rev?.value??0)+(options.evidence?Number((await db.prepare("SELECT value FROM infra_meta WHERE key='evidence_revision'").first<{value:string}>())?.value??0):0),at=epoch(now);
  const sourceRows=await db.prepare('SELECT * FROM infra_sources').all<SourceRow>();const sources=new Map(sourceRows.results.map(s=>[s.id,s]));
  if(path.endsWith('/summary')){
@@ -256,12 +257,14 @@ export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date,op
   const observations=options.recovery?await db.prepare('SELECT source_id,evidence_json FROM infra_source_observations').all<{source_id:string;evidence_json:string}>():{results:[]};
   const observationBySource=new Map(observations.results.map(r=>[r.source_id,parse<InfraObservation|null>(r.evidence_json,null)]));
   const rendered=options.rendered&&scopedRows.some(r=>r.source_id==='gemini')?await db.prepare("SELECT observed_at,expires_at,payload_json FROM infra_rendered_status WHERE source_id='gemini'").first<{observed_at:number;expires_at:number;payload_json:string}>():null;
+  const ownerPods=options.pikapods&&scopedRows.some(r=>r.source_id==='pikapods')?await readPikaPodsObservation(db,now):null;
   const passive=options.evidence?await latestPassiveEvidence(db,scopedRows.map(r=>r.source_id as EvidenceProvider),now):[];
   const services=scopedRows.map(s=>{
    const source=sources.get(s.source_id),state=serviceState(s,source,eventRows.results.filter(e=>e.source_id===s.source_id),at,options.recovery);
-   if(!options.recovery&&!options.evidence&&!options.rendered)return state;
+   if(!options.recovery&&!options.evidence&&!options.rendered&&!options.pikapods)return state;
    const passiveEvidence=passive.filter(e=>e.provider===s.source_id).sort((a,b)=>Number(b.status==='self_observed_degraded')-Number(a.status==='self_observed_degraded')||Number(b.route==='direct')-Number(a.route==='direct')).slice(0,3);
    const sourceObservation=observationBySource.get(s.source_id)??null;
+   if(s.source_id==='pikapods'&&ownerPods)return {...state,severity:'unknown' as const,quality:ownerPods.kind==='stale'?'stale' as const:ownerPods.status==='responding'?'fresh' as const:'partial' as const,observation:ownerPods};
    if(s.source_id==='gemini'&&rendered){
     const capture=parse<GeminiRenderedCapture|null>(rendered.payload_json,null);
     if(capture){if(rendered.expires_at<=at)return {...state,severity:'unknown' as const,quality:'stale' as const,observation:{kind:'stale' as const,status:'stale',scope:'Gemini API / Live / AI Studio',observedAt:iso(rendered.observed_at),expiresAt:iso(rendered.expires_at),reason:'rendered status expired'},passiveEvidence};const observed=geminiCaptureState(capture);const severityValue=severity(observed);const observation:InfraObservation={kind:severityValue==='operational'||observed==='under_maintenance'?'official_status':severityValue==='unknown'?'unknown':'official_incident',status:observed,scope:'API・Live・Studio 全tier',observedAt:iso(rendered.observed_at),expiresAt:iso(rendered.expires_at),reason:'official rendered tier dashboard'};

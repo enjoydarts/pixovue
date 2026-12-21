@@ -23,6 +23,7 @@ import { readInfraApi, syncInfra, infraFixture, type InfraEnv } from './infra.ts
 import { handleInfraAdmin, readInfraLogo, syncInfraLogos, type InfraAdminEnv } from './infra-admin.ts';
 import {acceptPassiveBatch,prunePassiveEvidence,type EvidenceEnv} from './infra-evidence.ts';
 import {acceptGeminiCapture,type RenderedEnv} from './infra-rendered-receiver.ts';
+import {syncPikaPods} from './infra-pikapods.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -277,7 +278,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}
     if(env.INFRA_ENABLED!=='true'||!env.DB)return unavailableReason('infra',now,'disabled');
     if(/^\/v1\/pixovue\/infra\/logos\/[a-f0-9]{64}\.png$/.test(url.pathname))return readInfraLogo(env,url.pathname.split("/").at(-1)!.replace(/\.png$/,""),now);
-    try {const result=await readInfraApi(env.DB,url.pathname,url,now,{recovery:env.INFRA_RECOVERY_ENABLED==='true',evidence:env.INFRA_EVIDENCE_ENABLED==='true',rendered:env.INFRA_GEMINI_RENDERED_ENABLED==='true'});return infraResponse(request,result);}
+    try {const result=await readInfraApi(env.DB,url.pathname,url,now,{recovery:env.INFRA_RECOVERY_ENABLED==='true',evidence:env.INFRA_EVIDENCE_ENABLED==='true',rendered:env.INFRA_GEMINI_RENDERED_ENABLED==='true',pikapods:env.INFRA_PIKAPODS_ENABLED==='true'});return infraResponse(request,result);}
     catch{return unavailableReason('infra',now,'upstream_unavailable');}
   }
   if(url.pathname==='/v1/pixovue/seismic-history'||url.pathname.startsWith('/v1/pixovue/seismic-history/')){
@@ -369,6 +370,6 @@ export default {
     if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&controller.scheduledTime%900_000===0){
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
-    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
+    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
   },
 };
