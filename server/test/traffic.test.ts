@@ -23,6 +23,7 @@ function json(v:unknown, headers:Record<string,string>={}) { return new Response
 function database() {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0004_traffic_budget.sql',import.meta.url),'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0005_traffic_auth_recovery.sql',import.meta.url),'utf8'));
   const db={prepare(sql:string){return {bind(...values:number[]){const args=Object.fromEntries(values.map((v,i)=>[String(i+1),v]));const stmt=sqlite.prepare(sql);return {
     run:async()=>({meta:{changes:Number(stmt.run(args).changes)}}),first:async<T>()=>(stmt.get(args) as T|undefined)??null,
   };}};}} as unknown as D1Database;

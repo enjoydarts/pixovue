@@ -13,7 +13,7 @@ export async function reserveTraffic(db: D1Database, now: number, interval: numb
   // SQLite evaluates and writes this single guarded INSERT atomically, including across isolates.
   const result = await db.prepare(`INSERT OR IGNORE INTO traffic_dispatches(dispatched_at)
     SELECT ?1 WHERE (SELECT cooldown_until FROM traffic_budget WHERE id=1) <= ?1
-      AND NOT EXISTS (SELECT 1 FROM traffic_dispatches WHERE dispatched_at > ?2)
+      AND NOT EXISTS (SELECT 1 FROM traffic_dispatches WHERE dispatched_at > ?2 AND auth_rejected=0)
       AND (SELECT COUNT(*) FROM traffic_dispatches WHERE dispatched_at >= ?3 AND dispatched_at < ?4) < ?5
       AND (SELECT COUNT(*) FROM traffic_dispatches WHERE dispatched_at >= ?6) < ?5`)
     .bind(now, now - interval, monthStart, monthEnd, limit, windowStart).run();
@@ -24,7 +24,7 @@ export async function reserveTraffic(db: D1Database, now: number, interval: numb
     return { allowed: true, nextAt: now + interval };
   }
   const row = await db.prepare(`SELECT MAX(cooldown_until,
-    COALESCE((SELECT MAX(dispatched_at + ?1) FROM traffic_dispatches), 0),
+    COALESCE((SELECT MAX(dispatched_at + ?1) FROM traffic_dispatches WHERE auth_rejected=0), 0),
     CASE WHEN (SELECT COUNT(*) FROM traffic_dispatches WHERE dispatched_at >= ?2 AND dispatched_at < ?3) >= ?4 THEN ?3 ELSE 0 END,
     COALESCE((SELECT dispatched_at + ?5 + 1 FROM traffic_dispatches WHERE dispatched_at >= ?6
       ORDER BY dispatched_at DESC LIMIT 1 OFFSET ?7), 0), ?8) AS nextAt FROM traffic_budget WHERE id=1`)
@@ -35,4 +35,11 @@ export async function reserveTraffic(db: D1Database, now: number, interval: numb
 export async function deferTraffic(db: D1Database, until: number): Promise<void> {
   if (!Number.isSafeInteger(until)) throw new Error('invalid traffic cooldown');
   await db.prepare('UPDATE traffic_budget SET cooldown_until=MAX(cooldown_until, ?1) WHERE id=1').bind(until).run();
+}
+
+/** Rejected credentials still consume budget. An operator can resume after
+ * correction without waiting for the normal successful-request interval. */
+export async function recordTrafficAuthFailure(db: D1Database, dispatchedAt: number): Promise<void> {
+  await deferTraffic(db, dispatchedAt + 86400);
+  await db.prepare('UPDATE traffic_dispatches SET auth_rejected=1 WHERE dispatched_at=?1').bind(dispatchedAt).run();
 }

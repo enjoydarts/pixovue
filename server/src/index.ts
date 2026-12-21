@@ -7,7 +7,7 @@ import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologk
 import { fetchAstronomy } from './providers/astronomy.ts';
 import { fetchWeather } from './providers/weather.ts';
 import { fetchTraffic, fetchTrafficLocation, type TrafficEnv } from './providers/traffic.ts';
-import { reserveTraffic, deferTraffic } from './traffic-budget.ts';
+import { reserveTraffic, deferTraffic, recordTrafficAuthFailure } from './traffic-budget.ts';
 import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
@@ -140,8 +140,9 @@ async function trafficResponse(url: URL, env: Env, now: Date, fetcher: typeof fe
       if (error instanceof SourceError) {
         const next = nowS + Math.max(interval,error.retryAfter);
         if (error.status === 401 || error.status === 403) {
-          await deferTraffic(env.DB, nowS + 86400);
-          return json({ error: 'traffic_unavailable' }, 503, { 'Retry-After': '86400' });
+          await recordTrafficAuthFailure(env.DB, nowS);
+          console.info({ event: 'traffic_provider_auth_rejected', status: error.status });
+          return json({ error: 'traffic_credentials_rejected' }, 503, { 'Retry-After': '86400' });
         }
         if (error.status === 429) {
           await deferTraffic(env.DB, next);
