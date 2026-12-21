@@ -223,15 +223,28 @@ export async function readInfraApi(db:D1Database,path:string,url:URL,now:Date):P
  }
  if(path.endsWith('/world')){
   if(url.searchParams.size)return null;
-  const rows=await db.prepare("SELECT * FROM infra_events WHERE kind IN ('outage','anomaly') AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 40").all<EventRow>();
+  const rows=await db.prepare("SELECT * FROM infra_events WHERE kind IN ('outage','anomaly') AND (ended_at IS NULL OR ended_at>=?1) ORDER BY (ended_at IS NULL) DESC,updated_at DESC LIMIT 100").bind(at-7*86400).all<EventRow>();
   const outageIds=new Set(rows.results.filter(e=>e.kind==='outage').map(e=>e.external_id));
   const radar=[...sources.values()].filter(s=>s.id.startsWith('radar-'));
   const latest=Math.max(0,...radar.map(s=>s.last_success??0));
-  const candidates=rows.results.filter(e=>e.kind==='outage'||!outageIds.has(details(e).linkedId));
+  const candidates=rows.results;
+  const awsSource=sources.get('aws');
+  const aws=await db.prepare("SELECT * FROM infra_events WHERE source_id='aws' AND kind!='maintenance' AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 40").all<EventRow>();
+  const countryByRegion:Record<string,string>={'us-east-1':'US','us-east-2':'US','us-west-1':'US','us-west-2':'US','af-south-1':'ZA','ap-east-1':'HK','ap-east-2':'TW','ap-south-1':'IN','ap-south-2':'IN','ap-northeast-1':'JP','ap-northeast-2':'KR','ap-northeast-3':'JP','ap-southeast-1':'SG','ap-southeast-2':'AU','ap-southeast-3':'ID','ap-southeast-4':'AU','ap-southeast-5':'MY','ap-southeast-6':'NZ','ap-southeast-7':'TH','ca-central-1':'CA','ca-west-1':'CA','eu-central-1':'DE','eu-central-2':'CH','eu-west-1':'IE','eu-west-2':'GB','eu-west-3':'FR','eu-south-1':'IT','eu-south-2':'ES','eu-north-1':'SE','il-central-1':'IL','mx-central-1':'MX','me-central-1':'AE','me-south-1':'BH','sa-east-1':'BR'};
   const qualities=radar.map(s=>sourceQuality(s,at));
   const quality=qualities.length&&qualities.every(q=>q==='fresh')?'fresh':!latest?'unavailable':qualities.every(q=>q==='stale'||q==='unavailable')?'stale':'partial';
-  const data={version:1,revision,lastSuccess:latest?iso(latest):null,quality:quality as Quality,events:candidates.slice(0,20).map(wire)};
-  if(candidates.length>20||rows.results.length===40)data.quality='partial';
+  const byRegion=new Map<string,EventRow>();
+  for(const event of aws.results)for(const region of details(event).regions){
+   if(!countryByRegion[region])continue;
+   const old=byRegion.get(region);if(!old||ranks[event.severity]>ranks[old.severity]||ranks[event.severity]===ranks[old.severity]&&event.updated_at>old.updated_at)byRegion.set(region,event);
+  }
+  const providerEvents=[...byRegion.entries()].map(([region,e])=>({id:e.id,title:`AWS ${regionName(region)}　${e.title}`,kind:'provider',severity:e.severity,phase:e.phase,startedAt:iso(e.started_at),updatedAt:iso(e.updated_at),endedAt:null,sourceUrl:e.url,regions:[region],services:details(e).services,updates:[],countries:[countryByRegion[region]!],asns:[],verification:'provider-reported',linkedId:null}));
+  const recent=candidates.filter(e=>e.ended_at!==null);
+  const active=candidates.filter(e=>e.ended_at===null);
+  const radarEvents=[...active,...recent].map(e=>({...wire(e),relatedReport:e.kind==='anomaly'&&outageIds.has(details(e).linkedId)}));
+  const ordered=[...providerEvents,...radarEvents].slice(0,20);
+  const data={version:1,revision,lastSuccess:latest?iso(latest):null,quality:quality as Quality,radarQuality:quality as Quality,providerQuality:sourceQuality(awsSource,at),recentDays:7,events:ordered};
+  if(candidates.length+providerEvents.length>20||rows.results.length===100||(providerEvents.length&&['stale','unavailable'].includes(data.providerQuality)))data.quality='partial';
   while(new TextEncoder().encode(JSON.stringify(data)).byteLength>31000&&data.events.length){data.events.pop();data.quality='partial'}
   return view(data,now);
  }

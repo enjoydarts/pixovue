@@ -36,5 +36,19 @@ int main(){
   assert(!canvas.has("世界の通信障害"));
   canvas.labels.clear();renderDetailPending(canvas,1280,800,true);
   assert(canvas.has("詳細を取得できませんでした")&&canvas.has("戻る"));
+  Snapshot worldHistory{};worldHistory.eventCount=3;
+  auto& provider=worldHistory.events[0];strcpy(provider.kind,"provider");strcpy(provider.id,"aws-event");strcpy(provider.countries[0],"AE");provider.countryCount=1;strcpy(provider.phase,"reported");
+  auto& ended=worldHistory.events[1];strcpy(ended.kind,"outage");strcpy(ended.id,"radar-event");strcpy(ended.countries[0],"CO");ended.countryCount=1;strcpy(ended.endedAt,"2026-12-16T00:15:00Z");
+  auto& anomaly=worldHistory.events[2];strcpy(anomaly.kind,"anomaly");strcpy(anomaly.countries[0],"CG");anomaly.countryCount=1;strcpy(anomaly.endedAt,"2026-12-20T07:45:00Z");strcpy(anomaly.verification,"UNVERIFIED");
+  WorldRow rows[kEvents]{};
+  assert(worldRows(worldHistory,"",rows,kEvents)==3);
+  assert(worldRows(worldHistory,"CO",rows,kEvents)==1&&rows[0].index==1);
+  assert(worldRows(worldHistory,"AE",rows,kEvents)==1&&rows[0].event==&provider);
+  assert(worldRows(worldHistory,"JP",rows,kEvents)==0);
+  assert(!strcmp(worldEventState(ended),"復旧"));
+  assert(!strcmp(worldEventState(anomaly),"観測終了"));
+  assert(pixovue::infra_world::statusFor(worldHistory,"AE")==pixovue::infra_world::ProviderRegion);
+  assert(pixovue::infra_world::statusFor(worldHistory,"CO")==pixovue::infra_world::RecentReport);
+  assert(pixovue::infra_world::statusFor(worldHistory,"JP")==pixovue::infra_world::None);
 
 }

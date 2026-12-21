@@ -186,7 +186,8 @@ class App {
   infra::View infraView_=infra::View::Services;
   infra::View infraPreviousView_=infra::View::Services;
   std::atomic<size_t> infraOffset_{0};
-  size_t infraAwsOffset_=0,infraAutoPage_=0;
+  size_t infraAwsOffset_=0,infraAutoPage_=0,infraWorldOffset_=0;
+  uint32_t infraWorldPageAt_=0;
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
   bool infraDetailReady_=false,infraDetailFailed_=false;
   uint32_t infraDetailRequest_=0,infraDetailRetryAt_=0;
@@ -906,7 +907,7 @@ class App {
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
     else if(view==infra::View::Detail){if(detailReady)infra::renderDetail(c,*detail,c.width(),c.height());else infra::renderDetailPending(c,c.width(),c.height(),detailFailed);}
-    else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale);
+    else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale,infraWorldOffset_);
     if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
 #ifdef PIXOVUE_FIXTURE
     c.text(640,38,20,"開発用の合成データ",rgb(0xe3c394),false,true);
@@ -2790,9 +2791,21 @@ class App {
         dirty_=true;
       } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&(controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
         controller_.holdCurrent(now);
-        if(touchTravel_>50){if(infraView_!=infra::View::Detail&&std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;dirty_=true;}}
-        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){openInfraDetailLocked(infraPublished_->events[i].id,infra::View::World);break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;}dirty_=true;}
-        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
+        if(touchTravel_>50){if(infraView_!=infra::View::Detail&&std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}}
+        else if(infraView_==infra::View::World){
+          if(touch.x>=880&&touch.y>=100&&touch.y<640){
+            const size_t index=infraWorldOffset_+(touch.y-100)/108;
+            xSemaphoreTake(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
+            const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
+            if(index<count)openInfraDetailLocked(rows[index].event->id,infra::View::World);
+            xSemaphoreGive(lock_);
+          }else if(touch.y<platform_.display().height()-100){
+            const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);
+            if(code){if(!strcmp(infraCountry_,code))infraCountry_[0]=0;else strlcpy(infraCountry_,code,sizeof(infraCountry_));infraWorldOffset_=0;infraWorldPageAt_=now;}
+          }else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraWorldOffset_=0;infraView_=infra::View::Services;}
+          dirty_=true;
+        }
+        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150){infraView_=infra::View::World;infraWorldOffset_=0;infraWorldPageAt_=now;}else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
         else if(infraView_==infra::View::Aws){
           xSemaphoreTake(lock_,portMAX_DELAY);
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
@@ -2813,7 +2826,7 @@ class App {
         else {
           xSemaphoreTake(lock_,portMAX_DELAY);
           if(touch.y>=760||(touch.x<612&&touch.y<170)){
-            infraView_=infraPreviousView_;closeInfraDetailLocked();dirty_=true;
+            infraView_=infraPreviousView_;infraWorldPageAt_=now;closeInfraDetailLocked();dirty_=true;
           }else if(touch.y>=704&&touch.x>=1000&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
             strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
             ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
@@ -2911,9 +2924,19 @@ class App {
     if(scene!=lastScene_&&infraView_==infra::View::Detail){xSemaphoreTake(lock_,portMAX_DELAY);closeInfraDetailLocked();xSemaphoreGive(lock_);infraView_=infra::View::Services;}
     refreshDisaster(now, epoch, scene);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
-      if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();if(scene==SceneId::Infra)infraOffset_=infraAutoPage_*12;}
+      if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=infraAutoPage_*12;}
       else if(scene==SceneId::Infra&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=infraAutoPage_*12;infraView_=infra::View::Services;dirty_=true;}
-      xSemaphoreTake(lock_,portMAX_DELAY);if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      if(infraView_==infra::View::World&&infraPublished_){
+        infra::WorldRow rows[infra::kEvents]{};const size_t count=infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents);
+        if(infraWorldOffset_&&infraWorldOffset_>=count){infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}
+        const size_t pages=(count+4)/5;
+        if(pages>1&&!touchDown_){
+          uint32_t interval=6000;for(const auto& entry:settings_.rotation)if(entry.id==SceneId::InfraWorld){interval=std::min<uint32_t>(6000,std::max<uint32_t>(2000,entry.seconds*1000u/pages));break;}
+          if(now-infraWorldPageAt_>=interval){infraWorldOffset_=(infraWorldOffset_+5<count)?infraWorldOffset_+5:0;infraWorldPageAt_=now;dirty_=true;}
+        }
+      }
+      if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision;

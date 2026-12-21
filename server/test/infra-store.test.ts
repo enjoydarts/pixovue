@@ -77,18 +77,36 @@ test('statuspage complete explicit normal twice closes an incident; partial does
   assert.notEqual(sqlite.prepare('SELECT ended_at FROM infra_events').get()?.ended_at,null);
  }finally{close()}
 });
-test('world incident deduplication and freshness',async()=>{
+test('world preserves linked reports and freshness',async()=>{
  const {db,close}=database();try{
   const outage={...incident('world-1'),kind:'outage',countries:['JP','KR'],asns:[64500],verification:'VERIFIED'};
   const anomaly={...outage,id:'world-a',kind:'anomaly',linkedId:'world-1'};
   await persistInfraResult(db,result('radar-outages',[outage]),now);
   await persistInfraResult(db,result('radar-anomalies',[anomaly]),now);
   const w=payload(await readInfraApi(db,'/world',url('world'),now));
-  assert.equal(w.events.length,1);assert.deepEqual(w.events[0].countries,['JP','KR']);
+  assert.equal(w.events.length,2);assert.deepEqual(w.events[0].countries,['JP','KR']);assert.equal(w.events.find((e:any)=>e.kind==='anomaly').relatedReport,true);
   const later=new Date(now.getTime()+1000000);
   await markInfraFailure(db,'radar-outages',later);
   const stale=payload(await readInfraApi(db,'/world',url('world'),later));
-  assert.equal(stale.events.length,1);assert.equal(stale.quality,'stale');
+  assert.equal(stale.events.length,2);assert.equal(stale.quality,'stale');
+ }finally{close()}
+});
+test('world includes seven day Radar history and explicit active AWS provider incidents',async()=>{
+ const {db,close}=database();try{
+  const ended=new Date(now.getTime()-86400000).toISOString();
+  const outage={...incident('radar-recent'),kind:'outage',countries:['CO'],asns:[3816],startedAt:new Date(now.getTime()-2*86400000).toISOString(),endedAt:ended,phase:'resolved',verification:'provider-reported'};
+  const anomaly={...incident('radar-linked'),kind:'anomaly',countries:['CO'],asns:[3816],startedAt:new Date(now.getTime()-2*86400000).toISOString(),endedAt:ended,phase:'resolved',linkedId:'1762'};
+  const aws={...incident('aws-me'),id:'aws-me',severity:'major_outage',kind:'incident',regions:['me-central-1','me-south-1'],services:['EC2'],countries:[]};
+  await persistInfraResult(db,result('radar-outages',[outage]),now);
+  await persistInfraResult(db,result('radar-anomalies',[anomaly]),now);
+  await persistInfraResult(db,result('aws',[aws]),now);
+  const w=payload(await readInfraApi(db,'/world',url('world'),now));
+  assert.equal(w.events.length,4);
+  assert.deepEqual(w.events.slice(0,2).map((e:any)=>e.kind),['provider','provider']);
+  assert.deepEqual(w.events[0].countries,['AE']);assert.deepEqual(w.events[1].countries,['BH']);
+  assert.equal(w.events[2].kind,'outage');assert.equal(Date.parse(w.events[2].endedAt),Date.parse(ended));assert.deepEqual(w.events[2].countries,['CO']);
+  assert.equal(w.events[3].kind,'anomaly');
+  assert.equal(w.recentDays,7);
  }finally{close()}
 });
 test('fixture pagination and detail use consistent identifiers',()=>{

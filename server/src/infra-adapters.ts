@@ -105,7 +105,7 @@ function radar(s:InfraSource,d:any,at:string):InfraAdapterResult {
   const started=date(x.startDate),ended=date(x.endDate);
   const id=anomaly?t(x.uuid):t(x.id);
   if(!id||!started||(!anomaly&&x.eventType!=='OUTAGE'))continue;
-  const places=anomaly?[t(x.locationDetails?.code)||t(x.asnDetails?.location?.code)].filter(Boolean):arr(x.locations).map(t);
+  const places=anomaly?[t(x.locationDetails?.code)||t(x.asnDetails?.location?.code)].filter(Boolean):[...arr(x.locations).map(t),...arr(x.asnsDetails).map((a:any)=>t(a.location?.code))].filter(Boolean);
   const asns=anomaly?[String(x.asnDetails?.asn??'')].filter(Boolean):arr(x.asns).map(String).filter(v=>/^\d+$/.test(v));
   const region=places.filter(p=>/^[A-Z]{2}$/.test(p));
   const verification=anomaly&&['UNVERIFIED','TP','VERIFIED'].includes(x.status)?x.status:anomaly?'UNVERIFIED':'provider-reported';
@@ -188,7 +188,7 @@ async function read(url:URL,headers:Headers,signal:AbortSignal,fetcher:typeof fe
 }
 async function radarPages(s:InfraSource,url:URL,options:InfraFetchOptions,now:Date,headers:Headers,signal:AbortSignal,fetcher:typeof fetch):Promise<InfraAdapterResult>{
  const at=now.toISOString(),output=empty(s,at,'complete');const limit=25;
- url.searchParams.delete('dateRange');url.searchParams.set('dateStart',new Date(Math.min(now.getTime(),options.lastSuccess?Date.parse(options.lastSuccess)-7200000:now.getTime()-86400000)).toISOString());url.searchParams.set('dateEnd',at);
+ url.searchParams.delete('dateRange');url.searchParams.set('dateStart',new Date(now.getTime()-7*86400000).toISOString());url.searchParams.set('dateEnd',at);
  url.searchParams.set('limit',String(limit));
  let completed=false;
  for(let page=0;page<4;page++){

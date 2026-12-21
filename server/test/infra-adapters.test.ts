@@ -113,3 +113,13 @@ test('SoftBank automatically checks the official HTML page when JSON is unavaila
  });
  assert.deepEqual(calls,[s.feedUrls[0],s.officialUrl]);assert.equal(r.quality,'partial');assert.equal(r.etag,undefined);assert.equal(r.components[0]?.state,'unknown');
 });
+
+test('Radar refreshes the seven day window and preserves ASN geography on ended network outages',async()=>{
+ const source=getInfraSource('radar-outages')!;
+ const now=new Date('2026-12-21T10:30:00Z');
+ const r=await fetchInfraSource(source,{radarToken:'test-only',lastSuccess:'2026-12-21T10:25:00Z'},now,async input=>{
+  const u=new URL(String(input));assert.equal(u.searchParams.get('dateStart'),'2026-12-14T10:30:00.000Z');
+  return Response.json({success:true,result:{annotations:[{id:'synthetic-network-outage',eventType:'OUTAGE',startDate:'2026-12-15T19:30:00Z',endDate:'2026-12-16T00:15:00Z',locations:[],asns:[123],asnsDetails:[{asn:'123',location:{code:'CO'}}],description:'Synthetic network outage',outage:{outageType:'NETWORK'}}]}});
+ });
+ assert.equal(r.quality,'complete');assert.deepEqual(r.incidents[0]?.countries,['CO']);assert.equal(r.incidents[0]?.phase,'resolved');
+});
