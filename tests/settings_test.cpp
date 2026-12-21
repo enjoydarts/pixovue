@@ -23,7 +23,7 @@ int main() {
   Settings restored;
   assert(decodeSettings(roundTrip.data(), roundTrip.size(), restored));
   assert(restored.disaster.tsunamiWarningSound&&restored.disaster.tsunamiAdvisoryNight==17);
-  assert(restored.rotation.size() == 10 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.rotation.size() == 12 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   JsonDocument legacyDoc;
   assert(!deserializeJson(legacyDoc, roundTrip));
   legacyDoc["rotation"].as<JsonArray>().remove(9);

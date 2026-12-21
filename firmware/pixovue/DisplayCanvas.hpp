@@ -119,6 +119,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     if (w > 512 || h > 512) return false;
     return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
   }
+  bool logoPng(int x,int y,int side,const uint8_t* data,size_t bytes) override {
+    if(!data||!bytes||side<=0||side>128)return false;
+    return display_.drawPng(data,bytes,x,y,0,0,0,0,float(side)/64.0f,float(side)/64.0f);
+  }
   void circle(Point p, int r, Color c) override {
     if (performance())
       display_.fillCircle(p.x, p.y, r, packed(c));

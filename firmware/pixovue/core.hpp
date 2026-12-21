@@ -17,8 +17,8 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10 };
-inline constexpr size_t kRotationCount = 10;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12 };
+inline constexpr size_t kRotationCount = 12;
 enum class Theme { Auto, Light, Dark };
 enum class Motion { Off, Gentle };
 enum class Gesture { None, Next, Previous, TogglePause, OpenSettings };
@@ -65,7 +65,9 @@ struct Settings {
                                          {SceneId::Journey, false, 45},
                                          {SceneId::Traffic, false, 30},
                                          {SceneId::Astronomy, true, 30},
-                                         {SceneId::Cost, true, 30}}};
+                                         {SceneId::Cost, true, 30},
+                                         {SceneId::Infra, true, 30},
+                                         {SceneId::InfraWorld, true, 30}}};
   bool nightEnabled = true;
   uint16_t nightFromMinute = 1380;
   uint16_t nightUntilMinute = 420;
@@ -89,10 +91,10 @@ inline bool valid(const Settings& s) {
       s.disaster.forecastNight > 100 || s.disaster.tsunamiWarningDay > 100 || s.disaster.tsunamiWarningNight > 100 ||
       s.disaster.tsunamiAdvisoryDay > 100 || s.disaster.tsunamiAdvisoryNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
     return false;
-  std::array<bool, kRotationCount> seen{};
+  std::array<bool, 13> seen{};
   for (const auto& e : s.rotation) {
     const auto id = static_cast<unsigned>(e.id);
-    if (id >= kRotationCount || seen[id] || e.seconds < 10 || e.seconds > 600) return false;
+    if (id >= seen.size() || e.id == SceneId::Night || seen[id] || e.seconds < 10 || e.seconds > 600) return false;
     if (e.id == SceneId::News && e.enabled != s.allowHeadlines) return false;
     seen[id] = true;
   }

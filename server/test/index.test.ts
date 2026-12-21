@@ -117,3 +117,19 @@ test('does not treat an upstream Miruba credential failure as a Pixovue device r
     (async () => new Response('{}', { status: 401 })) as typeof fetch);
   assert.equal(response.status, 503);
 });
+
+test('infra fixture routes remain authenticated and never contact providers',async()=>{
+ const env=await authenticatedEnv();const neverFetch:typeof fetch=async()=>{throw Error('unexpected provider call')};
+ for(const path of ['summary','regions?service=aws','world','events/demo-tokyo']){
+  const route='/v1/pixovue/infra/'+path;
+  assert.equal((await handle(req(route),env,now,neverFetch)).status,401);
+  const response=await handle(req(route,deviceToken),env,now,neverFetch);assert.equal(response.status,200);
+  assert.ok((await response.json() as any).payload);
+  const conditional=req(route,deviceToken);conditional.headers.set('if-none-match',response.headers.get('etag')!);
+  assert.equal((await handle(conditional,env,now,neverFetch)).status,304);
+ }
+ assert.equal((await handle(req('/admin/infra/data',deviceToken),env,now,neverFetch)).status,404);
+ const off=await authenticatedEnv({MODE:'live',INFRA_ENABLED:'false'});
+ const response=await handle(req('/v1/pixovue/infra/summary',deviceToken),off,now,neverFetch);
+ assert.equal((await response.json() as any).status,'unavailable');
+});

@@ -5,6 +5,7 @@
 #include <esp_random.h>
 #include <esp_sntp.h>
 #include <freertos/idf_additions.h>
+#include <mbedtls/sha256.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,9 @@
 #include "LiveSeismic.hpp"
 #include "DisasterHistory.hpp"
 #include "DisasterMap.hpp"
+#include "InfraMonitor.hpp"
+#include "InfraRender.hpp"
+#include "InfraWorldData.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
 #include "StatusOverlay.hpp"
@@ -177,6 +181,17 @@ class App {
 
 
   AmbientEndpoint ambientEndpoint_{};
+  std::shared_ptr<const infra::Snapshot> infraPublished_{};
+  std::shared_ptr<const infra::Detail> infraDetailPublished_{};
+  infra::View infraView_=infra::View::Services;
+  infra::View infraPreviousView_=infra::View::Services;
+  std::atomic<size_t> infraOffset_{0};
+  char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
+  bool infraDetailReady_=false;
+  uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
+  uint32_t infraLastGood_=0,infraNoticeUntil_=0;char infraNotice_[96]{};bool infraBaseline_=false;
+  struct LogoCacheEntry {char hash[65]{};std::shared_ptr<const uint8_t> bytes;size_t size=0;uint32_t used=0;};
+  LogoCacheEntry infraLogos_[8]{};uint32_t logoClock_=0;
   std::atomic<uint32_t> ambientGeneration_{1}, ambientEnabledMask_{0};
   std::atomic<bool> ambientAuthBlocked_{false}, chimeFailed_{false};
   std::atomic<bool> chimeEnabled_{false};
@@ -204,7 +219,7 @@ class App {
   bool transitionActive_ = false;
   int downX_ = 0, downY_ = 0, lastBrightness_ = -1, marketIndex_ = -1, settingsPage_ = 0, lastMinute_ = -1;
   SceneId lastScene_ = SceneId::Night;
-  bool available_[kRotationCount]{};
+  bool available_[13]{};
   char serialLine_[2049]{};
   size_t serialSize_ = 0;
   bool overflow_ = false;
@@ -222,6 +237,7 @@ class App {
     static_cast<App*>(context)->ambientNetwork();
     vTaskDelete(nullptr);
   }
+  static void infraTask(void* context) { static_cast<App*>(context)->infraNetwork(); vTaskDeleteWithCaps(nullptr); }
   static void historyTask(void* context){static_cast<App*>(context)->historyNetwork();vTaskDeleteWithCaps(nullptr);}
   static void disasterTask(void* context) {
     static_cast<App*>(context)->disasterNetwork();
@@ -780,6 +796,41 @@ class App {
   }
   void resetHistoryFilter(){historyOffset_=0;historyCursorIndex_=0;historyCursors_.clear();historyCursors_.push_back("");requestHistory();}
   void openHistoryEntry(const history::Entry& entry){quakeObservationOffset_=0;selectedHistory_=entry;historyMap_=true;quakeViewportReady_=false;requestHistory(true,entry.id);}
+  void publishInfraSnapshot(const std::shared_ptr<infra::Snapshot>& fresh){xSemaphoreTake(lock_,portMAX_DELAY);infraLastGood_=millis();if(infraBaseline_&&infraNotice_[0]==0){for(size_t i=0;i<(infraPublished_?infraPublished_->serviceCount:0)&&!infraNotice_[0];++i)for(size_t j=0;j<fresh->serviceCount;++j)if(!strcmp(infraPublished_->services[i].id,fresh->services[j].id)&&strcmp(infraPublished_->services[i].severity,fresh->services[j].severity)){const bool bad=!strcmp(fresh->services[j].severity,"major_outage")||!strcmp(fresh->services[j].severity,"partial_outage");const bool oldBad=!strcmp(infraPublished_->services[i].severity,"major_outage")||!strcmp(infraPublished_->services[i].severity,"partial_outage");if(bad||oldBad){snprintf(infraNotice_,sizeof(infraNotice_),"%s: %s",fresh->services[j].name,bad?"障害状態へ変化":"復旧状態へ変化");infraNoticeUntil_=millis()+(bad?20000:8000);}break;}}infraBaseline_=true;const bool changed=!infraPublished_||strcmp(infraPublished_->revision,fresh->revision)||strcmp(infraPublished_->quality,fresh->quality);infraPublished_=fresh;if(changed)++infraRevision_;xSemaphoreGive(lock_);}
+  void infraNetwork(){
+    uint32_t generation=0,next=0,failures=0;AmbientEndpoint endpoint{};auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
+    for(;;){uint32_t now=millis();if(generation!=ambientGeneration_){xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;xSemaphoreGive(lock_);next=now;failures=0;}
+      xSemaphoreTake(lock_,portMAX_DELAY);const bool detailPending=infraSelectedId_[0]&&!infraDetailReady_;xSemaphoreGive(lock_);
+      if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&(static_cast<int32_t>(now-next)>=0||detailPending)){
+        auto r=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
+        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);auto pr=miruba::fetchApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){auto rr=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;auto wr=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
+        char selected[192]{},cursor[128]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));xSemaphoreGive(lock_);if(selected[0]){char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);auto dr=miruba::fetchApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);auto d=disasterStorage<infra::Detail>();if(dr.status==200&&dr.error==miruba::FetchError::None&&d&&infra::decodeDetail(body,dr.length,*d)){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(infraSelectedId_,selected)&&!strcmp(infraDetailCursor_,cursor)){infraDetailPublished_=d;infraDetailReady_=true;}xSemaphoreGive(lock_);}}
+        downloadInfraLogo(endpoint);
+        if(ok){failures=0;next=millis()+60000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
+      }vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+  }
+  void downloadInfraLogo(const AmbientEndpoint& endpoint){
+    char hash[65]{};xSemaphoreTake(lock_,portMAX_DELAY);for(size_t i=infraOffset_;infraPublished_&&i<std::min<size_t>(infraPublished_->serviceCount,infraOffset_.load()+12);++i){auto& candidate=infraPublished_->services[i];if(strlen(candidate.logoHash)!=64)continue;bool found=false;for(auto& entry:infraLogos_)if(!strcmp(entry.hash,candidate.logoHash)){entry.used=++logoClock_;found=true;break;}if(!found){strlcpy(hash,candidate.logoHash,sizeof(hash));break;}}xSemaphoreGive(lock_);if(!hash[0])return;
+    auto* data=static_cast<uint8_t*>(heap_caps_malloc(65536,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!data)return;char path[112];snprintf(path,sizeof(path),"/v1/pixovue/infra/logos/%s.png",hash);auto r=miruba::fetchApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,data,65536,20000,miruba::transport::ContentMode::InfraLogoPng);if(r.status!=200||r.error!=miruba::FetchError::None||r.length<64||r.length>65536||memcmp(data,"\x89PNG\r\n\x1a\n",8)||data[16]!=0||data[17]!=0||data[18]!=0||data[19]!=64||data[20]!=0||data[21]!=0||data[22]!=0||data[23]!=64){heap_caps_free(data);return;}
+    uint8_t digest[32];if(mbedtls_sha256(data,r.length,digest,0)!=0){heap_caps_free(data);return;}char actual[65];for(size_t i=0;i<32;++i)snprintf(actual+i*2,3,"%02x",digest[i]);if(strcmp(actual,hash)){heap_caps_free(data);return;}
+    auto image=std::shared_ptr<const uint8_t>(data,[r](const uint8_t* p){heap_caps_free(const_cast<uint8_t*>(p));});xSemaphoreTake(lock_,portMAX_DELAY);size_t slot=0;for(size_t i=0;i<8;++i)if(!infraLogos_[i].bytes){slot=i;break;}else if(infraLogos_[i].used<infraLogos_[slot].used)slot=i;infraLogos_[slot].bytes=std::move(image);infraLogos_[slot].size=r.length;infraLogos_[slot].used=++logoClock_;strlcpy(infraLogos_[slot].hash,hash,sizeof(infraLogos_[slot].hash));++infraRevision_;xSemaphoreGive(lock_);
+  }
+  void drawInfra(DisplayCanvas& c,SceneId scene){
+    infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false;
+    xSemaphoreTake(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
+    if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
+    xSemaphoreGive(lock_);if(!snap){c.fill(rgb(0x101923));c.text(60,130,28,"稼働情報を待っています",rgb(0xeaf1f5));return;}
+    const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
+    if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
+    else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale);
+    else if(view==infra::View::Detail&&detail)infra::renderDetail(c,*detail,c.width(),c.height());
+    else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale);
+    if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
+#ifdef PIXOVUE_FIXTURE
+    c.text(640,38,20,"開発用の合成データ",rgb(0xe3c394),false,true);
+#endif
+  }
   void historyNetwork(){
     auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
     uint32_t handled=0;
@@ -1233,6 +1284,21 @@ class App {
   }
 #endif
   // USB is available at first launch or from the settings screen; credentials are never printed.
+#ifdef PIXOVUE_FIXTURE
+  void infraFixture(){
+    auto model=disasterStorage<infra::Snapshot>();auto detail=disasterStorage<infra::Detail>();if(!model||!detail)return;
+    model->available=true;strlcpy(model->quality,"fresh",sizeof(model->quality));strlcpy(model->worldQuality,"fresh",sizeof(model->worldQuality));strlcpy(model->lastSuccess,"2026-12-21T06:20:00Z",sizeof(model->lastSuccess));strlcpy(model->worldLastSuccess,"2026-12-21T06:20:00Z",sizeof(model->worldLastSuccess));model->serviceCount=13;
+    const char* ids[]={"aws","cloudflare","github","openai","gcp","azure","oci","vercel","anthropic","soracom","iijmio","softbank","docomo"};const char* names[]={"AWS","Cloudflare","GitHub","OpenAI","Google Cloud","Azure","OCI","Vercel","Anthropic","SORACOM","IIJmio","SoftBank","NTT DOCOMO"};
+    for(size_t i=0;i<13;++i){auto& s=model->services[i];strlcpy(s.id,ids[i],sizeof(s.id));strlcpy(s.name,names[i],sizeof(s.name));strlcpy(s.severity,i==0?"major_outage":i==1?"degraded":"operational",sizeof(s.severity));strlcpy(s.quality,"fresh",sizeof(s.quality));strlcpy(s.lastSuccess,model->lastSuccess,sizeof(s.lastSuccess));strlcpy(s.scope,i==0?"東京　EC2・RDS":i==1?"Workers・D1":"対象範囲の発表なし",sizeof(s.scope));if(i==0)strlcpy(s.eventId,"training-aws-tokyo-event",sizeof(s.eventId));if(i==1)strlcpy(s.eventId,"training-cloudflare-event",sizeof(s.eventId));}
+    const char* regionIds[]={"ap-northeast-1","ap-northeast-3","us-east-1","us-west-2","ap-southeast-1","eu-central-1","global","unknown"};const char* regionNames[]={"東京","大阪","バージニア北部","オレゴン","シンガポール","フランクフルト","グローバル","未特定"};model->regionCount=8;
+    for(size_t i=0;i<8;++i){auto& r=model->regions[i];strlcpy(r.id,regionIds[i],sizeof(r.id));strlcpy(r.name,regionNames[i],sizeof(r.name));strlcpy(r.severity,i==0?"major_outage":i==6?"unknown":"operational",sizeof(r.severity));strlcpy(r.quality,"fresh",sizeof(r.quality));strlcpy(r.lastSuccess,model->lastSuccess,sizeof(r.lastSuccess));r.covered=5;if(i==0){r.affected=2;strlcpy(r.eventId,"training-aws-tokyo-event",sizeof(r.eventId));}}
+    model->eventCount=2;auto& e=model->events[0];strlcpy(e.id,"training-apac-outage",sizeof(e.id));strlcpy(e.title,"訓練例　アジア太平洋の通信障害",sizeof(e.title));strlcpy(e.kind,"outage",sizeof(e.kind));strlcpy(e.severity,"major_outage",sizeof(e.severity));strlcpy(e.phase,"investigating",sizeof(e.phase));strlcpy(e.startedAt,"2026-12-21T06:00:00Z",sizeof(e.startedAt));strlcpy(e.updatedAt,"2026-12-21T06:15:00Z",sizeof(e.updatedAt));strlcpy(e.countries[0],"JP",4);strlcpy(e.countries[1],"KR",4);e.countryCount=2;strlcpy(e.regions[0],"東京",32);e.regionCount=1;strlcpy(e.services[0],"EC2",32);strlcpy(e.services[1],"RDS",32);e.serviceCount=2;
+    auto& anomaly=model->events[1];strlcpy(anomaly.id,"training-us-anomaly",sizeof(anomaly.id));strlcpy(anomaly.title,"訓練例　通信トラフィック異常",sizeof(anomaly.title));strlcpy(anomaly.kind,"anomaly",sizeof(anomaly.kind));strlcpy(anomaly.severity,"degraded",sizeof(anomaly.severity));strlcpy(anomaly.phase,"monitoring",sizeof(anomaly.phase));strlcpy(anomaly.verification,"VERIFIED",sizeof(anomaly.verification));strlcpy(anomaly.countries[0],"US",4);anomaly.countryCount=1;strlcpy(anomaly.updatedAt,"2026-12-21T05:55:00Z",sizeof(anomaly.updatedAt));
+    auto& cf=model->events[2];strlcpy(cf.id,"training-cloudflare-event",sizeof(cf.id));strlcpy(cf.title,"訓練例　Workers の一部機能",sizeof(cf.title));strlcpy(cf.kind,"outage",sizeof(cf.kind));strlcpy(cf.severity,"degraded",sizeof(cf.severity));strlcpy(cf.phase,"identified",sizeof(cf.phase));strlcpy(cf.countries[0],"JP",4);cf.countryCount=1;strlcpy(cf.services[0],"Workers",32);cf.serviceCount=1;strlcpy(cf.updatedAt,"2026-12-21T05:50:00Z",sizeof(cf.updatedAt));
+    detail->event=e;strlcpy(detail->event.id,"training-aws-tokyo-event",sizeof(detail->event.id));strlcpy(detail->event.title,"訓練例　東京リージョンの障害",sizeof(detail->event.title));strlcpy(detail->event.kind,"incident",sizeof(detail->event.kind));detail->count=3;const char* times[]={"2026-12-21T05:45:00Z","2026-12-21T05:52:00Z","2026-12-21T06:20:00Z"};const char* texts[]={"訓練例です。東京リージョンの一部リソースでエラーを確認。","対象サービスを調査中。大阪リージョンへの影響はありません。","復旧作業を継続中。状態は訓練用データです。"};for(size_t i=0;i<3;++i){strlcpy(detail->updates[i].at,times[i],sizeof(detail->updates[i].at));strlcpy(detail->updates[i].text,texts[i],sizeof(detail->updates[i].text));}
+    infraPublished_=model;infraDetailPublished_=detail;infraBaseline_=false;
+  }
+#endif
   void serviceSerial(uint32_t now) {
     if (serialSize_ && now - serialAt_ > 5000) {
       serialSize_ = 0;
@@ -1272,6 +1338,23 @@ class App {
       }
 #ifdef PIXOVUE_FIXTURE
       else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
+#endif
+      else if (!overflow_ && !strcmp(serialLine_,"INFRASTATUS")) {
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1));
+        xSemaphoreGive(lock_);
+      }
+#ifdef PIXOVUE_FIXTURE
+      else if(!overflow_&&!strncmp(serialLine_,"INFRA ",6)){
+        const char* name=serialLine_+6;
+        for(size_t i=0;i<settings_.rotation.size()&&controller_.scene()!=SceneId::Infra;++i)controller_.previous(now,available_);
+        if(!controller_.paused())controller_.togglePause(now);
+        if(!strcmp(name,"LIST"))infraView_=infra::View::Services;
+        else if(!strcmp(name,"WORLD"))infraView_=infra::View::World;
+        else if(!strcmp(name,"AWS"))infraView_=infra::View::Aws;
+        else if(!strcmp(name,"DETAIL"))infraView_=infra::View::Detail;
+        dirty_=true;platform_.serial().println("PIXOVUE INFRA OK");
+      }
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
         platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_));
@@ -1436,6 +1519,8 @@ class App {
 #endif
     if (!trusted_) return;
     xSemaphoreTake(lock_, portMAX_DELAY);
+    available_[static_cast<unsigned>(SceneId::Infra)] = bool(infraPublished_);
+    available_[static_cast<unsigned>(SceneId::InfraWorld)] = bool(infraPublished_);
     const auto& weather = shared_.weather;
     const auto& board = shared_.board;
     available_[1] = weather.current.valid && notExpired(shared_.weatherFetchedAt, now, 10800);
@@ -2417,6 +2502,10 @@ class App {
         str(d.costMonth);
         str(d.costObserved);
         break;
+      case SceneId::Infra:
+      case SceneId::InfraWorld:
+        str(d.trafficObserved);
+        break;
     }
     return h;
   }
@@ -2504,6 +2593,11 @@ class App {
     platform_.setBrightness(13);
     settings_ = settingsStore_.load();
     controller_.apply(settings_);
+#ifdef PIXOVUE_FIXTURE
+    Settings training=settings_;
+    for(auto& entry:training.rotation)if(entry.id==SceneId::Infra||entry.id==SceneId::InfraWorld)entry.enabled=true;
+    controller_.apply(training);
+#endif
     refreshSceneSettings();
     ambientEndpoint_ = AmbientEndpoint::load();
     if (configStore_.load(config_) == miruba::ConfigStore::Load::Missing &&
@@ -2514,6 +2608,9 @@ class App {
       ready_ = false;
       return;
     }
+#ifdef PIXOVUE_FIXTURE
+    infraFixture();
+#endif
     chimeQueue_ = xQueueCreate(1, sizeof(uint8_t));
     alarmQueue_ = xQueueCreate(6, sizeof(AudioCommand));
     if (!chimeQueue_ || xTaskCreatePinnedToCore(chimeTask, "pixovue-chime", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
@@ -2526,10 +2623,11 @@ class App {
     trusted_ = true;
     setenv("TZ", "JST-9", 1);
     tzset();
-    struct timeval t{1797747840, 0};
+    struct timeval t{1797834000, 0};
     settimeofday(&t, nullptr);
 #else
     if (xTaskCreatePinnedToCoreWithCaps(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("履歴データ取得タスク起動失敗");
+    if (xTaskCreatePinnedToCoreWithCaps(infraTask,"pixovue-infra",32768,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("稼働情報タスク起動失敗");
     seismicQueue_=xQueueCreate(4,sizeof(SeismicMessage));
     if(!seismicQueue_||xTaskCreatePinnedToCoreWithCaps(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
     if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
@@ -2562,6 +2660,15 @@ class App {
     int minute = t.tm_hour * 60 + t.tm_min;
     availability(epoch);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60);
+#ifdef PIXOVUE_FIXTURE
+    static bool infraTrainingStarted=false;
+    if(!infraTrainingStarted){
+      infraTrainingStarted=true;
+      for(size_t i=0;i<settings_.rotation.size()&&controller_.scene()!=SceneId::Infra;++i)controller_.previous(now,available_);
+      if(!controller_.paused())controller_.togglePause(now);
+      dirty_=true;
+    }
+#endif
     night_ = controller_.night();
     if (controller_.chimeDue() && !chimeFailed_ && chimeQueue_) {
       const uint8_t volume = settings_.chime.volumePct;
@@ -2599,6 +2706,12 @@ class App {
           xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
         }else if(touch.y>platform_.display().height()-140){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
+      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&(controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
+        if(touchTravel_>50){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;dirty_=true;}
+        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){strlcpy(infraSelectedId_,infraPublished_->events[i].id,sizeof(infraSelectedId_));infraPreviousView_=infra::View::World;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;controller_.previous(now,available_);}dirty_=true;}
+        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000)infraView_=infra::View::Aws;}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws"))infraView_=infra::View::Aws;else if(infraPublished_->services[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->services[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Services;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}}xSemaphoreGive(lock_);}dirty_=true;}
+        else if(infraView_==infra::View::Aws){if(touch.y>platform_.display().height()-100){if(touch.x<600){xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&infraPublished_->regionCount>6&&infraPublished_->regions[6].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->regions[6].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}xSemaphoreGive(lock_);}else infraView_=infra::View::Services;}else if(touch.y>=96&&touch.y<696){size_t i=std::min<size_t>(5,(touch.y-96)/200*2+(touch.x>=640));xSemaphoreTake(lock_,portMAX_DELAY);if(i<(infraPublished_?infraPublished_->regionCount:0)&&infraPublished_->regions[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->regions[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}xSemaphoreGive(lock_);}dirty_=true;}
+        else {if(touch.y>platform_.display().height()-100){if((infraDetailPublished_?infraDetailPublished_->nextCursor:"")[0]){strlcpy(infraDetailCursor_,(infraDetailPublished_?infraDetailPublished_->nextCursor:""),sizeof(infraDetailCursor_));infraDetailReady_=false;}else infraView_=infraPreviousView_;dirty_=true;}else if(touch.x<612&&touch.y<170){infraView_=infraPreviousView_;dirty_=true;}}
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
@@ -2688,6 +2801,7 @@ class App {
     }
     const auto scene = controller_.scene();
     refreshDisaster(now, epoch, scene);
+    if(scene==SceneId::Infra||scene==SceneId::InfraWorld){if(scene!=lastScene_)infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;xSemaphoreTake(lock_,portMAX_DELAY);if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision;
@@ -2754,6 +2868,7 @@ class App {
         else if (settingsOpen_)
           drawSettings(canvas);
         else if (disasterDetail_) { drawDisasterDetail(canvas); renderedView_="disaster"; }
+        else if(scene==SceneId::Infra||scene==SceneId::InfraWorld){drawInfra(canvas,scene);renderedView_=sceneName(scene);}
         else {
           render(canvas, scene, data, display.width(), display.height());
           renderedView_=sceneName(scene);

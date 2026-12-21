@@ -42,7 +42,7 @@ int main() {
   assert(c.brightness() == 5);
   c.tick(1040000, 420, true, false);
   assert(c.scene() == SceneId::Clock && !c.paused());
-  bool available[kRotationCount] = {true};
+  bool available[13] = {true};
   c.tick(1100000, 421, true, false, available);
   assert(c.scene() == SceneId::Clock);
   c.next(1100001, available);

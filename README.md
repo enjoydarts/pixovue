@@ -77,6 +77,17 @@ The experimental seismic history API uses migration `0008_seismic_history.sql`. 
 
 Official references: [JMA warning display](https://www.jma.go.jp/bosai/warning/), [JMA R8 warning technical information](https://www.jma.go.jp/jma/kishou/know/bosai/keiho-update2026/tech-info/index.html), [JMA region GIS](https://www.data.jma.go.jp/developer/gis.html), [JMA XML feeds](https://www.data.jma.go.jp/developer/xml/feed/), [DMDATA WebSocket v2](https://dmdata.jp/docs/reference/api/v2/websocket/), [DMDATA Telegram List](https://dmdata.jp/docs/reference/api/v2/telegram.list/), [DMDATA EEW usage guidance](https://dmdata.jp/docs/eew/).
 
+## Infrastructure monitoring (experimental)
+
+The services and world connectivity views are available in the D1001 rotation when monitoring data is configured. They use the existing authenticated device API and display the provider's reported status, independent acquisition quality, and last successful check. AWS regions are separate. Cloudflare Radar outage annotations and traffic anomalies are distinct. The display is supplementary information and does not establish the cause or exact location of an outage.
+
+- Apply the additive D1 migrations `0009_infra.sql` and `0010_infra_logos.sql` only to an authorized deployment. Enable the `infra` provider in `PIXOVUE_PROVIDERS`; disabling it leaves the existing ambient and disaster routes available. The private R2 bucket is configured by `INFRA_R2_BUCKET`. No new production resources are created by running local tests.
+- Set `INFRA_ADMIN_ENABLED=true` and provide the separate, SHA-256-hashed administrator token as the `INFRA_ADMIN_TOKEN_HASH` secret. Open `/admin/infra` to manage registered sources, ordering, displayed services, manual logo overrides, and usage. A device token cannot authorize management actions.
+- Radar is optional until `INFRA_RADAR_ENABLED=true` and the private `INFRA_RADAR_TOKEN` secret is supplied. Logo.dev acquisition is separately gated by `INFRA_LOGO_FETCH_ENABLED=true`, `LOGO_DEV_SECRET_KEY`, and `INFRA_LOGO_BUDGET` (monthly API credits, integer cents). Its default budget is zero. The deterministic offline brand fallbacks remain available when no key is configured.
+- The authenticated read endpoints are `/v1/pixovue/infra/summary`, `/regions?service=aws`, `/world`, `/events/{id}`, and `/logos/{sha256}.png` under the infra prefix. Device requests read stored results and do not trigger external polling. The registry, source verification, attribution, and request estimates are documented in [infrastructure sources](docs/infra-sources.md).
+
+For a local verification build, run the existing server and D1001 fixture/build targets. The host preview harness `tools/infra-preview.cpp` supports RGB888 and RGB565 reference images using synthetic endpoint envelopes and libpng. It does not measure physical-panel output or actual device responsiveness.
+
 ## License
 
 Licenses for bundled third-party materials are available in [docs/licenses](docs/licenses).

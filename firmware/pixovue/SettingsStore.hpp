@@ -9,12 +9,12 @@
 namespace pixovue {
 inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
-                                "news", "journey", "traffic", "astronomy", "cost", "night"};
+                                "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world"};
   const auto i = static_cast<unsigned>(id);
-  return i < 11 ? names[i] : "unknown";
+  return i < 13 ? names[i] : "unknown";
 }
 inline bool parseScene(const char* value, SceneId& id) {
-  for (unsigned i = 0; value && i < kRotationCount; ++i)
+  for (unsigned i = 0; value && i < 13; ++i)
     if (!strcmp(value, sceneName(static_cast<SceneId>(i)))) {
       id = static_cast<SceneId>(i);
       return true;
@@ -149,7 +149,7 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   s.transitionMs = d["transitionMs"].as<uint16_t>();
   s.resumeAfterSec = d["resumeAfterSec"].as<uint16_t>();
   auto entries = d["rotation"].as<JsonArrayConst>();
-  const bool legacyRotation = entries.size() == s.rotation.size() - 1;
+  const bool legacyRotation = entries.size() == 10 || entries.size() == 11;
   if (!legacyRotation && entries.size() != s.rotation.size()) return false;
   size_t i = 0;
   for (auto row : entries) {
@@ -159,7 +159,11 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     e.enabled = row["enabled"].as<bool>();
     e.seconds = row["seconds"].as<uint16_t>();
   }
-  if (legacyRotation) s.rotation.back() = {SceneId::Cost, true, 30};
+  if (legacyRotation) {
+    s.rotation[9] = {SceneId::Cost, true, 30};
+    s.rotation[10] = {SceneId::Infra, true, 30};
+    s.rotation[11] = {SceneId::InfraWorld, true, 30};
+  }
   auto n = d["night"];
   auto c = d["chime"];
   auto p = d["privacy"];

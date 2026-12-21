@@ -51,6 +51,7 @@ struct Canvas {
   }
   virtual void clockBackdrop() {}
   virtual bool mapPng(int, int, int, int, const uint8_t*, size_t) { return false; }
+  virtual bool logoPng(int, int, int, const uint8_t*, size_t) { return false; }
 };
 struct ForecastPoint {
   std::string day, condition;
@@ -275,6 +276,11 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     return;
   }
   switch (s) {
+    case SceneId::Infra:
+    case SceneId::InfraWorld:
+      c.fill(dark);
+      c.text(m, 100, 32, "稼働情報を読み込み中", foreground);
+      break;
     case SceneId::Clock: {
       Color a = rgb(0x253044), b = rgb(0x33404b);
       if (d.minuteOfDay >= 600 && d.minuteOfDay < 1020) {

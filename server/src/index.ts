@@ -19,6 +19,8 @@ import { readScene } from './cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
 import { requestJson, SourceError, unavailable, makeEnvelope, isoSeconds, type Envelope } from './types.ts';
+import { readInfraApi, syncInfra, infraFixture, type InfraEnv } from './infra.ts';
+import { handleInfraAdmin, readInfraLogo, syncInfraLogos, type InfraAdminEnv } from './infra-admin.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -34,7 +36,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_ENABLED?: string;
     DMDATA_DEVICE_TOKEN_HASHES?: string;
     DMDATA_CONTRACT_CONFIRMED?: string;
-  };
+  } & InfraEnv & InfraAdminEnv;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
 type Scene = typeof scenes[number];
@@ -60,6 +62,14 @@ function json(value: unknown, status = 200, extra: Record<string, string> = {}):
 export async function hashToken(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function infraResponse(request:Request,result:Envelope<unknown>|null):Promise<Response>{
+  if(!result)return json({error:'not_found'},404);
+  const etag='"'+await hashToken(JSON.stringify(result.payload))+'"';
+  const headers={'ETag':etag,'Cache-Control':'private, no-cache, no-transform','Vary':'Authorization'};
+  if(request.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
+  return json(result,200,headers);
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -239,6 +249,7 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
 
 export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {
   const url = new URL(request.url);
+  if(url.pathname==='/admin/infra'||url.pathname.startsWith('/admin/infra/'))return handleInfraAdmin(request,url,env,now,fetcher);
   if(url.pathname===socketPath){
     if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
     if(url.search)return json({error:'bad_query'},400);
@@ -247,6 +258,13 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if(url.pathname.startsWith('/v1/pixovue/infra/')){
+    if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}
+    if(env.INFRA_ENABLED!=='true'||!env.DB)return unavailableReason('infra',now,'disabled');
+    if(/^\/v1\/pixovue\/infra\/logos\/[a-f0-9]{64}\.png$/.test(url.pathname))return readInfraLogo(env,url.pathname.split("/").at(-1)!.replace(/\.png$/,""),now);
+    try {const result=await readInfraApi(env.DB,url.pathname,url,now);return infraResponse(request,result);}
+    catch{return unavailableReason('infra',now,'upstream_unavailable');}
+  }
   if(url.pathname==='/v1/pixovue/seismic-history'||url.pathname.startsWith('/v1/pixovue/seismic-history/')){
     if(!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
     if(env.MODE==='fixture'||env.DMDATA_ENABLED!=='true'||!env.DB)return unavailableReason('dmdata',now,'disabled');
@@ -329,8 +347,13 @@ export default {
     return handle(request, env);
   },
   async scheduled(controller: {scheduledTime:number}, env:Env, _ctx:ExecutionContext) {
-    if(env.MODE!=='live'||env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DB)return;
     const now=new Date(controller.scheduledTime);
-    await readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;});
+    if(env.MODE!=='live'||!env.DB)return;
+    // At shared 15-minute ticks, complete the existing disaster acquisition
+    // before dispatching the optional infrastructure workloads.
+    if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&controller.scheduledTime%900_000===0){
+      await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
+    }
+    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now)]);
   },
 };

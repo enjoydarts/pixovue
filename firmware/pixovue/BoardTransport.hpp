@@ -28,7 +28,7 @@ struct FetchResult {
 
 namespace transport {
 
-enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng };
+enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng, InfraLogoPng };
 constexpr size_t maxTrafficBodyBytes = 4u * 1024u * 1024u;
 
 struct Transfer {
@@ -122,7 +122,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
                             uint8_t* buffer, size_t capacity, int timeoutMs = 5000,
                             transport::ContentMode contentMode = transport::ContentMode::Json,
                             char* observedAt = nullptr) {
-  const size_t maxCapacity = (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+  const size_t maxCapacity = (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                ? transport::maxJourneyMapBytes :
                              contentMode == transport::ContentMode::TrafficJson ? transport::maxTrafficBodyBytes : 32768u;
   if (!buffer || capacity == 0 || capacity > maxCapacity ||
@@ -159,7 +159,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
   const bool headersSet = esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
                           esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
                           esp_http_client_set_header(client, "Accept",
-                              (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+                              (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                 ? "image/png" : "application/json") == ESP_OK &&
                           esp_http_client_set_header(client, "X-Tab5-Firmware", firmwareVersion) == ESP_OK;
   volatile char* sensitive = authorization;
@@ -193,13 +193,13 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     if (result.status >= 300 && result.status < 400) {
       result.error = FetchError::TLS;
     } else if (result.status == 200 && (transfer.invalid ||
-               ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+               ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                   ? !transfer.png : !transfer.json))) {
       result.error = FetchError::Protocol;
     } else if (result.status >= 400 && result.status < 600) {
       result.error = FetchError::None;
     } else if (result.error != FetchError::Timeout && code == ESP_OK) {
-      if (result.status == 200 && ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng)
+      if (result.status == 200 && ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                     ? transfer.png : transfer.json) &&
           (contentMode != transport::ContentMode::Png || transfer.observedAt[0]) && transfer.lengthPresent &&
           transfer.declared != 0 && transfer.length == transfer.declared &&

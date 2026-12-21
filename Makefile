@@ -56,6 +56,8 @@ test-settings:
 	build/host/ambient-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
+	build/host/infra-monitor
 
 .PHONY: fw-pixovue-d1001-rgb565
 fw-pixovue-d1001-rgb565:

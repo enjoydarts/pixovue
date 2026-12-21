@@ -14,7 +14,7 @@ export default defineConfig(({mode})=>{
   return {worker:{
     name:live?'pixovue-ambient-api':'pixovue-ambient-fixture',
     entrypoint:'./src/index.ts',compatibilityDate:'2026-12-20',workersDev:live,previewUrls:false,
-    triggers:enabled('dmdata')?[triggers.scheduled({schedule:'*/15 * * * *'})]:[],
+    triggers:enabled("infra")?[triggers.scheduled({schedule:"*/5 * * * *"})]:enabled("dmdata")?[triggers.scheduled({schedule:"*/15 * * * *"})]:[],
     observability:{enabled:true,logs:{enabled:true,invocationLogs:false},traces:{enabled:false}},
     env:{
       DB:bindings.d1({id:live?databaseId!:fixtureDb}),MODE:bindings.text(live?'live':'fixture'),
@@ -34,6 +34,13 @@ export default defineConfig(({mode})=>{
       DMDATA_ENABLED:bindings.text(String(enabled('dmdata'))),
       DMDATA_CONTRACT_CONFIRMED:bindings.text(process.env.DMDATA_CONTRACT_CONFIRMED??'false'),
       DMDATA_API_KEY:enabled('dmdata')?bindings.secret():undefined,
+      INFRA_ENABLED:bindings.text(String(enabled('infra'))),
+      INFRA_POLL_BATCH:enabled('infra')?bindings.text(process.env.INFRA_POLL_BATCH??'8'):undefined,
+      INFRA_RADAR_TOKEN:enabled('infra')&&process.env.INFRA_RADAR_ENABLED==='true'?bindings.secret():undefined,
+      INFRA_ADMIN_TOKEN_HASH:enabled('infra')&&process.env.INFRA_ADMIN_ENABLED==='true'?bindings.secret():undefined,
+      INFRA_LOGO_BUDGET:bindings.text(process.env.INFRA_LOGO_BUDGET??'0'),
+      INFRA_LOGOS:enabled('infra')&&process.env.INFRA_R2_BUCKET?bindings.r2({name:process.env.INFRA_R2_BUCKET}):undefined,
+      LOGO_DEV_SECRET_KEY:enabled('infra')&&process.env.INFRA_LOGO_FETCH_ENABLED==='true'?bindings.secret():undefined,
       DMDATA_DEVICE_TOKEN_HASHES:enabled('dmdata')?bindings.secret():undefined,
       TOMTOM_API_KEY:enabled('traffic')?bindings.secret():undefined,
       TRAFFIC_LICENSE_CONFIRMED:enabled('traffic')?bindings.text(process.env.TRAFFIC_LICENSE_CONFIRMED??'false'):undefined,
