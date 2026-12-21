@@ -133,6 +133,15 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
   c.text(880,h-62,20,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
   c.text(w-32,h-28,20,"一覧に戻る",accent,true);
 }
+inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {
+  c.fill(background);c.text(32,54,38,"障害の詳細",ink);c.line({32,80},{w-32,80},rgb(0x34495b),1);c.line({32,h-96},{w-32,h-96},rgb(0x34495b),1);
+  c.text(52,180,34,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",ink);
+  c.text(52,240,24,failed?"接続を確認して再取得します":"公式発表の内容を取得しています",sub);
+  c.text(w-32,h-28,22,"戻る",accent,true);
+}
+inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,bool ready) {
+  return ready&&detail&&selectedId&&selectedId[0]&&strcmp(detail->event.id,selectedId)==0;
+}
 inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   shell(c,"障害の詳細","fresh",d.event.updatedAt,w,h);
   c.rect(32,96,576,h-192,panel);c.rect(624,96,w-656,h-192,panel);

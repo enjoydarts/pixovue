@@ -188,7 +188,8 @@ class App {
   std::atomic<size_t> infraOffset_{0};
   size_t infraAwsOffset_=0,infraAutoPage_=0;
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
-  bool infraDetailReady_=false;
+  bool infraDetailReady_=false,infraDetailFailed_=false;
+  uint32_t infraDetailRequest_=0,infraDetailRetryAt_=0;
   uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
   std::atomic<int> infraHttp_{0};
   std::atomic<unsigned> infraGateWaits_{0};
@@ -744,8 +745,8 @@ class App {
         if ((mask & bit) && !(previousMask & bit)) next[i] = now;
       }
       previousMask = mask;
-      bool acquired=false;
-      if (endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
+      bool acquired=infraPollDetail(endpoint,body);
+      if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
           static_cast<int32_t>(now - notBefore) >= 0) {
         for (unsigned i = 0; i < count; ++i) {
           const uint32_t bit = masks[i];
@@ -784,7 +785,7 @@ class App {
       }
       if(!acquired){
         infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
-        if(endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
+        if(!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
           downloadInfraLogo(endpoint);
           infraLogoAt=millis()+5000;
         }
@@ -822,19 +823,73 @@ class App {
     auto response=miruba::fetchApi(config,path,method,body,capacity,timeout,contentMode);
     infraHttp_=response.status;return response;
   }
+  // Selection and request state are protected by lock_. The request counter
+  // prevents late responses from a closed or superseded detail being shown.
+  void openInfraDetailLocked(const char* id,infra::View previous){
+    strlcpy(infraSelectedId_,id,sizeof(infraSelectedId_));
+    infraPreviousView_=previous;infraDetailCursor_[0]=0;
+    ++infraDetailRequest_;infraDetailRetryAt_=0;infraDetailFailed_=false;
+#ifdef PIXOVUE_FIXTURE
+    infraDetailReady_=infraDetailPublished_&&!strcmp(infraDetailPublished_->event.id,id);
+    if(!infraDetailReady_&&infraPublished_){
+      for(size_t i=0;i<infraPublished_->eventCount;++i){
+        if(strcmp(infraPublished_->events[i].id,id))continue;
+        auto detail=disasterStorage<infra::Detail>();if(!detail)break;
+        detail->event=infraPublished_->events[i];infraDetailPublished_=detail;infraDetailReady_=true;break;
+      }
+    }
+    infraDetailFailed_=!infraDetailReady_;
+#else
+    infraDetailReady_=false;infraDetailPublished_.reset();
+#endif
+    infraView_=infra::View::Detail;dirty_=true;
+  }
+  void closeInfraDetailLocked(){
+    ++infraDetailRequest_;infraSelectedId_[0]=0;infraDetailCursor_[0]=0;
+    infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;
+  }
+  bool urgentInfraDetail(){
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const bool pending=infraSelectedId_[0]&&!infraDetailReady_&&
+      (!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0);
+    xSemaphoreGive(lock_);return pending;
+  }
+  bool infraPollDetail(const AmbientEndpoint& endpoint,uint8_t* body){
+#ifdef PIXOVUE_FIXTURE
+    (void)endpoint;(void)body;return false;
+#else
+    if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||WiFi.status()!=WL_CONNECTED)return false;
+    char selected[192]{},cursor[128]{};uint32_t request=0;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(infraSelectedId_[0]&&!infraDetailReady_&&(!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0)){
+      strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));request=infraDetailRequest_;
+    }
+    xSemaphoreGive(lock_);if(!selected[0])return false;
+    char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);
+    auto result=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
+    auto detail=disasterStorage<infra::Detail>();
+    const bool decoded=result.status==200&&result.error==miruba::FetchError::None&&detail&&infra::decodeDetail(body,result.length,*detail)&&!strcmp(detail->event.id,selected);
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(infraDetailRequest_==request){
+      if(decoded){infraDetailPublished_=detail;infraDetailReady_=true;infraDetailFailed_=false;infraDetailRetryAt_=0;}
+      else{infraDetailReady_=false;infraDetailFailed_=true;infraDetailRetryAt_=millis()+(result.status==429?std::max<uint32_t>(15000,result.retryAfter*1000u):result.status==0?5000:15000);}
+      ++infraRevision_;
+    }
+    xSemaphoreGive(lock_);return true;
+#endif
+  }
   void infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
     const uint32_t now=millis();
-      const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
-      if(!connected)readySince=0;
-      else if(!readySince)readySince=now;
-      const bool networkSettled=readySince&&now-readySince>=15000;
-      xSemaphoreTake(lock_,portMAX_DELAY);const bool detailPending=infraSelectedId_[0]&&!infraDetailReady_;xSemaphoreGive(lock_);
-      if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&networkSettled&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&(static_cast<int32_t>(now-next)>=0||detailPending)){
+    const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
+    if(!connected)readySince=0;
+    else if(!readySince)readySince=now;
+    const bool networkSettled=readySince&&now-readySince>=15000;
+    if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&networkSettled&&!night_&&!ambientAuthBlocked_&&connected&&static_cast<int32_t>(now-next)>=0){
         auto r=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
-        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
-        char selected[192]{},cursor[128]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));xSemaphoreGive(lock_);if(selected[0]){char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);auto dr=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);auto d=disasterStorage<infra::Detail>();if(dr.status==200&&dr.error==miruba::FetchError::None&&d&&infra::decodeDetail(body,dr.length,*d)){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(infraSelectedId_,selected)&&!strcmp(infraDetailCursor_,cursor)){infraDetailPublished_=d;infraDetailReady_=true;}xSemaphoreGive(lock_);}}
-        if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
-      }
+        if(urgentInfraDetail())return;
+        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
+      if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
+    }
   }
   void downloadInfraLogo(const AmbientEndpoint& endpoint){
     char hash[65]{};xSemaphoreTake(lock_,portMAX_DELAY);for(size_t i=infraOffset_;infraPublished_&&i<std::min<size_t>(infraPublished_->serviceCount,infraOffset_.load()+12);++i){auto& candidate=infraPublished_->services[i];if(strlen(candidate.logoHash)!=64)continue;bool found=false;for(auto& entry:infraLogos_)if(!strcmp(entry.hash,candidate.logoHash)){entry.used=++logoClock_;found=true;break;}if(!found){strlcpy(hash,candidate.logoHash,sizeof(hash));break;}}xSemaphoreGive(lock_);if(!hash[0])return;
@@ -843,14 +898,14 @@ class App {
     auto image=std::shared_ptr<const uint8_t>(data,[r](const uint8_t* p){heap_caps_free(const_cast<uint8_t*>(p));});xSemaphoreTake(lock_,portMAX_DELAY);size_t slot=0;for(size_t i=0;i<kInfraLogoCache;++i)if(!infraLogos_[i].bytes){slot=i;break;}else if(infraLogos_[i].used<infraLogos_[slot].used)slot=i;infraLogos_[slot].bytes=std::move(image);infraLogos_[slot].size=r.length;infraLogos_[slot].used=++logoClock_;strlcpy(infraLogos_[slot].hash,hash,sizeof(infraLogos_[slot].hash));++infraRevision_;xSemaphoreGive(lock_);
   }
   void drawInfra(DisplayCanvas& c,SceneId scene){
-    infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false;
-    xSemaphoreTake(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
+    infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
+    xSemaphoreTake(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
     if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
     xSemaphoreGive(lock_);if(!snap){c.fill(rgb(0x101923));c.text(60,130,28,"稼働情報を待っています",rgb(0xeaf1f5));return;}
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
-    else if(view==infra::View::Detail&&detail)infra::renderDetail(c,*detail,c.width(),c.height());
+    else if(view==infra::View::Detail){if(detailReady)infra::renderDetail(c,*detail,c.width(),c.height());else infra::renderDetailPending(c,c.width(),c.height(),detailFailed);}
     else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale);
     if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
 #ifdef PIXOVUE_FIXTURE
@@ -1367,7 +1422,7 @@ class App {
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"INFRASTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
-        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu logos=%u\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})));
+        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu logos=%u detail_ready=%u detail_failed=%u\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(infraOffset_.load()/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})),unsigned(infraDetailReady_),unsigned(infraDetailFailed_));
         xSemaphoreGive(lock_);
       }
 #ifdef PIXOVUE_FIXTURE
@@ -1378,7 +1433,7 @@ class App {
         if(!strcmp(name,"LIST"))infraView_=infra::View::Services;
         else if(!strcmp(name,"WORLD"))infraView_=infra::View::World;
         else if(!strcmp(name,"AWS"))infraView_=infra::View::Aws;
-        else if(!strcmp(name,"DETAIL"))infraView_=infra::View::Detail;
+        else if(!strcmp(name,"DETAIL")){xSemaphoreTake(lock_,portMAX_DELAY);if(infraDetailPublished_)openInfraDetailLocked(infraDetailPublished_->event.id,infra::View::Services);xSemaphoreGive(lock_);}
         dirty_=true;platform_.serial().println("PIXOVUE INFRA OK");
       }
 #endif
@@ -2735,9 +2790,9 @@ class App {
         dirty_=true;
       } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&(controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
         controller_.holdCurrent(now);
-        if(touchTravel_>50){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;dirty_=true;}
-        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){strlcpy(infraSelectedId_,infraPublished_->events[i].id,sizeof(infraSelectedId_));infraPreviousView_=infra::View::World;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;}dirty_=true;}
-        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){strlcpy(infraSelectedId_,infraPublished_->services[i].eventId,sizeof(infraSelectedId_));infraPreviousView_=infra::View::Services;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;}}xSemaphoreGive(lock_);}dirty_=true;}
+        if(touchTravel_>50){if(infraView_!=infra::View::Detail&&std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;dirty_=true;}}
+        else if(infraView_==infra::View::World){if(touch.x>=880&&touch.y>=100&&touch.y<652){size_t index=(touch.y-100)/184;xSemaphoreTake(lock_,portMAX_DELAY);size_t seen=0;for(size_t i=0;i<(infraPublished_?infraPublished_->eventCount:0);++i){bool match=!infraCountry_[0];for(size_t k=0;k<infraPublished_->events[i].countryCount;++k)if(!strcmp(infraPublished_->events[i].countries[k],infraCountry_))match=true;if(!match)continue;if(seen++==index){openInfraDetailLocked(infraPublished_->events[i].id,infra::View::World);break;}}xSemaphoreGive(lock_);}else if(touch.y<platform_.display().height()-100){const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);if(code)strlcpy(infraCountry_,code,sizeof(infraCountry_));}else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraView_=infra::View::Services;}dirty_=true;}
+        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150)infraView_=infra::View::World;else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
         else if(infraView_==infra::View::Aws){
           xSemaphoreTake(lock_,portMAX_DELAY);
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
@@ -2751,12 +2806,20 @@ class App {
             selected=infraAwsOffset_+std::min<size_t>(5,(touch.y-96)/200*2+(touch.x>=640));
           }
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
-            strlcpy(infraSelectedId_,infraPublished_->regions[selected].eventId,sizeof(infraSelectedId_));
-            infraPreviousView_=infra::View::Aws;infraDetailCursor_[0]=0;infraView_=infra::View::Detail;infraDetailReady_=false;
+            openInfraDetailLocked(infraPublished_->regions[selected].eventId,infra::View::Aws);
           }
           xSemaphoreGive(lock_);dirty_=true;
         }
-        else {if(touch.y>platform_.display().height()-100){if((infraDetailPublished_?infraDetailPublished_->nextCursor:"")[0]){strlcpy(infraDetailCursor_,(infraDetailPublished_?infraDetailPublished_->nextCursor:""),sizeof(infraDetailCursor_));infraDetailReady_=false;}else infraView_=infraPreviousView_;dirty_=true;}else if(touch.x<612&&touch.y<170){infraView_=infraPreviousView_;dirty_=true;}}
+        else {
+          xSemaphoreTake(lock_,portMAX_DELAY);
+          if(touch.y>=760||(touch.x<612&&touch.y<170)){
+            infraView_=infraPreviousView_;closeInfraDetailLocked();dirty_=true;
+          }else if(touch.y>=704&&touch.x>=1000&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
+            strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
+            ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
+          }
+          xSemaphoreGive(lock_);
+        }
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
@@ -2845,6 +2908,7 @@ class App {
       dirty_ = true;
     }
     const auto scene = controller_.scene();
+    if(scene!=lastScene_&&infraView_==infra::View::Detail){xSemaphoreTake(lock_,portMAX_DELAY);closeInfraDetailLocked();xSemaphoreGive(lock_);infraView_=infra::View::Services;}
     refreshDisaster(now, epoch, scene);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
       if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();if(scene==SceneId::Infra)infraOffset_=infraAutoPage_*12;}

@@ -2,6 +2,15 @@
 #include <cassert>
 #include <cstring>
 using namespace pixovue::infra;
+struct DetailCanvas : pixovue::Canvas {
+  std::vector<std::string> labels;
+  void fill(pixovue::Color) override {}
+  void rect(int,int,int,int,pixovue::Color) override {}
+  void line(pixovue::Point,pixovue::Point,pixovue::Color,int) override {}
+  void circle(pixovue::Point,int,pixovue::Color) override {}
+  void text(int,int,int,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);}
+  bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
+};
 int main(){
   const char summary[]="{\"payload\":{\"version\":1,\"revision\":42,\"asOf\":\"2026-12-21T00:00:00Z\",\"quality\":\"fresh\",\"services\":[{\"id\":\"aws\",\"name\":\"AWS\",\"severity\":\"major_outage\",\"quality\":\"fresh\",\"scope\":\"global\",\"lastSuccess\":\"2026-12-21T00:00:00Z\",\"eventId\":\"e1\",\"logoHash\":\"abc\"}],\"nextCursor\":\"\"}}";
   Snapshot s{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),s));assert(s.available&&s.serviceCount==1&&!strcmp(s.revision,"42")&&!strcmp(s.services[0].name,"AWS"));
@@ -15,5 +24,17 @@ int main(){
   strcpy(region.severity,"major_outage");assert(!strcmp(awsRegionLabel(region),"重大障害"));
   assert(nextAwsPage(0,8)==0 && nextAwsPage(0,10)==8 && nextAwsPage(8,10)==0);
   assert(nextAwsPage(8,20)==14 && nextAwsPage(14,20)==0);
+  Detail detail{};strcpy(detail.event.id,"e1");
+  assert(!detailMatchesSelection(nullptr,"e1",true));
+  assert(!detailMatchesSelection(&detail,"e1",false));
+  assert(!detailMatchesSelection(&detail,"e2",true));
+  assert(!detailMatchesSelection(&detail,"",true));
+  assert(detailMatchesSelection(&detail,"e1",true));
+  DetailCanvas canvas;
+  renderDetailPending(canvas,1280,800);
+  assert(canvas.has("障害の詳細")&&canvas.has("詳細を読み込んでいます")&&canvas.has("戻る"));
+  assert(!canvas.has("世界の通信障害"));
+  canvas.labels.clear();renderDetailPending(canvas,1280,800,true);
+  assert(canvas.has("詳細を取得できませんでした")&&canvas.has("戻る"));
 
 }
