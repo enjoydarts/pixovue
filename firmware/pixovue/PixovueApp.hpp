@@ -1323,7 +1323,7 @@ class App {
   static void eewConnection(void* context,bool connected,const char* reason) {
     auto& app=*static_cast<App*>(context);app.eewConnected_=connected;
     const char* value=reason?reason:(connected?"receiving":"unknown");
-    app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:7;
+    app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:7;
     if(connected)app.seismicPending_=true;
   }
   void eewNetwork() {
@@ -1787,7 +1787,7 @@ class App {
           if(shownHistoryDetail_&&!strcmp(shownHistoryDetail_->event.id,selectedHistory_.id))
             observationCount=unsigned(shownHistoryDetail_->count);
         }
-        const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":"starting";
+        const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":reason==15?"server-closed":"starting";
         platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_reason=%s eew_http=%d eew_error=%u eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),disasterDetail_,disasterTab_,eewConnected_?"connected":"offline",reasonText,eewTicketStatus_.load(),unsigned(eewTicketError_.load()),unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);

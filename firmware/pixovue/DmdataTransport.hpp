@@ -55,7 +55,9 @@ class DmdataTransport {
     esp_log_level_set("esp_websocket_client", ESP_LOG_NONE);
     esp_websocket_client_config_t cfg{};
     cfg.uri=url_; cfg.subprotocol="dmdata.v2"; cfg.crt_bundle_attach=esp_crt_bundle_attach;
-    cfg.disable_auto_reconnect=true; cfg.buffer_size=4096; cfg.task_stack=32768; cfg.network_timeout_ms=8000;
+    cfg.disable_auto_reconnect=true; cfg.enable_close_reconnect=false;
+    cfg.ping_interval_sec=10; cfg.pingpong_timeout_sec=60;
+    cfg.buffer_size=4096; cfg.task_stack=32768; cfg.network_timeout_ms=8000;
     client_=esp_websocket_client_init(&cfg);
     if (!client_) { cleanup(); return false; }
     esp_websocket_register_events(client_,WEBSOCKET_EVENT_ANY,event,this);
@@ -86,6 +88,7 @@ class DmdataTransport {
   static void event(void* arg,esp_event_base_t,int32_t id,void* data) {
     auto& self=*static_cast<DmdataTransport*>(arg);
     if(id==WEBSOCKET_EVENT_CONNECTED){if(self.state_)self.state_(self.context_,false,"subscribing");return;}
+    if(id==WEBSOCKET_EVENT_CLOSED){self.fail("server_closed");return;}
     if(id==WEBSOCKET_EVENT_DISCONNECTED||id==WEBSOCKET_EVENT_ERROR){self.fail("disconnected");return;}
     if(id!=WEBSOCKET_EVENT_DATA||self.failed_)return;
     auto* e=static_cast<esp_websocket_event_data_t*>(data);
