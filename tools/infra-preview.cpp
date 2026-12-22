@@ -3,6 +3,7 @@
 #include "InfraRender.hpp"
 #include "Antialias.hpp"
 #include "SmoothFont.hpp"
+#include "StatusOverlay.hpp"
 
 #include <png.h>
 #include <algorithm>
@@ -30,6 +31,10 @@ struct Preview final : Canvas, aa::PixelWriter {
   void rect(int x,int y,int w,int h,Color c)override{for(int yy=std::max(y,0);yy<std::min(y+h,H);++yy)for(int xx=std::max(x,0);xx<std::min(x+w,W);++xx)write(xx,yy,{c.r,c.g,c.b});}
   void line(Point a,Point b,Color c,int w)override{aa::line(*this,a.x,a.y,b.x,b.y,w,{c.r,c.g,c.b});}
   void circle(Point p,int radius,Color c)override{aa::circle(*this,p.x,p.y,radius,{c.r,c.g,c.b});}
+  void alphaRect(int x,int y,int w,int h,Color c,uint8_t alpha)override{
+    for(int yy=std::max(y,0);yy<std::min(y+h,H);++yy)
+      for(int xx=std::max(x,0);xx<std::min(x+w,W);++xx)aa::blend(*this,xx,yy,{c.r,c.g,c.b},alpha);
+  }
   void text(int x,int y,int px,std::string_view value,Color c,bool right=false,bool center=false)override{
     int span=right?x-24:center?2*std::min(x,W-x)-24:W-x-24;
     if(span<=0||value.empty())return;
@@ -61,8 +66,43 @@ struct Preview final : Canvas, aa::PixelWriter {
   }
 };
 static std::string readFile(const std::string& path){std::ifstream stream(path,std::ios::binary);return {std::istreambuf_iterator<char>(stream),{}};}
+static bool readmeScreenshots(const std::string& output, const infra::Snapshot& snapshot) {
+  auto data = fixtureData();
+  data.date = "12月20日　日曜日";
+  data.time = "13:41";
+  data.minuteOfDay = 13 * 60 + 41;
+  data.location = "札幌市";
+  data.indoorObserved = "13:40 観測";
+  const struct { SceneId scene; const char* file; } scenes[] = {
+      {SceneId::Clock, "clock.png"}, {SceneId::Weather, "weather.png"},
+      {SceneId::Forecast, "forecast.png"}, {SceneId::Markets, "markets.png"},
+      {SceneId::Indoor, "indoor.png"},
+  };
+  StatusOverlayState status;
+  status.batteryPercent = 86;
+  status.wifiConnected = true;
+  status.wifiBars = 4;
+  status.time = data.time;
+  for (const auto& scene : scenes) {
+    Preview preview(false);
+    render(preview, scene.scene, data);
+    status.showTime = scene.scene != SceneId::Clock;
+    drawStatusOverlay(preview, status, Preview::W, Preview::H);
+    if (!preview.save(output + "/" + scene.file)) return false;
+  }
+  status.showTime = true;
+  Preview services(false);
+  infra::renderServices(services, snapshot, Preview::W, Preview::H);
+  drawStatusOverlay(services, status, Preview::W, Preview::H);
+  if (!services.save(output + "/services.png")) return false;
+  Preview world(false);
+  infra::renderWorld(world, snapshot, Preview::W, Preview::H);
+  drawStatusOverlay(world, status, Preview::W, Preview::H);
+  return world.save(output + "/world.png");
+}
 int main(int argc,char**argv){
- if(argc!=3){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder>\n";return 2;}
+ const bool readme=argc==4&&std::string(argv[3])=="--readme";
+ if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme]\n";return 2;}
  auto load=[&](const char* name){return readFile(std::string(argv[1])+"/"+name+".json");};
  auto summary=load("summary"),nextSummary=load("summary-page2"),regions=load("regions"),world=load("world"),detail=load("detail");
  infra::Snapshot s{};infra::Detail d{};
@@ -71,6 +111,7 @@ int main(int argc,char**argv){
  !infra::decodeRegions(reinterpret_cast<const uint8_t*>(regions.data()),regions.size(),s)||
  !infra::decodeWorld(reinterpret_cast<const uint8_t*>(world.data()),world.size(),s)||
  !infra::decodeDetail(reinterpret_cast<const uint8_t*>(detail.data()),detail.size(),d))return 3;
+ if(readme)return readmeScreenshots(argv[2],s)?0:4;
  for(bool low:{false,true}){
   for(int view=0;view<7;++view){Preview p(low);
    if(view==0)infra::renderServices(p,s,1280,800);

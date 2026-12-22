@@ -1,0 +1,53 @@
+# Reproduce the screenshots
+
+The README screenshots are 1280 × 800 host-side renders using the same scene renderer, fonts, icons and infrastructure renderers as the firmware. The observation values, events, date and device-status overlay are synthetic examples. This preview approximates LCD output and does not measure the physical panel, touch latency or transfer performance.
+
+## Screenshot gallery
+
+| Clock | Current weather |
+| --- | --- |
+| ![Clock](screenshots/clock.png) | ![Weather](screenshots/weather.png) |
+| **Forecast** | **Markets** |
+| ![Forecast](screenshots/forecast.png) | ![Markets](screenshots/markets.png) |
+| **Indoor conditions** | **Infrastructure services** |
+| ![Indoor conditions](screenshots/indoor.png) | ![Service status with synthetic reports](screenshots/services.png) |
+
+![World map with synthetic connectivity reports](screenshots/world.png)
+
+## Regenerate
+
+Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.
+
+Generate the synthetic infrastructure JSON envelopes from the same public fixture API implementation:
+
+```sh
+mkdir -p build/readme-fixture build/host/generated docs/screenshots
+cp firmware/shared/*.hpp build/host/generated/
+node --input-type=module - <<'JS'
+import { infraFixture } from './server/src/infra.ts';
+import { writeFileSync } from 'node:fs';
+const now = new Date('2026-12-20T04:41:00Z');
+for (const [name, path] of [
+  ['summary', 'summary'], ['regions', 'regions?service=aws'],
+  ['world', 'world'], ['detail', 'events/demo-tokyo'],
+]) {
+  const url = new URL(`https://example.invalid/v1/pixovue/infra/${path}`);
+  const fixture = infraFixture(url.pathname, url, now);
+  if (!fixture) throw new Error(`Missing fixture: ${name}`);
+  writeFileSync(`build/readme-fixture/${name}.json`, JSON.stringify(fixture));
+}
+JS
+```
+
+Compile and render the gallery:
+
+```sh
+c++ -std=c++17 -O2 -Wall -Wextra -Werror \
+  -Ifirmware/pixovue -Ibuild/host \
+  -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src \
+  $(pkg-config --cflags libpng) tools/infra-preview.cpp \
+  $(pkg-config --libs libpng) -o build/host/infra-preview
+build/host/infra-preview build/readme-fixture docs/screenshots --readme
+```
+
+No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for the map and brand assets.

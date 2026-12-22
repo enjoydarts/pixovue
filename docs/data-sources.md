@@ -1,0 +1,40 @@
+# Data sources, privacy and attribution
+
+Pixovue renders information obtained through configurable integrations. A source can be disabled if it is unavailable or unsuitable for a deployment. The device shows freshness and coverage where the source provides them.
+
+## Scene integrations
+
+| Scene | Source | Data displayed |
+| --- | --- | --- |
+| Weather and forecast | [Open-Meteo](https://open-meteo.com/) | Current conditions, hourly outlook, daily high and low temperatures, precipitation. |
+| Markets | Miruba-compatible board API | Market values and historical series supplied by the configured backend. |
+| Indoor | Vistink | Temperature, humidity and recent observation history. |
+| News and estimated usage cost | Sifto | Headlines, summaries, publisher labels and estimated daily/monthly USD spend and request counts. |
+| Journey | GeoLogKit | Daily distance, privacy-filtered route and last successful measurement time. |
+| Astronomy | Authorized location and local calculations | Sunrise, sunset and moon age. |
+| Traffic | [TomTom Incident Details](https://docs.tomtom.com/traffic-api/documentation/tomtom-orbis-maps/v2/traffic-incidents/incident-details) | Expressway congestion, accidents, restrictions and closures. |
+| Disaster information | [JMA](https://www.jma.go.jp/bosai/) and [DMDATA.JP](https://dmdata.jp/) | Weather warnings, typhoons, earthquake and tsunami history, and optional earthquake early warning. |
+| Infrastructure | [Official service status sources](infra-sources.md) | Service, region and connectivity reports. |
+
+The source adapters live in [`server/src/providers/`](../server/src/providers/) and the infrastructure registry is in [`server/src/infra-sources.ts`](../server/src/infra-sources.ts). Use an account and API agreement that authorize your intended use of each integration. The firmware fixture and API fixture contain synthetic values for development.
+
+## Location and retention
+
+- An authorized location is used for location-dependent scenes. The device receives a coarse locality label rather than raw coordinates. Weather requests use rounded coordinates and the traffic query uses a coarsened area. Disaster monitoring requires an adequately recent measurement or an explicitly configured fixed region.
+- The Journey scene may show today's distance and a privacy-filtered route. Segment endpoints are suppressed and retained route points are quantized. When history cannot provide a map, a coarse view of the last successful fix may be shown, with the measurement time. Cached route maps are access-controlled. A displayed map or path can still reveal approximate location, so enable these features only with the user's consent.
+- The Worker stores normalized scene results in D1. The Journey map cache uses opaque image identifiers and a one-day expiration. OAuth tokens for GeoLogKit are encrypted at rest in D1. Provider credentials belong in Worker secrets rather than firmware, source code, or public screenshots.
+- TomTom incident content is relayed directly without persistent incident storage. The retained device view is bounded by the configured lifetime (at most 30 minutes). Dispatch timestamps and provider cooldown information enforce request budgets.
+- Normalized seismic history and passive infrastructure observations are retained for 30 days. Missing reports and stale observations are represented explicitly.
+
+## Attribution and provider terms
+
+- Weather data: [Open-Meteo](https://open-meteo.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Review the [API terms](https://open-meteo.com/en/terms) for your use, including commercial access and usage limits.
+- Municipality labels: [HeartRails GeoAPI](https://geoapi.heartrails.com/api.html), based on the Japanese Ministry of Land, Infrastructure, Transport and Tourism's [location reference information](https://nlftp.mlit.go.jp/isj/).
+- Journey base maps: [Geospatial Information Authority of Japan (GSI) tiles](https://maps.gsi.go.jp/development/siyou.html), processed into a coarsely projected display image.
+- Offline disaster geography: simplified JGD2011 geometry derived from [JMA GIS data](https://www.data.jma.go.jp/developer/gis.html) and GSI public data. Generated asset source hashes are recorded in `firmware/pixovue/DisasterMapData.hpp`.
+- Weather warnings and typhoons: [JMA warning display](https://www.jma.go.jp/bosai/warning/) and [JMA XML feeds](https://www.data.jma.go.jp/developer/xml/feed/). Earthquake and tsunami data: [DMDATA.JP WebSocket v2](https://dmdata.jp/docs/reference/api/v2/websocket/) and [telegram list](https://dmdata.jp/docs/reference/api/v2/telegram.list/). See [EEW guidance](https://dmdata.jp/docs/eew/).
+- Traffic: [TomTom](https://www.tomtom.com/). Configure the attribution and request budget required by your account. See [plans](https://docs.tomtom.com/platform/documentation/my-tomtom/plans-balance-and-top-ups) and [terms](https://docs.tomtom.com/legal/terms-and-conditions).
+- Infrastructure geography and branding: [Natural Earth](https://www.naturalearthdata.com/), [Simple Icons](https://simpleicons.org/), and optional [Logo.dev](https://www.logo.dev/). See [infrastructure data sources](infra-sources.md) for coverage and attribution.
+- Bundled third-party notices and font licenses are in [licenses/](licenses/), including the IPA and Noto Sans JP font licenses. Service names and marks belong to their respective owners.
+
+Disaster information is supplementary. Source updates and network reception can be delayed or absent. Follow official JMA and local-authority information for safety decisions.
