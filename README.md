@@ -21,6 +21,10 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 | **Service status** | **World connectivity** |
 | ![Infrastructure services with synthetic statuses](docs/screenshots/services.png) | ![World map with synthetic outage and anomaly reports](docs/screenshots/world.png) |
 
+**Internet Health observations (synthetic)**
+
+![Synthetic RIPE Atlas communication observations](docs/screenshots/internet-health.png)
+
 *Screenshots rendered by the firmware's scene renderer using synthetic values and events. Screens are 1280 × 800. [Reproduce the screenshots](docs/screenshots.md).*
 
 ## Disaster information and alerts (Japan)
@@ -44,6 +48,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - A coarse journey map with the last successful location and its timestamp, plus privacy-filtered route history when available.
 - Optional Japan disaster-information scenes with JMA alerts, typhoon information, earthquake and tsunami history, and user-controlled earthquake early-warning audio.
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
+- Optional [Internet Health observations](docs/internet-health.md) using selected public RIPE Atlas probes, with independent IPv4 and IPv6 maps and observation quality.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.
 
@@ -109,6 +114,8 @@ Weather data comes from [Open-Meteo](https://open-meteo.com/) and uses the [CC B
 Traffic information uses [TomTom Incident Details](https://docs.tomtom.com/traffic-api/documentation/tomtom-orbis-maps/v2/traffic-incidents/incident-details). A deployment operator must configure a valid API key, attribution, and request budget according to the applicable [TomTom plans and terms](https://docs.tomtom.com/legal/terms-and-conditions).
 
 Disaster information is supplemental. Alerts can be delayed or erroneous, predicted intensities can differ from observations, and network outages can interrupt reception. Follow JMA and local-authority information. DMDATA.JP access requires a suitable account and agreement. [Cloudflare Radar API data](https://developers.cloudflare.com/radar/) is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+
+Internet Health data source is [RIPE Atlas (RIPE NCC)](https://atlas.ripe.net/). Pixovue classifies aggregate observations independently of published incident reports. Live data is subject to the [RIPE Atlas service terms](https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/); the repository and screenshots use synthetic observations.
 
 Operators should review each provider's current terms and configure only sources they are authorized to access. See [data sources, privacy and attribution](docs/data-sources.md), [infrastructure data sources](docs/infra-sources.md), and [third-party licenses](docs/licenses/).
 

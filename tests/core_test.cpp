@@ -42,7 +42,7 @@ int main() {
   assert(c.brightness() == 5);
   c.tick(1040000, 420, true, false);
   assert(c.scene() == SceneId::Clock && !c.paused());
-  bool available[13] = {true};
+  bool available[14] = {true};
   c.tick(1100000, 421, true, false, available);
   assert(c.scene() == SceneId::Clock);
   c.next(1100001, available);
@@ -59,7 +59,8 @@ int main() {
   held.tick(30000+uint32_t(Settings{}.resumeAfterSec)*1000,600,true,false);
   assert(held.scene()!=heldScene);
   Controller paged;
-  bool pageAvailable[13]{};
+  bool pageAvailable[14]{};
+  assert(!s.rotation[12].enabled&&s.rotation[12].id==SceneId::InternetHealth);
   pageAvailable[static_cast<unsigned>(SceneId::Clock)]=true;
   pageAvailable[static_cast<unsigned>(SceneId::Infra)]=true;
   pageAvailable[static_cast<unsigned>(SceneId::InfraWorld)]=true;

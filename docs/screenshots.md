@@ -24,6 +24,12 @@ The README screenshots are 1280 × 800 host-side renders using the same scene re
 
 The training label is part of each rendered disaster screenshot; all alarm data and times are fictional. The shared renderer is in [`firmware/pixovue/DisasterRender.hpp`](../firmware/pixovue/DisasterRender.hpp). See [disaster information and alerts](disaster-alerts.md).
 
+### Internet Health (synthetic observations)
+
+![Synthetic Internet Health](screenshots/internet-health.png)
+
+Run `make preview-internet-health` to render the synthetic fixture in RGB888 and RGB565 into `build/internet-health-preview/`. The SVG files can be rasterized at 1280 × 800 for screenshots. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
+
 ## Regenerate
 
 Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.

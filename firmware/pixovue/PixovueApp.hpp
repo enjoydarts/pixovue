@@ -31,6 +31,8 @@
 #include "InfraMonitor.hpp"
 #include "InfraRender.hpp"
 #include "InfraWorldData.hpp"
+#include "InternetHealthData.hpp"
+#include "InternetHealthRender.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
 #include "StatusOverlay.hpp"
@@ -187,6 +189,11 @@ class App {
   AmbientEndpoint ambientEndpoint_{};
   std::shared_ptr<const infra::Snapshot> infraPublished_{};
   std::shared_ptr<const infra::Detail> infraDetailPublished_{};
+  std::shared_ptr<const internet_health::Snapshot> internetHealthPublished_{};
+  char internetHealthCountry_[3]="JP";
+  bool internetHealthIpv6_=false;
+  size_t internetHealthRoot_=0;
+  uint32_t internetHealthRevision_=0,internetHealthDrawn_=0,internetHealthFreshnessAt_=0;
   infra::View infraView_=infra::View::Services;
   infra::View infraPreviousView_=infra::View::Services;
   std::atomic<size_t> infraOffset_{0};
@@ -230,7 +237,7 @@ class App {
   bool transitionActive_ = false;
   int downX_ = 0, downY_ = 0, lastBrightness_ = -1, marketIndex_ = -1, settingsPage_ = 0, lastMinute_ = -1;
   SceneId lastScene_ = SceneId::Night;
-  bool available_[13]{};
+  bool available_[14]{};
   char serialLine_[2049]{};
   size_t serialSize_ = 0;
   bool overflow_ = false;
@@ -733,6 +740,7 @@ class App {
     constexpr unsigned trafficIndex = count - 1;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
     uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
+    uint32_t internetHealthNext=0,internetHealthFailures=0,internetHealthReadySince=0;
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
@@ -790,9 +798,10 @@ class App {
         }
       }
       if(!acquired){
-        infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
+        bool backgroundAcquired=infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
+        if(!backgroundAcquired)backgroundAcquired=internetHealthPoll(endpoint,body,internetHealthNext,internetHealthFailures,internetHealthReadySince);
         if((mask&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
-          downloadInfraLogo(endpoint);
+          if(!backgroundAcquired)downloadInfraLogo(endpoint);
           infraLogoAt=millis()+3000;
         }
       }
@@ -884,7 +893,7 @@ class App {
     xSemaphoreGive(lock_);return true;
 #endif
   }
-  void infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
+  bool infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
     const uint32_t now=millis();
     const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
     if(!connected)readySince=0;
@@ -892,10 +901,20 @@ class App {
     const bool networkSettled=readySince&&now-readySince>=15000;
     if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&networkSettled&&!night_&&!ambientAuthBlocked_&&connected&&static_cast<int32_t>(now-next)>=0){
         auto r=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
-        if(urgentInfraDetail())return;
-        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;if(urgentInfraDetail())return;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
-      if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}
+        if(urgentInfraDetail())return true;
+        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);if(wr.status!=200||wr.error!=miruba::FetchError::None||!infra::decodeWorld(body,wr.length,*fresh))fresh->partial=true;if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
+      if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}return true;
     }
+    return false;
+  }
+  bool internetHealthPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
+    const uint32_t now=millis();const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
+    if(!connected)readySince=0;else if(!readySince)readySince=now;
+    if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_||static_cast<int32_t>(now-next)<0)return false;
+    auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/internet-health",HTTP_METHOD_GET,body,32768,20000);
+    if(result.status==401||result.status==403)ambientAuthBlocked_=true;
+    bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){auto fresh=disasterStorage<internet_health::Snapshot>();const time_t epoch=time(nullptr);ok=fresh&&epoch>0&&internet_health::decode(body,result.length,static_cast<int64_t>(epoch),*fresh);if(ok){xSemaphoreTake(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;xSemaphoreGive(lock_);}}
+    if(ok){failures=0;next=millis()+300000;}else{failures=std::min<uint32_t>(failures+1,6);const uint32_t backoff=std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures-1,5));next=millis()+std::max(backoff,std::min<uint32_t>(result.retryAfter,900u)*1000u);}return true;
   }
   void downloadInfraLogo(const AmbientEndpoint& endpoint){
     char hash[65]{};
@@ -1668,6 +1687,7 @@ class App {
   void availability(time_t now) {
     std::fill(std::begin(available_), std::end(available_), false);
     available_[0] = true;
+    available_[static_cast<unsigned>(SceneId::InternetHealth)] = enabled(SceneId::InternetHealth);
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
     controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
@@ -2575,6 +2595,7 @@ class App {
         break;
       case SceneId::Infra:
       case SceneId::InfraWorld:
+      case SceneId::InternetHealth:
         str(d.trafficObserved);
         break;
     }
@@ -2827,6 +2848,13 @@ class App {
           }
           xSemaphoreGive(lock_);
         }
+      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&controller_.scene()==SceneId::InternetHealth){
+        controller_.holdCurrent(now);
+        if(touchTravel_>50){if(std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){internetHealthIpv6_=!internetHealthIpv6_;dirty_=true;}}
+        else if(touch.y>=14&&touch.y<76&&touch.x>=890&&touch.x<1025)internetHealthIpv6_=!internetHealthIpv6_;
+        else if(touch.y>=14&&touch.y<76&&touch.x>=1032){internetHealthRoot_=std::min<size_t>(2,size_t((touch.x-1032)/66));}
+        else if(touch.x>=32&&touch.x<856&&touch.y>=104&&touch.y<580){const char* code=infra_world::countryAt(touch.x,touch.y,32,104,824,476);if(code)strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));}
+        dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
@@ -2931,11 +2959,12 @@ class App {
         }
       }
       if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
+    if(scene==SceneId::InternetHealth){xSemaphoreTake(lock_,portMAX_DELAY);if(internetHealthRevision_!=internetHealthDrawn_||now-internetHealthFreshnessAt_>=10000){dirty_=true;internetHealthDrawn_=internetHealthRevision_;internetHealthFreshnessAt_=now;}xSemaphoreGive(lock_);}
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    revision = shared_.revision;
+    revision = shared_.revision + internetHealthRevision_;
     xSemaphoreGive(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
         trusted_ && settings_.motion == Motion::Gentle && settings_.transitionMs) {
@@ -3005,6 +3034,13 @@ class App {
           drawSettings(canvas);
         else if (disasterDetail_) { drawDisasterDetail(canvas); renderedView_="disaster"; }
         else if(scene==SceneId::Infra||scene==SceneId::InfraWorld){drawInfra(canvas,scene);renderedView_=sceneName(scene);}
+        else if(scene==SceneId::InternetHealth){
+          std::shared_ptr<const internet_health::Snapshot> health;xSemaphoreTake(lock_,portMAX_DELAY);health=internetHealthPublished_;xSemaphoreGive(lock_);
+          static const internet_health::Snapshot empty{};
+          internet_health::render(canvas,health?*health:empty,internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
+          renderedView_=sceneName(scene);
+          if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
+        }
         else {
           render(canvas, scene, data, display.width(), display.height());
           renderedView_=sceneName(scene);

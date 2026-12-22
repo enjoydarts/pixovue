@@ -1,4 +1,5 @@
 import { bindings, defineConfig, triggers } from 'cf/config';
+import { sharedCron } from './src/internet-health/contract.ts';
 const fixtureDb='00000000-0000-4000-8000-000000000001';
 export default defineConfig(({mode})=>{
   const live=mode==='live';
@@ -6,6 +7,7 @@ export default defineConfig(({mode})=>{
   if(live&&(!databaseId||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(databaseId)||databaseId===fixtureDb))throw new Error('A dedicated live database ID is required');
   const providers=new Set((process.env.PIXOVUE_PROVIDERS??'').split(','));
   const enabled=(id:string)=>live&&providers.has(id);
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'));
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
   const needsLocation=enabled('weather')||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
@@ -15,7 +17,7 @@ export default defineConfig(({mode})=>{
     name:live?'pixovue-ambient-api':'pixovue-ambient-fixture',
     entrypoint:'./src/index.ts',compatibilityDate:'2026-12-20',workersDev:live,previewUrls:false,
     domains:live&&process.env.PIXOVUE_API_DOMAIN?[process.env.PIXOVUE_API_DOMAIN]:undefined,
-    triggers:enabled("infra")?[triggers.scheduled({schedule:"*/5 * * * *"})]:enabled("dmdata")?[triggers.scheduled({schedule:"*/15 * * * *"})]:[],
+    triggers:schedule?[triggers.scheduled({schedule})]:[],
     observability:{enabled:true,logs:{enabled:true,invocationLogs:false},traces:{enabled:false}},
     env:{
       DB:bindings.d1({id:live?databaseId!:fixtureDb}),MODE:bindings.text(live?'live':'fixture'),
@@ -36,6 +38,9 @@ export default defineConfig(({mode})=>{
       DMDATA_CONTRACT_CONFIRMED:bindings.text(process.env.DMDATA_CONTRACT_CONFIRMED??'false'),
       DMDATA_API_KEY:enabled('dmdata')?bindings.secret():undefined,
       INFRA_ENABLED:bindings.text(String(enabled('infra'))),
+      ATLAS_ENABLED:bindings.text(String(enabled('atlas'))),
+      ATLAS_USAGE_CONFIRMED:bindings.text(String(enabled('atlas')&&process.env.ATLAS_USAGE_CONFIRMED==='true')),
+      ATLAS_PERSONAL_NONCOMMERCIAL:bindings.text(String(enabled('atlas')&&process.env.ATLAS_PERSONAL_NONCOMMERCIAL==='true')),
       INFRA_POLL_BATCH:enabled('infra')?bindings.text(process.env.INFRA_POLL_BATCH??'8'):undefined,
       INFRA_JQUANTS_CORRECTIONS_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true'&&process.env.INFRA_JQUANTS_CORRECTIONS_ENABLED==='true')),
       INFRA_RECOVERY_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true')),

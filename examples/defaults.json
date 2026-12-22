@@ -57,6 +57,21 @@
       "id": "cost",
       "enabled": true,
       "seconds": 30
+    },
+    {
+      "id": "infra",
+      "enabled": true,
+      "seconds": 30
+    },
+    {
+      "id": "infra_world",
+      "enabled": true,
+      "seconds": 30
+    },
+    {
+      "id": "internet_health",
+      "enabled": false,
+      "seconds": 30
     }
   ],
   "night": {

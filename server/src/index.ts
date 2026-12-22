@@ -24,6 +24,10 @@ import { handleInfraAdmin, readInfraLogo, syncInfraLogos, type InfraAdminEnv } f
 import {acceptPassiveBatch,prunePassiveEvidence,type EvidenceEnv} from './infra-evidence.ts';
 import {acceptGeminiCapture,type RenderedEnv} from './infra-rendered-receiver.ts';
 import {syncPikaPods} from './infra-pikapods.ts';
+import {ATLAS_SOURCE, atlasEnabled, validatePayload, type AtlasFlags} from './internet-health/contract.ts';
+import {atlasFixture} from './internet-health/fixture.ts';
+import {readAtlasSnapshot} from './internet-health/store.ts';
+import {atlasPoll} from './internet-health/scheduler.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -39,7 +43,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_ENABLED?: string;
     DMDATA_DEVICE_TOKEN_HASHES?: string;
     DMDATA_CONTRACT_CONFIRMED?: string;
-  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv;
+  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
 type Scene = typeof scenes[number];
@@ -274,6 +278,17 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if(url.pathname==='/v1/pixovue/internet-health'){
+    if(url.search)return json({error:'bad_query'},400);
+    if(env.MODE==='fixture')return json(atlasFixture(now));
+    if(!atlasEnabled(env)||!env.DB)return json(unavailable(ATLAS_SOURCE,now));
+    try{
+      const result=await readAtlasSnapshot(env.DB,now);
+      if(result.source!==ATLAS_SOURCE||(result.payload!==null&&(!validatePayload(result.payload)||result.payload.synthetic)))
+        return json(unavailable(ATLAS_SOURCE,now));
+      return json(result);
+    }catch{return json(unavailable(ATLAS_SOURCE,now));}
+  }
   if(url.pathname.startsWith('/v1/pixovue/infra/')){
     if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}
     if(env.INFRA_ENABLED!=='true'||!env.DB)return unavailableReason('infra',now,'disabled');
@@ -363,6 +378,7 @@ export default {
     return handle(request, env);
   },
   async scheduled(controller: {scheduledTime:number}, env:Env, _ctx:ExecutionContext) {
+    const started=Date.now();
     const now=new Date(controller.scheduledTime);
     if(env.MODE!=='live'||!env.DB)return;
     // At shared 15-minute ticks, complete the existing disaster acquisition
@@ -371,5 +387,7 @@ export default {
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
     if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
+    if(atlasEnabled(env)&&Date.now()-started<35_000)
+      await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
   },
 };

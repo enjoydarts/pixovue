@@ -23,14 +23,23 @@ int main() {
   Settings restored;
   assert(decodeSettings(roundTrip.data(), roundTrip.size(), restored));
   assert(restored.disaster.tsunamiWarningSound&&restored.disaster.tsunamiAdvisoryNight==17);
-  assert(restored.rotation.size() == 12 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.rotation.size() == 13 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.rotation[12].id==SceneId::InternetHealth&&!restored.rotation[12].enabled&&restored.rotation[12].seconds==30);
   JsonDocument legacyDoc;
   assert(!deserializeJson(legacyDoc, roundTrip));
-  legacyDoc["rotation"].as<JsonArray>().remove(9);
+  legacyDoc["rotation"].as<JsonArray>().remove(12);
   std::string legacy; serializeJson(legacyDoc, legacy);
   Settings migrated;
   assert(decodeSettings(legacy.data(), legacy.size(), migrated));
   assert(migrated.rotation[8].id == SceneId::Astronomy && migrated.rotation[9].id == SceneId::Cost && migrated.rotation[9].enabled);
+  assert(migrated.rotation[11].id==SceneId::InfraWorld&&migrated.rotation[12].id==SceneId::InternetHealth&&!migrated.rotation[12].enabled);
+  for(size_t oldCount:{size_t(10),size_t(11),size_t(12)}){
+    JsonDocument old;assert(!deserializeJson(old,roundTrip));auto oldEntries=old["rotation"].as<JsonArray>();while(oldEntries.size()>oldCount)oldEntries.remove(oldEntries.size()-1);
+    std::string oldJson;serializeJson(old,oldJson);Settings converted;assert(decodeSettings(oldJson.data(),oldJson.size(),converted));
+    assert(converted.rotation.size()==13&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
+    assert(converted.rotation[0].id==SceneId::Clock&&converted.rotation[0].enabled&&converted.rotation[0].seconds==60);
+    assert(converted.rotation[9].id==SceneId::Cost&&converted.rotation[10].id==SceneId::Infra&&converted.rotation[11].id==SceneId::InfraWorld);
+  }
   encoded["schemaVersion"] = 2;
   roundTrip.clear();
   serializeJson(encoded, roundTrip);

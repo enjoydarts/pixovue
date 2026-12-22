@@ -69,11 +69,11 @@ inline const char* stageName(uint32_t stage) {
 }
 inline const char* sceneName(uint32_t scene) {
   constexpr const char* names[] = {"clock", "weather", "forecast", "markets", "indoor", "news", "journey",
-                                   "traffic", "astronomy", "cost", "night", "infra", "infra-world"};
+                                   "traffic", "astronomy", "cost", "night", "infra", "infra-world", "internet-health"};
   return scene < sizeof(names) / sizeof(names[0]) ? names[scene] : "unknown";
 }
 inline bool validMarker(const Marker& marker) {
-  return marker.magic == kMarkerMagic && marker.scene <= 12 && marker.stage <= 7;
+  return marker.magic == kMarkerMagic && marker.scene <= 13 && marker.stage <= 7;
 }
 
 class Diagnostics {
