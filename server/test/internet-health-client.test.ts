@@ -7,8 +7,9 @@ const path='/measurements/1009/latest/?probe_ids=1%2C2&versions=10&lookback_days
 const noFetch:typeof fetch=async()=>{throw Error('unexpected request');};
 
 test('Atlas requests fixed HTTPS public endpoints using GET without credentials or redirects',async()=>{
-  const urls:string[]=[];
-  const fetcher:typeof fetch=async(input,init)=>{
+  const urls:string[]=[];let receiver:unknown;
+  const fetcher:typeof fetch=async function(this:unknown,input,init){
+    receiver=this;
     urls.push(String(input));assert.equal(init?.method,'GET');assert.equal(init?.redirect,'error');
     const headers=new Headers(init?.headers);assert.equal(headers.get('authorization'),null);assert.equal(headers.get('accept'),'application/json');
     return Response.json([]);
@@ -17,6 +18,7 @@ test('Atlas requests fixed HTTPS public endpoints using GET without credentials 
   await client.get(path);
   await client.get('/probes/?country_code=JP&page_size=500');
   await client.get('/measurements/1001/');
+  assert.equal(receiver,globalThis);
   assert.deepEqual(urls,[`https://atlas.ripe.net/api/v2${path}`, 'https://atlas.ripe.net/api/v2/probes/?country_code=JP&page_size=500','https://atlas.ripe.net/api/v2/measurements/1001/']);
   assert.equal(client.usage.calls,3);
   for(const url of ['https://example.test/api/v2/probes/?country_code=JP&page_size=10','//example.test/probes/',

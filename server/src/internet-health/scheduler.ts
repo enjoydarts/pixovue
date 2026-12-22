@@ -19,6 +19,18 @@ export interface AtlasEnv {
   ATLAS_PERSONAL_NONCOMMERCIAL?: string;
 }
 
+function failureTag(error:unknown,stage:string):string{
+  if(error instanceof AtlasHttpError)return `http-${error.status}`;
+  if(error instanceof Error){
+    if(error.name==='AbortError')return `timeout-${stage}`;
+    if(error instanceof TypeError)return `transport-${stage}`;
+    if(error instanceof SyntaxError)return `json-${stage}`;
+    if(/redirect/i.test(error.message))return `redirect-${stage}`;
+    if(/byte budget|tick budget/i.test(error.message))return `budget-${stage}`;
+  }
+  return `${stage}-failed`;
+}
+
 function permitted(env: AtlasEnv): env is AtlasEnv & { DB: D1Database } {
   return env.MODE === 'live' && !!env.DB && env.ATLAS_ENABLED === 'true'
     && env.ATLAS_USAGE_CONFIRMED === 'true' && env.ATLAS_PERSONAL_NONCOMMERCIAL === 'true';
@@ -211,11 +223,14 @@ export async function atlasPoll(env: AtlasEnv, now: Date, fetcher: typeof fetch 
   }
   const client = new AtlasClient(fetcher, 8_000, Date.now, deadline);
   const calcNow=()=>Math.floor((now.getTime()+Date.now()-wallStart)/1000);
+  let stage='prune';
   try {
     await pruneAtlas(db,now);
     const fence={jobKey,owner:job.owner};
+    stage='registry';
     await refreshOneRegistry(client, db, calcNow(), fence);
     if (client.usage.calls >= MAX_CALLS || Date.now() >= deadline-8_000){await completeJobStatement(db,job,calcNow()).run();return;}
+    stage='cohort';
     await refreshOneCountry(client, db, calcNow(), fence);
     const registry = await db.prepare('SELECT msm FROM atlas_registry WHERE valid=1 AND next_check>?1').bind(calcNow())
       .all<{ msm: number }>();
@@ -223,8 +238,10 @@ export async function atlasPoll(env: AtlasEnv, now: Date, fetcher: typeof fetch 
     // Fixed two-country shards: 4 country/AF groups × 3 roots = at most 12 GETs.
     const countries = COUNTRIES.slice(shard * 2, shard * 2 + 2);
     const execNow=calcNow();
+    stage='results';
     const writes=await pollShard(client,db,countries,windowEnd,execNow,jobKey,job.owner,deadline-8_000);
     if(Date.now()>=deadline)return;
+    stage='commit';
     const committedAt=calcNow();
     // Invalidate an expired owner in the same transaction before applying
     // statements built while its lease was valid. The other statements all
@@ -234,7 +251,8 @@ export async function atlasPoll(env: AtlasEnv, now: Date, fetcher: typeof fetch 
     writes.push(completeJobStatement(db,job,committedAt));
     const committed=await db.batch(writes);
     if(committed.at(-1)?.meta.changes!==1)return;
-    if (phase === 0&&Date.now()<deadline) await publishIfComplete(db, Date.now()+now.getTime()-wallStart, windowEnd, { jobKey, owner: job.owner });
+    if (phase === 0&&Date.now()<deadline){stage='publish';await publishIfComplete(db, Date.now()+now.getTime()-wallStart, windowEnd, { jobKey, owner: job.owner });}
+    stage='cleanup';
     await clearAtlasFailure(db, new Date(Date.now()+now.getTime()-wallStart),job);
   } catch (error) {
     const retryAfter = error instanceof AtlasHttpError ? error.retryAfterSeconds : 0;
@@ -242,7 +260,8 @@ export async function atlasPoll(env: AtlasEnv, now: Date, fetcher: typeof fetch 
     const count = (failures?.failures ?? 0) + 1;
     const exponential = Math.min(21_600, 900 * 2 ** Math.min(4, Math.max(0, count - 1)));
     const delay = Math.max(exponential, retryAfter);
-    await recordAtlasFailure(db, calcNow(), delay, error instanceof AtlasHttpError ? `http-${error.status}` : 'poll-failed',job);
-    await deferJob(db, job, calcNow(), delay, error instanceof AtlasHttpError ? `http-${error.status}` : 'poll-failed');
+    const reason=failureTag(error,stage);
+    await recordAtlasFailure(db, calcNow(), delay, reason,job);
+    await deferJob(db, job, calcNow(), delay, reason);
   }
 }
