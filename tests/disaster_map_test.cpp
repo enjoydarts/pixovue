@@ -27,6 +27,24 @@ int main(){
   auto b=boundsOf(pts,1);
   assert(b.south==34&&b.north==37&&b.west==138&&b.east==141);
   assert(contains(b,{35,139})&&!contains(b,{38,139}));
+  // Offshore epicenters must not hide observed islands from the initial view.
+  Viewport offshore;
+  GeoPoint torishima{29.4,141.7},ogasawara{};
+  assert(municipalityRepresentative("1342100",ogasawara));
+  automatic(offshore,nullptr,&torishima,{ogasawara},736./465.);
+  assert(contains(offshore.bounds,torishima)&&contains(offshore.bounds,ogasawara));
+  bool observedLandInView=false;
+  for(const auto& path:assets::paths)if(path.kind==0&&path.code==1342100&&intersects(offshore.bounds,path))observedLandInView=true;
+  assert(observedLandInView);
+  Viewport nearbyLocal;GeoPoint local{35.6812,139.7671},quakeNearby{35.0,140.0};
+  automatic(nearbyLocal,&local,&quakeNearby,{quakeNearby},736./465.);
+  assert(contains(nearbyLocal.bounds,local));
+  Viewport distantLocal;automatic(distantLocal,&local,&torishima,{ogasawara},736./465.);
+  assert(contains(distantLocal.bounds,torishima)&&contains(distantLocal.bounds,ogasawara));
+  assert(shouldRefitOnDetailChange(offshore));
+  offshore.mode=Mode::Manual;assert(!shouldRefitOnDetailChange(offshore));
+  offshore.mode=Mode::Current;assert(!shouldRefitOnDetailChange(offshore));
+  offshore.mode=Mode::National;assert(!shouldRefitOnDetailChange(offshore));
   Viewport v; fit(v,pts,1); assert(v.bounds.south==34);
   pan(v,3,-2); auto old=v.bounds; fit(v,{{0,0}}); assert(v.bounds.south==old.south);
   zoom(v,2); assert(v.zoom==2&&v.mode==Mode::Manual);

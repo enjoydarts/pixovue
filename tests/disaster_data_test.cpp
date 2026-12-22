@@ -15,6 +15,13 @@ int main(){
   WeatherAlerts a{};
   const char* json=R"({"source":"jma","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"version":1,"areaRevision":"synthetic","area":{"name":"合成地域","mode":"fixed"},"issuer":"合成","coverage":"complete","alerts":[{"key":"synthetic:03","name":"レベル３大雨警報","targetName":"合成地域","kind":"warning","level":3,"issuedAt":"2026-12-20T09:59:00Z"}],"totalActive":1,"truncated":false}})";
   assert(decodeWeatherAlerts(reinterpret_cast<const uint8_t*>(json),strlen(json),now,a));
+  assert(!a.lastKnown);
+  std::string lastKnownJson=json;
+  const std::string fixedMode="\"mode\":\"fixed\"";
+  lastKnownJson.replace(lastKnownJson.find(fixedMode),fixedMode.size(),fixedMode+",\"locationBasis\":\"last_known\"");
+  WeatherAlerts lastKnown{};
+  assert(decodeWeatherAlerts(reinterpret_cast<const uint8_t*>(lastKnownJson.data()),lastKnownJson.size(),now,lastKnown));
+  assert(lastKnown.fixed&&lastKnown.lastKnown);
   DisasterState state{};assert(reduceAlerts(state,a)&&state.interruptPending&&state.alerts.count==1);
   state.interruptPending=false;assert(reduceAlerts(state,a)&&!state.interruptPending);
   auto partial=a;partial.count=partial.total=0;partial.meta.partial=true;assert(reduceAlerts(state,partial)&&state.alerts.count==1);
@@ -26,6 +33,10 @@ int main(){
   std::string bad="<!DOCTYPE Report [<!ENTITY x SYSTEM 'file:///etc/passwd'>]>"+std::string(warning);
   assert(!pixovue::eew::parseTelegram(reinterpret_cast<const uint8_t*>(bad.data()),bad.size(),"VXSE43","synthetic-id",{},now).valid);
   Region region{};const char* unavailable=R"({"source":"dmdata","status":"unavailable","payload":null})";
+  const char* lastKnownRegion=R"({"source":"jma","observedAt":"2026-12-20T00:00:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"version":1,"areaRevision":"synthetic","validUntil":"2026-12-20T10:04:10Z","area":{"code":"1220700","name":"合成地域（最終測位 12/20 09:00）","mode":"fixed","locationBasis":"last_known"},"eew":{"state":"unavailable","codes":[]},"observed":{"state":"resolved","codes":["1220700"]},"tsunami":{"state":"not_applicable","codes":[]}}})";
+  Region lastRegion{};
+  assert(decodeRegion(reinterpret_cast<const uint8_t*>(lastKnownRegion),strlen(lastKnownRegion),now,lastRegion));
+  assert(lastRegion.fixed&&lastRegion.lastKnown&&lastRegion.eewCount==0&&lastRegion.observedCount==1);
   LiveSeismic ledger{};
   Tsunami area{};strcpy(area.id,"synthetic");strcpy(area.code,"310");strcpy(area.kindCode,"62");strcpy(area.reportedAt,"2026-12-20T18:59:55+09:00");area.active=true;
   assert(tsunamiSeverity(area)==1);

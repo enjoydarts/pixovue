@@ -12,6 +12,18 @@ test('synthetic fixed monitoring and conservative current-region boundaries',asy
  assert.equal((await resolveDisasterArea({PIXOVUE_JMA_LOCATION_MODE:'fixed',PIXOVUE_JMA_FIXED_OFFICE_CODE:'130000',PIXOVUE_JMA_FIXED_AREA_CODE:'1220200'},now)).reason,'invalid_fixed_area');
  assert.equal(spatialArea(35.765,139.895,5).code,'1220700');assert.equal(spatialArea(35.765,139.895,0).code,null);assert.equal(spatialArea(0,0,10).code,null);
 });
+test('current mode uses the latest authorized old fix as an explicitly labeled monitoring area',async()=>{
+ const observedAt='2026-12-20T23:23:00Z';
+ const fetcher:typeof fetch=async()=>Response.json({latitude:35.765,longitude:139.895,accuracyM:5,observedAt});
+ const result=await resolveDisasterArea({PIXOVUE_JMA_LOCATION_MODE:'current',PIXOVUE_DISASTER_LOCATION_CONSENT:'true',PIXOVUE_LOCATION_SOURCE:'vistink',VISTINK_LOCATION_READ_TOKEN:'synthetic'},now,fetcher);
+ assert.equal(result.area?.code,'1220700');assert.equal(result.area?.mode,'fixed');assert.equal(result.area?.locationBasis,'last_known');
+ assert.match(result.area?.name??'',/最終測位 12\/21 08:23/);assert.equal(result.locationBasis,'last_known');
+ assert.equal(result.eew.state,'unavailable');assert.deepEqual(result.eew.codes,[]);
+ assert.equal(result.observed.state,'resolved');assert.equal(result.tsunami.state,'not_applicable');
+ assert.equal(Date.parse(result.validUntil),now.getTime()+300000);
+ const denied=await resolveDisasterArea({PIXOVUE_JMA_LOCATION_MODE:'current',PIXOVUE_LOCATION_SOURCE:'vistink',VISTINK_LOCATION_READ_TOKEN:'synthetic'},now,fetcher);
+ assert.equal(denied.reason,'location_disabled');
+});
 test('current typhoon list distinguishes verified empty and malformed',async()=>{
  const fetcher:typeof fetch=async(input)=>{assert.equal(new URL(String(input)).hostname,'www.jma.go.jp');return Response.json([]);};
  const result=await fetchTyphoons(now,fetcher);assert.equal(result?.payload?.coverage,'complete');assert.equal(result?.payload?.activeCount,0);

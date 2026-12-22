@@ -78,10 +78,10 @@ inline void renderWeatherAlert(Canvas& c, int height, const ambient::WeatherAler
   if(a.count){
     const auto& top=a.alerts[0];
     c.text(72,274,62,top.name,ink);
-    c.text(72,334,35,std::string(a.areaName)+(a.fixed?"（固定監視地域）":fresh?"（現在地）":"（前回の監視地域）"),ink);
+    c.text(72,334,35,std::string(a.areaName)+(a.lastKnown?"":a.fixed?"（固定監視地域）":fresh?"（現在地）":"（前回の監視地域）"),ink);
     c.text(72,379,25,top.issuedAt?"発表　"+formatTimestamp(top.issuedAt):"発表時刻　未確認・継続",sub);
   }else{
-    c.text(72,270,52,fresh&&!a.meta.partial?"発表なし（対応範囲）":"最新状況を確認できません",ink);
+    c.text(72,270,52,fresh?(a.meta.partial?"確認済み範囲に発表なし":"発表なし（対応範囲）"):"最新状況を確認できません",ink);
     c.text(72,334,35,a.areaName[0]?a.areaName:"監視地域未確認",sub);
   }
   c.text(1200,379,24,a.meta.fetchedAt?"最終確認　"+formatTimestamp(a.meta.fetchedAt):"最終確認　未取得",sub,true);

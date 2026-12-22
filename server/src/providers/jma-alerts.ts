@@ -2,7 +2,7 @@ import { isoSeconds, makeEnvelope, type Envelope } from '../types.ts';
 import { readPublicText } from './public-data.ts';
 import { warningApplicability } from './disaster-area.ts';
 
-export type JmaArea = {officeCode:string;code:string;name:string;mode:'fixed'|'current';locationObservedAt:string|null;revision:string};
+export type JmaArea = {officeCode:string;code:string;name:string;officialName?:string;mode:'fixed'|'current';locationObservedAt:string|null;locationBasis?:'current'|'last_known'|'fixed'|'none';revision:string};
 export type AlertKind = 'advisory'|'warning'|'danger_warning'|'emergency_warning'|'other';
 export interface JmaAlert { key:string; code:string; name:string; targetCode:string; targetName:string; level:2|3|4|5|null; kind:AlertKind; issuedAt:string|null }
 export type JmaAlertPayload = {version:1;areaRevision:string;area:Omit<JmaArea,'revision'>;issuer:string;coverage:'complete'|'partial';alerts:JmaAlert[];totalActive:number;truncated:boolean;reports:Record<string,string>};

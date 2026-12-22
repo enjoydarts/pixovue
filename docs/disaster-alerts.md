@@ -42,7 +42,9 @@ The EEW state machine rejects duplicate or out-of-order updates, ignores trainin
 
 ### Monitoring region
 
-A deployment can use a fixed configured region or an authorized recent location. JMA weather areas, EEW forecast areas, observed-intensity regions and tsunami forecast areas are resolved separately. Missing or ambiguous mappings are shown as unconfirmed. Device maps can mark the representative point of a monitored area; this is an area label, not the device's precise position.
+A deployment can use a fixed configured region or an authorized measured location. When the latest successful fix is older than one hour, Pixovue uses its municipality as the monitoring area for weather warnings, earthquake observations and tsunami information, and displays the measurement time. A new eligible fix automatically updates the monitoring area. The displayed information retains its own independent freshness state. The stale fix does not establish current EEW applicability, so the existing unknown-region warning handling applies until a fresh fix is available.
+
+JMA weather areas, EEW forecast areas, observed-intensity regions and tsunami forecast areas are resolved separately. Missing or ambiguous mappings are shown as unconfirmed. Device maps can mark the representative point of a monitored area; the marker represents an administrative area rather than device coordinates.
 
 Only enable location-dependent monitoring with the user's consent. See [installation and configuration](getting-started.md) and [data sources, privacy and attribution](data-sources.md).
 

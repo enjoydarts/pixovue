@@ -6,9 +6,9 @@ import { isoSeconds } from '../types.ts';
 export type RegionState = 'resolved' | 'ambiguous' | 'unavailable' | 'not_applicable';
 export type Region = {state: RegionState; codes: string[]};
 export type DisasterArea = {
-  version: 1; areaRevision: string; mode: 'fixed'|'current'; locationObservedAt: string|null; validUntil: string;
+  version: 1; areaRevision: string; mode: 'fixed'|'current'; locationObservedAt: string|null; locationBasis: 'current'|'last_known'|'fixed'|'none'; validUntil: string;
   weather: Region; eew: Region; observed: Region; tsunami: Region;
-  area: {officeCode:string;code:string;name:string;mode:'fixed'|'current';locationObservedAt:string|null;revision:string}|null;
+  area: {officeCode:string;code:string;name:string;officialName:string;mode:'fixed'|'current';locationObservedAt:string|null;locationBasis:'current'|'last_known'|'fixed'|'none';revision:string}|null;
   reason?: string;
 };
 export interface DisasterEnv extends LocationEnv {
@@ -48,32 +48,44 @@ export function spatialArea(latitude:number,longitude:number,accuracyM:number): 
 export async function resolveDisasterArea(env:DisasterEnv,now:Date,fetcher:typeof fetch=fetch):Promise<DisasterArea> {
   const mode=env.PIXOVUE_JMA_LOCATION_MODE==='fixed'?'fixed':'current';
   const unavailable=(reason:string, candidates:string[]=[], observedAt:string|null=null):DisasterArea=>({
-    version:1,mode,areaRevision:`${mode}:${codeIndex.version}:${gridIndex.version}:${reason}:${candidates.join(',')}`,locationObservedAt:observedAt,
+    version:1,mode,areaRevision:`${mode}:${codeIndex.version}:${gridIndex.version}:${reason}:${candidates.join(',')}`,locationObservedAt:observedAt,locationBasis:'none',
     validUntil:isoSeconds(now),weather:{state:candidates.length?'ambiguous':'unavailable',codes:candidates},eew:region([]),observed:region([]),tsunami:region([]),area:null,reason,
   });
-  let areaCode:string;let observedAt:string|null=null;
+  let areaCode:string;let observedAt:string|null=null;let locationBasis:'current'|'last_known'|'fixed'|'none'='none';
   let validUntil=now.getTime()+300000;
   if(mode==='fixed'){
     areaCode=env.PIXOVUE_JMA_FIXED_AREA_CODE??'';
     if(!/^\d{7}$/.test(areaCode)||!areas[areaCode]||areas[areaCode][0]!==env.PIXOVUE_JMA_FIXED_OFFICE_CODE) return unavailable('invalid_fixed_area');
+    locationBasis='fixed';
   }else{
     if(env.PIXOVUE_DISASTER_LOCATION_CONSENT!=='true')return unavailable('location_disabled');
     let location;
-    try {location=await readAuthorizedLocation(env,now,fetcher,3600000);}catch{return unavailable('location_unavailable');}
+    try {location=await readAuthorizedLocation(env,now,fetcher,3600000,true);}catch{return unavailable('location_unavailable');}
     if(!location)return unavailable('location_unavailable');
     observedAt=location.observedAt;
+    locationBasis=now.getTime()-Date.parse(observedAt)<=3600000?'current':'last_known';
+    // For a fresh fix, retain the existing location-derived deadline. A
+    // last-known fix instead gets a short response lifetime, independent of
+    // the older observation timestamp.
+    if(locationBasis==='current')validUntil=Math.min(validUntil,Date.parse(observedAt)+3600000);
     if(location.accuracyM===null)return unavailable('location_accuracy_unknown',[],observedAt);
     const match=spatialArea(location.latitude,location.longitude,location.accuracyM);
     if(!match.code)return unavailable(match.reason??'ambiguous_area',match.candidates,observedAt);
     areaCode=match.code;
-    validUntil=Math.min(validUntil,Date.parse(observedAt)+3600000);
   }
   const row=areas[areaCode];if(!row)return unavailable('unsupported_area');
   const [officeCode,name,earthquake,tsunami,observedCity,coastal]=row;
   const revision=`${mode}:${codeIndex.version}:${gridIndex.version}:${officeCode}:${areaCode}`;
-  return {version:1,mode,areaRevision:revision,locationObservedAt:observedAt,validUntil:isoSeconds(new Date(validUntil)),
-    weather:region([areaCode]),eew:region(earthquake),observed:observedCity?region([areaCode]):region(earthquake),
-    tsunami:region(tsunami,coastal?'unavailable':'not_applicable'),area:{officeCode,code:areaCode,name,mode,locationObservedAt:observedAt,revision}};
+  const areaMode=locationBasis==='last_known'?'fixed':mode;
+  const displayName=locationBasis==='last_known'&&observedAt
+    ? `${name}（最終測位 ${new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(observedAt))}）`
+    : name;
+  return {version:1,mode,areaRevision:revision,locationObservedAt:observedAt,locationBasis,validUntil:isoSeconds(new Date(validUntil)),
+    // Last-known monitoring remains associated with the area's ordinary
+    // observation and tsunami reporting regions. EEW local applicability is
+    // unknown until a fresh position is available.
+    weather:region([areaCode]),eew:locationBasis==='last_known'?region([]):region(earthquake),observed:observedCity?region([areaCode]):region(earthquake),
+    tsunami:region(tsunami,coastal?'unavailable':'not_applicable'),area:{officeCode,code:areaCode,name:displayName,officialName:name,mode:areaMode,locationObservedAt:observedAt,locationBasis,revision}};
 }
 export function warningApplicability(code:string):{tide:boolean;wave:boolean}|null {
   const row=areas[code];return row?{tide:row[6],wave:row[7]}:null;

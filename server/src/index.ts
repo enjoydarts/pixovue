@@ -243,9 +243,9 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
     if(!env.DB)return json({error:'cache_not_configured'},503);
     const area=resolved.area;
     const result=await readScene(env.DB,`jma-alerts:${area.revision}`,'jma',now,
-      ()=>fetchJmaAlerts({...area,locationObservedAt:null},now,fetcher),
+      ()=>fetchJmaAlerts({...area,name:area.officialName??area.name,mode:resolved.mode,locationObservedAt:null,locationBasis:undefined},now,fetcher),
       (next,previous)=>acceptsJmaUpdate(next.payload as JmaAlertPayload,previous.payload as JmaAlertPayload));
-    if(result.payload){const payload=result.payload as JmaAlertPayload;return json({...result,payload:{...payload,area:{...payload.area,locationObservedAt:area.locationObservedAt}}});}
+    if(result.payload){const payload=result.payload as JmaAlertPayload;return json({...result,payload:{...payload,area:{...payload.area,name:area.name,mode:area.mode,locationObservedAt:area.locationObservedAt,locationBasis:area.locationBasis},alerts:payload.alerts.map(alert=>({...alert,targetName:area.name}))}});}
     return json({...result,reason:'upstream_unavailable'});
   }catch{return unavailableReason(url.pathname==='/v1/pixovue/seismic-snapshot'?'dmdata':'jma',now,'upstream_unavailable');}
 }

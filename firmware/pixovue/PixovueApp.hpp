@@ -1446,7 +1446,15 @@ class App {
       }
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
-        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_));
+        unsigned landPaths=0, observationCount=0;
+        if(disasterDetail_&&disasterTab_==2&&historyMap_&&quakeViewportReady_){
+          const auto bounds=disaster_map::effective(quakeViewport_,736,465);
+          for(const auto& path:disaster_map::assets::paths)
+            if(path.kind==0&&disaster_map::intersects(bounds,path))++landPaths;
+          if(shownHistoryDetail_&&!strcmp(shownHistoryDetail_->event.id,selectedHistory_.id))
+            observationCount=unsigned(shownHistoryDetail_->count);
+        }
+        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount);
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
@@ -2138,7 +2146,12 @@ class App {
     if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}dirty_=true;}
 #endif
     if(historyArrival_.exchange(false)&&disasterDetail_&&disasterTab_==2)historyNew_=true;
-    if(historyShownRevision_!=historyRevision_){shownHistoryPage_=historyPage_;shownHistoryDetail_=historyDetail_;shownTsunamiHistory_=tsunamiHistory_;historyShownRevision_=historyRevision_;dirty_=true;}
+    if(historyShownRevision_!=historyRevision_){
+      const bool quakeDetailChanged=shownHistoryDetail_!=historyDetail_;
+      shownHistoryPage_=historyPage_;shownHistoryDetail_=historyDetail_;shownTsunamiHistory_=tsunamiHistory_;historyShownRevision_=historyRevision_;
+      if(quakeDetailChanged&&historyMap_&&disasterTab_==2&&disaster_map::shouldRefitOnDetailChange(quakeViewport_))quakeViewportReady_=false;
+      dirty_=true;
+    }
     bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || touchDown_;
     if (!ui && disaster_.interruptPending) { interrupt = true; disaster_.interruptPending = false; }
     if(!ui&&seismicInterrupt_){seismicInterrupt_=false;if(disasterDetail_&&disasterTab_==2&&historyMap_&&seismicTab_==2)historyNew_=true;else seismicTab=seismicTab_;}
@@ -2164,10 +2177,12 @@ class App {
   std::string disasterSummary() const {
     const auto& a = displayedAlerts_;
     if(eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)return "津波情報　気象庁発表　現在の状況は公式情報を確認";
-    if(shownLocalQuake_&&localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-millis())>0)return "地震情報　当地観測震度 "+std::string(shownLocalQuake_->quake.localIntensity);
+    if(shownLocalQuake_&&localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-millis())>0)return std::string(displayedRegion_.lastKnown?"地震情報　最終測位地域の観測震度 ":"地震情報　当地観測震度 ")+shownLocalQuake_->quake.localIntensity;
     if(shownRecentQuake_&&time(nullptr)>=shownRecentQuake_->reported&&time(nullptr)-shownRecentQuake_->reported<=1800)return "地震情報　"+std::string(shownRecentQuake_->quake.hypocenter)+"　全国最大震度 "+shownRecentQuake_->quake.maxIntensity;
     if (a.count) return std::string(disasterFresh_ ? "" : "旧情報　") + a.alerts[0].name + "　" + a.areaName + "　" + std::to_string(a.total) + "件";
-    if (!disasterFresh_ || !a.meta.available || a.meta.partial) return "防災情報　未確認";
+    if (!disasterFresh_ || !a.meta.available) return "防災情報　未確認";
+    if (a.meta.partial) return "気象警報　確認範囲は発表なし・一部未確認　" + std::string(a.areaName);
+    if (a.lastKnown) return "気象警報　発表なし　" + std::string(a.areaName);
     return "気象警報　発表なし（対応範囲）";
   }
   void drawDisasterBanner(DisplayCanvas& c) {
@@ -2225,8 +2240,8 @@ class App {
     c.text(1224,150,24,historyTime(e.occurred[0]?e.occurred:e.reported),sub,true);
     std::vector<disaster_map::MapPoint> points;std::vector<disaster_map::GeoPoint> nearby;
     if(matching)for(size_t i=0;i<detail->count;++i){const auto& o=detail->observations[i];disaster_map::GeoPoint p;
-      uint8_t kind=!strcmp(o.unit,"region")?2:1;
-      if(strcmp(o.unit,"station")&&disaster_map::representative(o.code,kind,p)){int rank=eew::intensityRank(o.intensity);if(rank>=0){points.push_back({p,rank,1,disaster_map::intensityColor(rank)});nearby.push_back(p);}}}
+      const bool located=!strcmp(o.unit,"region")?disaster_map::representative(o.code,2,p):!strcmp(o.unit,"municipality")?disaster_map::municipalityRepresentative(o.code,p):false;
+      if(located){int rank=eew::intensityRank(o.intensity);if(rank>=0){points.push_back({p,rank,1,disaster_map::intensityColor(rank)});nearby.push_back(p);}}}
     disaster_map::GeoPoint local,epicenter{e.latitude,e.longitude};const bool localValid=mapRepresentative(local);
     if(!quakeViewportReady_){disaster_map::automatic(quakeViewport_,localValid?&local:nullptr,e.coordinates?&epicenter:nullptr,nearby,736./465.);quakeViewportReady_=true;}
     const disaster_map::Rect map{30,194,736,465};disaster_map::renderBase(c,quakeViewport_,map);
@@ -2234,7 +2249,7 @@ class App {
     if(e.coordinates)disaster_map::renderMarker(c,quakeViewport_,map,epicenter,true);
     if(localValid)disaster_map::renderMarker(c,quakeViewport_,map,local,false);
     c.rect(784,194,466,465,panel);c.text(807,236,27,"全国最大震度",sub);intensityBadge(c,1171,256,e.intensity,28);
-    c.text(807,320,26,e.local[0]?e.local:"監視地域の観測",sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
+    c.text(807,320,26,displayedRegion_.lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
     c.line({805,396},{1225,396},rgb(0x33495a),1);
     c.text(807,435,24,"津波に関する情報",sub);c.text(807,482,35,displayedLiveTsunami_&&displayedLiveTsunami_->major?"発表情報あり":"確認中",ink);
     c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)c.text(1220,541,20,"次へ ›",accent,true);

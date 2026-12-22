@@ -21,18 +21,31 @@ inline InitialExtent extentForDistance(double km){return !std::isfinite(km)||km>
 inline bool contains(Bounds b,GeoPoint p){return valid(p)&&p.latitude>=b.south&&p.latitude<=b.north&&p.longitude>=b.west&&p.longitude<=b.east;}
 inline Bounds boundsOf(const std::vector<GeoPoint>& pts,double padding=0){Bounds b{90,180,-90,-180};for(auto p:pts)if(valid(p)){b.south=std::min(b.south,p.latitude);b.north=std::max(b.north,p.latitude);b.west=std::min(b.west,p.longitude);b.east=std::max(b.east,p.longitude);}if(b.south>b.north)return {-90,-180,90,180};return {std::max(-90.,b.south-padding),std::max(-180.,b.west-padding),std::min(90.,b.north+padding),std::min(180.,b.east+padding)};}
 inline bool representative(const char* code,uint8_t kind,GeoPoint& out){if(!code||!*code)return false;char* tail=nullptr;auto id=strtoul(code,&tail,10);if(!tail||*tail)return false;for(const auto& p:assets::representatives)if(p.kind==kind&&p.code==id){out={p.lat/10000.,p.lon/10000.};return true;}return false;}
+inline bool municipalityRepresentative(const char* code,GeoPoint& out){return representative(code,1,out)||representative(code,0,out);}
 inline ScreenPoint project(GeoPoint p,Bounds b,int w,int h){double dx=std::max(1e-9,b.east-b.west),dy=std::max(1e-9,b.north-b.south);return {(p.longitude-b.west)*w/dx,(b.north-p.latitude)*h/dy};}
 struct Viewport {Bounds bounds{};Mode mode=Mode::Automatic;double zoom=1,panX=0,panY=0;};
+inline bool shouldRefitOnDetailChange(const Viewport& v){return v.mode==Mode::Automatic;}
 inline Bounds centered(GeoPoint p,double spanKm,double aspect){double half=spanKm/222.,lon=half/std::max(.4,std::cos(p.latitude*3.14159265358979323846/180.))*aspect;return {p.latitude-half,p.longitude-lon,p.latitude+half,p.longitude+lon};}
 inline void fit(Viewport& v,const std::vector<GeoPoint>& points,double padding=1){if(v.mode==Mode::Automatic)v.bounds=boundsOf(points,padding);}
+inline Bounds withAspect(Bounds b,double aspect){
+ const double lat=std::max(1e-9,b.north-b.south),lon=std::max(1e-9,b.east-b.west);
+ const double target=std::max(.1,aspect);
+ if(lon/lat<target){const double extra=(lat*target-lon)/2;b.west-=extra;b.east+=extra;}
+ else{const double extra=(lon/target-lat)/2;b.south-=extra;b.north+=extra;}
+ return b;
+}
 inline void automatic(Viewport& v,const GeoPoint* local,const GeoPoint* epicenter,const std::vector<GeoPoint>& nearby,double aspect){
  v.mode=Mode::Automatic;v.zoom=1;v.panX=v.panY=0;v.bounds={20,122,46,154};
- if(local&&epicenter&&valid(*epicenter)&&valid(*local)){
+ if(!nearby.empty()){
+  auto observed=nearby;
+  if(epicenter&&valid(*epicenter))observed.push_back(*epicenter);
+  if(local&&valid(*local)&&(!epicenter||!valid(*epicenter)||greatCircleKm(*local,*epicenter)<=400))observed.push_back(*local);
+  v.bounds=withAspect(boundsOf(observed,.5),aspect);
+ }else if(local&&epicenter&&valid(*epicenter)&&valid(*local)){
   const auto extent=extentForDistance(greatCircleKm(*local,*epicenter));if(extent==InitialExtent::National)return;
   const double span=extent==InitialExtent::Municipality?90:extent==InitialExtent::Prefecture?240:600;
   GeoPoint center{(local->latitude+epicenter->latitude)/2,(local->longitude+epicenter->longitude)/2};v.bounds=centered(center,span,aspect);
  }else if(epicenter&&valid(*epicenter)&&epicenter->latitude>=20&&epicenter->latitude<=46&&epicenter->longitude>=122&&epicenter->longitude<=154)v.bounds=centered(*epicenter,500,aspect);
- else if(!nearby.empty())v.bounds=boundsOf(nearby,.5);
 }
 inline void pan(Viewport& v,double dx,double dy){v.mode=Mode::Manual;v.panX+=dx;v.panY+=dy;}
 inline void zoom(Viewport& v,double factor){if(std::isfinite(factor)&&factor>0){v.zoom=std::clamp(v.zoom*factor,.5,32.);v.mode=Mode::Manual;}}

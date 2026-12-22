@@ -214,9 +214,14 @@ test('shared current position uses only GeoLogKit and preserves distinct freshne
   assert.equal(region.area?.code,'1220700');
   assert.deepEqual(region.eew.codes,['341']);
   assert.equal(region.tsunami.state,'not_applicable');
+  assert.equal(region.locationBasis,'current');
   when=new Date(now.getTime()-3660000).toISOString();
   assert.ok(await readAuthorizedLocation(settings,now,fetcher,86400000));
-  assert.equal((await resolveDisasterArea(settings,now,fetcher)).reason,'location_unavailable');
+  const lastKnown=await resolveDisasterArea(settings,now,fetcher);
+  assert.equal(lastKnown.area?.code,'1220700');
+  assert.equal(lastKnown.locationBasis,'last_known');
+  assert.equal(lastKnown.eew.state,'unavailable');
+  assert.deepEqual(lastKnown.eew.codes,[]);
   when=new Date(now.getTime()-1000).toISOString();accuracy=null;
   assert.ok(await readAuthorizedLocation(settings,now,fetcher,86400000));
   assert.equal((await resolveDisasterArea(settings,now,fetcher)).reason,'location_accuracy_unknown');

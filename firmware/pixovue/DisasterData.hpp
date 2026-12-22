@@ -6,8 +6,8 @@ namespace pixovue::ambient {
 
 enum class AlertKind : uint8_t { Other=0, Advisory=1, Warning=2, DangerWarning=3, EmergencyWarning=4 };
 struct WeatherAlert { char key[64]{}, name[97]{}, target[97]{}; int severity=0, level=0; int64_t issuedAt=0; };
-struct WeatherAlerts { Meta meta{}; char revision[160]{}, areaName[97]{}, issuer[97]{}, reason[64]{}; bool fixed=false, truncated=false; WeatherAlert alerts[32]{}; size_t count=0, total=0; };
-struct Region { Meta meta{}; char revision[160]{}, validUntil[25]{}, weatherCode[8]{}, areaName[97]{}, eew[16]{}, observed[16]{}, tsunami[16]{}; char eewCode[8][8]{}, observedCode[8][8]{}, tsunamiCode[8][8]{}; size_t eewCount=0, observedCount=0, tsunamiCount=0; bool fixed=false; };
+struct WeatherAlerts { Meta meta{}; char revision[160]{}, areaName[97]{}, issuer[97]{}, reason[64]{}; bool fixed=false, lastKnown=false, truncated=false; WeatherAlert alerts[32]{}; size_t count=0, total=0; };
+struct Region { Meta meta{}; char revision[160]{}, validUntil[25]{}, weatherCode[8]{}, areaName[97]{}, eew[16]{}, observed[16]{}, tsunami[16]{}; char eewCode[8][8]{}, observedCode[8][8]{}, tsunamiCode[8][8]{}; size_t eewCount=0, observedCount=0, tsunamiCount=0; bool fixed=false, lastKnown=false; };
 struct DisasterState { WeatherAlerts alerts{}; Region region{}; bool hasAlerts=false, hasRegion=false, interruptPending=false; };
 
 inline bool decodeRegion(const uint8_t* bytes,size_t length,int64_t now,Region& out) {
@@ -22,6 +22,7 @@ inline bool decodeRegion(const uint8_t* bytes,size_t length,int64_t now,Region& 
   if(!area.isNull()){
     if(!copyText(area["code"],c.weatherCode,sizeof(c.weatherCode))||!copyText(area["name"],c.areaName,sizeof(c.areaName)))return false;
     const char* mode=area["mode"]|"";if(strcmp(mode,"fixed")&&strcmp(mode,"current"))return false;c.fixed=!strcmp(mode,"fixed");
+    c.lastKnown=!strcmp(area["locationBasis"]|"","last_known");
   }
   auto read=[&](const char* name,char* state,char codes[][8],size_t& count)->bool {
     JsonObjectConst x=p[name].as<JsonObjectConst>(); const char* s=x["state"]|"";
@@ -82,6 +83,7 @@ inline bool decodeWeatherAlerts(const uint8_t* bytes,size_t length,int64_t now,W
   c.truncated=p["truncated"].as<bool>(); c.total=p["totalActive"].as<unsigned>();
   JsonObjectConst area=p["area"].as<JsonObjectConst>(); if(!copyText(area["name"],c.areaName,sizeof(c.areaName))) return false;
   const char* mode=area["mode"]|""; if(strcmp(mode,"fixed")&&strcmp(mode,"current"))return false; c.fixed=!strcmp(mode,"fixed");
+  c.lastKnown=!strcmp(area["locationBasis"]|"","last_known");
   JsonArrayConst a=p["alerts"].as<JsonArrayConst>(); if(a.isNull()||a.size()>32||c.total<a.size()) return false;
   for(JsonVariantConst v:a){ if(!object(v))return false; auto& x=c.alerts[c.count++];
     if(!copyText(v["key"],x.key,sizeof(x.key))||!copyText(v["name"],x.name,sizeof(x.name))||!copyText(v["targetName"],x.target,sizeof(x.target)))return false;

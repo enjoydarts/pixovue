@@ -22,13 +22,15 @@ export interface AuthorizedLocation {
 }
 
 /** The caller selects the allowed age; coordinates remain in request memory. */
-export async function readAuthorizedLocation(env: LocationEnv, now: Date, fetcher: typeof fetch, maxAgeMs: number): Promise<AuthorizedLocation | null> {
+export async function readAuthorizedLocation(env: LocationEnv, now: Date, fetcher: typeof fetch, maxAgeMs: number, allowLastKnown = false): Promise<AuthorizedLocation | null> {
   if (env.PIXOVUE_LOCATION_SOURCE === 'geologkit') {
     if(env.GEOLOGKIT_LOCATION_CONSENT!=='true')return null;
     const access = await fetchGeoLogKitAccess(env, now, fetcher);
     if (!access?.scopes.includes('geologkit:location')) return null;
-    const location = await readGeoLogKitLatestLocation({ ...env, GEOLOGKIT_ACCESS_TOKEN: access.accessToken }, now, fetcher, maxAgeMs);
-    return location && now.getTime() - Date.parse(location.observedAt) <= maxAgeMs ? location : null;
+    // The provider still validates that the timestamp is finite and not in the
+    // future. Callers opting into last-known data get only its latest fix.
+    const location = await readGeoLogKitLatestLocation({ ...env, GEOLOGKIT_ACCESS_TOKEN: access.accessToken }, now, fetcher, allowLastKnown ? Number.MAX_SAFE_INTEGER : maxAgeMs);
+    return location && (allowLastKnown || now.getTime() - Date.parse(location.observedAt) <= maxAgeMs) ? location : null;
   }
   if (env.PIXOVUE_LOCATION_SOURCE && env.PIXOVUE_LOCATION_SOURCE !== 'vistink') return null;
   const token = env.VISTINK_AMBIENT_READ_TOKEN ?? env.VISTINK_LOCATION_READ_TOKEN;
@@ -46,6 +48,6 @@ export async function readAuthorizedLocation(env: LocationEnv, now: Date, fetche
   const at = typeof observedAt === 'string' ? Date.parse(observedAt) : NaN;
   if (typeof latitude !== 'number' || !Number.isFinite(latitude) || Math.abs(latitude)>90 ||
       typeof longitude !== 'number' || !Number.isFinite(longitude) || Math.abs(longitude)>180 ||
-      !Number.isFinite(at) || at > now.getTime() || now.getTime()-at > maxAgeMs) return null;
+      !Number.isFinite(at) || at > now.getTime() || (!allowLastKnown && now.getTime()-at > maxAgeMs)) return null;
   return {latitude, longitude, observedAt:isoSeconds(new Date(at)), accuracyM:typeof accuracyM==='number'&&Number.isFinite(accuracyM)&&accuracyM>0?accuracyM:null};
 }
