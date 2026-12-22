@@ -1,10 +1,11 @@
 import type { D1Database,D1PreparedStatement } from '@cloudflare/workers-types';
 import { isoSeconds, unavailable, type Envelope } from '../types.ts';
-import { validatePayload, type InternetHealthPayload } from './contract.ts';
+import { ATLAS_SOURCE_LABEL,ATLAS_SOURCE_URL,validatePayload,type CountryHealth,type InternetHealthPayload,type RegionHealth } from './contract.ts';
 
 const DAY = 86_400;
 const STALE_AFTER = 1_800;
 const LEASE_SECONDS = 90;
+const LEGACY_STREAM_COUNTRIES=['JP','KR','TW','SG','AU','US'] as const;
 type SnapshotRow = { window_end: number; fetched_at: number; payload_json: string };
 type JobRow = { job_key: string; window_end: number; shard: number; owner: string | null; attempts: number };
 
@@ -28,6 +29,42 @@ export async function readAtlasSnapshot(db: D1Database, now: Date): Promise<Enve
     expiresAt: isoSeconds(new Date((row.window_end + STALE_AFTER) * 1000)),
     status: fresh ? partial ? 'partial' : 'ok' : 'stale', payload: value,
   };
+}
+
+/** Derive the legacy six-country contract only when stream rows share one complete 15-minute window. */
+export async function readStreamAtlasSnapshot(db:D1Database,now:Date):Promise<Envelope<InternetHealthPayload>>{
+  const seconds=Math.floor(now.getTime()/1000);
+  const rows=await db.prepare(`SELECT country,af,window_end,fetched_at,as_of,region_json,cohort_version FROM atlas_stream_region
+    WHERE country IN ('JP','KR','TW','SG','AU','US') ORDER BY country,af`).all<{
+      country:string;af:number;window_end:number;fetched_at:number;as_of:number|null;region_json:string;cohort_version:string;
+    }>();
+  if(rows.results.length!==12)return unavailable('ripe-atlas',now);
+  const windows=new Set(rows.results.map(row=>row.window_end));if(windows.size!==1)return unavailable('ripe-atlas',now);
+  const windowEnd=rows.results[0]!.window_end;
+  if(!Number.isSafeInteger(windowEnd)||windowEnd%900!==0||windowEnd>seconds||seconds-windowEnd>7200||
+     rows.results.some(row=>!Number.isSafeInteger(row.fetched_at)||row.fetched_at<windowEnd||row.fetched_at>seconds||
+       (row.as_of!==null&&(!Number.isSafeInteger(row.as_of)||row.as_of<windowEnd-900||row.as_of>=windowEnd))))return unavailable('ripe-atlas',now);
+  const byKey=new Map<string,{af:4|6;region:RegionHealth;version:string}>();
+  for(const row of rows.results){
+    if((row.af!==4&&row.af!==6)||!LEGACY_STREAM_COUNTRIES.includes(row.country as typeof LEGACY_STREAM_COUNTRIES[number]))return unavailable('ripe-atlas',now);
+    let region:unknown;try{region=JSON.parse(row.region_json);}catch{return unavailable('ripe-atlas',now);}
+    if(!validatePayload({schemaVersion:1,revision:'x',synthetic:false,cohortVersion:'x',sourceLabel:ATLAS_SOURCE_LABEL,sourceUrl:ATLAS_SOURCE_URL,
+      windowStart:isoSeconds(new Date((windowEnd-900)*1000)),windowEnd:isoSeconds(new Date(windowEnd*1000)),asOf:null,
+      countries:[{cc:row.country,v4:row.af===4?region:null,v6:row.af===6?region:null}]}))return unavailable('ripe-atlas',now);
+    byKey.set(`${row.country}:${row.af}`,{af:row.af,region:region as RegionHealth,version:row.cohort_version});
+  }
+  const countries:CountryHealth[]=LEGACY_STREAM_COUNTRIES.map(cc=>({cc,v4:byKey.get(`${cc}:4`)?.region??null,v6:byKey.get(`${cc}:6`)?.region??null}));
+  if(countries.some(country=>country.v4===null||country.v6===null))return unavailable('ripe-atlas',now);
+  const versions=[...new Set(rows.results.map(row=>row.cohort_version))].sort();let hash=0x811c9dc5;
+  for(const char of versions.join('|')){hash^=char.charCodeAt(0);hash=Math.imul(hash,0x01000193)>>>0;}
+  const maxAsOf=rows.results.reduce<number|null>((max,row)=>row.as_of===null?max:max===null?row.as_of:Math.max(max,row.as_of),null);
+  const payload:InternetHealthPayload={schemaVersion:1,revision:`stream-${windowEnd}`,synthetic:false,cohortVersion:`stream-${hash.toString(16).padStart(8,'0')}`,
+    sourceLabel:ATLAS_SOURCE_LABEL,sourceUrl:ATLAS_SOURCE_URL,windowStart:isoSeconds(new Date((windowEnd-900)*1000)),
+    windowEnd:isoSeconds(new Date(windowEnd*1000)),asOf:maxAsOf===null?null:isoSeconds(new Date(maxAsOf*1000)),countries};
+  if(!validatePayload(payload))return unavailable('ripe-atlas',now);
+  const fresh=seconds<=windowEnd+STALE_AFTER,partial=countries.some(country=>[country.v4,country.v6].some(region=>region===null||region.q!==1));
+  return {source:'ripe-atlas',observedAt:payload.windowEnd,fetchedAt:isoSeconds(new Date(Math.max(...rows.results.map(row=>row.fetched_at))*1000)),
+    expiresAt:isoSeconds(new Date((windowEnd+STALE_AFTER)*1000)),status:fresh?partial?'partial':'ok':'stale',payload};
 }
 
 export async function claimJob(db: D1Database, jobKey: string, windowEnd: number, shard: number, now: number): Promise<ClaimedJob | null> {
@@ -111,6 +148,23 @@ export async function reserveAtlasExtraWrites(db:D1Database,now:number,extra:num
   const month=new Date(now*1000).toISOString().slice(0,7);
   const result=await db.prepare(`UPDATE atlas_control SET month_rows_written_est=month_rows_written_est+?2
     WHERE id=1 AND month_key=?1 AND month_rows_written_est+?2<=5000000`).bind(month,extra).run();
+  return result.meta.changes===1;
+}
+
+/** Reserve bounded ingest/projection work against the same monthly D1 ceilings as REST polling. */
+export async function reserveAtlasStreamWork(db:D1Database,now:number,readEstimate:number,writeEstimate:number):Promise<boolean>{
+  if(!Number.isSafeInteger(readEstimate)||readEstimate<0||!Number.isSafeInteger(writeEstimate)||writeEstimate<0)return false;
+  const month=new Date(now*1000).toISOString().slice(0,7);
+  await db.prepare(`INSERT INTO atlas_control(id,circuit_until,failures,last_error,last_attempt,month_key,month_calls,month_rows_read_est,month_rows_written_est)
+    VALUES(1,0,0,NULL,?1,?2,0,0,0) ON CONFLICT(id) DO NOTHING`).bind(now,month).run();
+  const result=await db.prepare(`UPDATE atlas_control SET
+      month_rows_read_est=CASE WHEN month_key=?1 THEN month_rows_read_est+?2 ELSE ?2 END,
+      month_rows_written_est=CASE WHEN month_key=?1 THEN month_rows_written_est+?3 ELSE ?3 END,
+      month_calls=CASE WHEN month_key=?1 THEN month_calls ELSE 0 END,
+      month_key=?1,last_attempt=?4,last_error=NULL
+    WHERE id=1 AND (month_key IS NULL OR month_key!=?1 OR
+      (month_rows_read_est+?2<=50000000 AND month_rows_written_est+?3<=5000000))`)
+    .bind(month,readEstimate,writeEstimate,now).run();
   return result.meta.changes===1;
 }
 

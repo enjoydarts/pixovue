@@ -22,6 +22,7 @@ export interface AtlasEnv {
   ATLAS_ENABLED?: string;
   ATLAS_USAGE_CONFIRMED?: string;
   ATLAS_PERSONAL_NONCOMMERCIAL?: string;
+  ATLAS_SOURCE_MODE?: string;
 }
 
 export function failureTag(error:unknown,stage:string):string{
@@ -46,7 +47,7 @@ export function failureTag(error:unknown,stage:string):string{
 }
 
 function permitted(env: AtlasEnv): env is AtlasEnv & { DB: D1Database } {
-  return env.MODE === 'live' && !!env.DB && env.ATLAS_ENABLED === 'true'
+  return env.MODE === 'live' && !!env.DB && env.ATLAS_SOURCE_MODE!=='stream' && env.ATLAS_ENABLED === 'true'
     && env.ATLAS_USAGE_CONFIRMED === 'true' && env.ATLAS_PERSONAL_NONCOMMERCIAL === 'true';
 }
 

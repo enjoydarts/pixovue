@@ -26,10 +26,11 @@ import {acceptGeminiCapture,type RenderedEnv} from './infra-rendered-receiver.ts
 import {syncPikaPods} from './infra-pikapods.ts';
 import {ATLAS_SOURCE, atlasEnabled, validatePayload, type AtlasFlags} from './internet-health/contract.ts';
 import {atlasFixture} from './internet-health/fixture.ts';
-import {readAtlasSnapshot} from './internet-health/store.ts';
+import {readAtlasSnapshot,readStreamAtlasSnapshot} from './internet-health/store.ts';
 import {atlasPoll} from './internet-health/scheduler.ts';
 import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from './internet-health/world.ts';
 import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
+import {ingestAtlasStream} from './internet-health/stream-ingest.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -45,6 +46,8 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_ENABLED?: string;
     DMDATA_DEVICE_TOKEN_HASHES?: string;
     DMDATA_CONTRACT_CONFIRMED?: string;
+    ATLAS_SOURCE_MODE?: string;
+    ATLAS_STREAM_INGEST_TOKEN_HASH?: string;
   } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
@@ -271,6 +274,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     const accepted=await acceptPassiveBatch(request,env,now);
     return json(accepted.body,accepted.status);
   }
+  if(url.pathname==='/internal/internet-health/stream')return ingestAtlasStream(request,env,now);
   if(url.pathname==='/admin/infra'||url.pathname.startsWith('/admin/infra/'))return handleInfraAdmin(request,url,env,now,fetcher);
   if(url.pathname===socketPath){
     if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
@@ -285,7 +289,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     if(env.MODE==='fixture')return json(atlasFixture(now));
     if(!atlasEnabled(env)||!env.DB)return json(unavailable(ATLAS_SOURCE,now));
     try{
-      const result=await readAtlasSnapshot(env.DB,now);
+      const result=env.ATLAS_SOURCE_MODE==='stream'?await readStreamAtlasSnapshot(env.DB,now):await readAtlasSnapshot(env.DB,now);
       if(result.source!==ATLAS_SOURCE||(result.payload!==null&&(!validatePayload(result.payload)||result.payload.synthetic)))
         return json(unavailable(ATLAS_SOURCE,now));
       return json(result);
@@ -298,9 +302,11 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     if(country!==null&&!WORLD_COUNTRIES.includes(country))return json({error:'country_not_found'},404);
     if(env.MODE==='fixture')return json(country?worldDetailFixture(country,now):worldFixture(now));
     if(!atlasEnabled(env)||!env.DB)return json({error:'world_unavailable'},503);
+    if(env.ATLAS_SOURCE_MODE!==undefined&&!['rest','stream'].includes(env.ATLAS_SOURCE_MODE))return json({error:'world_unavailable'},503);
+    const sourceMode=env.ATLAS_SOURCE_MODE==='stream'?'stream':'rest';
     try{
-      if(country!==null){const detail=await readWorldDetail(env.DB,country,Math.floor(now.getTime()/1000));return detail?json(detail):json({error:'world_unavailable'},503);}
-      const summary=await readWorldSummary(env.DB,Math.floor(now.getTime()/1000));
+      if(country!==null){const detail=await readWorldDetail(env.DB,country,Math.floor(now.getTime()/1000),sourceMode);return detail?json(detail):json({error:'world_unavailable'},503);}
+      const summary=await readWorldSummary(env.DB,Math.floor(now.getTime()/1000),sourceMode);
       return summary?json(summary):json({error:'world_unavailable'},503);
     }catch{return json({error:'world_unavailable'},503);}
   }
@@ -402,7 +408,7 @@ export default {
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
     if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
-    if(atlasEnabled(env)&&Date.now()-started<35_000)
+    if(atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
       await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
   },
 };

@@ -1,0 +1,10 @@
+**
+!collector/
+!collector/package.json
+!collector/core.ts
+!collector/src/
+!collector/src/**
+!server/
+!server/src/
+!server/src/internet-health/
+!server/src/internet-health/**

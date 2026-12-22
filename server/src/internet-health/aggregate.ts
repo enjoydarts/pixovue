@@ -55,6 +55,14 @@ export interface AggregateInput {
   unavailable?: boolean;
 }
 
+export type AggregateNormalizedInput = Omit<AggregateInput, 'latest'> & {
+  samples: readonly NormalizedSample[];
+  invalid?: number;
+  conflicts?: number;
+  unsupported?: number;
+  futureTimestamp?: boolean;
+};
+
 const median = (values: number[]): number | null => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -77,7 +85,6 @@ function latestByProbe(samples: readonly NormalizedSample[]): Map<number, Normal
 }
 
 export function aggregateWindow(input: AggregateInput): Aggregate {
-  const expected = input.probes.length;
   const normalized = normalizeLatest(input.latest, {
     measurementId: input.measurement.id,
     af: input.measurement.af,
@@ -87,7 +94,19 @@ export function aggregateWindow(input: AggregateInput): Aggregate {
     now: input.now,
     expectedProbeIds: new Set(input.probes.map((probe) => probe.id)),
   });
-  const latest = latestByProbe(normalized.samples);
+  return aggregateNormalizedWindow({
+    country: input.country, measurement: input.measurement, probes: input.probes,
+    cohortVersion: input.cohortVersion, windowStart: input.windowStart, windowEnd: input.windowEnd,
+    complete: input.complete, metadataAt: input.metadataAt, now: input.now, unavailable: input.unavailable,
+    samples: normalized.samples, invalid: normalized.invalid, conflicts: normalized.conflicts,
+    unsupported: normalized.unsupported, futureTimestamp: normalized.futureTimestamp,
+  });
+}
+
+/** Aggregates already-normalized, ephemeral samples without retaining the raw Atlas rows. */
+export function aggregateNormalizedWindow(input: AggregateNormalizedInput): Aggregate {
+  const expected = input.probes.length;
+  const latest = latestByProbe(input.samples);
   const byAsn = new Map<number, NormalizedSample[]>();
   let sent = 0;
   let received = 0;
@@ -130,18 +149,22 @@ export function aggregateWindow(input: AggregateInput): Aggregate {
   const windowAge = input.now - input.windowEnd;
   const invalidTime = !Number.isFinite(windowAge) || windowAge < 0;
   const staleWindow = windowAge > 30 * 60;
+  const invalid = input.invalid ?? 0;
+  const conflicts = input.conflicts ?? 0;
+  const unsupported = input.unsupported ?? 0;
+  const futureTimestamp = input.futureTimestamp ?? false;
   const qualityGate = input.complete && expected >= 10 && reporting >= 10 && asns >= 3
     && coverage >= 0.7 && unmeasurable / expected <= 0.1 && measurementErrors / Math.max(1, expected) <= 0.1
-    && !singleAsnDominates && !partialMetadata && !invalidMetadataTime && !invalidTime && !normalized.futureTimestamp
-    && normalized.invalid === 0 && normalized.unsupported === 0 && normalized.conflicts === 0;
-  const quality: Quality = input.unavailable || invalidTime || invalidMetadataTime || staleMetadata || normalized.futureTimestamp ? 0
+    && !singleAsnDominates && !partialMetadata && !invalidMetadataTime && !invalidTime && !futureTimestamp
+    && invalid === 0 && unsupported === 0 && conflicts === 0;
+  const quality: Quality = input.unavailable || invalidTime || invalidMetadataTime || staleMetadata || futureTimestamp ? 0
     : staleWindow ? 3 : qualityGate ? 1 : 2;
   const reason: Reason = input.unavailable ? 4
-    : invalidTime || invalidMetadataTime || normalized.futureTimestamp ? 5
+      : invalidTime || invalidMetadataTime || futureTimestamp ? 5
       : staleMetadata ? 7
         : staleWindow ? 11
-      : normalized.invalid || normalized.unsupported ? 5
-        : normalized.conflicts ? 12
+      : invalid || unsupported ? 5
+        : conflicts ? 12
           : !input.complete ? 4
             : !expected || reporting < 10 || coverage < 0.7 ? 1
               : asns < 3 || singleAsnDominates ? 2
@@ -153,9 +176,9 @@ export function aggregateWindow(input: AggregateInput): Aggregate {
     cohortVersion: input.cohortVersion, windowEnd: input.windowEnd, expected, reporting, asns,
     sent, received, p50, p95: percentile95(perProbeRtts), quality, reason, evidence,
     maxTimestamp, lossPct, complete: input.complete, candidate: 'none', candidates: [], candidateAsns: { rtt: [], loss: [] },
-    invalid: normalized.invalid, conflicts: normalized.conflicts, unsupported: normalized.unsupported,
+    invalid, conflicts, unsupported,
     measurementErrors: Math.max(measurementErrors, Math.max(0, reported - reporting)),
-    futureTimestamp: normalized.futureTimestamp,
+    futureTimestamp,
   };
 }
 

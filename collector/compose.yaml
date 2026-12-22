@@ -1,0 +1,46 @@
+services:
+  atlas-collector:
+    build:
+      context: ..
+      dockerfile: collector/Dockerfile
+    restart: unless-stopped
+    cpus: "1.0"
+    mem_limit: 1g
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      PORT: "8080"
+      COLLECTOR_DB_PATH: /var/lib/pixovue/atlas.sqlite
+      PIXOVUE_WORKER_URL: ${PIXOVUE_WORKER_URL:?Set the Pixovue Worker base URL}
+      ATLAS_STREAM_INGEST_TOKEN: ${ATLAS_STREAM_INGEST_TOKEN:?Set the collector ingest bearer token}
+      ATLAS_USAGE_CONFIRMED: ${ATLAS_USAGE_CONFIRMED:?Confirm RIPE Atlas acceptable use}
+      ATLAS_PERSONAL_NONCOMMERCIAL: ${ATLAS_PERSONAL_NONCOMMERCIAL:?Confirm personal non-commercial use}
+    expose:
+      - "8080"
+    volumes:
+      - atlas-collector-data:/var/lib/pixovue
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  atlas-collector-data:

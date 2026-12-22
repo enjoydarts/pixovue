@@ -13,6 +13,7 @@ function database(){
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0014_atlas.sql',import.meta.url),'utf8'));
   sqlite.exec(readFileSync(new URL('../migrations/0015_atlas_world.sql',import.meta.url),'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0016_atlas_stream.sql',import.meta.url),'utf8'));
   function prepare(sql:string){
     const statement=sqlite.prepare(sql);
     const run=(params:Record<string,SQLInputValue>={})=>{const result=statement.run(params);return {meta:{changes:Number(result.changes)}};};

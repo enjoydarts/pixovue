@@ -22,7 +22,9 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npx tsc -p ../collector/tsconfig.json
       - run: npm test
+      - run: node --experimental-strip-types --test ../collector/test/*.test.ts
       - run: npm run build
   d1001:
     runs-on: ubuntu-latest

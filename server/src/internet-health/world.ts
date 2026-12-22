@@ -58,7 +58,13 @@ function makeSnapshot(now:number,regions:RegionRow[],pages:PageRow[]):WorldSumma
   return {schemaVersion:2,synthetic:false,sourceLabel:sourceLabel(false),sourceUrl:ATLAS_SOURCE_URL,fetchedAt:now,countries};
 }
 
-async function readSummaryInputs(db:D1Database):Promise<{regions:RegionRow[];pages:PageRow[]}>{
+async function readSummaryInputs(db:D1Database,mode:'rest'|'stream'='rest'):Promise<{regions:RegionRow[];pages:PageRow[]}>{
+  if(mode==='stream'){
+    const rows=await db.prepare(`SELECT country,af,window_end,fetched_at,as_of,region_json,cohort_version
+      FROM atlas_stream_region ORDER BY country,af LIMIT 500`).all<RegionRow>();
+    const regions=rows.results??[];
+    return {regions,pages:regions.map(row=>({country:row.country,af:row.af,has_cohort:1}))};
+  }
   const [regions,pages]=await Promise.all([
     db.prepare(`SELECT w.country,w.af,w.window_end,w.fetched_at,w.as_of,w.region_json,w.cohort_version
       FROM atlas_world_region w WHERE EXISTS(SELECT 1 FROM atlas_cohort c
@@ -73,21 +79,24 @@ async function readSummaryInputs(db:D1Database):Promise<{regions:RegionRow[];pag
 }
 
 /** Publish only compact country aggregates. Raw probe identifiers never enter this table. */
-export async function publishWorldSummary(db:D1Database,now:number,fence:{jobKey:string;owner:string}):Promise<boolean>{
-  const inputs=await readSummaryInputs(db);
+export async function publishWorldSummary(db:D1Database,now:number,fence:{jobKey:string;owner:string},mode:'rest'|'stream'='rest'):Promise<boolean>{
+  const inputs=await readSummaryInputs(db,mode);
   const payload=makeSnapshot(now,inputs.regions,inputs.pages),serialized=JSON.stringify(payload);
   if(new TextEncoder().encode(serialized).byteLength>30_000)throw new Error('world summary exceeds byte cap');
-  const result=await db.prepare(`INSERT INTO atlas_world_snapshot(id,fetched_at,payload_json)
+  const snapshotTable=mode==='stream'?'atlas_stream_snapshot':'atlas_world_snapshot';
+  const result=await db.prepare(`INSERT INTO ${snapshotTable}(id,fetched_at,payload_json)
     SELECT 1,?1,?2 WHERE EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?3 AND owner=?4
       AND state IN ('leased','done') AND lease_until>?1)
     ON CONFLICT(id) DO UPDATE SET fetched_at=excluded.fetched_at,payload_json=excluded.payload_json
-    WHERE atlas_world_snapshot.fetched_at<=excluded.fetched_at`).bind(now,serialized,fence.jobKey,fence.owner).run();
+    WHERE ${snapshotTable}.fetched_at<=excluded.fetched_at`).bind(now,serialized,fence.jobKey,fence.owner).run();
   return result.meta.changes===1;
 }
 
-export async function readWorldSummary(db:D1Database,now:number):Promise<WorldSummary|null>{
-  const row=await db.prepare('SELECT fetched_at,payload_json FROM atlas_world_snapshot WHERE id=1').first<{fetched_at:number;payload_json:string}>();
-  if(!row){const inputs=await readSummaryInputs(db);return makeSnapshot(now,inputs.regions,inputs.pages);}
+export async function readWorldSummary(db:D1Database,now:number,mode:'rest'|'stream'='rest'):Promise<WorldSummary|null>{
+  const snapshotTable=mode==='stream'?'atlas_stream_snapshot':'atlas_world_snapshot';
+  const row=await db.prepare(`SELECT fetched_at,payload_json FROM ${snapshotTable} WHERE id=1`)
+    .first<{fetched_at:number;payload_json:string}>();
+  if(!row){const inputs=await readSummaryInputs(db,mode);if(!inputs.regions.length&&!inputs.pages.length)return null;return makeSnapshot(now,inputs.regions,inputs.pages);}
   if(row.fetched_at>now||now-row.fetched_at>7200)return null;
   try{
     const value:unknown=JSON.parse(row.payload_json);
@@ -96,11 +105,12 @@ export async function readWorldSummary(db:D1Database,now:number):Promise<WorldSu
   }catch{return null;}
 }
 
-export async function readWorldDetail(db:D1Database,cc:string,now:number):Promise<WorldDetail|null>{
+export async function readWorldDetail(db:D1Database,cc:string,now:number,mode:'rest'|'stream'='rest'):Promise<WorldDetail|null>{
+  const regionTable=mode==='stream'?'atlas_stream_region':'atlas_world_region';
   const rows=await db.prepare(`SELECT w.country,w.af,w.window_end,w.fetched_at,w.as_of,w.region_json,w.cohort_version
-    FROM atlas_world_region w WHERE w.country=?1 AND EXISTS(SELECT 1 FROM atlas_cohort c
+    FROM ${regionTable} w WHERE w.country=?1 AND (?2='stream' OR EXISTS(SELECT 1 FROM atlas_cohort c
       WHERE c.country=w.country AND c.af=w.af AND c.version=w.cohort_version AND c.metadata_at=(
-        SELECT MAX(current.metadata_at) FROM atlas_cohort current WHERE current.country=c.country AND current.af=c.af)) ORDER BY w.af`).bind(cc).all<RegionRow>();
+        SELECT MAX(current.metadata_at) FROM atlas_cohort current WHERE current.country=c.country AND current.af=c.af))) ORDER BY w.af`).bind(cc,mode).all<RegionRow>();
   const values=new Map<number,WorldDetailFamily>();
   for(const row of rows.results??[]){
     if(!isAf(row.af)||!Number.isSafeInteger(row.window_end)||row.window_end<0||row.window_end>now||

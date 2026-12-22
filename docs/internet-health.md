@@ -30,4 +30,12 @@ The scene is disabled in default firmware settings. Local fixture mode supplies 
 
 A live Worker must have its D1 migrations applied and an operator must explicitly enable the `atlas` provider in `PIXOVUE_PROVIDERS` and confirm `ATLAS_USAGE_CONFIRMED=true` and `ATLAS_PERSONAL_NONCOMMERCIAL=true`. Keep these flags false until the data usage, quota, and operational checks are complete. The device reads the latest global summary and requests details for the selected country. Scheduled background collection uses bounded public GET requests, groups probes by measurement and address family, and rotates through countries. The collection cadence varies with coverage and available quota. Baseline comparison starts only after sufficient eligible observations have accumulated.
 
+### Streaming collector
+
+The REST collector remains the default. A streaming collector can be evaluated in shadow mode while REST continues to provide the published observations. Shadow windows should be compared for coverage and aggregate consistency before an operator changes the active source. Deployment options and runtime configuration are documented in the [collector README](../collector/README.md).
+
+The streaming client subscribes only to the six existing public A, F, and K root measurement streams and requests the fields needed for validation and aggregation. Probe metadata and cohort selection remain separate from the result stream. The supported country and territory list contains 249 codes; the number with eligible public, connected probes varies by address family and changes over time.
+
+Streaming results are grouped into UTC-aligned 15-minute windows. Raw result rows and probe-level RTT values are processed in memory and are not persisted. Published storage contains country and address-family aggregates, coverage counts, and state history. A disconnect, missing subscription acknowledgement, malformed result, or upstream drop warning makes the affected window incomplete. Missing results are treated as missing coverage, never as packet loss. The collector marks degraded windows and resumes with later complete windows after the stream is healthy again.
+
 For local development, use the repository's server and firmware tests. Fixture data is fictional and must remain labelled as such when publishing screenshots or demonstrations.

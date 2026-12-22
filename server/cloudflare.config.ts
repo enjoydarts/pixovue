@@ -7,6 +7,8 @@ export default defineConfig(({mode})=>{
   if(live&&(!databaseId||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(databaseId)||databaseId===fixtureDb))throw new Error('A dedicated live database ID is required');
   const providers=new Set((process.env.PIXOVUE_PROVIDERS??'').split(','));
   const enabled=(id:string)=>live&&providers.has(id);
+  const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
+  if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'));
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
@@ -41,6 +43,8 @@ export default defineConfig(({mode})=>{
       ATLAS_ENABLED:bindings.text(String(enabled('atlas'))),
       ATLAS_USAGE_CONFIRMED:bindings.text(String(enabled('atlas')&&process.env.ATLAS_USAGE_CONFIRMED==='true')),
       ATLAS_PERSONAL_NONCOMMERCIAL:bindings.text(String(enabled('atlas')&&process.env.ATLAS_PERSONAL_NONCOMMERCIAL==='true')),
+      ATLAS_SOURCE_MODE:bindings.text(atlasSourceMode),
+      ATLAS_STREAM_INGEST_TOKEN_HASH:enabled('atlas')&&process.env.ATLAS_STREAM_INGEST_TOKEN_HASH?bindings.secret():undefined,
       INFRA_POLL_BATCH:enabled('infra')?bindings.text(process.env.INFRA_POLL_BATCH??'8'):undefined,
       INFRA_JQUANTS_CORRECTIONS_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true'&&process.env.INFRA_JQUANTS_CORRECTIONS_ENABLED==='true')),
       INFRA_RECOVERY_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true')),
