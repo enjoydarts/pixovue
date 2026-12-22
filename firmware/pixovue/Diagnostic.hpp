@@ -8,6 +8,7 @@ struct DiagnosticInfo {
   uint32_t frameMicros = 0, transferMicros = 0, frameCount = 0;
   float fps = 0;
   const char* mode = "Auto";
+  const char* version = "unknown";
   bool dithering = true;
 };
 inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
@@ -100,6 +101,7 @@ inline void renderDiagnostic(Canvas& c, int page, int width, int height, const D
   c.text(660, 314, 30, "転送 " + std::to_string(info.transferMicros) + " µs", white);
   c.text(660, 362, 30, "更新 " + std::to_string(info.lastTransferBytes) + " B", white);
   c.text(660, 410, 30, "FPS " + number(info.fps, 1) + " / frames " + std::to_string(info.frameCount), accent);
+  c.text(40, 458, 24, std::string("アプリ版 ") + (info.version ? info.version : "unknown"), accent);
   c.rect(40, 500, width - 80, 150, rgb(0x1a2736));
   c.text(40, height - 38, 24, "30fps目標の部分更新ベンチマーク", muted);
 }

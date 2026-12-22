@@ -1,8 +1,37 @@
 name: Verify Pixovue
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
   pull_request:
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      firmware_version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Validate firmware SemVer and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          value="$(tr -d '\r\n' < VERSION)"
+          python3 - "$value" <<'PY'
+          import re, sys
+          value = sys.argv[1]
+          pattern = r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'
+          if not re.fullmatch(pattern, value):
+              raise SystemExit('VERSION must contain stable SemVer x.y.z')
+          PY
+          if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME}" != "v${value}" ]]; then
+            echo "Release tag must be v${value}" >&2
+            exit 1
+          fi
+          python3 tests/test_d1001_manifest.py
+          echo "value=$value" >> "$GITHUB_OUTPUT"
   host:
     runs-on: ubuntu-latest
     steps:
@@ -27,19 +56,20 @@ jobs:
       - run: node --experimental-strip-types --test ../collector/test/*.test.ts
       - run: npm run build
   d1001:
+    needs: version
     runs-on: ubuntu-latest
     strategy:
       matrix:
         include:
           - target: fw-pixovue-d1001
             output: PixovueD1001
-            artifact: pixovue-d1001-v1
+            artifact: v1
           - target: fw-pixovue-d1001-rgb565
             output: PixovueD1001Rgb565
-            artifact: pixovue-d1001-v1-rgb565
+            artifact: v1-rgb565
           - target: fw-pixovue-d1001-fixture
             output: PixovueD1001Fixture
-            artifact: pixovue-d1001-v1-fixture
+            artifact: v1-fixture
     container:
       image: espressif/idf:v5.4.2@sha256:4317595a911886e04cbc6d731315d5fc2918e510b6733fc7d03381ab2d270082
     steps:
@@ -55,8 +85,35 @@ jobs:
           make test-settings
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: pixovue-d1001-${{ matrix.artifact }}-${{ needs.version.outputs.firmware_version }}
           path: |
             build/${{ matrix.output }}/**/*.bin
             build/${{ matrix.output }}/flasher_args.json
             build/${{ matrix.output }}/manifest.json
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, host, api, d1001]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-input
+      - name: Package firmware, manifests and flash layouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          shopt -s nullglob
+          for dir in release-input/pixovue-d1001-*; do
+            name="$(basename "$dir")"
+            (cd release-input && zip -qr "../release-assets/${name}.zip" "$name")
+          done
+          test -n "$(find release-assets -name '*.zip' -print -quit)"
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+      - name: Publish tagged rollback release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${GITHUB_REF_NAME}" release-assets/*.zip release-assets/SHA256SUMS.txt --generate-notes --verify-tag

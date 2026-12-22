@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_app_desc.h>
 #include <esp_random.h>
 #include <esp_sntp.h>
 #include <freertos/idf_additions.h>
@@ -1489,7 +1490,10 @@ class App {
         continue;
       }
       serialLine_[serialSize_] = 0;
-      if (!overflow_ && !strcmp(serialLine_, "STATUS")) {
+      if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
+        const esp_app_desc_t* description = esp_app_get_description();
+        platform_.serial().printf("PIXOVUE VERSION %s\n", description ? description->version : "unknown");
+      } else if (!overflow_ && !strcmp(serialLine_, "STATUS")) {
         unsigned sceneMask = 0;
         for (unsigned i = 0; i < sizeof(available_) / sizeof(available_[0]); ++i)
           if (available_[i]) sceneMask |= 1u << i;
@@ -2643,6 +2647,8 @@ class App {
     info.frameCount = frameCount_;
     info.fps = measuredFps_;
     info.mode = qualityName(settings_.renderQuality);
+    const esp_app_desc_t* description = esp_app_get_description();
+    info.version = description ? description->version : "unknown";
     info.dithering = settings_.dithering;
     return info;
   }

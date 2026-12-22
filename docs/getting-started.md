@@ -26,7 +26,7 @@ make fw-pixovue-d1001
 | `fw-pixovue-d1001-rgb565` | `build/PixovueD1001Rgb565/` | RGB565 fallback profile. |
 | `fw-pixovue-d1001-fixture` | `build/PixovueD1001Fixture/` | Offline synthetic display and development fixture. |
 
-The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` with artifact hashes and `flasher_args.json` with the flash layout.
+The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. The build validates it and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. The manifest's `revision` remains the supported D1001 board revision; it is separate from the Pixovue firmware version. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
 
 ## Flash the D1001
 
@@ -42,6 +42,20 @@ esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
 ```
 
 For an existing installation with the same bootloader and partition layout, updating the app at `0x10000` preserves the separate NVS settings partition. Always confirm the build's generated flash arguments before writing.
+
+## Identify and roll back a release
+
+CI artifacts are named `pixovue-d1001-<profile>-<VERSION>`. A `v<VERSION>` Git tag builds the same RGB888, RGB565 and fixture profiles, then publishes a GitHub release with one ZIP per profile and `SHA256SUMS.txt`. Each ZIP contains its firmware binaries, `manifest.json` and `flasher_args.json`.
+
+Before flashing a downloaded ZIP, verify it from the extracted release directory:
+
+```sh
+sha256sum -c SHA256SUMS.txt
+unzip pixovue-d1001-v1-<VERSION>.zip
+cat pixovue-d1001-v1-<VERSION>/manifest.json
+```
+
+Check `firmware_version`, `source_commit` and the binary SHA-256 in the manifest. To roll back, download the ZIP for the previous `v<VERSION>` release, verify its checksum, and flash it using the included `flasher_args.json` or the matching commands above. Keep the selected profile and D1001 board revision in view when choosing the release.
 
 ## Navigate and configure
 

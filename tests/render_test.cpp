@@ -1,5 +1,7 @@
 #include "render.hpp"
+#include "Diagnostic.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <set>
@@ -165,6 +167,15 @@ int main() {
   render(c, SceneId::Indoor, Data{}, 800, 480);
   render(c, SceneId::News, fixture, 800, 480);
   render(c, SceneId::News, Data{}, 800, 480);
+  DiagnosticInfo diagnostic;
+  diagnostic.version = "2.0.0";
+  c.texts.clear();
+  c.w = 1280;
+  c.h = 800;
+  renderDiagnostic(c, 2, 1280, 800, diagnostic);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "アプリ版 2.0.0";
+  }));
   c.w = 1280;
   assert(wrap("長い文章長い文章長い文章", 6, 2).size() == 2);
   assert(c.calls > 100);

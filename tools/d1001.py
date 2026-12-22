@@ -6,11 +6,37 @@ import hashlib
 import sys
 from importlib.metadata import PackageNotFoundError, version
 import subprocess
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "firmware/d1001.lock.json").read_text())
 BSP = ROOT / ".board/d1001"
+VERSION_FILE = ROOT / "VERSION"
+SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+
+
+def validate_version(value):
+    return bool(SEMVER.fullmatch(value))
+
+
+def firmware_version():
+    value = VERSION_FILE.read_text().strip()
+    if not validate_version(value):
+        raise RuntimeError(f"Invalid SemVer in {VERSION_FILE.relative_to(ROOT)}")
+    return value
+
+
+def embedded_app_version(image_info):
+    match = re.search(r"(?im)^\s*App version:\s*(\S+)\s*$", image_info)
+    return match.group(1).rstrip("\0") if match else None
+
+
+def verify_embedded_app_version(image_info, expected):
+    actual = embedded_app_version(image_info)
+    if actual != expected:
+        raise RuntimeError(f"Embedded app version mismatch: expected {expected}, found {actual or 'missing'}")
+    return actual
 
 
 def run(command, **kwargs):
@@ -66,6 +92,7 @@ def relocated_lock(project, output, bsp):
 
 
 def build(project, target, fixture=False, rgb565=False):
+    release_version = firmware_version()
     bsp = setup()
     project = ROOT / project
     output = ROOT / "build" / target
@@ -101,7 +128,15 @@ def build(project, target, fixture=False, rgb565=False):
                 "bytes": path.stat().st_size,
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
-    source_files = [ROOT / "firmware/d1001.lock.json", ROOT / "tools/d1001.py"]
+    app_binary = output / "pixovue_d1001.bin"
+    if not app_binary.is_file():
+        raise RuntimeError("Build did not produce pixovue_d1001.bin")
+    image_info = subprocess.check_output(
+        [sys.executable, "-m", "esptool", "--chip", "esp32p4", "image_info", "--version", "2", str(app_binary)],
+        text=True,
+    )
+    verify_embedded_app_version(image_info, release_version)
+    source_files = [VERSION_FILE, ROOT / "firmware/d1001.lock.json", ROOT / "tools/d1001.py"]
     for directory in ("firmware/pixovue", "firmware/shared", "firmware/platform/d1001", "firmware/D1001/main"):
         source_files.extend(p for p in (ROOT / directory).glob("*") if p.is_file() and not p.name.endswith(".local.hpp"))
     source_files.extend(project / name for name in ("CMakeLists.txt", "sdkconfig.defaults", "sdkconfig.rgb565", "partitions.csv", "dependencies.lock"))
@@ -109,12 +144,12 @@ def build(project, target, fixture=False, rgb565=False):
     for path in sorted(source_files):
         source_identity.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     flash_args = output / "flasher_args.json"
-    manifest = {"flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
+    manifest = {"firmware_version": release_version, "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
                 "bsp_commit": LOCK["commit"], "source_commit": subprocess.check_output(
                     ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "source_dirty": bool(subprocess.check_output(
                     ["git", "--no-optional-locks", "-c", f"safe.directory={ROOT}", "status", "--porcelain", "--",
-                     "firmware", "tools/d1001.py"], cwd=ROOT, text=True).strip()),
+                     "VERSION", "firmware", "tools/d1001.py"], cwd=ROOT, text=True).strip()),
                 "source_sha256": source_identity.hexdigest(), "artifacts": artifacts}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
@@ -125,6 +160,7 @@ def in_docker():
         (ROOT / relative).mkdir(parents=True, exist_ok=True)
     mounts = [
         ("firmware", "firmware", ""),
+        ("VERSION", "VERSION", ":ro"),
         ("tools/d1001.py", "tools/d1001.py", ":ro"),
         (".board/d1001", ".board/d1001", ""),
         (".board/d1001-ccache", ".board/d1001-ccache", ""),
