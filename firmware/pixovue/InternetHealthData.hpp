@@ -33,19 +33,21 @@ inline bool decodeFamily(const JsonVariantConst& value,Family& out,uint8_t af,in
   auto o=value.as<JsonObjectConst>();
   constexpr const char* keys[]={"q","s","r","b","roots","lastKnownState","lastKnownAt"};if(!exactKeys(o,keys,7))return false;
   if(!o["q"].is<uint8_t>()||o["q"].as<uint8_t>()>3||!o["s"].is<uint8_t>()||o["s"].as<uint8_t>()>3||!o["r"].is<uint8_t>()||o["r"].as<uint8_t>()>13||!o["b"].is<bool>()||!o["roots"].is<JsonArrayConst>())return false;
-  auto roots=o["roots"].as<JsonArrayConst>();if(roots.size()!=kRoots)return false;
+  auto roots=o["roots"].as<JsonArrayConst>();if(roots.size()>kRoots)return false;
   out.quality=static_cast<Quality>(o["q"].as<uint8_t>());out.state=static_cast<State>(o["s"].as<uint8_t>());out.reason=static_cast<Reason>(o["r"].as<uint8_t>());out.baselineReady=o["b"].as<bool>();
-  size_t i=0;int previous=-1;for(auto row:roots){if(!row.is<JsonArrayConst>())return false;auto t=row.as<JsonArrayConst>();if(t.size()!=10)return false;
+  for(auto& root:out.roots)root=Root{};
+  int previous=-1;for(auto row:roots){if(!row.is<JsonArrayConst>())return false;auto t=row.as<JsonArrayConst>();if(t.size()!=10)return false;
     Root r;if(!t[0].is<uint16_t>()||!t[1].is<uint16_t>()||!t[2].is<uint16_t>()||!t[3].is<uint16_t>()||!t[4].is<uint16_t>()||!t[5].is<uint16_t>()||!t[8].is<uint8_t>()||t[8].as<uint8_t>()>3||!t[9].is<uint8_t>()||t[9].as<uint8_t>()>13)return false;
     r.measurement=t[0].as<uint16_t>();r.expected=t[1].as<uint16_t>();r.reporting=t[2].as<uint16_t>();r.asns=t[3].as<uint16_t>();r.sent=t[4].as<uint16_t>();r.received=t[5].as<uint16_t>();
+    r.quality=static_cast<Quality>(t[8].as<uint8_t>());r.reason=static_cast<Reason>(t[9].as<uint8_t>());
     constexpr uint16_t v4Ids[]={1009,1004,1001},v6Ids[]={2009,2004,2001};const uint16_t* ids=af==4?v4Ids:v6Ids;int order=-1;for(int j=0;j<3;++j)if(r.measurement==ids[j])order=j;
     if(order<=previous||r.expected>20||r.reporting>r.expected||r.asns>r.reporting||r.received>r.sent||r.sent<r.reporting||r.sent>uint32_t(r.reporting)*100u||!numberOrNull(t[6],r.p50,r.hasP50)||!numberOrNull(t[7],r.p95,r.hasP95)||(r.hasP50&&r.p50<=0)||(r.hasP95&&r.p95<=0)||(r.hasP50&&r.p50>60000)||(r.hasP95&&r.p95>60000)||(r.received==0)!=(!r.hasP50)||(r.hasP95&&(r.reporting<20||!r.hasP50||r.p95<r.p50))||(r.quality==Quality::Fresh&&(r.expected<10||r.reporting<10||r.asns<3||double(r.reporting)/r.expected<.7)))return false;
     previous=order;
-    r.quality=static_cast<Quality>(t[8].as<uint8_t>());r.reason=static_cast<Reason>(t[9].as<uint8_t>());out.roots[i++]=r;
+    out.roots[order]=r;
   }
   if(o["lastKnownState"].isNull()){if(!o["lastKnownAt"].isNull())return false;}
   else {if(!o["lastKnownState"].is<uint8_t>()||o["lastKnownState"].as<uint8_t>()<1||o["lastKnownState"].as<uint8_t>()>3||!timestamp(o["lastKnownAt"],out.lastKnownAt)||out.lastKnownAt>windowEnd)return false;out.lastKnownState=static_cast<State>(o["lastKnownState"].as<uint8_t>());out.hasLastKnown=true;}
-  if((!out.baselineReady&&out.state!=State::Unknown)||(out.state!=State::Unknown&&out.quality!=Quality::Fresh)||(out.quality==Quality::Fresh&&roots.size()!=3))return false;
+  if((!out.baselineReady&&out.state!=State::Unknown)||(out.state!=State::Unknown&&out.quality!=Quality::Fresh)||(out.quality==Quality::Fresh&&roots.size()!=kRoots))return false;
   if(out.quality==Quality::Fresh)for(const auto& root:out.roots)if(root.quality!=Quality::Fresh)return false;
   return true;
 }

@@ -57,7 +57,7 @@ test-settings:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
 	build/host/infra-monitor
 	build/host/internet-health
 
