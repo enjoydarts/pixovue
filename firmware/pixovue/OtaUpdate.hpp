@@ -246,6 +246,10 @@ inline Status httpsGet(const char* startUrl, size_t limit, esp_err_t (*consume)(
     config.url = url;
     config.method = HTTP_METHOD_GET;
     config.timeout_ms = 30000;
+    // GitHub release redirects carry ~1 KiB signed request targets and CSP headers
+    // can exceed 4 KiB. These buffers exist only for each OTA HTTP hop.
+    config.buffer_size = 8192;
+    config.buffer_size_tx = 2048;
     config.disable_auto_redirect = true;
     config.crt_bundle_attach = esp_crt_bundle_attach;
     config.event_handler = httpEvent;
