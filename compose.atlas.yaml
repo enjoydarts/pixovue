@@ -1,7 +1,7 @@
 services:
   atlas-collector:
     build:
-      context: ..
+      context: .
       dockerfile: collector/Dockerfile
     restart: unless-stopped
     cpus: "1.0"
