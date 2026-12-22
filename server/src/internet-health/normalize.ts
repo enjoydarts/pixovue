@@ -72,11 +72,11 @@ function parseRow(row: Record<string, unknown>, expected: NormalizeExpected): Pa
   if (timestamp < expected.windowStart || timestamp >= expected.windowEnd) return 'skip';
   const fw = row.fw;
   if (!integer(fw) || (row.type !== undefined && row.type !== 'ping')) return 'unsupported';
-  // Exact observed firmware allowlist: 4790/4800 use the documented 4750 data structure;
-  // 5130 uses the documented 5000 structure and its semver major is checked below.
-  if (((fw === 4790 || fw === 4800) && row.mver !== undefined)
-      || (fw === 5130 && (!validMver(row.mver) || !row.mver.startsWith('2.')))
-      || (fw !== 4790 && fw !== 4800 && fw !== 5130)) return 'unsupported';
+  // RIPE documents fw 4750–4999 as the 4750 result format and fw >=5000 as
+  // the 5000 format. Keep the supported range bounded and require its major mver.
+  const legacyFormat = fw >= 4750 && fw <= 4999 && row.mver === undefined;
+  const currentFormat = fw >= 5000 && fw <= 5999 && validMver(row.mver) && row.mver.startsWith('2.');
+  if (!legacyFormat && !currentFormat) return 'unsupported';
   if (!integer(row.dup) || row.dup < 0 || row.dup > 100) return 'invalid';
   // Only zero-duplicate rows have been observed. Positive duplicate rows remain fail-closed
   // until a real public sample confirms how top-level counts map to per-packet markers.

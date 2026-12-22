@@ -111,8 +111,16 @@ test('normalizer rejects conflicts, unknown firmware, invalid values, future tim
   assert.equal(fw4790.samples.length, 1);
   const fw5130Unversioned = normalizeLatest([row(1, 1_000_100, { fw: 5130 })], expected(probes));
   assert.equal(fw5130Unversioned.unsupported, 1);
-  const unobservedFw = normalizeLatest([row(1, 1_000_100, { fw: 5100, mver: '2.2.0' })], expected(probes));
-  assert.equal(unobservedFw.unsupported, 1);
+  const fw5080 = normalizeLatest([row(1, 1_000_100, { fw: 5080, mver: '2.2.0' })], expected(probes));
+  assert.equal(fw5080.samples.length, 1);
+  const fw5120 = normalizeLatest([row(1, 1_000_100, { fw: 5120, mver: '2.2.0' })], expected(probes));
+  assert.equal(fw5120.samples.length, 1);
+  const unversionedCurrent = normalizeLatest([row(1, 1_000_100, { fw: 5080 })], expected(probes));
+  assert.equal(unversionedCurrent.unsupported, 1);
+  const incompatibleMajor = normalizeLatest([row(1, 1_000_100, { fw: 5080, mver: '3.0.0' })], expected(probes));
+  assert.equal(incompatibleMajor.unsupported, 1);
+  const futureFormat = normalizeLatest([row(1, 1_000_100, { fw: 6000, mver: '2.2.0' })], expected(probes));
+  assert.equal(futureFormat.unsupported, 1);
 });
 
 test('explicit timeout counts as loss but missing/error packets do not become successful received packets', () => {
