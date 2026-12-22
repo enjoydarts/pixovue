@@ -38,6 +38,20 @@ test('storage keeps latest aggregate window per country/AF in ingest batches', (
   } finally { storage.checkpointAndClose(); temp.close(); }
 });
 
+test('storage creates an expiry index for pruning root aggregates on existing databases', () => {
+  const temp = tempDb();
+  let storage = new CollectorStorage(temp.path);
+  try {
+    storage.db.exec('DROP INDEX root_window_expiry');
+    storage.checkpointAndClose();
+
+    storage = new CollectorStorage(temp.path);
+    const plan = storage.db.prepare('EXPLAIN QUERY PLAN DELETE FROM root_window_aggregate WHERE window_end<?1')
+      .all(123) as Array<{ detail: string }>;
+    assert.ok(plan.some((row) => row.detail.includes('root_window_expiry')), JSON.stringify(plan));
+  } finally { storage.checkpointAndClose(); temp.close(); }
+});
+
 test('worker ingest sends a bounded aggregate record and bearer auth only', async () => {
   const temp = tempDb();
   const storage = new CollectorStorage(temp.path);

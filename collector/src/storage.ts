@@ -42,6 +42,7 @@ export class CollectorStorage {
         PRIMARY KEY(country,af,measurement_id,cohort_version,window_end)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS root_window_baseline ON root_window_aggregate(country,af,measurement_id,cohort_version,window_end);
+      CREATE INDEX IF NOT EXISTS root_window_expiry ON root_window_aggregate(window_end);
       CREATE TABLE IF NOT EXISTS region_state (
         country TEXT NOT NULL,
         af INTEGER NOT NULL,
