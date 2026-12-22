@@ -1146,6 +1146,17 @@ class App {
         uint32_t interval = night ? 600000 : 300000;
         if (result.status == 200 && result.error == miruba::FetchError::None) {
           if (ambient::decodeWeatherAlerts(body, result.length, time(nullptr), *value)) {
+            // The API may return an already-aged cache entry. Schedule the
+            // next successful refresh just after its expiry instead of
+            // adding a full polling interval after receipt. Keep a small
+            // floor to avoid request loops if expiry is already due.
+            if (value->meta.available && !value->meta.stale) {
+              const int64_t remaining = value->meta.expiresAt - static_cast<int64_t>(time(nullptr));
+              if (remaining > 0) interval = std::min(interval, std::max<uint32_t>(10000u, static_cast<uint32_t>(std::min<int64_t>(remaining, 86400) * 1000 + 1000)));
+              else interval = 10000u;
+            } else if (value->meta.stale && result.retryAfter) {
+              interval = std::max<uint32_t>(60000u, std::min<uint32_t>(86400u, result.retryAfter) * 1000u);
+            }
             xSemaphoreTake(lock_, portMAX_DELAY);
             if (generation == ambientGeneration_ && weatherAlertsEnabled_) {
               if (!value->meta.available) {
@@ -1454,7 +1465,7 @@ class App {
           if(shownHistoryDetail_&&!strcmp(shownHistoryDetail_->event.id,selectedHistory_.id))
             observationCount=unsigned(shownHistoryDetail_->count);
         }
-        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount);
+        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
