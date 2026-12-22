@@ -285,8 +285,14 @@ class App {
     auto& app = *static_cast<App*>(context);
     if (!app.lock_) return;
     xSemaphoreTake(app.lock_, portMAX_DELAY);
+    const auto percent = [](const ota::Progress& value) {
+      return value.total ? static_cast<uint32_t>(static_cast<uint64_t>(value.received) * 100 / value.total) : 0u;
+    };
+    const bool changed = progress.stage != app.otaProgress_.stage ||
+                         progress.status != app.otaProgress_.status ||
+                         percent(progress) != percent(app.otaProgress_);
     app.otaProgress_ = progress;
-    ++app.shared_.revision;
+    if (changed) ++app.shared_.revision;
     xSemaphoreGive(app.lock_);
   }
 

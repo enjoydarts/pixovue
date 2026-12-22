@@ -235,6 +235,7 @@ def in_docker():
     mounts = [
         ("firmware", "firmware", ""),
         ("VERSION", "VERSION", ":ro"),
+        (".gitignore", ".gitignore", ":ro"),
         ("tools/d1001.py", "tools/d1001.py", ":ro"),
         (".board/d1001", ".board/d1001", ""),
         (".board/d1001-ccache", ".board/d1001-ccache", ""),
