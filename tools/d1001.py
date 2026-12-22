@@ -15,7 +15,8 @@ LOCK = json.loads((ROOT / "firmware/d1001.lock.json").read_text())
 BSP = ROOT / ".board/d1001"
 VERSION_FILE = ROOT / "VERSION"
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
-OTA_SLOT_SIZE = 0x7F0000
+OTA_SLOT_SIZE = 0x7B0000
+OTA_SLOT_1_SIZE = 0x7F0000
 BOOTLOADER_MAX_SIZE = 0x6000  # 0x2000 to the partition table at 0x8000
 
 
@@ -60,17 +61,17 @@ def validate_ota_layout(csv_path):
         "nvs": ("data", "nvs", 0x9000, 0x6000),
         "phy_init": ("data", "phy", 0xF000, 0x1000),
         "ota_0": ("app", "ota_0", 0x10000, OTA_SLOT_SIZE),
-        "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_SIZE),
+        "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_1_SIZE),
         "otadata": ("data", "ota", 0xFF0000, 0x2000),
-        "alert_audio": ("data", "0x40", 0x1000000, 0x100000),
+        "alert_audio": ("data", "0x40", 0x7C0000, 0x40000),
     }
     if any(rows.get(name) != value for name, value in expected.items()):
         raise RuntimeError("D1001 OTA partition layout does not match ab-v1 or changes NVS/PHY")
     spans = sorted((offset, offset + size, name) for name, (_, _, offset, size) in rows.items())
     if spans[-1][1] > 0x2000000 or any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise RuntimeError("D1001 partition layout overlaps or exceeds 32 MiB flash")
-    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_SIZE, "otadata": 0x2000,
-            "alert_audio": 0x100000}
+    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_1_SIZE, "otadata": 0x2000,
+            "alert_audio": 0x40000}
 
 
 def build_ota_release_manifest(release_version, profiles):
@@ -203,7 +204,7 @@ def build(project, target, fixture=False, rgb565=False):
     if not app_binary.is_file():
         raise RuntimeError("Build did not produce pixovue_d1001.bin")
     if app_binary.stat().st_size > partition_layout["ota_0"]:
-        raise RuntimeError("Firmware binary exceeds the 0x7F0000 OTA slot")
+        raise RuntimeError("Firmware binary exceeds the 0x7B0000 ota_0 partition")
     bootloader_binary = output / "bootloader" / "bootloader.bin"
     if not bootloader_binary.is_file() or bootloader_binary.stat().st_size > BOOTLOADER_MAX_SIZE:
         raise RuntimeError("Bootloader exceeds the 0x6000 partition-table boundary")

@@ -39,6 +39,18 @@ class AlertAudioTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not exist"):
                 alert_audio.convert(pathlib.Path(directory) / "missing.wav", pathlib.Path(directory) / "out.bin")
 
+    def test_rejects_audio_larger_than_partition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / "oversized.wav"
+            with wave.open(str(source), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(alert_audio.SAMPLE_RATE)
+                wav.writeframes(b"\0\0" * (alert_audio.MAX_PCM_BYTES // 2 + 1))
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                alert_audio.convert(source, root / "unused.bin")
+
 
 if __name__ == "__main__":
     unittest.main()
