@@ -7,6 +7,10 @@ extern "C" {
 SET_LOOP_TASK_STACK_SIZE(16 * 1024)
 static pixovue::App app;
 
+// Arduino's default weak hook confirms a pending OTA image during startup.
+// Keep the image pending until Pixovue has completed its own local health check.
+extern "C" bool verifyRollbackLater() { return true; }
+
 void setup() { app.begin(); }
 
 void loop() {
