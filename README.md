@@ -23,6 +23,19 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 
 *Screenshots rendered by the firmware's scene renderer using synthetic values and events. Screens are 1280 × 800. [Reproduce the screenshots](docs/screenshots.md).*
 
+## Disaster information and alerts (Japan)
+
+Pixovue can interrupt its normal rotation for configured severe weather warnings and eligible earthquake or tsunami information. The optional disaster view includes JMA warning and typhoon maps, earthquake intensity and history, early-warning notices, and coastal tsunami warnings. Audio settings are separated by alert type and day/night preferences.
+
+| Weather warning | Earthquake early warning (EEW) |
+| --- | --- |
+| ![Weather warning list using fictional training data](docs/screenshots/weather-alert.png) | ![EEW with fictional training data](docs/screenshots/earthquake-warning.png) |
+| **Tsunami warning** | **Typhoon forecast map** |
+| ![Tsunami forecast regions with fictional training warnings](docs/screenshots/tsunami-warning.png) | ![Typhoon forecast with fictional training positions](docs/screenshots/typhoon-map.png) |
+
+*All four disaster screenshots are explicitly labeled synthetic training examples.* The display provides supplementary information. Always follow official JMA and local-authority information. See the [disaster information and alerts guide](docs/disaster-alerts.md) for notification behavior, settings, prerequisites, and source coverage.
+
+
 ## Features
 
 - Smooth, configurable scene rotation with touch navigation, pause, night brightness, and an on-device settings screen.

@@ -14,6 +14,16 @@ The README screenshots are 1280 × 800 host-side renders using the same scene re
 
 ![World map with synthetic connectivity reports](screenshots/world.png)
 
+### Disaster information (training fixtures)
+
+| Weather warning | Earthquake early warning |
+| --- | --- |
+| ![Synthetic weather alerts](screenshots/weather-alert.png) | ![Synthetic earthquake early warning](screenshots/earthquake-warning.png) |
+| **Tsunami warning** | **Typhoon forecast map** |
+| ![Synthetic tsunami warning](screenshots/tsunami-warning.png) | ![Synthetic typhoon forecast](screenshots/typhoon-map.png) |
+
+The training label is part of each rendered disaster screenshot; all alarm data and times are fictional. The shared renderer is in [`firmware/pixovue/DisasterRender.hpp`](../firmware/pixovue/DisasterRender.hpp). See [disaster information and alerts](disaster-alerts.md).
+
 ## Regenerate
 
 Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.

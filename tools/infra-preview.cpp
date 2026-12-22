@@ -4,6 +4,7 @@
 #include "Antialias.hpp"
 #include "SmoothFont.hpp"
 #include "StatusOverlay.hpp"
+#include "DisasterRender.hpp"
 
 #include <png.h>
 #include <algorithm>
@@ -66,6 +67,97 @@ struct Preview final : Canvas, aa::PixelWriter {
   }
 };
 static std::string readFile(const std::string& path){std::ifstream stream(path,std::ios::binary);return {std::istreambuf_iterator<char>(stream),{}};}
+static std::string fixtureTimestamp(time_t epoch) {
+  const time_t jst = epoch + 9 * 3600;
+  struct tm local{};
+  gmtime_r(&jst, &local);
+  char text[24]{};
+  strftime(text, sizeof(text), "%Y/%m/%d %H:%M", &local);
+  return text;
+}
+static void trainingOverlay(Preview& preview, const StatusOverlayState& status) {
+  preview.text(70, 38, 25, "開発用の合成データ・訓練表示", rgb(0xefd09b));
+  drawStatusOverlay(preview, status, Preview::W, Preview::H);
+}
+static bool disasterScreenshots(const std::string& output, const StatusOverlayState& status) {
+  constexpr time_t observedAt = 1797741660;  // 2026-12-20 13:41 JST
+  ambient::WeatherAlerts alerts{};
+  alerts.meta.available = true;
+  alerts.meta.fetchedAt = observedAt;
+  alerts.fixed = true;
+  std::strcpy(alerts.areaName, "訓練用の監視地域");
+  const char* names[] = {"大雨警報", "洪水警報", "強風注意報", "雷注意報"};
+  alerts.count = alerts.total = std::size(names);
+  for (size_t i = 0; i < alerts.count; ++i) {
+    std::strcpy(alerts.alerts[i].name, names[i]);
+    alerts.alerts[i].severity = i < 2 ? 2 : 1;
+    alerts.alerts[i].issuedAt = observedAt - 600;
+  }
+  Preview weather(false);
+  disaster_render::renderWeatherAlert(weather, Preview::H, alerts, true, 0, fixtureTimestamp);
+  trainingOverlay(weather, status);
+  if (!weather.save(output + "/weather-alert.png")) return false;
+
+  disaster_render::EewNotice notice{};
+  notice.kind = eew::Kind::Warning;
+  notice.target = eew::Target::In;
+  notice.reportedAt = observedAt;
+  std::strcpy(notice.hypocenter, "訓練用の震央（架空）");
+  Preview eew(false);
+  disaster_render::renderEewDetail(eew, Preview::H, notice, true, false, fixtureTimestamp(notice.reportedAt));
+  trainingOverlay(eew, status);
+  if (!eew.save(output + "/earthquake-warning.png")) return false;
+
+  ambient::Tsunami selected{};
+  std::strcpy(selected.name, "合成沿岸A（訓練）");
+  std::strcpy(selected.kind, "津波警報");
+  std::strcpy(selected.kindCode, "51");
+  std::strcpy(selected.reportedAt, "2026-12-20T04:41:00Z");
+  std::strcpy(selected.arrival, "14:10（合成）");
+  std::strcpy(selected.wave, "3 m（合成）");
+  selected.active = true;
+  unsigned counts[4] = {0, 2, 1, 0};
+  const std::vector<disaster_map::Coast> coasts = {{210, 2}, {220, 1}, {250, 1}};
+  disaster_map::Viewport tsunamiViewport;
+  tsunamiViewport.bounds = {35.5, 138, 42, 145};
+  const auto fixtureHistoryTime = [](const char* value) {
+    int64_t epoch = 0;
+    return ambient::isoEpoch(value, epoch) ? fixtureTimestamp(epoch) : std::string("時刻未確認");
+  };
+  Preview tsunami(false);
+  tsunami.fill(rgb(0x101a28));
+  disaster_render::renderTsunamiMap(tsunami, &selected, counts, coasts, tsunamiViewport,
+                                    nullptr, false, true, true, fixtureHistoryTime);
+  trainingOverlay(tsunami, status);
+  if (!tsunami.save(output + "/tsunami-warning.png")) return false;
+
+  ambient::TyphoonStorm storm{};
+  std::strcpy(storm.number, "訓練");
+  std::strcpy(storm.name, "合成台風");
+  std::strcpy(storm.classification, "強い");
+  const double latitudes[] = {29.5, 32.0, 34.5};
+  const double longitudes[] = {131.0, 133.0, 135.1};
+  const char* labels[] = {"実況", "24時間後", "48時間後"};
+  const char* times[] = {"2026-12-20T04:41:00Z", "2026-12-21T04:41:00Z", "2026-12-22T04:41:00Z"};
+  storm.count = std::size(labels);
+  for (size_t i = 0; i < storm.count; ++i) {
+    auto& point = storm.points[i];
+    point.coordinates = true;
+    point.latitude = latitudes[i];
+    point.longitude = longitudes[i];
+    point.radius = i == 0 ? -1 : int(i) * 110;
+    point.stormRadius = i == 0 ? 90 : -1;
+    point.warningRadius = i == 0 ? 160 : -1;
+    std::strcpy(point.label, labels[i]);
+    std::strcpy(point.at, times[i]);
+    std::strcpy(point.center, "海上（合成）");
+  }
+  Preview typhoon(false);
+  typhoon.fill(rgb(0x101a28));
+  disaster_render::renderTyphoonMap(typhoon, storm, fixtureHistoryTime);
+  trainingOverlay(typhoon, status);
+  return typhoon.save(output + "/typhoon-map.png");
+}
 static bool readmeScreenshots(const std::string& output, const infra::Snapshot& snapshot) {
   auto data = fixtureData();
   data.date = "12月20日　日曜日";
@@ -98,7 +190,7 @@ static bool readmeScreenshots(const std::string& output, const infra::Snapshot& 
   Preview world(false);
   infra::renderWorld(world, snapshot, Preview::W, Preview::H);
   drawStatusOverlay(world, status, Preview::W, Preview::H);
-  return world.save(output + "/world.png");
+  return world.save(output + "/world.png") && disasterScreenshots(output, status);
 }
 int main(int argc,char**argv){
  const bool readme=argc==4&&std::string(argv[3])=="--readme";

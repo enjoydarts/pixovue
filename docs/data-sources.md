@@ -37,4 +37,4 @@ The source adapters live in [`server/src/providers/`](../server/src/providers/) 
 - Infrastructure geography and branding: [Natural Earth](https://www.naturalearthdata.com/), [Simple Icons](https://simpleicons.org/), and optional [Logo.dev](https://www.logo.dev/). See [infrastructure data sources](infra-sources.md) for coverage and attribution.
 - Bundled third-party notices and font licenses are in [licenses/](licenses/), including the IPA and Noto Sans JP font licenses. Service names and marks belong to their respective owners.
 
-Disaster information is supplementary. Source updates and network reception can be delayed or absent. Follow official JMA and local-authority information for safety decisions.
+See [disaster information and alerts](disaster-alerts.md) for notification settings and training examples. Disaster information is supplementary. Source updates and network reception can be delayed or absent. Follow official JMA and local-authority information for safety decisions.
