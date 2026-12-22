@@ -65,7 +65,7 @@ inline std::array<uint8_t,676> countryStatuses(const infra::Snapshot& snapshot){
   return states;
 }
 inline int countryStatus(const std::array<uint8_t,676>& states,const char* code){
-  const auto index=countryIndex(code);return index<states.size()?states[index]:None;
+  const auto index=countryIndex(code);return index<states.size()?int(states[index]):int(None);
 }
 inline Color markerColor(int state){
   return state&ActiveOutage?rgb(0xc74e55):state&ActiveAnomaly?rgb(0xf0d06a):state&ProviderRegion?rgb(0x9d8aef):rgb(0x7cbfb9);
