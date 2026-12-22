@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {AtlasClient,AtlasHttpError,AtlasBudgetError} from '../src/internet-health/atlas-client.ts';
 import {REGISTRY} from '../src/internet-health/registry.ts';
+import {failureTag} from '../src/internet-health/scheduler.ts';
 
 const path='/measurements/1009/latest/?probe_ids=1%2C2&versions=10&lookback_days=1&public_only=true';
 const noFetch:typeof fetch=async()=>{throw Error('unexpected request');};
@@ -10,7 +11,7 @@ test('Atlas requests fixed HTTPS public endpoints using GET without credentials 
   const urls:string[]=[];let receiver:unknown;
   const fetcher:typeof fetch=async function(this:unknown,input,init){
     receiver=this;
-    urls.push(String(input));assert.equal(init?.method,'GET');assert.equal(init?.redirect,'error');
+    urls.push(String(input));assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');
     const headers=new Headers(init?.headers);assert.equal(headers.get('authorization'),null);assert.equal(headers.get('accept'),'application/json');
     return Response.json([]);
   };
@@ -26,6 +27,24 @@ test('Atlas requests fixed HTTPS public endpoints using GET without credentials 
     '/probes/?country_code=JP&page_size=501','/measurements/1009/latest/?probe_ids=1&probe_ids=2&versions=10&lookback_days=1&public_only=true',
     '/probes/?country_code=JP&page_size=10&key=secret','/measurements/1001/metadata','/probes/']){
     await assert.rejects(new AtlasClient(noFetch).get(url),/Atlas/);
+  }
+});
+
+test('transport TypeErrors persist only a bounded diagnostic category',()=>{
+  const examples:[string,string][]=[
+    ['Illegal invocation: incorrect this reference','transport-illegal-invocation-registry'],
+    ['fetch failed','transport-fetch-failed-registry'],
+    ['Invalid URL','transport-invalid-url-registry'],
+    ['TLS certificate verification failed','transport-tls-cert-registry'],
+    ['DNS resolution network error','transport-network-dns-registry'],
+    ['redirect mode unsupported','transport-redirect-registry'],
+    ['opaque internal runtime detail','transport-other-registry'],
+  ];
+  for(const [message,expected] of examples){
+    const result=failureTag(new TypeError(message),'registry');
+    assert.equal(result,expected);
+    assert.ok(result.length<=40);
+    assert.ok(!result.includes(message));
   }
 });
 

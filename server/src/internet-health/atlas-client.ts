@@ -85,7 +85,7 @@ export class AtlasClient {
       if(this.bytes>=MAX_TICK_BYTES||this.clock()>=this.deadline)throw new AtlasBudgetError('Atlas tick budget exceeded');
       // Workers' native fetch is a host function and must retain its global receiver.
       const response=await Reflect.apply(this.fetcher,globalThis,[url.href,
-        {method:'GET',redirect:'error',signal:abort.signal,headers:{Accept:'application/json'}}]);
+        {method:'GET',redirect:'manual',signal:abort.signal,headers:{Accept:'application/json'}}]);
       if(response.status>=300&&response.status<400)throw new Error('Atlas redirect rejected');
       if(!response.ok){
         const raw=response.headers.get('Retry-After')??'';

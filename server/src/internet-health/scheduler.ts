@@ -19,11 +19,20 @@ export interface AtlasEnv {
   ATLAS_PERSONAL_NONCOMMERCIAL?: string;
 }
 
-function failureTag(error:unknown,stage:string):string{
+export function failureTag(error:unknown,stage:string):string{
   if(error instanceof AtlasHttpError)return `http-${error.status}`;
   if(error instanceof Error){
     if(error.name==='AbortError')return `timeout-${stage}`;
-    if(error instanceof TypeError)return `transport-${stage}`;
+    if(error instanceof TypeError){
+      const message=error.message.toLowerCase();
+      const kind=message.includes('illegal invocation')||message.includes('incorrect this')?'illegal-invocation'
+        :message.includes('fetch failed')?'fetch-failed'
+        :message.includes('invalid url')?'invalid-url'
+        :/tls|certificate|cert/.test(message)?'tls-cert'
+        :/dns|resolve|network/.test(message)?'network-dns'
+        :/redirect/.test(message)?'redirect':'other';
+      return `transport-${kind}-${stage}`;
+    }
     if(error instanceof SyntaxError)return `json-${stage}`;
     if(/redirect/i.test(error.message))return `redirect-${stage}`;
     if(/byte budget|tick budget/i.test(error.message))return `budget-${stage}`;
