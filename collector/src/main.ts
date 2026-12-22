@@ -138,6 +138,9 @@ process.once('SIGINT', () => { void shutdown(); });
 
 try {
   await loadCohorts();
+  // Results from completed windows before process start were not collected here;
+  // never replace their durable aggregate with an incomplete restart window.
+  lastDrained = alignedEnd(seconds());
   startStream();
   timers = [setInterval(() => { void tick().catch(() => log('collector_tick_failed')); }, 15_000)];
   timers.push(setInterval(() => {
