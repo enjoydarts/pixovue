@@ -28,7 +28,7 @@ The training label is part of each rendered disaster screenshot; all alarm data 
 
 ![Synthetic Internet Health](screenshots/internet-health.png)
 
-Run `make preview-internet-health` to render the synthetic fixture in RGB888 and RGB565 into `build/internet-health-preview/`. The SVG files can be rasterized at 1280 × 800 for screenshots. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
+Run `make preview-internet-health` to render the synthetic fixtures in RGB888 and RGB565 into `build/internet-health-preview/`. Use `world-synthetic-rgb888.svg` to recreate the world scene screenshot at 1280 × 800. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
 
 ## Regenerate
 

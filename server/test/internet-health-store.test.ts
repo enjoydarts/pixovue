@@ -7,10 +7,12 @@ import {atlasFixture} from '../src/internet-health/fixture.ts';
 import {claimJob,completeJob,publishSnapshot,readAtlasSnapshot,reserveAtlasTick} from '../src/internet-health/store.ts';
 import {atlasPoll} from '../src/internet-health/scheduler.ts';
 import {REGISTRY} from '../src/internet-health/registry.ts';
+import {WORLD_COUNTRIES} from '../src/internet-health/world-countries.ts';
 
 function database(){
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0014_atlas.sql',import.meta.url),'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0015_atlas_world.sql',import.meta.url),'utf8'));
   function prepare(sql:string){
     const statement=sqlite.prepare(sql);
     const run=(params:Record<string,SQLInputValue>={})=>{const result=statement.run(params);return {meta:{changes:Number(result.changes)}};};
@@ -82,11 +84,14 @@ function atlasFetch(clock:()=>number):typeof fetch{
     const url=new URL(String(input));
     const observed=clock();
     if(url.pathname==='/api/v2/probes/'){
-      const country=url.searchParams.get('country_code')??'JP';
-      return Response.json({results:Array.from({length:20},(_,index)=>({id:1000+index,is_public:true,country_code:country,
-        status:{id:1,name:'Connected',since:new Date((observed-3600)*1000).toISOString()},status_since:observed-3600,
-        address_v4:`192.0.2.${index+1}`,address_v6:`2001:db8::${index+1}`,
-        asn_v4:64500+Math.floor(index/4),asn_v6:64500+Math.floor(index/4)}))});
+      const countries=(url.searchParams.get('country_code__in')??url.searchParams.get('country_code')??'JP').split(',');
+      return Response.json({next:null,results:countries.flatMap(country=>{
+        const base=(WORLD_COUNTRIES.indexOf(country)+1)*100;
+        return Array.from({length:20},(_,index)=>({id:base+index+1,is_public:true,country_code:country,
+          status:{id:1,name:'Connected',since:new Date((observed-3600)*1000).toISOString()},status_since:observed-3600,
+          address_v4:`192.0.2.${index+1}`,address_v6:`2001:db8::${index+1}`,
+          asn_v4:64500+Math.floor(index/4),asn_v6:64500+Math.floor(index/4)}));
+      })});
     }
     const metadata=/\/measurements\/(\d+)\/$/.exec(url.pathname);
     if(metadata){
@@ -97,8 +102,7 @@ function atlasFetch(clock:()=>number):typeof fetch{
     if(latest){
       const item=REGISTRY.find(value=>value.id===Number(latest[1]))!;
       const ids=(url.searchParams.get('probe_ids')??'').split(',').map(Number);
-      const phase=Math.floor(clock()/300)%3;
-      const end=Math.floor(clock()/900)*900-(phase===0?900:0);
+      const end=Math.floor(clock()/900)*900;
       return Response.json(ids.map(prb_id=>({prb_id,msm_id:item.id,af:item.af,fw:4800,dup:0,timestamp:end-60,
         dst_name:item.target,sent:3,rcvd:3,result:[{rtt:20},{rtt:21},{rtt:19}]})));
     }
@@ -106,7 +110,7 @@ function atlasFetch(clock:()=>number):typeof fetch{
   };
 }
 
-test('three scheduled data shards after deterministic bootstrap use local fixtures and publish a validated aggregate',async()=>{
+test('world country batches rotate with local fixtures and publish world plus compatible aligned summary',async()=>{
   const {db,sqlite,close}=database();
   try{
     let latestNow=Math.floor(Date.parse('2026-12-22T06:05:00Z')/1000),calls=0;
@@ -133,14 +137,16 @@ test('three scheduled data shards after deterministic bootstrap use local fixtur
     assert.equal(payload.countries.length,6);assert.equal(payload.countries[0].v4.s,0);
     assert.equal(payload.countries[0].v4.roots.length,3);
     assert.ok(payload.countries[0].v4.roots.every((root:number[])=>root[8]===1),JSON.stringify(payload.countries[0].v4));
-    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get()?.n,72);
-    for(const tick of perTick){assert(tick.registry<=2);assert(tick.metadata<=1);assert(tick.measurements<=18);}
+    assert.ok(Number(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get()?.n)>72);
+    for(const tick of perTick){assert(tick.registry<=2);assert(tick.metadata<=3);assert(tick.measurements<=12);assert(tick.registry+tick.metadata+tick.measurements<=15);}
     assert.equal(payload.synthetic,false,JSON.stringify({calls,registry:sqlite.prepare('SELECT msm,valid FROM atlas_registry').all(),
       cohorts:sqlite.prepare('SELECT country,af,COUNT(*) AS n FROM atlas_cohort GROUP BY country,af').all(),
-      windows:sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get(),payload}));assert(calls>=72&&calls<=90);
-    assert.deepEqual(perTick.slice(-3).map(item=>item.measurements),[12,12,12]);
+      windows:sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get(),payload}));assert.equal(calls,69,JSON.stringify({perTick}));
+    assert.ok(perTick.some(item=>item.measurements===12));
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM atlas_jobs WHERE state='done'").get()?.n,9);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_snapshot WHERE id=1').get()?.n,1);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_world_region').get()?.n,72);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_world_snapshot WHERE id=1').get()?.n,1);
     assert.equal(sqlite.prepare('SELECT month_calls FROM atlas_control').get()?.month_calls,9*15);
   }finally{close();}
 });

@@ -28,6 +28,8 @@ import {ATLAS_SOURCE, atlasEnabled, validatePayload, type AtlasFlags} from './in
 import {atlasFixture} from './internet-health/fixture.ts';
 import {readAtlasSnapshot} from './internet-health/store.ts';
 import {atlasPoll} from './internet-health/scheduler.ts';
+import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from './internet-health/world.ts';
+import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -288,6 +290,19 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
         return json(unavailable(ATLAS_SOURCE,now));
       return json(result);
     }catch{return json(unavailable(ATLAS_SOURCE,now));}
+  }
+  if(url.pathname==='/v1/pixovue/internet-health/world'){
+    const country=url.searchParams.get('country');
+    if([...url.searchParams.keys()].some(key=>key!=='country')||url.searchParams.getAll('country').length>1||
+      (country!==null&&!/^[A-Z]{2}$/.test(country)))return json({error:'bad_query'},400);
+    if(country!==null&&!WORLD_COUNTRIES.includes(country))return json({error:'country_not_found'},404);
+    if(env.MODE==='fixture')return json(country?worldDetailFixture(country,now):worldFixture(now));
+    if(!atlasEnabled(env)||!env.DB)return json({error:'world_unavailable'},503);
+    try{
+      if(country!==null){const detail=await readWorldDetail(env.DB,country,Math.floor(now.getTime()/1000));return detail?json(detail):json({error:'world_unavailable'},503);}
+      const summary=await readWorldSummary(env.DB,Math.floor(now.getTime()/1000));
+      return summary?json(summary):json({error:'world_unavailable'},503);
+    }catch{return json({error:'world_unavailable'},503);}
   }
   if(url.pathname.startsWith('/v1/pixovue/infra/')){
     if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}

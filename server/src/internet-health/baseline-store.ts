@@ -27,6 +27,8 @@ function isReady(row:BaselineRow):boolean {
 
 async function rootBaseline(db:D1Database,aggregate:Aggregate,now:number,fence:JobFence,statements:D1PreparedStatement[]):Promise<Baseline|null> {
   const {country,af,msm,cohortVersion,windowEnd}=aggregate;
+  // Invalid/partial measurements cannot create or refresh a valid baseline.
+  if(aggregate.quality!==1)return null;
   const slot=slotOf(windowEnd);
   const current=await db.prepare(`SELECT computed_at,n_windows,n_days,median_rtt,mad,loss_median FROM atlas_baselines
     WHERE country=?1 AND af=?2 AND msm=?3 AND cohort_version=?4 AND slot=?5`).bind(country,af,msm,cohortVersion,slot).first<BaselineRow>();
@@ -55,7 +57,7 @@ async function rootBaseline(db:D1Database,aggregate:Aggregate,now:number,fence:J
 
 /** Evaluate one fixed-cohort country/family window. All writes are returned for the owner's shard transaction. */
 export async function evaluateRegion(db:D1Database,aggregates:Aggregate[],country:string,af:4|6,cohortVersion:string,
-                                     windowEnd:number,now:number,fence:JobFence):Promise<RegionEvaluation>{
+                                     windowEnd:number,now:number,fence:JobFence,stateEligible=true):Promise<RegionEvaluation>{
   const expectedIds=rootIds[af];
   if(aggregates.some(a=>a.country!==country||a.af!==af||a.cohortVersion!==cohortVersion||a.windowEnd!==windowEnd||!expectedIds.includes(a.msm))||
      new Set(aggregates.map(a=>a.msm)).size!==aggregates.length)throw new Error('invalid Atlas region aggregates');
@@ -72,10 +74,11 @@ export async function evaluateRegion(db:D1Database,aggregates:Aggregate[],countr
   if(prior&&prior.last_window>windowEnd)throw new Error('Atlas region window regressed');
   const previous:RegionState=prior?{state:prior.state,lastWindow:prior.last_window,lastKnownState:prior.last_known_state,lastKnownAt:prior.last_known_at,
     candidate:prior.kind??'none',candidateCount:prior.abnormal_count,normalCount:prior.normal_count}:initialState();
+  const canAdvanceState=stateEligible&&(!prior||windowEnd-prior.last_window===900);
   const q:Quality=now-windowEnd>1800?3:evaluated.length===0?0:evaluated.length===3&&evaluated.every(root=>root.quality===1)?1:2;
   const reason:Reason=q===3?11:q===0?3:q!==1?(evaluated.find(root=>root.quality!==1&&root.reason!==0)?.reason??4):ready?0:6;
   const candidate=q===1&&ready?countryCandidate(evaluated):'none';
-  const state=advanceState(previous,{windowEnd,quality:ready?q:0,candidate});
+  const state=advanceState(previous,{windowEnd,quality:canAdvanceState&&ready?q:0,candidate:canAdvanceState?candidate:'none'});
   const roots:RootTuple[]=evaluated.map(root=>[root.msm,root.expected,root.reporting,root.asns,root.sent,root.received,
     root.p50,root.p95,q===3?3:root.quality,q===3?11:root.reason]);
   const region:RegionHealth={q,s:q===1&&ready?state.state:0,r:reason,b:ready,roots,

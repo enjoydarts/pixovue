@@ -18,14 +18,18 @@ test('Atlas requests fixed HTTPS public endpoints using GET without credentials 
   const client=new AtlasClient(fetcher);
   await client.get(path);
   await client.get('/probes/?country_code=JP&page_size=500');
+  await client.get('/probes/?country_code__in=JP%2CKR&page_size=500&page=1&is_public=true&status=1');
   await client.get('/measurements/1001/');
   assert.equal(receiver,globalThis);
-  assert.deepEqual(urls,[`https://atlas.ripe.net/api/v2${path}`, 'https://atlas.ripe.net/api/v2/probes/?country_code=JP&page_size=500','https://atlas.ripe.net/api/v2/measurements/1001/']);
-  assert.equal(client.usage.calls,3);
+  assert.deepEqual(urls,[`https://atlas.ripe.net/api/v2${path}`, 'https://atlas.ripe.net/api/v2/probes/?country_code=JP&page_size=500',
+    'https://atlas.ripe.net/api/v2/probes/?country_code__in=JP%2CKR&page_size=500&page=1&is_public=true&status=1','https://atlas.ripe.net/api/v2/measurements/1001/']);
+  assert.equal(client.usage.calls,4);
   for(const url of ['https://example.test/api/v2/probes/?country_code=JP&page_size=10','//example.test/probes/',
     '/measurements/9999/','/measurements/1009/latest/?probe_ids=1&versions=10&lookback_days=1&public_only=false',
     '/probes/?country_code=JP&page_size=501','/measurements/1009/latest/?probe_ids=1&probe_ids=2&versions=10&lookback_days=1&public_only=true',
-    '/probes/?country_code=JP&page_size=10&key=secret','/measurements/1001/metadata','/probes/']){
+    '/probes/?country_code=JP&page_size=10&key=secret','/probes/?country_code__in=JP%2CKR%2CTW&page_size=500&status=2',
+    '/probes/?country_code__in=JP%2CKR%2CTW%2CSG%2CAU%2CUS%2CDE%2CFR%2CIN%2CBR%2CCA%2CGB%2CAU&page_size=500',
+    '/measurements/1001/metadata','/probes/']){
     await assert.rejects(new AtlasClient(noFetch).get(url),/Atlas/);
   }
 });

@@ -189,12 +189,15 @@ class App {
   AmbientEndpoint ambientEndpoint_{};
   std::shared_ptr<const infra::Snapshot> infraPublished_{};
   std::shared_ptr<const infra::Detail> infraDetailPublished_{};
-  std::shared_ptr<const internet_health::Snapshot> internetHealthPublished_{};
+  std::shared_ptr<const internet_health::WorldSnapshot> internetHealthPublished_{};
+  std::shared_ptr<const internet_health::WorldDetail> internetHealthDetail_{};
+  std::atomic<uint32_t> internetHealthDetailRetryAt_{0};
+  uint8_t internetHealthDetailFailures_=0;
   char internetHealthCountry_[3]="JP";
   bool internetHealthIpv6_=false;
   size_t internetHealthRoot_=0;
   uint32_t internetHealthRevision_=0,internetHealthDrawn_=0;
-  bool internetHealthWasStale_=false;
+  uint64_t internetHealthStaleKey_=0;
   std::atomic<int> internetHealthHttp_{0};
   std::atomic<bool> internetHealthDecoded_{false};
   infra::View infraView_=infra::View::Services;
@@ -751,6 +754,7 @@ class App {
         xSemaphoreTake(lock_, portMAX_DELAY);
         endpoint = ambientEndpoint_;
         generation = ambientGeneration_;
+        internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
         notBefore = mapAt = now;
@@ -919,13 +923,16 @@ class App {
   bool internetHealthPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
     const uint32_t now=millis();const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
     if(!connected)readySince=0;else if(!readySince)readySince=now;
-    if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_||static_cast<int32_t>(now-next)<0)return false;
-    auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/internet-health",HTTP_METHOD_GET,body,32768,20000);
+    if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_)return false;
+    char selected[3]{};bool detailNeeded=false;xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}xSemaphoreGive(lock_);
+    const bool summaryDue=static_cast<int32_t>(now-next)>=0;const uint32_t detailRetryAt=internetHealthDetailRetryAt_.load();const bool detailRetry=detailNeeded&&!summaryDue&&(!detailRetryAt||static_cast<int32_t>(now-detailRetryAt)>=0);if(!summaryDue&&!detailRetry)return false;
+    char path[96]{};if(detailRetry)snprintf(path,sizeof(path),"/v1/pixovue/internet-health/world?country=%s",selected);else strlcpy(path,"/v1/pixovue/internet-health/world",sizeof(path));
+    auto result=miruba::fetchApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
     internetHealthHttp_=result.status;
     if(result.status==401||result.status==403)ambientAuthBlocked_=true;
-    bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){auto fresh=disasterStorage<internet_health::Snapshot>();const time_t epoch=time(nullptr);ok=fresh&&epoch>0&&internet_health::decode(body,result.length,static_cast<int64_t>(epoch),*fresh);if(ok){xSemaphoreTake(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;xSemaphoreGive(lock_);}}
+    bool selectionChanged=false;bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){const time_t epoch=time(nullptr);if(detailRetry){auto fresh=disasterStorage<internet_health::WorldDetail>();ok=fresh&&epoch>0&&internet_health::decodeWorldDetail(body,result.length,static_cast<int64_t>(epoch),*fresh)&&!strcmp(fresh->code,selected);if(ok){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(internetHealthCountry_,selected)){internetHealthDetail_=fresh;++internetHealthRevision_;}else selectionChanged=true;internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;xSemaphoreGive(lock_);}}else{auto fresh=disasterStorage<internet_health::WorldSnapshot>();ok=fresh&&epoch>0&&internet_health::decodeWorldSummary(body,result.length,*fresh)&&fresh->fetchedAt<=epoch;if(ok){xSemaphoreTake(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;xSemaphoreGive(lock_);}}}
     internetHealthDecoded_=ok;
-    if(ok){failures=0;next=millis()+300000;}else{failures=std::min<uint32_t>(failures+1,6);const uint32_t backoff=std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures-1,5));next=millis()+std::max(backoff,std::min<uint32_t>(result.retryAfter,900u)*1000u);}return true;
+    if(ok){if(!detailRetry){failures=0;next=millis()+300000u;}else{internetHealthDetailFailures_=0;if(selectionChanged)internetHealthDetailRetryAt_=0;else{xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* fresh=internetHealthDetail_.get();const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& value){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==value.supported&&(!summary.supported||summary.windowEnd==value.windowEnd);};const bool match=current&&fresh&&!strcmp(fresh->code,selected)&&matches(current->v4,fresh->v4)&&matches(current->v6,fresh->v6);xSemaphoreGive(lock_);internetHealthDetailRetryAt_=match?0:millis()+30000u;}}}else{const uint32_t retry=std::min<uint32_t>(result.retryAfter,900u)*1000u;if(detailRetry){xSemaphoreTake(lock_,portMAX_DELAY);const bool changed=strcmp(internetHealthCountry_,selected)!=0;xSemaphoreGive(lock_);if(changed)internetHealthDetailRetryAt_=0;else{internetHealthDetailFailures_=std::min<uint8_t>(internetHealthDetailFailures_+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(internetHealthDetailFailures_-1,5)),retry);internetHealthDetailRetryAt_=millis()+backoff;}}else{failures=std::min<uint32_t>(failures+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures-1,5)),retry);next=millis()+backoff;}}return true;
   }
   void downloadInfraLogo(const AmbientEndpoint& endpoint){
     char hash[65]{};
@@ -1524,11 +1531,12 @@ class App {
       else if (!overflow_ && !strcmp(serialLine_,"HEALTHSTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
         const auto snapshot=internetHealthPublished_;
-        const auto* country=snapshot?internet_health::find(*snapshot,internetHealthCountry_):nullptr;
-        const auto* family=country?(internetHealthIpv6_?&country->v6:&country->v4):nullptr;
+        const auto detail=internetHealthDetail_;
+        const auto* family=detail&&!strcmp(detail->code,internetHealthCountry_)?(internetHealthIpv6_?&detail->v6.region:&detail->v4.region):nullptr;
+        const auto windowEnd=detail&&!strcmp(detail->code,internetHealthCountry_)?(internetHealthIpv6_?detail->v6.windowEnd:detail->v4.windowEnd):0;
         const unsigned roots=family?unsigned(std::count_if(std::begin(family->roots),std::end(family->roots),[](const auto& root){return root.measurement!=0;})):0;
         platform_.serial().printf("PIXOVUE HEALTH enabled=%u countries=%u unavailable=%u stale=%u synthetic=%u selected=%s af=%u root=%u roots=%u quality=%u state=%u window_end=%lld fetched_at=%lld http=%d decoded=%u\n",
-          unsigned(enabled(SceneId::InternetHealth)),unsigned(snapshot?snapshot->count:0),unsigned(!snapshot||snapshot->unavailable),unsigned(snapshot&&(snapshot->stale||time(nullptr)>snapshot->expiresAt)),unsigned(snapshot&&snapshot->synthetic),internetHealthCountry_,internetHealthIpv6_?6u:4u,unsigned(internetHealthRoot_),roots,unsigned(family?family->quality:internet_health::Quality::Unknown),unsigned(family?family->state:internet_health::State::Unknown),static_cast<long long>(snapshot?snapshot->windowEnd:0),static_cast<long long>(snapshot?snapshot->fetchedAt:0),internetHealthHttp_.load(),unsigned(internetHealthDecoded_.load()));
+          unsigned(enabled(SceneId::InternetHealth)),unsigned(snapshot?snapshot->count:0),unsigned(!snapshot||snapshot->unavailable),unsigned(windowEnd&&time(nullptr)-windowEnd>1800),unsigned(snapshot&&snapshot->synthetic),internetHealthCountry_,internetHealthIpv6_?6u:4u,unsigned(internetHealthRoot_),roots,unsigned(family?family->quality:internet_health::Quality::Unknown),unsigned(family?family->state:internet_health::State::Unknown),static_cast<long long>(windowEnd),static_cast<long long>(snapshot?snapshot->fetchedAt:0),internetHealthHttp_.load(),unsigned(internetHealthDecoded_.load()));
         xSemaphoreGive(lock_);
       }
 #ifdef PIXOVUE_FIXTURE
@@ -2881,11 +2889,10 @@ class App {
           xSemaphoreTake(lock_,portMAX_DELAY);
           const auto snapshot=internetHealthPublished_;
           xSemaphoreGive(lock_);
-          static const internet_health::Snapshot empty{};
+          static const internet_health::WorldSnapshot empty{};
           constexpr auto map=internet_health::kMapRect;
-          const char* code=internet_health::markerCountryAt(snapshot?*snapshot:empty,touch.x,touch.y,internetHealthIpv6_,map.x,map.y,map.w,map.h);
-          if(!code)code=infra_world::countryAt(touch.x,touch.y,map.x,map.y,map.w,map.h);
-          if(code){controller_.holdCurrent(now);strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));}else controller_.togglePause(now);
+          const char* code=internet_health::mapCountryAt(snapshot?*snapshot:empty,touch.x,touch.y,map.x,map.y,map.w,map.h);
+          if(code){controller_.holdCurrent(now);xSemaphoreTake(lock_,portMAX_DELAY);if(strcmp(internetHealthCountry_,code)){strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));internetHealthDetailRetryAt_.store(0);++internetHealthRevision_;}xSemaphoreGive(lock_);}else controller_.togglePause(now);
         }
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
@@ -2994,9 +3001,9 @@ class App {
       if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
     if(scene==SceneId::InternetHealth){
       xSemaphoreTake(lock_,portMAX_DELAY);
-      const bool stale=internetHealthPublished_&&(internetHealthPublished_->stale||(internetHealthPublished_->expiresAt&&time(nullptr)>internetHealthPublished_->expiresAt));
-      if(internetHealthRevision_!=internetHealthDrawn_||internetHealthWasStale_!=stale){
-        dirty_=true;internetHealthDrawn_=internetHealthRevision_;internetHealthWasStale_=stale;
+      const uint64_t staleKey=internetHealthPublished_?internet_health::worldStaleKey(*internetHealthPublished_,epoch):0;
+      if(internetHealthRevision_!=internetHealthDrawn_||internetHealthStaleKey_!=staleKey){
+        dirty_=true;internetHealthDrawn_=internetHealthRevision_;internetHealthStaleKey_=staleKey;
       }
       xSemaphoreGive(lock_);
     }
@@ -3075,9 +3082,10 @@ class App {
         else if (disasterDetail_) { drawDisasterDetail(canvas); renderedView_="disaster"; }
         else if(scene==SceneId::Infra||scene==SceneId::InfraWorld){drawInfra(canvas,scene);renderedView_=sceneName(scene);}
         else if(scene==SceneId::InternetHealth){
-          std::shared_ptr<const internet_health::Snapshot> health;xSemaphoreTake(lock_,portMAX_DELAY);health=internetHealthPublished_;xSemaphoreGive(lock_);
-          static const internet_health::Snapshot empty{};
-          internet_health::render(canvas,health?*health:empty,internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
+          std::shared_ptr<const internet_health::WorldSnapshot> health;xSemaphoreTake(lock_,portMAX_DELAY);health=internetHealthPublished_;xSemaphoreGive(lock_);
+          static const internet_health::WorldSnapshot empty{};
+          std::shared_ptr<const internet_health::WorldDetail> detail;xSemaphoreTake(lock_,portMAX_DELAY);detail=internetHealthDetail_;xSemaphoreGive(lock_);
+          internet_health::renderWorld(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
           renderedView_=sceneName(scene);
           if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
         }

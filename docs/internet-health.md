@@ -9,10 +9,10 @@ Pixovue includes an opt-in scene showing ICMP reachability, round-trip time (RTT
 
 ## Reading the scene
 
-- The map colours a monitored country according to its observation state for the selected address family. Unselected countries and insufficient observations appear grey.
+- The world map covers countries and territories listed by the RIPE Atlas Probe API. Countries with eligible public probes receive independent observations for each address family. Areas awaiting selection, with insufficient coverage, or with no eligible probes appear grey.
 - Choose IPv4 or IPv6, then tap a country to inspect coverage, distinct ASNs, and the selected root's RTT and packet loss. Switch A, F, or K to examine the other targets. The map state uses evidence from all three roots.
 - **Within baseline**, **watch**, and **suspected degradation** describe observations under Pixovue's provisional statistical thresholds. The initial baseline is built from sufficient historical observation windows. Individual target changes, measurement failures, incomplete coverage, and stale observations do not establish a regional outage.
-- The window and retrieval timestamps indicate how recent the data is. Values may be tens of minutes old, and missing results are kept distinct from measured packet loss. A historical state is labelled with its observation time.
+- The selected country's window and retrieval timestamps indicate how recent its data is. The global collector rotates through countries within a bounded request budget, so their timestamps can differ. Observations more than 30 minutes old are marked stale. Missing results are kept distinct from measured packet loss. A historical state is labelled with its observation time.
 
 ICMP responses from DNS roots provide a limited view of network conditions. They do not establish the health of a whole country, ISP, web service, or recursive DNS resolver. Anycast routing, ICMP filtering, and sampling bias may affect the observations.
 
@@ -26,8 +26,8 @@ Only aggregate values and counts are included in the device API. Individual prob
 
 ## Development and configuration
 
-The scene is disabled in default firmware settings. Local fixture mode supplies explicitly labelled synthetic examples through the authenticated `GET /v1/pixovue/internet-health` endpoint, with no external Atlas requests. The scene can be enabled in the device's scene settings.
+The scene is disabled in default firmware settings. Local fixture mode supplies explicitly labelled synthetic examples through the authenticated `GET /v1/pixovue/internet-health/world` endpoint and its `country` query for selected-country details, with no external Atlas requests. The scene can be enabled in the device's scene settings. The original `/v1/pixovue/internet-health` endpoint remains available to existing firmware.
 
-A live Worker must have its D1 migration applied and an operator must explicitly enable the `atlas` provider in `PIXOVUE_PROVIDERS` and confirm `ATLAS_USAGE_CONFIRMED=true` and `ATLAS_PERSONAL_NONCOMMERCIAL=true`. Keep these flags false until the data usage, quota, and operational checks are complete. The device request reads the latest published aggregate. Scheduled background collection uses bounded public GET requests, subject to independent retry and availability checks. The operator must assess resource usage before expanding the collection scope.
+A live Worker must have its D1 migrations applied and an operator must explicitly enable the `atlas` provider in `PIXOVUE_PROVIDERS` and confirm `ATLAS_USAGE_CONFIRMED=true` and `ATLAS_PERSONAL_NONCOMMERCIAL=true`. Keep these flags false until the data usage, quota, and operational checks are complete. The device reads the latest global summary and requests details for the selected country. Scheduled background collection uses bounded public GET requests, groups probes by measurement and address family, and rotates through countries. The collection cadence varies with coverage and available quota. Baseline comparison starts only after sufficient eligible observations have accumulated.
 
 For local development, use the repository's server and firmware tests. Fixture data is fictional and must remain labelled as such when publishing screenshots or demonstrations.

@@ -46,13 +46,17 @@ function allowedUrl(path:string):{url:URL,category:Category} {
     return {url,category:'measurements'};
   }
   if(url.pathname!==`${BASE}/probes/`)throw new Error('invalid Atlas resource');
-  if(!keys.every(key=>['country_code','page_size','page','id__in','is_public'].includes(key)))throw new Error('invalid Atlas probe query');
-  const country=url.searchParams.get('country_code'),ids=url.searchParams.get('id__in');
+  if(!keys.every(key=>['country_code','country_code__in','page_size','page','id__in','is_public','status'].includes(key)))throw new Error('invalid Atlas probe query');
+  const country=url.searchParams.get('country_code'),countries=url.searchParams.get('country_code__in'),ids=url.searchParams.get('id__in');
   const pageSize=url.searchParams.get('page_size'),page=url.searchParams.get('page');
-  if(!country&&!ids||(country!==null&&!/^[A-Z]{2}$/.test(country))||(ids!==null&&!positiveIds(ids))||
+  const countryList=countries?.split(',')??[];
+  if(Number(country!==null)+Number(countries!==null)+Number(ids!==null)!==1||
+     (country!==null&&!/^[A-Z]{2}$/.test(country))||(countries!==null&&(countryList.length<1||countryList.length>12||new Set(countryList).size!==countryList.length||countryList.some(item=>!/^[A-Z]{2}$/.test(item))))||
+     (ids!==null&&!positiveIds(ids))||
      !pageSize||!/^\d{1,3}$/.test(pageSize)||Number(pageSize)<1||Number(pageSize)>500||
      (page!==null&&(!/^[1-9]\d{0,5}$/.test(page)))||
-     (url.searchParams.has('is_public')&&url.searchParams.get('is_public')!=='true'))throw new Error('invalid Atlas probe filter');
+     (url.searchParams.has('is_public')&&url.searchParams.get('is_public')!=='true')||
+     (url.searchParams.has('status')&&url.searchParams.get('status')!=='1'))throw new Error('invalid Atlas probe filter');
   return {url,category:'metadata'};
 }
 

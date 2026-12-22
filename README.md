@@ -48,7 +48,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - A coarse journey map with the last successful location and its timestamp, plus privacy-filtered route history when available.
 - Optional Japan disaster-information scenes with JMA alerts, typhoon information, earthquake and tsunami history, and user-controlled earthquake early-warning audio.
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
-- Optional [Internet Health observations](docs/internet-health.md) using selected public RIPE Atlas probes, with independent IPv4 and IPv6 maps and observation quality.
+- Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.
 

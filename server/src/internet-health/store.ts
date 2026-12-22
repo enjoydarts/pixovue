@@ -107,11 +107,11 @@ export async function reserveAtlasTick(db:D1Database,now:number):Promise<boolean
 export async function pruneAtlas(db: D1Database, now: Date): Promise<void> {
   const cutoff = Math.floor(now.getTime() / 1000) - 42 * DAY;
   // Bound each scheduled invocation's delete work.
-  await db.prepare(`DELETE FROM atlas_windows WHERE rowid IN (SELECT rowid FROM atlas_windows WHERE window_end<?1 LIMIT 50)`).bind(cutoff).run();
-  await db.prepare(`DELETE FROM atlas_jobs WHERE rowid IN (SELECT rowid FROM atlas_jobs WHERE next_due<?1 AND state!='leased' LIMIT 50)`).bind(Math.floor(now.getTime() / 1000) - 7 * DAY).run();
-  await db.prepare(`DELETE FROM atlas_cohort WHERE rowid IN (SELECT rowid FROM atlas_cohort WHERE metadata_at<?1 LIMIT 50)`).bind(Math.floor(now.getTime() / 1000) - 2 * DAY).run();
-  await db.prepare(`DELETE FROM atlas_baselines WHERE rowid IN (SELECT rowid FROM atlas_baselines WHERE computed_at<?1 LIMIT 50)`).bind(cutoff).run();
-  await db.prepare(`DELETE FROM atlas_region_state WHERE rowid IN (SELECT rowid FROM atlas_region_state WHERE last_window<?1 LIMIT 50)`).bind(cutoff).run();
+  await db.prepare(`DELETE FROM atlas_windows WHERE rowid IN (SELECT rowid FROM atlas_windows WHERE window_end<?1 LIMIT 48)`).bind(cutoff).run();
+  await db.prepare(`DELETE FROM atlas_jobs WHERE rowid IN (SELECT rowid FROM atlas_jobs WHERE next_due<?1 AND state!='leased' LIMIT 4)`).bind(Math.floor(now.getTime() / 1000) - 7 * DAY).run();
+  await db.prepare(`DELETE FROM atlas_cohort WHERE rowid IN (SELECT rowid FROM atlas_cohort WHERE metadata_at<?1 LIMIT 4)`).bind(Math.floor(now.getTime() / 1000) - 2 * DAY).run();
+  await db.prepare(`DELETE FROM atlas_baselines WHERE rowid IN (SELECT rowid FROM atlas_baselines WHERE computed_at<?1 LIMIT 4)`).bind(cutoff).run();
+  await db.prepare(`DELETE FROM atlas_region_state WHERE rowid IN (SELECT rowid FROM atlas_region_state WHERE last_window<?1 LIMIT 4)`).bind(cutoff).run();
 }
 
 export async function persistedCohort(db: D1Database, country: string, af: 4 | 6) {

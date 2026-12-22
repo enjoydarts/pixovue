@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 #include <iostream>
 #include <iterator>
 #include <sstream>
@@ -24,4 +25,26 @@ class SvgCanvas final:public Canvas{
   static std::string hex(Color c){char text[8];snprintf(text,sizeof(text),"#%02x%02x%02x",c.r,c.g,c.b);return text;}
   static std::string escape(std::string_view s){std::string out;for(char c:s){switch(c){case '&':out+="&amp;";break;case '<':out+="&lt;";break;case '>':out+="&gt;";break;case '"':out+="&quot;";break;default:out+=c;}}return out;}
 };
-int main(int argc,char**argv){if(argc!=3){std::cerr<<"usage: internet-health-preview <fixture-json> <output-folder>\n";return 2;}std::ifstream input(argv[1],std::ios::binary);const std::string data((std::istreambuf_iterator<char>(input)),{});internet_health::Snapshot snapshot{};constexpr int64_t now=1797919800;if(!internet_health::decode(reinterpret_cast<const uint8_t*>(data.data()),data.size(),now,snapshot)){std::cerr<<"invalid synthetic fixture\n";return 3;}for(bool low:{false,true}){SvgCanvas canvas(low);internet_health::render(canvas,snapshot,"JP",false,0,true,now);const std::string path=std::string(argv[2])+(low?"/synthetic-rgb565.svg":"/synthetic-rgb888.svg");if(!canvas.save(path))return 4;}return 0;}
+int main(int argc,char**argv){
+ if(argc!=3){std::cerr<<"usage: internet-health-preview <fixture-json> <output-folder>\n";return 2;}
+ std::ifstream input(argv[1],std::ios::binary);const std::string data((std::istreambuf_iterator<char>(input)),{});
+ internet_health::Snapshot snapshot{};constexpr int64_t now=1797919800;
+ if(!internet_health::decode(reinterpret_cast<const uint8_t*>(data.data()),data.size(),now,snapshot)){std::cerr<<"invalid synthetic fixture\n";return 3;}
+ for(bool low:{false,true}){
+   SvgCanvas canvas(low);internet_health::render(canvas,snapshot,"JP",false,0,true,now);
+   const std::string path=std::string(argv[2])+(low?"/synthetic-rgb565.svg":"/synthetic-rgb888.svg");if(!canvas.save(path))return 4;
+ }
+ const std::filesystem::path fixtureDir=std::filesystem::path(argv[1]).parent_path();
+ auto readFixture=[](const std::filesystem::path& path){std::ifstream file(path,std::ios::binary);return std::string((std::istreambuf_iterator<char>(file)),{});};
+ const auto summaryData=readFixture(fixtureDir/"world-synthetic.json"),detailData=readFixture(fixtureDir/"world-detail-synthetic.json");
+ internet_health::WorldSnapshot world{};internet_health::WorldDetail detail{};
+ if(summaryData.empty()||detailData.empty()||!internet_health::decodeWorldSummary(reinterpret_cast<const uint8_t*>(summaryData.data()),summaryData.size(),world)||
+    !internet_health::decodeWorldDetail(reinterpret_cast<const uint8_t*>(detailData.data()),detailData.size(),now,detail)){
+   std::cerr<<"invalid synthetic world fixture\n";return 5;
+ }
+ for(bool low:{false,true}){
+   SvgCanvas canvas(low);internet_health::renderWorld(canvas,world,&detail,"JP",false,0,true,now);
+   const std::string path=std::string(argv[2])+(low?"/world-synthetic-rgb565.svg":"/world-synthetic-rgb888.svg");if(!canvas.save(path))return 6;
+ }
+ return 0;
+}

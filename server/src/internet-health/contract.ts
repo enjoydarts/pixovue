@@ -37,7 +37,7 @@ function epoch(value:unknown):number|null {
   const ts=Date.parse(value);
   return Number.isFinite(ts)&&new Date(ts).toISOString().replace('.000Z','Z')===value?ts/1000:null;
 }
-function validRegion(value:unknown,af:4|6,windowEnd:number):value is RegionHealth|null {
+export function validRegion(value:unknown,af:4|6,windowEnd:number):value is RegionHealth|null {
   if(value===null)return true;
   if(!object(value)||!exactKeys(value,regionKeys)||!integer(value.q,0,3)||!integer(value.s,0,3)||
      !integer(value.r,0,13)||typeof value.b!=='boolean'||!Array.isArray(value.roots)||value.roots.length>3)return false;
