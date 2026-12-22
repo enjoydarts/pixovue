@@ -52,8 +52,10 @@ test-settings:
 	cp firmware/shared/*.hpp build/host/generated/
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/settings_test.cpp -o build/host/settings
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ota_update_test.cpp -o build/host/ota-update
 	build/host/settings
 	build/host/ambient-data
+	build/host/ota-update
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor

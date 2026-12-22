@@ -7,6 +7,7 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 import subprocess
 import re
+import csv
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,8 @@ LOCK = json.loads((ROOT / "firmware/d1001.lock.json").read_text())
 BSP = ROOT / ".board/d1001"
 VERSION_FILE = ROOT / "VERSION"
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+OTA_SLOT_SIZE = 0x7F0000
+BOOTLOADER_MAX_SIZE = 0x6000  # 0x2000 to the partition table at 0x8000
 
 
 def validate_version(value):
@@ -37,6 +40,71 @@ def verify_embedded_app_version(image_info, expected):
     if actual != expected:
         raise RuntimeError(f"Embedded app version mismatch: expected {expected}, found {actual or 'missing'}")
     return actual
+
+
+def validate_ota_layout(csv_path):
+    rows = {}
+    with Path(csv_path).open(newline="") as handle:
+        for row in csv.reader(handle):
+            if not row or row[0].strip().startswith("#"):
+                continue
+            if len(row) < 5:
+                raise RuntimeError("Invalid partition table row")
+            name, kind, subtype = (row[index].strip() for index in range(3))
+            try:
+                offset, size = int(row[3].strip(), 0), int(row[4].strip(), 0)
+            except ValueError as error:
+                raise RuntimeError("Partition offsets and sizes must be explicit integers") from error
+            rows[name] = (kind, subtype, offset, size)
+    expected = {
+        "nvs": ("data", "nvs", 0x9000, 0x6000),
+        "phy_init": ("data", "phy", 0xF000, 0x1000),
+        "ota_0": ("app", "ota_0", 0x10000, OTA_SLOT_SIZE),
+        "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_SIZE),
+        "otadata": ("data", "ota", 0xFF0000, 0x2000),
+    }
+    if any(rows.get(name) != value for name, value in expected.items()):
+        raise RuntimeError("D1001 OTA partition layout does not match ab-v1 or changes NVS/PHY")
+    spans = sorted((offset, offset + size, name) for name, (_, _, offset, size) in rows.items())
+    if spans[-1][1] > 0x2000000 or any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
+        raise RuntimeError("D1001 partition layout overlaps or exceeds 32 MiB flash")
+    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_SIZE, "otadata": 0x2000}
+
+
+def build_ota_release_manifest(release_version, profiles):
+    if not validate_version(release_version) or set(profiles) != {"rgb888", "rgb565"}:
+        raise RuntimeError("OTA release requires a stable version and exactly RGB888/RGB565 profiles")
+    result = {"schemaVersion": 1, "board": "d1001-v1", "layout": "ab-v1", "version": release_version, "profiles": {}}
+    source_commit = None
+    for name, expected_bits, expected_target, asset_name in (
+        ("rgb888", 24, "PixovueD1001", f"pixovue-d1001-v1-{release_version}.bin"),
+        ("rgb565", 16, "PixovueD1001Rgb565", f"pixovue-d1001-v1-rgb565-{release_version}.bin"),
+    ):
+        data = profiles[name]
+        manifest = json.loads(Path(data["manifest"]).read_text())
+        app = Path(data["app"])
+        artifact = manifest.get("artifacts", {}).get(app.name, {})
+        expected_hash, expected_size = artifact.get("sha256"), artifact.get("bytes")
+        actual_hash = hashlib.sha256(app.read_bytes()).hexdigest()
+        current_commit = manifest.get("source_commit")
+        if manifest.get("firmware_version") != release_version or manifest.get("revision") != LOCK["board_revision"] \
+                or manifest.get("ota_layout") != "ab-v1" or manifest.get("fixture") is not False \
+                or manifest.get("target") != expected_target or manifest.get("color_bits") != expected_bits \
+                or not isinstance(expected_size, int) or expected_size <= 0 or expected_size != app.stat().st_size \
+                or expected_hash != actual_hash or app.stat().st_size > OTA_SLOT_SIZE \
+                or manifest.get("source_dirty") is not False or not isinstance(current_commit, str) \
+                or not re.fullmatch(r"[0-9a-f]{40}", current_commit):
+            raise RuntimeError(f"Invalid or mismatched {name} OTA artifact")
+        if source_commit is None:
+            source_commit = current_commit
+        elif current_commit != source_commit:
+            raise RuntimeError("OTA profiles were built from different source commits")
+        result["profiles"][name] = {
+            "url": f"https://github.com/enjoydarts/pixovue/releases/download/v{release_version}/{asset_name}",
+            "size": app.stat().st_size,
+            "sha256": actual_hash,
+        }
+    return result
 
 
 def run(command, **kwargs):
@@ -93,8 +161,9 @@ def relocated_lock(project, output, bsp):
 
 def build(project, target, fixture=False, rgb565=False):
     release_version = firmware_version()
-    bsp = setup()
     project = ROOT / project
+    partition_layout = validate_ota_layout(project / "partitions.csv")
+    bsp = setup()
     output = ROOT / "build" / target
     output.mkdir(parents=True, exist_ok=True)
     lock = relocated_lock(project, output, bsp)
@@ -131,6 +200,11 @@ def build(project, target, fixture=False, rgb565=False):
     app_binary = output / "pixovue_d1001.bin"
     if not app_binary.is_file():
         raise RuntimeError("Build did not produce pixovue_d1001.bin")
+    if app_binary.stat().st_size > partition_layout["ota_0"]:
+        raise RuntimeError("Firmware binary exceeds the 0x7F0000 OTA slot")
+    bootloader_binary = output / "bootloader" / "bootloader.bin"
+    if not bootloader_binary.is_file() or bootloader_binary.stat().st_size > BOOTLOADER_MAX_SIZE:
+        raise RuntimeError("Bootloader exceeds the 0x6000 partition-table boundary")
     image_info = subprocess.check_output(
         [sys.executable, "-m", "esptool", "--chip", "esp32p4", "image_info", "--version", "2", str(app_binary)],
         text=True,
@@ -144,7 +218,7 @@ def build(project, target, fixture=False, rgb565=False):
     for path in sorted(source_files):
         source_identity.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     flash_args = output / "flasher_args.json"
-    manifest = {"firmware_version": release_version, "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
+    manifest = {"firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
                 "bsp_commit": LOCK["commit"], "source_commit": subprocess.check_output(
                     ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "source_dirty": bool(subprocess.check_output(

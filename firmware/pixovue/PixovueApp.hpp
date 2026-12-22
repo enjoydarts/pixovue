@@ -34,6 +34,7 @@
 #include "InfraWorldData.hpp"
 #include "InternetHealthData.hpp"
 #include "InternetHealthRender.hpp"
+#include "OtaUpdate.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
 #include "StatusOverlay.hpp"
@@ -109,6 +110,7 @@ struct SharedData {
 };
 
 class App {
+  enum class OtaAction : uint8_t { None, Check, Install, Rollback };
   resetdiag::Diagnostics resetDiagnostics_;
   uint32_t resetSampleAt_ = 0;
   miruba::DevicePlatform platform_;
@@ -225,6 +227,18 @@ class App {
   char newsSeen_[10][96]{};
   unsigned newsSeenCount_ = 0;
   SemaphoreHandle_t lock_ = nullptr;
+  std::atomic<uint32_t> apiRequestsInFlight_{0};
+  std::atomic<bool> otaBusy_{false}, otaCancelRequested_{false};
+  std::atomic<OtaAction> otaAction_{OtaAction::None};
+  ota::Offer otaOffer_{};
+  ota::Progress otaProgress_{};
+  ota::Status otaStatus_ = ota::Status::NoUpdate;
+  bool otaOfferValid_ = false, otaConfirmOpen_ = false, otaRollbackConfirmOpen_ = false;
+  char otaPreviousVersion_[32]{};
+  std::atomic<uint32_t> otaRestartAt_{0};
+  uint32_t otaBootVerifyAt_ = 0;
+  uint16_t otaBootStableTicks_ = 0;
+  bool otaBootVerificationPending_ = false, otaBootVerified_ = false, otaRollbackReady_ = false;
   std::atomic<bool> trusted_{false};
   std::atomic<bool> night_{true};
   std::atomic<bool> trafficEnabled_{false};
@@ -250,6 +264,140 @@ class App {
   bool overflow_ = false;
   const char* editNotice_ = "";
   inline static App* active_ = nullptr;
+
+  miruba::FetchResult fetchApiGated(const miruba::DeviceConfig& config, const char* path,
+                                    esp_http_client_method_t method, uint8_t* buffer, size_t capacity,
+                                    int timeoutMs = 5000,
+                                    miruba::transport::ContentMode contentMode = miruba::transport::ContentMode::Json,
+                                    char* observedAt = nullptr) {
+    if (otaBusy_.load()) return {};
+    apiRequestsInFlight_.fetch_add(1);
+    if (otaBusy_.load()) {
+      apiRequestsInFlight_.fetch_sub(1);
+      return {};
+    }
+    const auto result = miruba::fetchApi(config, path, method, buffer, capacity, timeoutMs, contentMode, observedAt);
+    apiRequestsInFlight_.fetch_sub(1);
+    return result;
+  }
+
+  static void otaProgressCallback(const ota::Progress& progress, void* context) {
+    auto& app = *static_cast<App*>(context);
+    if (!app.lock_) return;
+    xSemaphoreTake(app.lock_, portMAX_DELAY);
+    app.otaProgress_ = progress;
+    ++app.shared_.revision;
+    xSemaphoreGive(app.lock_);
+  }
+
+  static const char* otaStatusText(ota::Status status) {
+    switch (status) {
+      case ota::Status::Available: return "更新があります";
+      case ota::Status::NoUpdate: return "最新版です";
+      case ota::Status::RebootRequired: return "検証済み。再起動します";
+      case ota::Status::BootConfirmed: return "起動確認済み";
+      case ota::Status::BootNotReady: return "起動確認が終わっていません";
+      case ota::Status::NoPendingVerification: return "起動確認は不要です";
+      case ota::Status::RollbackUnavailable: return "戻せる版がありません";
+      case ota::Status::NetworkError: return "通信できません";
+      case ota::Status::InvalidManifest: return "更新情報を検証できません";
+      case ota::Status::UnsupportedTarget: return "この機種は対象外です";
+      case ota::Status::InvalidProfile: return "画面構成が一致しません";
+      case ota::Status::SizeMismatch: return "配布サイズが一致しません";
+      case ota::Status::HashMismatch: return "検証に失敗しました";
+      case ota::Status::UpdateError: return "更新できません";
+      case ota::Status::Cancelled: return "更新をキャンセルしました";
+    }
+    return "状態不明";
+  }
+
+  static const char* otaStageText(ota::Stage stage) {
+    switch (stage) {
+      case ota::Stage::Checking: return "更新情報を確認中";
+      case ota::Stage::Downloading: return "ダウンロード中";
+      case ota::Stage::Verifying: return "イメージを検証中";
+      case ota::Stage::Installing: return "インストール中";
+      case ota::Stage::Complete: return "完了";
+      case ota::Stage::Failed: return "失敗";
+      case ota::Stage::Cancelled: return "キャンセル";
+    }
+    return "待機中";
+  }
+
+  bool queueOtaAction(OtaAction action) {
+    if (otaBusy_.load() || otaAction_.load() != OtaAction::None || otaRestartAt_.load()) return false;
+    if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) return false;
+    otaAction_ = action;
+    if (lock_) {
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      ++shared_.revision;
+      xSemaphoreGive(lock_);
+    }
+    return true;
+  }
+
+  void otaSetResult(ota::Status status, bool clearOffer = false) {
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    otaStatus_ = status;
+    if (clearOffer) {
+      otaOffer_ = ota::Offer{};
+      otaOfferValid_ = false;
+    }
+    ++shared_.revision;
+    xSemaphoreGive(lock_);
+  }
+
+  void processOtaRequest() {
+    const OtaAction action = otaAction_.exchange(OtaAction::None);
+    if (action == OtaAction::None) return;
+    if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) {
+      otaSetResult(ota::Status::UpdateError, true);
+      return;
+    }
+
+    otaBusy_ = true;
+    const uint32_t waitStarted = millis();
+    while (apiRequestsInFlight_.load() != 0 && millis() - waitStarted < 30000) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (apiRequestsInFlight_.load() != 0) {
+      otaBusy_ = false;
+      otaSetResult(ota::Status::UpdateError);
+      return;
+    }
+    ota::Status result = ota::Status::UpdateError;
+    if (action == OtaAction::Check) {
+      ota::Offer offered{};
+      result = ota::checkRelease(platform_.colorBits() == 24, offered, otaProgressCallback, this);
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      otaStatus_ = result;
+      otaOfferValid_ = result == ota::Status::Available;
+      otaOffer_ = otaOfferValid_ ? offered : ota::Offer{};
+      otaConfirmOpen_ = false;
+      ++shared_.revision;
+      xSemaphoreGive(lock_);
+    } else if (action == OtaAction::Install) {
+      ota::Offer offer{};
+      bool available = false;
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      available = otaOfferValid_;
+      if (available) offer = otaOffer_;
+      xSemaphoreGive(lock_);
+      if (available) {
+        otaCancelRequested_ = false;
+        result = ota::install(offer, platform_.colorBits() == 24, otaProgressCallback, this, &otaCancelRequested_);
+        otaSetResult(result);
+      } else {
+        result = ota::Status::InvalidManifest;
+        otaSetResult(result, true);
+      }
+    } else if (action == OtaAction::Rollback) {
+      result = ota::selectPreviousForRollback();
+      otaSetResult(result);
+    }
+    if (result == ota::Status::RebootRequired) otaRestartAt_ = millis() + 1500;
+    else otaBusy_ = false;
+  }
 
   static void onTime(struct timeval*) {
     if (active_) active_->trusted_ = true;
@@ -575,7 +723,7 @@ class App {
         continue;
       }
       auto fetch = [&](const char* path, int timeout = 18000) {
-        auto r = miruba::fetchApi(cfg, path, HTTP_METHOD_GET, response, 32768, timeout);
+        auto r = fetchApiGated(cfg, path, HTTP_METHOD_GET, response, 32768, timeout);
         if (r.status == 401) authBlocked = true;
         if (r.status == 429) apiNotBefore = millis() + std::max<uint32_t>(30000, r.retryAfter * 1000u);
         return r;
@@ -712,7 +860,7 @@ class App {
     if (!png) return 60000;
     char path[96];
     snprintf(path, sizeof path, "/v1/pixovue/journey/map/%s", id);
-    auto result = miruba::fetchApi(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, mapCapacity, 18000,
+    auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, mapCapacity, 18000,
                                   miruba::transport::ContentMode::JourneyMapPng);
     if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
     if (result.status == 200 && result.error == miruba::FetchError::None &&
@@ -751,6 +899,7 @@ class App {
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
+      processOtaRequest();
       if (ambientGeneration_ != generation) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         endpoint = ambientEndpoint_;
@@ -780,7 +929,7 @@ class App {
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           acquired=true;
-          auto result = miruba::fetchApi(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
+          auto result = fetchApiGated(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) trafficIncidentsHttp_ = result.status;
@@ -849,7 +998,7 @@ class App {
       if(millis()-started>8000){++infraGateWaits_;return {};}
       vTaskDelay(pdMS_TO_TICKS(200));
     }
-    auto response=miruba::fetchApi(config,path,method,body,capacity,timeout,contentMode);
+    auto response=fetchApiGated(config,path,method,body,capacity,timeout,contentMode);
     infraHttp_=response.status;return response;
   }
   // Selection and request state are protected by lock_. The request counter
@@ -928,7 +1077,7 @@ class App {
     char selected[3]{};bool detailNeeded=false;xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}xSemaphoreGive(lock_);
     const bool summaryDue=static_cast<int32_t>(now-next)>=0;const uint32_t detailRetryAt=internetHealthDetailRetryAt_.load();const bool detailRetry=detailNeeded&&!summaryDue&&(!detailRetryAt||static_cast<int32_t>(now-detailRetryAt)>=0);if(!summaryDue&&!detailRetry)return false;
     char path[96]{};if(detailRetry)snprintf(path,sizeof(path),"/v1/pixovue/internet-health/world?country=%s",selected);else strlcpy(path,"/v1/pixovue/internet-health/world",sizeof(path));
-    auto result=miruba::fetchApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
+    auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
     internetHealthHttp_=result.status;
     if(result.status==401||result.status==403)ambientAuthBlocked_=true;
     bool selectionChanged=false;bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){const time_t epoch=time(nullptr);if(detailRetry){auto fresh=disasterStorage<internet_health::WorldDetail>();ok=fresh&&epoch>0&&internet_health::decodeWorldDetail(body,result.length,static_cast<int64_t>(epoch),*fresh)&&!strcmp(fresh->code,selected);if(ok){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(internetHealthCountry_,selected)){internetHealthDetail_=fresh;++internetHealthRevision_;}else selectionChanged=true;internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;xSemaphoreGive(lock_);}}else{auto fresh=disasterStorage<internet_health::WorldSnapshot>();ok=fresh&&epoch>0&&internet_health::decodeWorldSummary(body,result.length,*fresh)&&fresh->fetchedAt<=epoch;if(ok){xSemaphoreTake(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;xSemaphoreGive(lock_);}}}
@@ -1002,14 +1151,14 @@ class App {
         HistoryRequest request;AmbientEndpoint endpoint;uint32_t generation;
         xSemaphoreTake(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;xSemaphoreGive(lock_);
         if(endpoint.configured()){
-          auto regionResult=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
+          auto regionResult=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
           ambient::Region region{};bool regionOk=regionResult.status==200&&regionResult.error==miruba::FetchError::None&&ambient::decodeRegion(body,regionResult.length,time(nullptr),region);
           if(regionOk){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_){ambient::reduceRegion(disaster_,region);++disasterRevision_;}xSemaphoreGive(lock_);}
           std::string path="/v1/pixovue/seismic-history";
           if(request.detail){path+="/";path+=request.id;if(request.cursor[0])path+="?cursor="+std::string(request.cursor);}
           else if(request.tsunami){path+="?kind=tsunami&days=30&region=all";if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
           else{path+="?kind=earthquake&days="+std::to_string(request.days)+"&region="+(request.local?"local":"all")+"&minIntensity="+minimum[std::clamp(request.minimum,1,9)];if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
-          auto result=miruba::fetchApi(endpoint.transportConfig(),path.c_str(),HTTP_METHOD_GET,body,32768,30000);
+          auto result=fetchApiGated(endpoint.transportConfig(),path.c_str(),HTTP_METHOD_GET,body,32768,30000);
           bool ok=false;
           if(result.status==200&&result.error==miruba::FetchError::None){
             if(request.detail){
@@ -1018,7 +1167,7 @@ class App {
                 auto extra=disasterStorage<history::Detail>();
                 for(int page=1;extra&&page<8&&value->nextCursor[0]&&requestId==historyRequestId_;++page){
                   const auto nextPath=std::string("/v1/pixovue/seismic-history/")+request.id+"?cursor="+value->nextCursor;
-                  auto next=miruba::fetchApi(endpoint.transportConfig(),nextPath.c_str(),HTTP_METHOD_GET,body,32768,15000);
+                  auto next=fetchApiGated(endpoint.transportConfig(),nextPath.c_str(),HTTP_METHOD_GET,body,32768,15000);
                   if(next.status!=200||next.error!=miruba::FetchError::None||!history::decodeDetail(body,next.length,time(nullptr),*extra)||strcmp(value->event.id,extra->event.id))break;
                   for(size_t n=0;n<extra->count&&value->count<800;++n)value->observations[value->count++]=extra->observations[n];
                   strlcpy(value->nextCursor,extra->nextCursor,sizeof(value->nextCursor));
@@ -1164,13 +1313,13 @@ class App {
       if(eligible){
         if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){socket.stop();connecting=false;eewConnected_=false;next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;}
         if(!connecting&&static_cast<int32_t>(now-next)>=0){
-          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000);
+          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000);
           if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;connecting=socket.start(reinterpret_cast<char*>(body),time(nullptr));memset(body,0,result.length);started=millis();}
           if(!connecting)next=millis()+std::max<uint32_t>(30000, backoff(result,failures,60000));
         }
         if(socket.subscribed())failures=0;
         if(static_cast<int32_t>(now-regionAt)>=0){
-          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
+          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
           xSemaphoreTake(lock_,portMAX_DELAY);
           if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicPending_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();++disasterRevision_;}}
@@ -1179,7 +1328,7 @@ class App {
         if(socket.subscribed() && seismicPending_ && static_cast<int32_t>(now-snapshotAt)>=0){
           seismicPending_=false;
           ambient::Region region{};xSemaphoreTake(lock_,portMAX_DELAY);region=disaster_.region;xSemaphoreGive(lock_);
-          auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
+          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
           auto snapshot=disasterStorage<ambient::SeismicSnapshot>();
           bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeSeismic(body,result.length,time(nullptr),region,*snapshot);
           xSemaphoreTake(lock_,portMAX_DELAY);
@@ -1216,7 +1365,7 @@ class App {
       if (eligible && (!eligibleBefore || (nightBefore && !night))) due = typhoonAt = now;
       eligibleBefore = eligible; nightBefore = night;
       if (eligible && static_cast<int32_t>(now - due) >= 0) {
-        auto result = miruba::fetchApi(endpoint.transportConfig(), "/v1/pixovue/weather-alerts", HTTP_METHOD_GET, body, capacity, 20000);
+        auto result = fetchApiGated(endpoint.transportConfig(), "/v1/pixovue/weather-alerts", HTTP_METHOD_GET, body, capacity, 20000);
         if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
         uint32_t interval = night ? 600000 : 300000;
         if (result.status == 200 && result.error == miruba::FetchError::None) {
@@ -1256,7 +1405,7 @@ class App {
         due = millis() + backoff(result, failures, interval);
       }
       if(eligible && static_cast<int32_t>(millis()-typhoonAt)>=0){
-        auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/typhoons",HTTP_METHOD_GET,body,capacity,25000);
+        auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/typhoons",HTTP_METHOD_GET,body,capacity,25000);
         auto snapshot=disasterStorage<ambient::TyphoonSnapshot>();
         bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeTyphoons(body,result.length,time(nullptr),*snapshot);
         if(result.status==401||result.status==403)ambientAuthBlocked_=true;
@@ -1493,6 +1642,42 @@ class App {
       if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
         const esp_app_desc_t* description = esp_app_get_description();
         platform_.serial().printf("PIXOVUE VERSION %s\n", description ? description->version : "unknown");
+      } else if (!overflow_ && !strcmp(serialLine_, "OTASTATUS")) {
+        const esp_app_desc_t* description = esp_app_get_description();
+        ota::Offer offer{};
+        xSemaphoreTake(lock_, portMAX_DELAY);
+        offer = otaOffer_;
+        const auto result = otaStatus_;
+        const auto progress = otaProgress_;
+        const bool offered = otaOfferValid_;
+        xSemaphoreGive(lock_);
+        const esp_partition_t* running = esp_ota_get_running_partition();
+        const char* slot = running && running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 ? "ota_0" :
+                           running && running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 ? "ota_1" : "unknown";
+        char previous[32]{};
+        const bool hasPrevious = ota::previousSlotVersion(previous);
+        platform_.serial().printf("PIXOVUE OTA current=%s slot=%s latest=%s profile=%s offered=%u busy=%u stage=%u bytes=%lu/%lu ready=%u pending_verify=%u rollback=%s result=%u\n",
+          description ? description->version : "unknown", slot, offered ? offer.version : "none", offered ? offer.profile : (platform_.colorBits() == 24 ? "rgb888" : "rgb565"), unsigned(offered), unsigned(otaBusy_.load()),
+          unsigned(progress.stage), static_cast<unsigned long>(progress.received), static_cast<unsigned long>(progress.total),
+          unsigned(ota::updateReady()), unsigned(ota::bootPendingVerification()), hasPrevious ? previous : "none", unsigned(result));
+      } else if (!overflow_ && !strcmp(serialLine_, "OTACHECK")) {
+        const bool queued = queueOtaAction(OtaAction::Check);
+        platform_.serial().printf("PIXOVUE OTA check=%s\n", queued ? "queued" : "not-ready-or-busy");
+      } else if (!overflow_ && !strcmp(serialLine_, "OTACANCEL")) {
+        otaCancelRequested_ = true;
+        platform_.serial().println("PIXOVUE OTA cancel=requested");
+      } else if (!overflow_ && !strncmp(serialLine_, "OTAINSTALL ", 11)) {
+        bool matches = false;
+        xSemaphoreTake(lock_, portMAX_DELAY);
+        matches = otaOfferValid_ && !strcmp(serialLine_ + 11, otaOffer_.version);
+        xSemaphoreGive(lock_);
+        const bool queued = matches && queueOtaAction(OtaAction::Install);
+        platform_.serial().printf("PIXOVUE OTA install=%s\n", queued ? "confirmed-and-queued" : "version-mismatch-or-not-ready");
+      } else if (!overflow_ && !strncmp(serialLine_, "OTAROLLBACK ", 12)) {
+        char previous[32]{};
+        const bool matches = ota::previousSlotVersion(previous) && !strcmp(serialLine_ + 12, previous);
+        const bool queued = matches && queueOtaAction(OtaAction::Rollback);
+        platform_.serial().printf("PIXOVUE OTA rollback=%s\n", queued ? "confirmed-and-queued" : "version-mismatch-or-unavailable");
       } else if (!overflow_ && !strcmp(serialLine_, "STATUS")) {
         unsigned sceneMask = 0;
         for (unsigned i = 0; i < sizeof(available_) / sizeof(available_[0]); ++i)
@@ -2035,7 +2220,7 @@ class App {
            settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
-                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : "津波の音",
+                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : "ファームウェア更新",
            sub, true);
     if (settingsPage_ == 0) {
       const int rowHeight = std::min<int>(64, (c.height() - 160) / int(draft_.rotation.size()));
@@ -2125,6 +2310,57 @@ class App {
       c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"津波注意報音を試聴",accent);
       c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
     }
+    else if (settingsPage_ == 7) {
+      ota::Offer offered{};
+      ota::Progress progress{};
+      ota::Status status{};
+      bool offerValid = false;
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      offered = otaOffer_;
+      progress = otaProgress_;
+      status = otaStatus_;
+      offerValid = otaOfferValid_;
+      xSemaphoreGive(lock_);
+      const esp_app_desc_t* running = esp_app_get_description();
+      c.text(80, 174, 34, std::string("現在の版　") + (running ? running->version : "unknown") +
+                            "　" + (platform_.colorBits() == 24 ? "RGB888" : "RGB565"), ink);
+      if (offerValid) {
+        c.text(80, 238, 34, std::string("確認済みの最新版　") + offered.version + "　" + offered.profile, accent);
+        c.text(80, 298, 26, "サイズ　" + std::to_string(offered.size) + " bytes", sub);
+      } else {
+        c.text(80, 238, 30, "更新情報は手動で確認してください", sub);
+      }
+      const bool active = otaBusy_.load() || otaAction_.load() != OtaAction::None;
+      c.rect(80, 352, 320, 70, active ? rgb(0x343d49) : rgb(0x254c5c));
+      c.text(112, 399, 30, "最新版を確認", active ? sub : accent);
+      c.rect(430, 352, 360, 70, (!offerValid || active) ? rgb(0x343d49) : rgb(0x254c5c));
+      c.text(462, 399, 30, "確認済みの版を更新", (!offerValid || active) ? sub : accent);
+      c.text(80, 482, 28, otaStageText(progress.stage), ink);
+      if (progress.total) {
+        const unsigned pct = std::min<uint64_t>(100, uint64_t(progress.received) * 100 / progress.total);
+        c.text(360, 482, 28, std::to_string(pct) + "%  " + std::to_string(progress.received) +
+                               "/" + std::to_string(progress.total) + " bytes", sub);
+      }
+      c.text(80, 538, 28, otaStatusText(status), sub);
+      if (otaBusy_.load() && progress.stage == ota::Stage::Downloading) {
+        c.rect(80, 568, 340, 64, rgb(0x394955)); c.text(108, 612, 28, "ダウンロードを中止", ink);
+      }
+      if (ota::previousSlotVersion(otaPreviousVersion_)) {
+        c.text(820, 238, 28, std::string("戻せる版　") + otaPreviousVersion_, sub);
+        c.rect(820, 352, 360, 70, active ? rgb(0x343d49) : rgb(0x594132));
+        c.text(850, 399, 28, "前の版へ戻す…", active ? sub : ink);
+      } else {
+        otaPreviousVersion_[0] = '\0';
+        c.text(820, 238, 28, "戻せる版はありません", sub);
+      }
+      if (otaConfirmOpen_ || otaRollbackConfirmOpen_) {
+        c.rect(360, 252, 620, 250, rgb(0x25344a));
+        c.text(400, 310, 30, otaRollbackConfirmOpen_ ? "前の版へ戻しますか？" : "この版をインストールしますか？", ink);
+        c.text(400, 360, 26, otaRollbackConfirmOpen_ ? std::string("戻す版　") + otaPreviousVersion_ : std::string("更新先　") + otaOffer_.version + "　" + otaOffer_.profile, sub);
+        c.rect(400, 400, 220, 62, rgb(0x315b4f)); c.text(432, 443, 28, "実行する", accent);
+        c.rect(660, 400, 220, 62, rgb(0x414957)); c.text(692, 443, 28, "キャンセル", ink);
+      }
+    }
     const int footer = platform_.display().height() - 34;
     c.text(80, footer, 32, "保存", accent);
     c.text(325, footer, 32, "破棄", ink);
@@ -2147,7 +2383,34 @@ class App {
       } else if (x < 500) {
         settingsOpen_ = false;
       } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 7;
+        settingsPage_ = (settingsPage_ + 1) % 8;
+      return;
+    }
+    if (settingsPage_ == 7) {
+      if (otaConfirmOpen_ || otaRollbackConfirmOpen_) {
+        const bool rollback = otaRollbackConfirmOpen_;
+        otaConfirmOpen_ = otaRollbackConfirmOpen_ = false;
+        if (y >= 390 && y < 480 && x >= 390 && x < 640) {
+          if (rollback) queueOtaAction(OtaAction::Rollback);
+          else queueOtaAction(OtaAction::Install);
+        }
+        return;
+      }
+      if (otaBusy_.load()) {
+        if (y >= 550 && y < 640 && x < 460 && otaProgress_.stage == ota::Stage::Downloading)
+          otaCancelRequested_ = true;
+        return;
+      }
+      if (y >= 330 && y < 440) {
+        if (x < 410) queueOtaAction(OtaAction::Check);
+        else if (x < 810) {
+          xSemaphoreTake(lock_, portMAX_DELAY);
+          const bool offerValid = otaOfferValid_;
+          xSemaphoreGive(lock_);
+          if (offerValid) otaConfirmOpen_ = true;
+        }
+        else if (x >= 810 && otaPreviousVersion_[0]) otaRollbackConfirmOpen_ = true;
+      }
       return;
     }
     if (settingsPage_ == 0) {
@@ -2776,6 +3039,11 @@ class App {
       openWifi();
     }
 #endif
+    otaRollbackReady_ = ota::updateReady();
+    otaBootVerificationPending_ = ota::bootPendingVerification();
+    otaBootVerified_ = !otaBootVerificationPending_;
+    otaBootVerifyAt_ = millis() + 60000;
+    otaBootStableTicks_ = 0;
     platform_.serial().println("PIXOVUE READY 2");
   }
   void tick(uint32_t now) {
@@ -2786,6 +3054,10 @@ class App {
       resetDiagnostics_.sampleHeap();
     }
     serviceSerial(now);
+    const uint32_t restartAt = otaRestartAt_.load();
+    if (restartAt && static_cast<int32_t>(now - restartAt) >= 0) {
+      ESP.restart();
+    }
     serviceWifi();
     const time_t epoch = time(nullptr);
     struct tm t{};
@@ -2793,6 +3065,17 @@ class App {
     int minute = t.tm_hour * 60 + t.tm_min;
     availability(epoch);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60);
+    if (otaBootVerificationPending_ && !otaBootVerified_) {
+      if (otaBootStableTicks_ < UINT16_MAX) ++otaBootStableTicks_;
+      if (static_cast<int32_t>(now - otaBootVerifyAt_) >= 0 && otaBootStableTicks_ >= 30) {
+        const ota::Status result = ota::confirmBoot();
+        if (result == ota::Status::BootConfirmed || result == ota::Status::NoPendingVerification) {
+          otaBootVerified_ = true;
+          otaRollbackReady_ = ota::updateReady();
+          otaSetResult(result);
+        }
+      }
+    }
 #ifdef PIXOVUE_FIXTURE
     static bool infraTrainingStarted=false;
     if(!infraTrainingStarted){

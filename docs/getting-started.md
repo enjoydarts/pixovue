@@ -41,21 +41,39 @@ esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
   0x10000 pixovue_d1001.bin
 ```
 
-For an existing installation with the same bootloader and partition layout, updating the app at `0x10000` preserves the separate NVS settings partition. Always confirm the build's generated flash arguments before writing.
+For the legacy single-factory layout through firmware 2.0.0, an app-only write at `0x10000` preserves the separate NVS settings partition. For the `ab-v1` OTA layout starting in 2.1.0, use the device update flow or the USB recovery procedure below. Always confirm the build's generated flash arguments before writing.
 
 ## Identify and roll back a release
 
-CI artifacts are named `pixovue-d1001-<profile>-<VERSION>`. A `v<VERSION>` Git tag builds the same RGB888, RGB565 and fixture profiles, then publishes a GitHub release with one ZIP per profile and `SHA256SUMS.txt`. Each ZIP contains its firmware binaries, `manifest.json` and `flasher_args.json`.
+CI artifacts are named `pixovue-d1001-<profile>-<VERSION>`. A `v<VERSION>` Git tag builds the same RGB888, RGB565 and fixture profiles, then publishes a GitHub release with one ZIP per profile, standalone RGB888/RGB565 OTA `.bin` files, `pixovue-d1001-ota.json` and `SHA256SUMS.txt`. Each ZIP contains its firmware binaries, `manifest.json` and `flasher_args.json`. The OTA index only includes the two production profiles and is generated from their validated manifests and binary hashes.
 
 Before flashing a downloaded ZIP, verify it from the extracted release directory:
 
 ```sh
-sha256sum -c SHA256SUMS.txt
-unzip pixovue-d1001-v1-<VERSION>.zip
-cat pixovue-d1001-v1-<VERSION>/manifest.json
+version=2.1.0  # Replace with the release you selected.
+sha256sum -c --ignore-missing SHA256SUMS.txt
+unzip "pixovue-d1001-v1-${version}.zip"
+cat "pixovue-d1001-v1-${version}/manifest.json"
 ```
 
 Check `firmware_version`, `source_commit` and the binary SHA-256 in the manifest. To roll back, download the ZIP for the previous `v<VERSION>` release, verify its checksum, and flash it using the included `flasher_args.json` or the matching commands above. Keep the selected profile and D1001 board revision in view when choosing the release.
+
+## Enable OTA from an existing USB installation
+
+OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. The new table keeps the existing NVS at `0x9000`/`0x6000` and PHY data at `0xf000`/`0x1000`, uses `ota_0` at `0x10000`, `ota_1` at `0x800000`, and puts the two-sector OTA selector at `0xFF0000`. Both app slots end below 16 MiB, where the current ESP32-P4 flash access path remains supported. The build rejects app images larger than either 0x7F0000-byte slot or a bootloader larger than the space before the partition table.
+
+When migrating from the earlier single-app partition table, connect by USB and first verify the device and generated flash arguments. After confirming the device, erase only the previously unused new OTA selector, then flash the new bootloader, partition table and app. Do not run a whole-chip erase; it would delete NVS settings. With blank OTA data and no factory partition, ESP-IDF 5.4 boots `ota_0`. The `otadata` location and selection behavior follow the [ESP-IDF 5.4 OTA guide](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32p4/api-reference/system/ota.html).
+
+```sh
+python -m esptool --chip esp32p4 --port /dev/ttyUSB0 erase_region 0xFF0000 0x2000
+esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
+  --flash-mode dio --flash-size 32MB --flash-freq 80m \
+  0x2000 bootloader/bootloader.bin \
+  0x8000 partition_table/partition-table.bin \
+  0x10000 pixovue_d1001.bin
+```
+
+The USB commands above are for the initial migration or full recovery. After migration, use the device OTA flow, which writes and selects only the inactive app slot; do not manually write an app image to `0x10000` while an OTA installation is active. Rollback support is enabled; a new image must pass its first-boot self-test and mark itself valid or ESP-IDF will revert to the previous app on a later reboot. A v2.0.0 image uses the old `factory` layout and cannot be selected by OTA after this migration. To return to it, use USB to restore its bootloader, old partition table and app from the v2.0.0 full-flash ZIP; the unchanged NVS region remains at the same address.
 
 ## Navigate and configure
 
