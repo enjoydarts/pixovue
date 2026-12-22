@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import type {D1Database} from '@cloudflare/workers-types';
 import {atlasFixture} from '../src/internet-health/fixture.ts';
-import {claimJob,completeJob,publishSnapshot,readAtlasSnapshot,reserveAtlasTick} from '../src/internet-health/store.ts';
+import {claimJob,completeJob,publishSnapshot,readAtlasSnapshot,reserveAtlasTick,reserveAtlasExtraWrites} from '../src/internet-health/store.ts';
 import {atlasPoll} from '../src/internet-health/scheduler.ts';
 import {REGISTRY} from '../src/internet-health/registry.ts';
 import {WORLD_COUNTRIES} from '../src/internet-health/world-countries.ts';
@@ -141,11 +141,11 @@ test('world country batches rotate with local fixtures and publish world plus co
     for(const tick of perTick){assert(tick.registry<=2);assert(tick.metadata<=3);assert(tick.measurements<=12);assert(tick.registry+tick.metadata+tick.measurements<=15);}
     assert.equal(payload.synthetic,false,JSON.stringify({calls,registry:sqlite.prepare('SELECT msm,valid FROM atlas_registry').all(),
       cohorts:sqlite.prepare('SELECT country,af,COUNT(*) AS n FROM atlas_cohort GROUP BY country,af').all(),
-      windows:sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get(),payload}));assert.equal(calls,69,JSON.stringify({perTick}));
+      windows:sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_windows').get(),payload}));assert.equal(calls,99,JSON.stringify({perTick}));
     assert.ok(perTick.some(item=>item.measurements===12));
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM atlas_jobs WHERE state='done'").get()?.n,9);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_snapshot WHERE id=1').get()?.n,1);
-    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_world_region').get()?.n,72);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_world_region').get()?.n,112);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM atlas_world_snapshot WHERE id=1').get()?.n,1);
     assert.equal(sqlite.prepare('SELECT month_calls FROM atlas_control').get()?.month_calls,9*15);
   }finally{close();}
@@ -162,6 +162,19 @@ test('conservative monthly D1 and Atlas request reservations stop before their c
     assert.equal(await reserveAtlasTick(db,now+1),false);
     const state=sqlite.prepare('SELECT month_calls,month_rows_read_est,month_rows_written_est,last_error FROM atlas_control').get();
     assert.deepEqual({...state as object},{month_calls:138240,month_rows_read_est:49995100,month_rows_written_est:4999601,last_error:'monthly-budget'});
+  }finally{close();}
+});
+
+test('large metadata cohort replacement reserves index writes atomically under the unchanged D1 cap',async()=>{
+  const {db,sqlite,close}=database();
+  try{
+    const now=Math.floor(Date.parse('2026-12-22T08:00:00Z')/1000),month=new Date(now*1000).toISOString().slice(0,7);
+    assert.equal(await reserveAtlasTick(db,now),true);
+    assert.equal(await reserveAtlasExtraWrites(db,now,2470),true);
+    assert.equal(sqlite.prepare('SELECT month_rows_written_est FROM atlas_control').get()?.month_rows_written_est,2870);
+    sqlite.prepare('UPDATE atlas_control SET month_rows_written_est=4999900 WHERE month_key=?1').run(month);
+    assert.equal(await reserveAtlasExtraWrites(db,now,101),false);
+    assert.equal(sqlite.prepare('SELECT month_rows_written_est FROM atlas_control').get()?.month_rows_written_est,4999900);
   }finally{close();}
 });
 

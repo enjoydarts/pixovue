@@ -4,13 +4,15 @@ import { selectCohort, cohortVersion, parseProbes, type Probe } from './cohort.t
 import { REGISTRY, validateMeasurementMetadata } from './registry.ts';
 import { AtlasClient, AtlasBudgetError, AtlasHttpError } from './atlas-client.ts';
 import { evaluateRegion } from './baseline-store.ts';
-import { atlasCircuit, claimJob, clearAtlasFailure, completeJobStatement, deferJob, publishSnapshot, recordAtlasFailure,pruneAtlas,reserveAtlasTick } from './store.ts';
+import { atlasCircuit, claimJob, clearAtlasFailure, completeJobStatement, deferJob, publishSnapshot, recordAtlasFailure,pruneAtlas,reserveAtlasTick,reserveAtlasExtraWrites } from './store.ts';
 import type { InternetHealthPayload, RegionHealth, CountryHealth } from './contract.ts';
 import { WORLD_COUNTRIES } from './world-countries.ts';
 import { publishWorldSummary } from './world.ts';
 
 const PRIORITY_COUNTRIES = ['JP', 'KR', 'TW', 'SG', 'AU', 'US'] as const;
-const WORLD_ORDER = [...PRIORITY_COUNTRIES, ...WORLD_COUNTRIES.filter(country => !(PRIORITY_COUNTRIES as readonly string[]).includes(country))];
+const WORLD_REGION_SEEDS=['DE','BR','ZA','AE','IN','ID','CA','NZ','EG','MX','KE','TR','PH','AR','NG','SA','VN','CL','GH','PK','TH','CO','TZ','MA'] as const;
+const WORLD_ORDER = [...PRIORITY_COUNTRIES,...WORLD_REGION_SEEDS.filter(country=>!(PRIORITY_COUNTRIES as readonly string[]).includes(country)),
+  ...WORLD_COUNTRIES.filter(country => !(PRIORITY_COUNTRIES as readonly string[]).includes(country)&&!(WORLD_REGION_SEEDS as readonly string[]).includes(country))];
 const WINDOW = 900;
 const MAX_CALLS = 15;
 
@@ -180,7 +182,13 @@ function mergeCandidatePage(current:CandidateMap,countries:readonly string[],raw
   }
   return next;
 }
-async function commitMetadataGroup(db:D1Database,countries:readonly string[],candidates:CandidateMap,now:number,fence:{jobKey:string;owner:string}):Promise<void>{
+async function commitMetadataGroup(db:D1Database,countries:readonly string[],candidates:CandidateMap,now:number,fence:{jobKey:string;owner:string}):Promise<boolean>{
+  const placeholders=countries.map((_,index)=>`?${index+1}`).join(',');
+  const old=await db.prepare(`SELECT COUNT(*) AS n FROM atlas_cohort WHERE country IN (${placeholders})`).bind(...countries).first<{n:number}>();
+  const oldCount=old?.n??0,candidateCount=countries.reduce((sum,country)=>sum+(candidates[country]?.v4.length??0)+(candidates[country]?.v6.length??0),0);
+  // Cohort rows touch the table plus the primary and secondary indexes. Include page/schedule indexes too.
+  const extra=6*(oldCount+candidateCount)+7*countries.length;
+  if(!await reserveAtlasExtraWrites(db,now,extra))return false;
   const writes:D1PreparedStatement[]=[];
   for(const country of countries)for(const af of [4,6] as const){
     const key=af===4?'v4':'v6',probes=candidates[country]?.[key]??[],version=cohortVersion(probes.map(p=>({id:p.id,country,af,asn:p.asn,metadataAt:now})),af);
@@ -193,11 +201,12 @@ async function commitMetadataGroup(db:D1Database,countries:readonly string[],can
       WHERE EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?4 AND owner=?5 AND state='leased' AND lease_until>?3)
       ON CONFLICT(country,af) DO UPDATE SET checked_at=excluded.checked_at,selected_at=excluded.selected_at`)
       .bind(country,af,now,fence.jobKey,fence.owner));
-    writes.push(db.prepare(`INSERT OR IGNORE INTO atlas_world_schedule(country,next_sample,last_attempt)
-      SELECT ?1,0,0 WHERE EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?2 AND owner=?3 AND state='leased' AND lease_until>?4)`)
-      .bind(country,fence.jobKey,fence.owner,now));
   }
+  for(const country of countries)writes.push(db.prepare(`INSERT OR IGNORE INTO atlas_world_schedule(country,next_sample,last_attempt)
+    SELECT ?1,0,0 WHERE EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?2 AND owner=?3 AND state='leased' AND lease_until>?4)`)
+    .bind(country,fence.jobKey,fence.owner,now));
   if(writes.length)await db.batch(writes);
+  return true;
 }
 
 async function refreshWorldMetadata(client:AtlasClient,db:D1Database,now:number,fence:{jobKey:string;owner:string},limit:number):Promise<void>{
@@ -208,7 +217,7 @@ async function refreshWorldMetadata(client:AtlasClient,db:D1Database,now:number,
     if(scan){
       try{countries=JSON.parse(scan.countries) as string[];page=scan.page;candidates=JSON.parse(scan.candidates_json) as CandidateMap;}
       catch{await db.prepare(`DELETE FROM atlas_world_metadata_scan WHERE id=1 AND EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?1 AND owner=?2 AND state='leased' AND lease_until>?3)`).bind(fence.jobKey,fence.owner,now).run();continue;}
-      if(!Array.isArray(countries)||countries.length===0||countries.length>4||new Set(countries).size!==countries.length||
+      if(!Array.isArray(countries)||countries.length===0||countries.length>10||new Set(countries).size!==countries.length||
          countries.some(cc=>!WORLD_COUNTRIES.includes(cc))||!Number.isSafeInteger(page)||page<1||page>100_000||
          now-scan.started_at>86400||scan.started_at>now||!validCandidateMap(candidates,countries)){
         await db.prepare(`DELETE FROM atlas_world_metadata_scan WHERE id=1 AND EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?1 AND owner=?2 AND state='leased' AND lease_until>?3)`)
@@ -220,8 +229,8 @@ async function refreshWorldMetadata(client:AtlasClient,db:D1Database,now:number,
       const byCountry=new Map(coverage.results.map(row=>[row.country,row]));
       const missing=WORLD_ORDER.filter(cc=>!byCountry.has(cc));
       const weekly=WORLD_ORDER.filter(cc=>{const row=byCountry.get(cc);return row&&now-row.selected_at>=7*86400;});
-      if(missing.length)countries=missing.slice(0,4);
-      else if(weekly.length)countries=weekly.slice(0,4);
+      if(missing.length)countries=missing.slice(0,10);
+      else if(weekly.length)countries=weekly.slice(0,10);
       else {
         const daily=WORLD_ORDER.find(cc=>{const row=byCountry.get(cc);return row&&now-row.checked_at>=86400;});
         if(daily){await refreshKnownCountry(client,db,daily,now,fence);continue;}
@@ -246,7 +255,16 @@ async function refreshWorldMetadata(client:AtlasClient,db:D1Database,now:number,
         .bind(JSON.stringify(countries),page+1,now,encoded,fence.jobKey,fence.owner).run();
       continue;
     }
-    await commitMetadataGroup(db,countries,candidates,now,fence);
+    const committed=await commitMetadataGroup(db,countries,candidates,now,fence);
+    if(!committed){
+      const encoded=JSON.stringify(candidates);
+      if(new TextEncoder().encode(encoded).byteLength>40_000)throw new Error('Atlas metadata cursor too large');
+      await db.prepare(`INSERT INTO atlas_world_metadata_scan(id,countries,page,started_at,candidates_json)
+        SELECT 1,?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?5 AND owner=?6 AND state='leased' AND lease_until>?3)
+        ON CONFLICT(id) DO UPDATE SET countries=excluded.countries,page=excluded.page,started_at=excluded.started_at,candidates_json=excluded.candidates_json`)
+        .bind(JSON.stringify(countries),page,scan?.started_at??now,encoded,fence.jobKey,fence.owner).run();
+      break;
+    }
     await db.prepare(`DELETE FROM atlas_world_metadata_scan WHERE id=1 AND EXISTS(SELECT 1 FROM atlas_jobs WHERE job_key=?1 AND owner=?2 AND state='leased' AND lease_until>?3)`)
       .bind(fence.jobKey,fence.owner,now).run();
     break; // One metadata group commit per tick keeps the conservative D1 write reservation valid.

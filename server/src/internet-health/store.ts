@@ -104,6 +104,16 @@ export async function reserveAtlasTick(db:D1Database,now:number):Promise<boolean
   return false;
 }
 
+/** Reserve additional conservative D1 row writes before a large cohort replacement. */
+export async function reserveAtlasExtraWrites(db:D1Database,now:number,extra:number):Promise<boolean>{
+  if(!Number.isSafeInteger(extra)||extra<0)return false;
+  if(extra===0)return true;
+  const month=new Date(now*1000).toISOString().slice(0,7);
+  const result=await db.prepare(`UPDATE atlas_control SET month_rows_written_est=month_rows_written_est+?2
+    WHERE id=1 AND month_key=?1 AND month_rows_written_est+?2<=5000000`).bind(month,extra).run();
+  return result.meta.changes===1;
+}
+
 export async function pruneAtlas(db: D1Database, now: Date): Promise<void> {
   const cutoff = Math.floor(now.getTime() / 1000) - 42 * DAY;
   // Bound each scheduled invocation's delete work.
