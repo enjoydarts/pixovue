@@ -14,6 +14,45 @@ struct DetailCanvas : pixovue::Canvas {
 int main(){
   const char summary[]="{\"payload\":{\"version\":1,\"revision\":42,\"asOf\":\"2026-12-21T00:00:00Z\",\"quality\":\"fresh\",\"services\":[{\"id\":\"aws\",\"name\":\"AWS\",\"severity\":\"major_outage\",\"quality\":\"fresh\",\"scope\":\"global\",\"lastSuccess\":\"2026-12-21T00:00:00Z\",\"eventId\":\"e1\",\"logoHash\":\"abc\"}],\"nextCursor\":\"\"}}";
   Snapshot s{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),s));assert(s.available&&s.serviceCount==1&&!strcmp(s.revision,"42")&&!strcmp(s.services[0].name,"AWS"));
+  struct LogoEntry { char hash[65]{}; };
+  Snapshot logos{};logos.serviceCount=64;
+  char logoHashes[64][65]{};
+  for(size_t i=0;i<64;++i){std::snprintf(logoHashes[i],sizeof(logoHashes[i]),"%064x",static_cast<unsigned>(i+1));std::strcpy(logos.services[i].logoHash,logoHashes[i]);}
+  auto uncached=[](const char*){return true;};
+  assert(!std::strcmp(nextLogoHash(logos,36,uncached),logoHashes[36]));
+  auto pageCached=[&](const char* hash){return std::strcmp(hash,logoHashes[36])!=0;};
+  assert(!std::strcmp(nextLogoHash(logos,36,pageCached),logoHashes[37]));
+  auto allCached=[](const char*){return false;};
+  assert(nextLogoHash(logos,36,allCached)==nullptr);
+  logos.services[36].logoHash[0]='x';logos.services[36].logoHash[1]=0;
+  assert(!std::strcmp(nextLogoHash(logos,36,uncached),logoHashes[37]));
+  LogoEntry cache[2]{};std::strcpy(cache[0].hash,logoHashes[0]);std::strcpy(cache[1].hash,logoHashes[1]);
+  assert(logoCacheSlot(logos,cache,logoHashes[1])==1);
+  LogoEntry cachedOne[2]{};std::strcpy(cachedOne[0].hash,logoHashes[0]);
+  assert(logoCacheSlot(logos,cachedOne,logoHashes[1])==1);
+  std::strcpy(logos.services[0].logoHash,logoHashes[63]);
+  assert(logoCacheSlot(logos,cache,logoHashes[0])==0);
+  std::strcpy(logos.services[0].logoHash,logoHashes[0]);
+  assert(logoCacheSlot(logos,cache,logoHashes[2])==2);
+  std::strcpy(logos.services[36].logoHash,logoHashes[36]);
+  LogoEntry allLogos[kServices]{};
+  auto missing=[&](const char* hash){return std::none_of(std::begin(allLogos),std::end(allLogos),[&](const LogoEntry& entry){return !std::strcmp(entry.hash,hash);});};
+  for(size_t i=0;i<kServices;++i){
+    const char* hash=nextLogoHash(logos,36,missing);
+    assert(hash);
+    if(i<12)assert(!std::strcmp(hash,logoHashes[36+i]));
+    if(i==12)assert(!std::strcmp(hash,logoHashes[0]));
+    const auto slot=logoCacheSlot(logos,allLogos,hash);assert(slot<kServices);
+    std::strcpy(allLogos[slot].hash,hash);
+  }
+  for(size_t page=0;page<kServices;page+=12)assert(!nextLogoHash(logos,page,missing));
+  char changedHash[65];std::memset(changedHash,'a',64);changedHash[64]=0;
+  std::strcpy(logos.services[0].logoHash,changedHash);
+  assert(!std::strcmp(nextLogoHash(logos,36,missing),changedHash));
+  const auto replacement=logoCacheSlot(logos,allLogos,changedHash);
+  assert(replacement<kServices&&!std::strcmp(allLogos[replacement].hash,logoHashes[0]));
+  std::strcpy(allLogos[replacement].hash,changedHash);
+  assert(!nextLogoHash(logos,0,missing));
   const char world[]="{\"payload\":{\"revision\":43,\"quality\":\"partial\",\"lastSuccess\":\"2026-12-21T00:01:00Z\",\"events\":[{\"id\":\"e1\",\"title\":\"incident\",\"kind\":\"outage\",\"severity\":\"major_outage\",\"phase\":\"investigating\",\"countries\":[\"JP\"],\"asns\":[123],\"verification\":\"VERIFIED\",\"sourceUrl\":\"https://example.com\"}]}}";
   assert(!decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),s));
   Snapshot worldSnapshot{};assert(decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),worldSnapshot));assert(worldSnapshot.eventCount==1&&worldSnapshot.events[0].countryCount==1&&!strcmp(worldSnapshot.events[0].countries[0],"JP"));

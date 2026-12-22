@@ -1,5 +1,6 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <cstring>
 #include "AmbientData.hpp"
 
@@ -11,6 +12,43 @@ struct Event {char id[192]{},title[96]{},kind[24]{},severity[24]{},phase[24]{},s
 struct Update {char at[25]{},text[200]{};};
 struct Detail {Event event{};Update updates[kUpdates]{};size_t count=0;char nextCursor[128]{};};
 struct Snapshot {char revision[64]{},quality[16]{},lastSuccess[25]{},worldQuality[16]{},worldLastSuccess[25]{},nextCursor[128]{};Service services[kServices]{};Region regions[kRegions]{};Event events[kEvents]{};size_t serviceCount=0,regionCount=0,eventCount=0;bool available=false,partial=false;};
+inline bool validLogoHash(const char* hash) {
+  return strlen(hash)==64 && std::strspn(hash,"0123456789abcdef")==64;
+}
+template<typename Eligible>
+const char* nextLogoHash(const Snapshot& snapshot,size_t pageStart,Eligible eligible) {
+  const size_t count=std::min(snapshot.serviceCount,kServices);
+  pageStart=std::min(pageStart,count);
+  const size_t pageEnd=std::min(pageStart+12,count);
+  auto find=[&](size_t first,size_t last)->const char* {
+    for(size_t i=first;i<last;++i){
+      const char* hash=snapshot.services[i].logoHash;
+      if(validLogoHash(hash)&&eligible(hash))return hash;
+    }
+    return nullptr;
+  };
+  if(const char* hash=find(pageStart,pageEnd))return hash;
+  if(const char* hash=find(0,pageStart))return hash;
+  return find(pageEnd,count);
+}
+template<typename Entry,size_t Count>
+size_t logoCacheSlot(const Snapshot& snapshot,const Entry (&entries)[Count],const char* hash) {
+  size_t empty=Count;
+  for(size_t i=0;i<Count;++i){
+    if(!strcmp(entries[i].hash,hash))return i;
+    if(empty==Count&&!entries[i].hash[0])empty=i;
+  }
+  if(empty!=Count)return empty;
+  const size_t services=std::min(snapshot.serviceCount,kServices);
+  for(size_t i=0;i<Count;++i){
+    bool referenced=false;
+    for(size_t j=0;j<services;++j){
+      if(!strcmp(entries[i].hash,snapshot.services[j].logoHash)){referenced=true;break;}
+    }
+    if(!referenced)return i;
+  }
+  return Count;
+}
 inline bool copy(JsonVariantConst v,char* out,size_t n,bool required=true){const char* s=v.is<const char*>()?v.as<const char*>():nullptr;if(!s){out[0]=0;return !required;}size_t z=strlen(s);if(z>=n)return false;memcpy(out,s,z+1);return true;}
 inline bool copyDisplay(JsonVariantConst v,char* out,size_t n,bool required=true){const char* s=v.is<const char*>()?v.as<const char*>():nullptr;if(!s){out[0]=0;return !required;}size_t len=strlen(s),cap=n-1,pos=0;while(pos<len){const auto ch=static_cast<unsigned char>(s[pos]);const size_t seq=ch<0x80?1:ch<0xe0?2:ch<0xf0?3:4;if(pos+seq>len||pos+seq>cap)break;pos+=seq;}memcpy(out,s,pos);out[pos]=0;return true;}
 inline bool revision(JsonVariantConst v,char* out,size_t n){if(v.is<const char*>())return copy(v,out,n);if(v.is<uint32_t>()){int z=snprintf(out,n,"%lu",static_cast<unsigned long>(v.as<uint32_t>()));return z>0&&static_cast<size_t>(z)<n;}out[0]=0;return false;}
