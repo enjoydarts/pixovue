@@ -42,6 +42,7 @@ int main() {
   assert(selected.size == 1024 && selected.sha256[0] == 0xaa);
   assert(parse(valid, false, selected) == Status::Available && std::strcmp(selected.profile, "rgb565") == 0);
   assert(parse(manifest("2.0.0"), true, selected) == Status::NoUpdate);
+  assert(std::strcmp(selected.version, "2.0.0") == 0 && std::strcmp(selected.profile, "rgb888") == 0);
   assert(parse(manifest("2.1.0", "other-board"), true, selected) == Status::UnsupportedTarget);
   assert(parse(manifest("2.1.0", "d1001-v1", "factory"), true, selected) == Status::UnsupportedTarget);
   std::string invalidVersion = valid;

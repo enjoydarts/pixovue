@@ -159,8 +159,8 @@ inline Status parseManifest(const uint8_t* bytes, size_t length, const char* run
   if (!profiles["rgb888"].is<JsonObjectConst>() || !profiles["rgb565"].is<JsonObjectConst>() ||
       !parseProfile(profiles["rgb888"].as<JsonObjectConst>(), version, true, rgb888Offer) ||
       !parseProfile(profiles["rgb565"].as<JsonObjectConst>(), version, false, rgb565Offer)) return Status::InvalidManifest;
-  if (compareVersion(version, runningVersion) <= 0) return Status::NoUpdate;
   output = rgb888 ? rgb888Offer : rgb565Offer;
+  if (compareVersion(version, runningVersion) <= 0) return Status::NoUpdate;
   return Status::Available;
 }
 
@@ -350,6 +350,11 @@ inline Status checkRelease(bool rgb888, Offer& output, ProgressCallback callback
   if (!partition) return Status::UnsupportedTarget;
   Offer candidate{};
   const Status status = readOffer(rgb888, candidate);
+  if (status == Status::NoUpdate) {
+    output = candidate;
+    if (callback) callback({Stage::Complete, 0, 0, status}, context);
+    return status;
+  }
   if (status != Status::Available) {
     if (callback) callback({Stage::Failed, 0, 0, status}, context);
     return status;

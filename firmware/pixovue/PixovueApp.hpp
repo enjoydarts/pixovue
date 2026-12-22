@@ -378,7 +378,7 @@ class App {
       xSemaphoreTake(lock_, portMAX_DELAY);
       otaStatus_ = result;
       otaOfferValid_ = result == ota::Status::Available;
-      otaOffer_ = otaOfferValid_ ? offered : ota::Offer{};
+      otaOffer_ = (otaOfferValid_ || result == ota::Status::NoUpdate) ? offered : ota::Offer{};
       otaConfirmOpen_ = false;
       ++shared_.revision;
       xSemaphoreGive(lock_);
@@ -1663,7 +1663,7 @@ class App {
         char previous[32]{};
         const bool hasPrevious = ota::previousSlotVersion(previous);
         platform_.serial().printf("PIXOVUE OTA current=%s slot=%s latest=%s profile=%s offered=%u busy=%u stage=%u bytes=%lu/%lu ready=%u pending_verify=%u rollback=%s result=%u\n",
-          description ? description->version : "unknown", slot, offered ? offer.version : "none", offered ? offer.profile : (platform_.colorBits() == 24 ? "rgb888" : "rgb565"), unsigned(offered), unsigned(otaBusy_.load()),
+          description ? description->version : "unknown", slot, offer.version[0] ? offer.version : "none", offer.version[0] ? offer.profile : (platform_.colorBits() == 24 ? "rgb888" : "rgb565"), unsigned(offered), unsigned(otaBusy_.load()),
           unsigned(progress.stage), static_cast<unsigned long>(progress.received), static_cast<unsigned long>(progress.total),
           unsigned(ota::updateReady()), unsigned(ota::bootPendingVerification()), hasPrevious ? previous : "none", unsigned(result));
       } else if (!overflow_ && !strcmp(serialLine_, "OTACHECK")) {
@@ -2330,7 +2330,7 @@ class App {
       const esp_app_desc_t* running = esp_app_get_description();
       c.text(80, 174, 34, std::string("現在の版　") + (running ? running->version : "unknown") +
                             "　" + (platform_.colorBits() == 24 ? "RGB888" : "RGB565"), ink);
-      if (offerValid) {
+      if (offered.version[0]) {
         c.text(80, 238, 34, std::string("確認済みの最新版　") + offered.version + "　" + offered.profile, accent);
         c.text(80, 298, 26, "サイズ　" + std::to_string(offered.size) + " bytes", sub);
       } else {
