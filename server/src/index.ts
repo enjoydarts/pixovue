@@ -203,9 +203,26 @@ const unavailableReason=(source:string,now:Date,reason:string)=>json({...unavail
 async function ownerPermitted(request:Request,env:Env):Promise<boolean>{
   return permitted(request,{...env,PIXOVUE_DEVICE_TOKEN_HASHES:env.DMDATA_DEVICE_TOKEN_HASHES});
 }
+async function hasRequestBody(request:Request):Promise<boolean>{
+  const body=request.body;if(body===null)return false;
+  const reader=body.getReader();
+  try{
+    // A POST with an explicit empty stream is valid. Read only until the first
+    // byte so a malformed or oversized body is never buffered by this route.
+    for(let i=0;i<8;i++){
+      const {done,value}=await reader.read();
+      if(done)return false;
+      if(value?.byteLength)return true;
+    }
+    return true;
+  }finally{
+    try{await reader.cancel();}catch{}
+    reader.releaseLock();
+  }
+}
 async function socketResponse(request:Request,env:Env,now:Date,fetcher:typeof fetch):Promise<Response>{
   if(!await permitted(request,env)||!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
-  if(request.body!==null)return json({error:'bad_request'},400);
+  if(await hasRequestBody(request))return json({error:'bad_request'},400);
   if(env.MODE==='fixture'||env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DMDATA_API_KEY||!env.DB)
     return json({error:'dmdata_disabled'},503);
   try{

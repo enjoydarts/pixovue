@@ -33,3 +33,11 @@ CONFIG_EXPAT_XML_DTD=n
 # Keep TLS encryption in software on D1001: AES peripheral interrupt exhaustion and
 # polling-mode watchdog resets were observed under simultaneous network acquisition.
 CONFIG_MBEDTLS_HARDWARE_AES=n
+
+# Route mbedTLS heap allocations to PSRAM on this board. Internal RAM is shared
+# with the SDIO Wi-Fi host and can be fragmented by the display/network workload.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# The P4 SHA peripheral competes with network/SDIO work and has caused low-memory
+# failures during TLS handshakes; software SHA keeps this path off that peripheral.
+CONFIG_MBEDTLS_HARDWARE_SHA=n

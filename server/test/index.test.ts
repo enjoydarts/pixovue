@@ -70,6 +70,18 @@ test('enforces methods, scene paths and query allowlists', async () => {
   assert.equal((await handle(req('/v1/not-allowlisted', deviceToken), env, now)).status, 404);
 });
 
+test('DMDATA socket accepts empty POST streams but rejects nonempty bodies', async()=>{
+  const env=await authenticatedEnv({DMDATA_DEVICE_TOKEN_HASHES:await hashToken(deviceToken)});
+  const headers={Authorization:`Bearer ${deviceToken}`};
+  const emptyString=new Request('https://pixovue.test/v1/pixovue/dmdata/socket',{method:'POST',headers,body:''});
+  assert.ok(emptyString.body,'regression case must carry an empty stream');
+  assert.equal((await handle(emptyString,env,now)).status,503); // Passed body validation; fixture gate follows.
+  const explicitZero=new Request('https://pixovue.test/v1/pixovue/dmdata/socket',{method:'POST',headers:{...headers,'Content-Length':'0'},body:''});
+  assert.equal((await handle(explicitZero,env,now)).status,503);
+  const nonempty=new Request('https://pixovue.test/v1/pixovue/dmdata/socket',{method:'POST',headers,body:'x'});
+  assert.equal((await handle(nonempty,env,now)).status,400);
+});
+
 test('does not proxy Miruba when fixtures are enabled and rejects a noncanonical upstream origin', async () => {
   const env = await authenticatedEnv({ MIRUBA_DEVICE_TOKEN: deviceToken });
   let called = false;

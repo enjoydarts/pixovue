@@ -110,6 +110,9 @@ struct SharedData {
 };
 
 class App {
+  static constexpr int kChimeControlMinusX=620, kChimeControlPlusX=880;
+  static constexpr int kChimeControlWidth=230, kChimeControlHeight=80;
+  static constexpr int kChimeControlY[3]={230,320,410};
   enum class OtaAction : uint8_t { None, Check, Install, Rollback };
   resetdiag::Diagnostics resetDiagnostics_;
   uint32_t resetSampleAt_ = 0;
@@ -182,7 +185,7 @@ class App {
   disaster_render::EewNotice eewNotice_{}, displayedEew_{};
   std::atomic<uint32_t> eewGeneration_{0}, audioGeneration_{0};
   std::atomic<bool> eewConnected_{false};
-  bool eewDetail_=false;
+  bool eewDetail_=false, displayedEewConnected_=false;
   const char* renderedView_="boot";
   uint32_t shownEew_=0;
   struct AudioCommand { uint8_t volume=0; d1001::D1001Chime::Tone tone=d1001::D1001Chime::Tone::Warning; uint32_t generation=0, deadline=0; bool preview=false; char event[41]{}; };
@@ -229,6 +232,10 @@ class App {
   SemaphoreHandle_t lock_ = nullptr;
   std::atomic<uint32_t> apiRequestsInFlight_{0};
   std::atomic<bool> otaBusy_{false}, otaCancelRequested_{false};
+  SemaphoreHandle_t apiMutex_ = nullptr;
+  std::atomic<bool> eewApiPriority_{false};
+  std::atomic<int> eewTicketStatus_{0}, eewReasonCode_{0};
+  std::atomic<miruba::FetchError> eewTicketError_{miruba::FetchError::None};
   std::atomic<OtaAction> otaAction_{OtaAction::None};
   ota::Offer otaOffer_{};
   ota::Progress otaProgress_{};
@@ -269,15 +276,20 @@ class App {
                                     esp_http_client_method_t method, uint8_t* buffer, size_t capacity,
                                     int timeoutMs = 5000,
                                     miruba::transport::ContentMode contentMode = miruba::transport::ContentMode::Json,
-                                    char* observedAt = nullptr) {
+                                    char* observedAt = nullptr, bool eewPriority = false) {
+    if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
+    if (xSemaphoreTake(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
+    if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) { xSemaphoreGive(apiMutex_); return {}; }
     apiRequestsInFlight_.fetch_add(1);
     if (otaBusy_.load()) {
       apiRequestsInFlight_.fetch_sub(1);
+      xSemaphoreGive(apiMutex_);
       return {};
     }
     const auto result = miruba::fetchApi(config, path, method, buffer, capacity, timeoutMs, contentMode, observedAt);
     apiRequestsInFlight_.fetch_sub(1);
+    xSemaphoreGive(apiMutex_);
     return result;
   }
 
@@ -1301,8 +1313,11 @@ class App {
     }
     xSemaphoreGive(app.lock_);
   }
-  static void eewConnection(void* context,bool connected,const char*) {
-    auto& app=*static_cast<App*>(context);app.eewConnected_=connected;if(connected)app.seismicPending_=true;
+  static void eewConnection(void* context,bool connected,const char* reason) {
+    auto& app=*static_cast<App*>(context);app.eewConnected_=connected;
+    const char* value=reason?reason:(connected?"receiving":"unknown");
+    app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:7;
+    if(connected)app.seismicPending_=true;
   }
   void eewNetwork() {
     miruba::DmdataTransport socket(this,receiveEew,eewConnection);
@@ -1311,20 +1326,24 @@ class App {
     bool connecting=false,eligibleBefore=false;
     for(;;){
       uint32_t now=millis();
-      if(generation!=ambientGeneration_){socket.stop();connecting=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
+      if(generation!=ambientGeneration_){socket.stop();connecting=false;eewApiPriority_=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
       bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
-      if(!eligible){if(connecting){socket.stop();connecting=false;}eewConnected_=false;}
+      if(!eligible){if(connecting){socket.stop();connecting=false;}eewApiPriority_=false;eewConnected_=false;
+        if(!eewEnabled_)eewReasonCode_=10;else if(!trusted_)eewReasonCode_=11;else if(!endpoint.configured())eewReasonCode_=12;else if(ambientAuthBlocked_)eewReasonCode_=13;else eewReasonCode_=14;}
       if(eligible&&!eligibleBefore){next=regionAt=now;}
       eligibleBefore=eligible;
       if(eligible){
-        if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){socket.stop();connecting=false;eewConnected_=false;next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;}
+        if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){socket.stop();connecting=false;eewConnected_=false;eewApiPriority_=false;next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;}
         if(!connecting&&static_cast<int32_t>(now-next)>=0){
-          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000);
-          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;connecting=socket.start(reinterpret_cast<char*>(body),time(nullptr));memset(body,0,result.length);started=millis();}
+          eewApiPriority_=true;
+          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000,miruba::transport::ContentMode::Json,nullptr,true);
+          eewTicketStatus_=result.status;eewTicketError_=result.error;
+          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;connecting=socket.start(reinterpret_cast<char*>(body),time(nullptr));memset(body,0,result.length);started=millis();if(!connecting){eewReasonCode_=8;eewApiPriority_=false;}}
+          else {eewReasonCode_=9;eewApiPriority_=false;}
           if(!connecting)next=millis()+std::max<uint32_t>(30000, backoff(result,failures,60000));
         }
-        if(socket.subscribed())failures=0;
-        if(static_cast<int32_t>(now-regionAt)>=0){
+        if(socket.subscribed()){failures=0;eewApiPriority_=false;}
+        if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
           xSemaphoreTake(lock_,portMAX_DELAY);
@@ -1755,7 +1774,8 @@ class App {
           if(shownHistoryDetail_&&!strcmp(shownHistoryDetail_->event.id,selectedHistory_.id))
             observationCount=unsigned(shownHistoryDetail_->count);
         }
-        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),unsigned(disasterDetail_),disasterTab_,eewConnected_?"connected":"offline",unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
+        const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":"starting";
+        platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_reason=%s eew_http=%d eew_error=%u eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),disasterDetail_,disasterTab_,eewConnected_?"connected":"offline",reasonText,eewTicketStatus_.load(),unsigned(eewTicketError_.load()),unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
@@ -2274,9 +2294,16 @@ class App {
       c.text(80, 550, 28, "保存後の描画設定を診断へ反映", sub);
     } else if (settingsPage_ == 3) {
       c.text(80, 180, 42, std::string("毎時チャイム　") + (draft_.chime.enabled ? "ON" : "OFF"), ink);
-      c.text(80, 270, 38, "音量　" + std::to_string(draft_.chime.volumePct) + "%　 − ＋", ink);
-      c.text(80, 360, 38, "開始　" + minuteText(draft_.chime.fromMinute) + "　− ＋", ink);
-      c.text(80, 450, 38, "終了　" + minuteText(draft_.chime.untilMinute) + "　− ＋", ink);
+      c.text(80, 270, 38, "音量　" + std::to_string(draft_.chime.volumePct) + "%", ink);
+      c.text(80, 360, 38, "開始　" + minuteText(draft_.chime.fromMinute), ink);
+      c.text(80, 450, 38, "終了　" + minuteText(draft_.chime.untilMinute), ink);
+      for(int i=0;i<3;++i){
+        const int y=kChimeControlY[i];
+        c.rect(kChimeControlMinusX,y,kChimeControlWidth,kChimeControlHeight,rgb(0x394955));
+        c.text(kChimeControlMinusX+kChimeControlWidth/2,y+54,40,"−",ink,false,true);
+        c.rect(kChimeControlPlusX,y,kChimeControlWidth,kChimeControlHeight,rgb(0x394955));
+        c.text(kChimeControlPlusX+kChimeControlWidth/2,y+54,40,"＋",ink,false,true);
+      }
       c.text(80, 550, 28, chimeFailed_ ? "音声出力エラー" : "夜間・時刻未同期では鳴りません", sub);
     }
     else if (settingsPage_ == 4) {
@@ -2284,7 +2311,7 @@ class App {
       c.text(80, 270, 36, std::string("重大警報の割り込み　") + (draft_.disaster.alertInterruptEnabled ? "ON" : "OFF"), ink);
       c.text(80, 360, 36, std::string("夜間の警報取得　") + (draft_.disaster.alertNightPolling ? "ON" : "OFF"), ink);
       c.text(80, 450, 34, std::string("緊急地震速報　") + (draft_.disaster.eewEnabled ? "ON" : "OFF"), ink);
-      c.text(640, 450, 28, eewConnected_ ? "受信中" : "未接続", sub);
+      c.text(640, 450, 28, !draft_.disaster.eewEnabled ? "停止中" : !eewEnabled_ ? "保存後に接続" : eewConnected_ ? "受信中" : "未接続", sub);
       c.text(80, 510, 26, "気象庁の公式情報を確認してください", sub);
     }
     else if(settingsPage_==5){
@@ -2480,10 +2507,18 @@ class App {
       return;
     }
     if (settingsPage_ == 3) {
-      if (y < 220 && !chimeFailed_) draft_.chime.enabled = !draft_.chime.enabled;
-      else if (y < 310) draft_.chime.volumePct = std::clamp<int>(draft_.chime.volumePct + (x < 380 ? -5 : 5), 0, 100);
-      else if (y < 400) draft_.chime.fromMinute = (draft_.chime.fromMinute + (x < 380 ? 1410 : 30)) % 1440;
-      else if (y < 490) draft_.chime.untilMinute = (draft_.chime.untilMinute + (x < 380 ? 1410 : 30)) % 1440;
+      if(y<220){if(!chimeFailed_)draft_.chime.enabled=!draft_.chime.enabled;return;}
+      for(int i=0;i<3;++i){
+        if(y<kChimeControlY[i]||y>=kChimeControlY[i]+kChimeControlHeight)continue;
+        int delta=0;
+        if(x>=kChimeControlMinusX&&x<kChimeControlMinusX+kChimeControlWidth)delta=-1;
+        else if(x>=kChimeControlPlusX&&x<kChimeControlPlusX+kChimeControlWidth)delta=1;
+        else return;
+        if(i==0)draft_.chime.volumePct=std::clamp<int>(draft_.chime.volumePct+delta*5,0,100);
+        else if(i==1)draft_.chime.fromMinute=(draft_.chime.fromMinute+(delta<0?1410:30))%1440;
+        else draft_.chime.untilMinute=(draft_.chime.untilMinute+(delta<0?1410:30))%1440;
+        return;
+      }
       return;
     }
     if (y < 200) {
@@ -2513,6 +2548,11 @@ class App {
 
   void refreshDisaster(uint32_t now, time_t epoch, SceneId) {
     bool interrupt = false; int seismicTab=0;
+    const bool eewConnected = eewConnected_.load();
+    if (displayedEewConnected_ != eewConnected) {
+      displayedEewConnected_ = eewConnected;
+      dirty_ = true;
+    }
     xSemaphoreTake(lock_, portMAX_DELAY);
     if (displayedDisasterRevision_ != disasterRevision_) {
       displayedAlerts_ = disaster_.alerts;
@@ -3006,6 +3046,8 @@ class App {
       ready_ = false;
       return;
     }
+    apiMutex_ = xSemaphoreCreateMutex();
+    if (!apiMutex_) { ready_ = false; return; }
 #ifdef PIXOVUE_FIXTURE
     infraFixture();
 #endif
