@@ -33,6 +33,10 @@ int main(){
   assert(municipalityRepresentative("1342100",ogasawara));
   automatic(offshore,nullptr,&torishima,{ogasawara},736./465.);
   assert(contains(offshore.bounds,torishima)&&contains(offshore.bounds,ogasawara));
+  assert(landBoundsCoverage(offshore.bounds)>=.02);
+  assert(offshore.bounds.south<=24&&offshore.bounds.north>=45);
+  Viewport beyondJapan;GeoPoint distantEpicenter{10,160};automatic(beyondJapan,nullptr,&distantEpicenter,{ogasawara},736./465.);
+  assert(contains(beyondJapan.bounds,distantEpicenter)&&contains(beyondJapan.bounds,ogasawara));
   bool observedLandInView=false;
   for(const auto& path:assets::paths)if(path.kind==0&&path.code==1342100&&intersects(offshore.bounds,path))observedLandInView=true;
   assert(observedLandInView);

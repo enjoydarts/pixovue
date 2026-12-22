@@ -34,6 +34,11 @@ inline Bounds withAspect(Bounds b,double aspect){
  else{const double extra=(lon/target-lat)/2;b.south-=extra;b.north+=extra;}
  return b;
 }
+inline double landBoundsCoverage(Bounds b){
+ const double area=std::max(1e-9,(b.north-b.south)*(b.east-b.west));double covered=0;
+ for(const auto& path:assets::paths){if(path.kind!=0)continue;const double south=std::max(b.south,path.south/10000.),north=std::min(b.north,path.north/10000.);const double west=std::max(b.west,path.west/10000.),east=std::min(b.east,path.east/10000.);if(north>south&&east>west)covered+=(north-south)*(east-west);}
+ return covered/area;
+}
 inline void automatic(Viewport& v,const GeoPoint* local,const GeoPoint* epicenter,const std::vector<GeoPoint>& nearby,double aspect){
  v.mode=Mode::Automatic;v.zoom=1;v.panX=v.panY=0;v.bounds={20,122,46,154};
  if(!nearby.empty()){
@@ -46,6 +51,11 @@ inline void automatic(Viewport& v,const GeoPoint* local,const GeoPoint* epicente
   const double span=extent==InitialExtent::Municipality?90:extent==InitialExtent::Prefecture?240:600;
   GeoPoint center{(local->latitude+epicenter->latitude)/2,(local->longitude+epicenter->longitude)/2};v.bounds=centered(center,span,aspect);
  }else if(epicenter&&valid(*epicenter)&&epicenter->latitude>=20&&epicenter->latitude<=46&&epicenter->longitude>=122&&epicenter->longitude<=154)v.bounds=centered(*epicenter,500,aspect);
+ // Offshore reports can otherwise frame only tiny islands. Use the summed
+ // intersecting land-polygon bounding boxes as a cheap context estimate; when
+ // they cover under 2%, widen to Japan's context while preserving all points
+ // already in the automatic viewport. User-selected view modes are untouched.
+ if(landBoundsCoverage(v.bounds)<.02){const auto old=v.bounds;v.bounds=withAspect({std::min(20.,old.south),std::min(122.,old.west),std::max(46.,old.north),std::max(154.,old.east)},aspect);}
 }
 inline void pan(Viewport& v,double dx,double dy){v.mode=Mode::Manual;v.panX+=dx;v.panY+=dy;}
 inline void zoom(Viewport& v,double factor){if(std::isfinite(factor)&&factor>0){v.zoom=std::clamp(v.zoom*factor,.5,32.);v.mode=Mode::Manual;}}

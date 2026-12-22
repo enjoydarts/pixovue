@@ -1098,7 +1098,7 @@ class App {
           auto result=miruba::fetchApi(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
           xSemaphoreTake(lock_,portMAX_DELAY);
-          if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();++disasterRevision_;seismicPending_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);}else {disaster_.hasRegion=false;seismic_.reset();++disasterRevision_;}}
+          if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicPending_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();++disasterRevision_;}}
           xSemaphoreGive(lock_);regionAt=millis()+std::max<uint32_t>(ok?240000:30000,result.retryAfter*1000u);
         }
         if(socket.subscribed() && seismicPending_ && static_cast<int32_t>(now-snapshotAt)>=0){
@@ -2255,7 +2255,7 @@ class App {
     c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)c.text(1220,541,20,"次へ ›",accent,true);
     if(matching){for(size_t i=0;i<2&&quakeObservationOffset_+i<detail->count;++i){const auto& obs=detail->observations[quakeObservationOffset_+i];int y=580+int(i)*37;c.text(807,y,23,obs.name,sub);c.text(1222,y,23,std::string("震度 ")+obs.intensity,ink,true);}}
     else c.text(807,580,23,"観測値取得中",sub);
-    const char* controls[]={"自動",displayedRegion_.fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;c.rect(x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
+    const char* controls[]={"自動",displayedRegion_.lastKnown?"最終測位":displayedRegion_.fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;c.rect(x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
     c.rect(1000,667,250,43,panel);c.text(1125,697,27,"一覧に戻る",ink,false,true);disasterNavigation(c);
   }
   void drawTsunamiMap(DisplayCanvas& c){
