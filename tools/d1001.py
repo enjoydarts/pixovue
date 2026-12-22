@@ -62,13 +62,15 @@ def validate_ota_layout(csv_path):
         "ota_0": ("app", "ota_0", 0x10000, OTA_SLOT_SIZE),
         "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_SIZE),
         "otadata": ("data", "ota", 0xFF0000, 0x2000),
+        "alert_audio": ("data", "0x40", 0x1000000, 0x100000),
     }
     if any(rows.get(name) != value for name, value in expected.items()):
         raise RuntimeError("D1001 OTA partition layout does not match ab-v1 or changes NVS/PHY")
     spans = sorted((offset, offset + size, name) for name, (_, _, offset, size) in rows.items())
     if spans[-1][1] > 0x2000000 or any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise RuntimeError("D1001 partition layout overlaps or exceeds 32 MiB flash")
-    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_SIZE, "otadata": 0x2000}
+    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_SIZE, "otadata": 0x2000,
+            "alert_audio": 0x100000}
 
 
 def build_ota_release_manifest(release_version, profiles):

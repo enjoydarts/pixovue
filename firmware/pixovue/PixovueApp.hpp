@@ -225,6 +225,7 @@ class App {
   std::atomic<uint32_t> ambientGeneration_{1}, ambientEnabledMask_{0};
   std::atomic<bool> ambientAuthBlocked_{false}, chimeFailed_{false};
   std::atomic<bool> chimeEnabled_{false};
+  std::atomic<uint32_t> customWarningSamples_{0}, customWarningPlays_{0};
   QueueHandle_t chimeQueue_ = nullptr;
   char lastNewsId_[96]{};
   char newsSeen_[10][96]{};
@@ -464,6 +465,7 @@ class App {
     auto& app = *static_cast<App*>(context);
     using Player=d1001::D1001Chime;
     Player player;
+    if (player.customWarningAvailable()) app.customWarningSamples_ = player.customWarningSamples();
     std::vector<AudioCommand> pending;
     auto priority=[](const AudioCommand& c){return Player::priority(c.tone,c.preview);};
     auto collect=[&](){
@@ -479,11 +481,16 @@ class App {
       collect();
       if(!pending.empty()){
         AudioCommand alarm=pending.front();pending.erase(pending.begin());
-        if(!player.begin()||!player.play(alarm.volume,alarm.tone,[&](){
+        const bool played=player.begin()&&player.play(alarm.volume,alarm.tone,[&](){
           if(!app.audioAllowed(alarm))return false;
           collect();
           return pending.empty()||priority(pending.front())<=priority(alarm);
-        }))app.chimeFailed_=true;
+        });
+        if(!played)app.chimeFailed_=true;
+        if (alarm.tone == Player::Tone::Warning) {
+          app.customWarningSamples_ = player.customWarningAvailable() ? player.customWarningSamples() : 0;
+          if (played && player.lastWarningWasCustom()) ++app.customWarningPlays_;
+        }
         continue;
       }
       uint8_t volume=0;
@@ -1765,6 +1772,12 @@ class App {
         dirty_=true;platform_.serial().println("PIXOVUE INFRA OK");
       }
 #endif
+      else if (!overflow_ && !strcmp(serialLine_,"AUDIOSTATUS")) {
+        platform_.serial().printf("PIXOVUE AUDIO warning=%s samples=%lu custom_completed=%lu failed=%u\n",
+            customWarningSamples_.load() ? "custom" : "synthetic",
+            static_cast<unsigned long>(customWarningSamples_.load()),
+            static_cast<unsigned long>(customWarningPlays_.load()), unsigned(chimeFailed_.load()));
+      }
       else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
         unsigned landPaths=0, observationCount=0;
         if(disasterDetail_&&disasterTab_==2&&historyMap_&&quakeViewportReady_){
@@ -2336,7 +2349,7 @@ class App {
       c.text(640,490,30,std::string("全国警報音　")+(d.nationwideWarning?"ON":"OFF"),ink);
       c.rect(80,528,510,68,rgb(0x394955));c.text(110,574,32,"警報音を試聴（テスト）",accent);
       c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"予報音を試聴（テスト）",accent);
-      c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
+      c.text(80,654,25,chimeFailed_?"音声出力不可":customWarningSamples_.load()?"登録した警報音を使用・試聴はテスト音です。":"試聴はテスト音です。実際の警報ではありません。",sub);
     }
     else if(settingsPage_==6){
       const auto& d=draft_.disaster;

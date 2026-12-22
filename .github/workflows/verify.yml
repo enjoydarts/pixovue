@@ -31,6 +31,11 @@ jobs:
             exit 1
           fi
           python3 tests/test_d1001_manifest.py
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3 tests/test_alert_audio.py
           echo "value=$value" >> "$GITHUB_OUTPUT"
   host:
     runs-on: ubuntu-latest

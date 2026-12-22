@@ -34,7 +34,7 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_validates_ab_partition_layout_and_preserves_nvs_phy(self):
         root = Path(__file__).resolve().parents[1]
         layout = validate_ota_layout(root / "firmware/D1001/partitions.csv")
-        self.assertEqual(layout, {"ota_0": 0x7F0000, "ota_1": 0x7F0000, "otadata": 0x2000})
+        self.assertEqual(layout, {"ota_0": 0x7F0000, "ota_1": 0x7F0000, "otadata": 0x2000, "alert_audio": 0x100000})
         with tempfile.TemporaryDirectory() as directory:
             bad = Path(directory) / "partitions.csv"
             bad.write_text((root / "firmware/D1001/partitions.csv").read_text().replace("0x9000,0x6000", "0xA000,0x6000"))

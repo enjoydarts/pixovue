@@ -60,7 +60,7 @@ Check `firmware_version`, `source_commit` and the binary SHA-256 in the manifest
 
 ## Enable OTA from an existing USB installation
 
-OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. The new table keeps the existing NVS at `0x9000`/`0x6000` and PHY data at `0xf000`/`0x1000`, uses `ota_0` at `0x10000`, `ota_1` at `0x800000`, and puts the two-sector OTA selector at `0xFF0000`. Both app slots end below 16 MiB, where the current ESP32-P4 flash access path remains supported. The build rejects app images larger than either 0x7F0000-byte slot or a bootloader larger than the space before the partition table.
+OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. The new table keeps the existing NVS at `0x9000`/`0x6000` and PHY data at `0xf000`/`0x1000`, uses `ota_0` at `0x10000`, `ota_1` at `0x800000`, and puts the two-sector OTA selector at `0xFF0000`. Both app slots end below 16 MiB. A 1 MiB `alert_audio` data partition starts at `0x1000000` for an optional user-provisioned warning sound. The build checks the fixed OTA layout, custom partition bounds and overlaps, and app-slot size.
 
 When migrating from the earlier single-app partition table, connect by USB and first verify the device and generated flash arguments. After confirming the device, erase only the previously unused new OTA selector, then flash the new bootloader, partition table and app. Do not run a whole-chip erase; it would delete NVS settings. With blank OTA data and no factory partition, ESP-IDF 5.4 boots `ota_0`. The `otadata` location and selection behavior follow the [ESP-IDF 5.4 OTA guide](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32p4/api-reference/system/ota.html).
 
@@ -74,6 +74,32 @@ esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
 ```
 
 The USB commands above are for the initial migration or full recovery. After migration, use the device OTA flow, which writes and selects only the inactive app slot; do not manually write an app image to `0x10000` while an OTA installation is active. Rollback support is enabled; a new image must pass its first-boot self-test and mark itself valid or ESP-IDF will revert to the previous app on a later reboot. A v2.0.0 image uses the old `factory` layout and cannot be selected by OTA after this migration. To return to it, use USB to restore its bootloader, old partition table and app from the v2.0.0 full-flash ZIP; the unchanged NVS region remains at the same address.
+
+## Install a private warning sound
+
+The optional sound is stored in the `alert_audio` partition, outside both OTA slots. The public repository does not contain an audio recording. This asset is used for the EEW warning alert. EEW forecast, tsunami, and hourly chime sounds continue using the built-in tones.
+
+On a computer with `ffmpeg` installed, convert a WAV you are authorized to use into a 1 MiB private partition image:
+
+```sh
+python3 tools/alert_audio.py /path/to/your-warning.wav /tmp/pixovue-alert-audio.bin
+```
+
+For a device already using the 32 MiB D1001 partition layout, write only the audio partition:
+
+```sh
+python -m esptool --chip esp32p4 --port /dev/ttyUSB0 write_flash --flash-size 32MB 0x1000000 /tmp/pixovue-alert-audio.bin
+```
+
+For the one-time partition-table update, first verify the connected board and confirm that its flash is 32 MiB. Then write the partition table and audio data at their respective offsets:
+
+```sh
+python -m esptool --chip esp32p4 --port /dev/ttyUSB0 write_flash --flash-size 32MB \
+  0x8000 build/PixovueD1001/partition_table/partition-table.bin \
+  0x1000000 /tmp/pixovue-alert-audio.bin
+```
+
+These commands write the partition table and audio data only. Do not use whole-chip erase. Existing NVS, PHY data, OTA selector, and both app slots retain their current offsets. Keep the converted image private and back it up separately. OTA app updates preserve the installed sound. Use the read-only `AUDIOSTATUS` serial command to check whether the EEW warning sound is installed and valid.
 
 ## Navigate and configure
 

@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <esp_partition.h>
 
 #include "esp_codec_dev.h"
 #include "esp32_p4_re_terminal_d1001.h"
@@ -43,11 +45,26 @@ class D1001Chime {
     }
   }
   static bool tsunami(Tone tone) {return tone==Tone::TsunamiWarning||tone==Tone::TsunamiAdvisory;}
+  bool customWarningAvailable() { return validatePersonalWarning(); }
+  uint32_t customWarningSamples() const { return warningSampleCount_; }
+  bool lastWarningWasCustom() const { return lastWarningWasCustom_; }
   template<typename Continue>
   bool play(uint8_t volumePct, Tone tone, Continue keepPlaying) {
     if (!opened_ || !codec_ || volumePct > 100) return false;
     if (!volumePct) return true;
     if (esp_codec_dev_set_out_vol(codec_, volumePct) != ESP_CODEC_DEV_OK) return false;
+    lastWarningWasCustom_ = false;
+    if (tone == Tone::Warning && validatePersonalWarning()) {
+      const auto result = playPersonalWarning(keepPlaying);
+      if (result == PersonalWarningResult::Completed) {
+        lastWarningWasCustom_ = true;
+        return true;
+      }
+      if (result == PersonalWarningResult::Interrupted) return true;
+      if (result == PersonalWarningResult::CodecFailed) return false;
+      warningAssetValid_ = false;
+      warningSampleCount_ = 0;
+    }
     constexpr float chime[] = {523.25f,659.25f,783.99f};
     constexpr float forecast[] = {440.f,587.33f,440.f};
     constexpr float warning[] = {880.f,660.f,880.f,660.f,880.f,660.f};
@@ -77,7 +94,53 @@ class D1001Chime {
 
  private:
   static constexpr uint32_t kSampleRate = 16'000;
+  enum class PersonalWarningResult { Completed, Interrupted, ReadFailed, CodecFailed };
+  bool validatePersonalWarning() {
+    if (warningValidated_) return warningAssetValid_;
+    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+        ESP_PARTITION_SUBTYPE_ANY, "alert_audio");
+    if (!partition || partition->size < 20) { warningValidated_ = true; return false; }
+    uint8_t header[20]{};
+    if (esp_partition_read(partition, 0, header, sizeof(header)) != ESP_OK ||
+        memcmp(header, "PVWAV16\0", 8) || header[8] != 1 || header[9] || header[10] || header[11]) { warningValidated_ = true; return false; }
+    const uint32_t sampleCount = uint32_t(header[12]) | uint32_t(header[13]) << 8 |
+        uint32_t(header[14]) << 16 | uint32_t(header[15]) << 24;
+    const uint32_t expectedCrc = uint32_t(header[16]) | uint32_t(header[17]) << 8 |
+        uint32_t(header[18]) << 16 | uint32_t(header[19]) << 24;
+    if (!sampleCount || sampleCount > (partition->size - 20) / 2) { warningValidated_ = true; return false; }
+    uint32_t crc = 0xffffffffu;
+    std::array<uint8_t,640> bytes{};
+    for (uint32_t offset = 0; offset < sampleCount * 2; ) {
+      const size_t count = std::min<size_t>(bytes.size(), sampleCount * 2 - offset);
+      if (esp_partition_read(partition, 20 + offset, bytes.data(), count) != ESP_OK) { warningValidated_ = true; return false; }
+      for (size_t i=0;i<count;++i) { crc ^= bytes[i]; for(int bit=0;bit<8;++bit) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1u))); }
+      offset += count;
+    }
+    if (~crc != expectedCrc) { warningValidated_ = true; return false; }
+    warningAssetValid_ = true;
+    warningValidated_ = true;
+    warningSampleCount_ = sampleCount;
+    return true;
+  }
+  template<typename Continue>
+  PersonalWarningResult playPersonalWarning(Continue keepPlaying) {
+    const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+        ESP_PARTITION_SUBTYPE_ANY, "alert_audio");
+    if (!partition || partition->size < 20) return PersonalWarningResult::ReadFailed;
+    const uint32_t sampleCount = warningSampleCount_;
+    std::array<int16_t,320> pcm{};
+    for (uint32_t frame=0;frame<sampleCount;frame+=pcm.size()) {
+      if(!keepPlaying())return PersonalWarningResult::Interrupted;
+      const size_t samples=std::min<size_t>(pcm.size(),sampleCount-frame);
+      if(esp_partition_read(partition,20+frame*2,pcm.data(),samples*2)!=ESP_OK)return PersonalWarningResult::ReadFailed;
+      if(esp_codec_dev_write(codec_,pcm.data(),samples*2)!=ESP_CODEC_DEV_OK)return PersonalWarningResult::CodecFailed;
+    }
+    return PersonalWarningResult::Completed;
+  }
   esp_codec_dev_handle_t codec_ = nullptr;
   bool attempted_ = false, opened_ = false;
+  bool warningAssetValid_ = false;
+  bool warningValidated_ = false, lastWarningWasCustom_ = false;
+  uint32_t warningSampleCount_ = 0;
 };
 }  // namespace pixovue::d1001
