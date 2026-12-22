@@ -34,6 +34,35 @@ struct ChimeConfig {
   uint16_t fromMinute = 540;
   uint16_t untilMinute = 1260;
 };
+namespace audio_controls {
+struct Rect {
+  int x = 0, y = 0, width = 0, height = 0;
+  constexpr bool contains(int px, int py) const {
+    return px >= x && px < x + width && py >= y && py < y + height;
+  }
+};
+inline constexpr int buttonWidth = 120, buttonHeight = 74;
+inline constexpr int rowY[2] = {205, 287};
+inline constexpr int minusX[2] = {350, 930}, plusX[2] = {490, 1070};
+inline constexpr Rect button(bool plus, int column, int row) {
+  if (column < 0 || column > 1 || row < 0 || row > 1) return {};
+  return {plus ? plusX[column] : minusX[column], rowY[row], buttonWidth, buttonHeight};
+}
+struct Hit {
+  int delta = 0, column = -1, row = -1;
+  constexpr explicit operator bool() const { return delta != 0; }
+};
+inline constexpr Hit hitAt(int x, int y) {
+  for (int row = 0; row < 2; ++row) for (int column = 0; column < 2; ++column) {
+    if (button(false, column, row).contains(x, y)) return {-5, column, row};
+    if (button(true, column, row).contains(x, y)) return {5, column, row};
+  }
+  return {};
+}
+inline constexpr uint8_t adjustPercent(uint8_t value, int delta) {
+  return static_cast<uint8_t>(std::clamp<int>(static_cast<int>(value) + delta, 0, 100));
+}
+}
 struct DisasterConfig {
   bool weatherAlertsEnabled = true;
   bool alertInterruptEnabled = true;

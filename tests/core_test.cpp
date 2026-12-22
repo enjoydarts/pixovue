@@ -9,6 +9,18 @@ int main() {
   assert(marketDate(0) == "—");
   Settings s;
   assert(valid(s));
+  for(int row=0;row<2;++row)for(int column=0;column<2;++column){
+    const auto minus=audio_controls::button(false,column,row),plus=audio_controls::button(true,column,row);
+    const auto down=audio_controls::hitAt(minus.x+minus.width/2,minus.y+minus.height/2);
+    const auto up=audio_controls::hitAt(plus.x+plus.width/2,plus.y+plus.height/2);
+    assert(down.delta==-5&&down.column==column&&down.row==row);
+    assert(up.delta==5&&up.column==column&&up.row==row);
+    assert(audio_controls::hitAt(minus.x-1,minus.y+minus.height/2).delta==0);
+    assert(audio_controls::hitAt(plus.x+plus.width,plus.y+plus.height/2).delta==0);
+    assert(audio_controls::hitAt(minus.x,minus.y+minus.height).delta==0);
+  }
+  assert(audio_controls::adjustPercent(95,5)==100&&audio_controls::adjustPercent(100,5)==100);
+  assert(audio_controls::adjustPercent(5,-5)==0&&audio_controls::adjustPercent(0,-5)==0);
   assert(s.rotation[5].enabled && !s.rotation[6].enabled && !s.chime.enabled);
   auto broken = s;
   broken.rotation[1].id = SceneId::Clock;

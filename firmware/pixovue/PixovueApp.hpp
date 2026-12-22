@@ -2318,10 +2318,17 @@ class App {
       const auto& d=draft_.disaster;
       c.text(80,164,32,std::string("警報音　")+(d.warningSound?"ON":"OFF"),ink);
       c.text(640,164,32,std::string("予報音　")+(d.forecastSound?"ON":"OFF"),ink);
-      c.text(80,245,32,"警報昼　"+std::to_string(d.warningDay)+"%　− ＋",ink);
-      c.text(640,245,32,"予報昼　"+std::to_string(d.forecastDay)+"%　− ＋",ink);
-      c.text(80,326,32,"警報夜　"+std::to_string(d.warningNight)+"%　− ＋",ink);
-      c.text(640,326,32,"予報夜　"+std::to_string(d.forecastNight)+"%　− ＋",ink);
+      c.text(80,252,32,"警報昼　"+std::to_string(d.warningDay)+"%",ink);
+      c.text(640,252,32,"予報昼　"+std::to_string(d.forecastDay)+"%",ink);
+      c.text(80,333,32,"警報夜　"+std::to_string(d.warningNight)+"%",ink);
+      c.text(640,333,32,"予報夜　"+std::to_string(d.forecastNight)+"%",ink);
+      for(int row=0;row<2;++row)for(int col=0;col<2;++col){
+        const auto minus=audio_controls::button(false,col,row),plus=audio_controls::button(true,col,row);
+        c.rect(minus.x,minus.y,minus.width,minus.height,rgb(0x394955));
+        c.text(minus.x+minus.width/2,minus.y+46,38,"−",ink,false,true);
+        c.rect(plus.x,plus.y,plus.width,plus.height,rgb(0x394955));
+        c.text(plus.x+plus.width/2,plus.y+46,38,"＋",ink,false,true);
+      }
       c.text(80,408,32,std::string("夜間警報音　")+(d.nightWarning?"ON":"OFF"),ink);
       c.text(640,408,32,std::string("夜間予報音　")+(d.nightForecast?"ON":"OFF"),ink);
       constexpr const char* intensity[]={"0","1","2","3","4","5弱","5強","6弱","6強","7"};
@@ -2335,10 +2342,17 @@ class App {
       const auto& d=draft_.disaster;
       c.text(80,164,32,std::string("津波警報音　")+(d.tsunamiWarningSound?"ON":"OFF"),ink);
       c.text(640,164,32,std::string("津波注意報音　")+(d.tsunamiAdvisorySound?"ON":"OFF"),ink);
-      c.text(80,245,32,"警報昼　"+std::to_string(d.tsunamiWarningDay)+"%　− ＋",ink);
-      c.text(640,245,32,"注意報昼　"+std::to_string(d.tsunamiAdvisoryDay)+"%　− ＋",ink);
-      c.text(80,326,32,"警報夜　"+std::to_string(d.tsunamiWarningNight)+"%　− ＋",ink);
-      c.text(640,326,32,"注意報夜　"+std::to_string(d.tsunamiAdvisoryNight)+"%　− ＋",ink);
+      c.text(80,252,32,"警報昼　"+std::to_string(d.tsunamiWarningDay)+"%",ink);
+      c.text(640,252,32,"注意報昼　"+std::to_string(d.tsunamiAdvisoryDay)+"%",ink);
+      c.text(80,333,32,"警報夜　"+std::to_string(d.tsunamiWarningNight)+"%",ink);
+      c.text(640,333,32,"注意報夜　"+std::to_string(d.tsunamiAdvisoryNight)+"%",ink);
+      for(int row=0;row<2;++row)for(int col=0;col<2;++col){
+        const auto minus=audio_controls::button(false,col,row),plus=audio_controls::button(true,col,row);
+        c.rect(minus.x,minus.y,minus.width,minus.height,rgb(0x394955));
+        c.text(minus.x+minus.width/2,minus.y+46,38,"−",ink,false,true);
+        c.rect(plus.x,plus.y,plus.width,plus.height,rgb(0x394955));
+        c.text(plus.x+plus.width/2,plus.y+46,38,"＋",ink,false,true);
+      }
       c.rect(80,528,510,68,rgb(0x394955));c.text(110,574,32,"津波警報音を試聴",accent);
       c.rect(640,528,530,68,rgb(0x394955));c.text(670,574,32,"津波注意報音を試聴",accent);
       c.text(80,654,25,chimeFailed_?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
@@ -2478,8 +2492,7 @@ class App {
     if(settingsPage_==6){
       auto& d=draft_.disaster;
       if(y<200){if(x<600)d.tsunamiWarningSound=!d.tsunamiWarningSound;else d.tsunamiAdvisorySound=!d.tsunamiAdvisorySound;}
-      else if(y<283){auto& v=x<600?d.tsunamiWarningDay:d.tsunamiAdvisoryDay;v=std::clamp<int>(v+(x%600<350?-5:5),0,100);}
-      else if(y<365){auto& v=x<600?d.tsunamiWarningNight:d.tsunamiAdvisoryNight;v=std::clamp<int>(v+(x%600<350?-5:5),0,100);}
+      else if(y<365){const auto hit=audio_controls::hitAt(x,y);if(hit){auto& v=hit.row==0?(hit.column==0?d.tsunamiWarningDay:d.tsunamiAdvisoryDay):(hit.column==0?d.tsunamiWarningNight:d.tsunamiAdvisoryNight);v=audio_controls::adjustPercent(v,hit.delta);}}
       else if(y>=528&&y<610&&alarmQueue_&&!eewDetail_){
         AudioCommand test{x<600?d.tsunamiWarningDay:d.tsunamiAdvisoryDay,x<600?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000,true};
         xQueueSend(alarmQueue_,&test,0);editNotice_="テスト音を再生中";
@@ -2489,8 +2502,7 @@ class App {
     if (settingsPage_ == 5) {
       auto& d = draft_.disaster;
       if (y < 200) { if(x<600)d.warningSound=!d.warningSound;else d.forecastSound=!d.forecastSound; }
-      else if (y < 283) { auto& v=x<600?d.warningDay:d.forecastDay;v=std::clamp<int>(v+(x%600<350?-5:5),0,100); }
-      else if (y < 365) { auto& v=x<600?d.warningNight:d.forecastNight;v=std::clamp<int>(v+(x%600<350?-5:5),0,100); }
+      else if (y < 365) {const auto hit=audio_controls::hitAt(x,y);if(hit){auto& v=hit.row==0?(hit.column==0?d.warningDay:d.forecastDay):(hit.column==0?d.warningNight:d.forecastNight);v=audio_controls::adjustPercent(v,hit.delta);}}
       else if (y < 445) { if(x<600)d.nightWarning=!d.nightWarning;else d.nightForecast=!d.nightForecast; }
       else if (y < 525) { if(x<600)d.forecastThreshold=3+(d.forecastThreshold-3+1)%7;else d.nationwideWarning=!d.nationwideWarning; }
       else if (y < 610 && alarmQueue_ && !eewDetail_) {
