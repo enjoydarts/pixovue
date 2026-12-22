@@ -1510,6 +1510,16 @@ class App {
         platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu logos=%u detail_ready=%u detail_failed=%u logo_targets=%u logo_ready=%u page_targets=%u page_ready=%u logo_downloads=%u logo_payload_bytes=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(pageStart/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})),unsigned(infraDetailReady_),unsigned(infraDetailFailed_),logoTargets,logoReady,pageTargets,pageReady,infraLogoDownloads_,static_cast<unsigned long>(payloadBytes));
         xSemaphoreGive(lock_);
       }
+      else if (!overflow_ && !strcmp(serialLine_,"HEALTHSTATUS")) {
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        const auto snapshot=internetHealthPublished_;
+        const auto* country=snapshot?internet_health::find(*snapshot,internetHealthCountry_):nullptr;
+        const auto* family=country?(internetHealthIpv6_?&country->v6:&country->v4):nullptr;
+        const unsigned roots=family?unsigned(std::count_if(std::begin(family->roots),std::end(family->roots),[](const auto& root){return root.measurement!=0;})):0;
+        platform_.serial().printf("PIXOVUE HEALTH enabled=%u countries=%u unavailable=%u stale=%u synthetic=%u selected=%s af=%u root=%u roots=%u quality=%u state=%u window_end=%lld fetched_at=%lld\n",
+          unsigned(enabled(SceneId::InternetHealth)),unsigned(snapshot?snapshot->count:0),unsigned(!snapshot||snapshot->unavailable),unsigned(snapshot&&(snapshot->stale||time(nullptr)>snapshot->expiresAt)),unsigned(snapshot&&snapshot->synthetic),internetHealthCountry_,internetHealthIpv6_?6u:4u,unsigned(internetHealthRoot_),roots,unsigned(family?family->quality:internet_health::Quality::Unknown),unsigned(family?family->state:internet_health::State::Unknown),static_cast<long long>(snapshot?snapshot->windowEnd:0),static_cast<long long>(snapshot?snapshot->fetchedAt:0));
+        xSemaphoreGive(lock_);
+      }
 #ifdef PIXOVUE_FIXTURE
       else if(!overflow_&&!strncmp(serialLine_,"INFRA ",6)){
         const char* name=serialLine_+6;
@@ -2848,12 +2858,13 @@ class App {
           }
           xSemaphoreGive(lock_);
         }
-      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&controller_.scene()==SceneId::InternetHealth){
-        controller_.holdCurrent(now);
-        if(touchTravel_>50){if(std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){internetHealthIpv6_=!internetHealthIpv6_;dirty_=true;}}
-        else if(touch.y>=14&&touch.y<76&&touch.x>=890&&touch.x<1025)internetHealthIpv6_=!internetHealthIpv6_;
-        else if(touch.y>=14&&touch.y<76&&touch.x>=1032){internetHealthRoot_=std::min<size_t>(2,size_t((touch.x-1032)/66));}
-        else if(touch.x>=32&&touch.x<856&&touch.y>=104&&touch.y<580){const char* code=infra_world::countryAt(touch.x,touch.y,32,104,824,476);if(code)strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));}
+      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&controller_.scene()==SceneId::InternetHealth&&
+                touchTravel_<24&&now-downAt_<800&&
+                ((touch.y>=14&&touch.y<76&&((touch.x>=890&&touch.x<1025)||(touch.x>=1032&&touch.x<1228)))||
+                 (touch.x>=32&&touch.x<856&&touch.y>=104&&touch.y<580))){
+        if(touch.y>=14&&touch.y<76&&touch.x<1025){controller_.holdCurrent(now);internetHealthIpv6_=!internetHealthIpv6_;}
+        else if(touch.y>=14&&touch.y<76&&touch.x>=1032){controller_.holdCurrent(now);internetHealthRoot_=std::min<size_t>(2,size_t((touch.x-1032)/66));}
+        else if(touch.x>=32&&touch.x<856&&touch.y>=104&&touch.y<580){const char* code=infra_world::countryAt(touch.x,touch.y,32,104,824,476);if(code){controller_.holdCurrent(now);strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));}else controller_.togglePause(now);}
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
