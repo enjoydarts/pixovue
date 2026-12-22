@@ -23,6 +23,7 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_attr.h"
 #include "esp_wifi.h"
 #include "freertos/semphr.h"
 #include "generated/Layout.hpp"
@@ -287,7 +288,7 @@ class DevicePlatform {
   uint32_t transferMicros_ = 0;
   size_t transferBytes_ = 0;
   SemaphoreHandle_t transferDone_ = nullptr;
-  static bool transferComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void* context) {
+  static bool IRAM_ATTR transferComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void* context) {
     BaseType_t wake = pdFALSE;
     xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(context), &wake);
     return wake == pdTRUE;

@@ -233,6 +233,11 @@ class App {
   SemaphoreHandle_t lock_ = nullptr;
   std::atomic<uint32_t> apiRequestsInFlight_{0};
   std::atomic<bool> otaBusy_{false}, otaCancelRequested_{false};
+  std::atomic<bool> otaInstallScreen_{false}, otaScreenReady_{false};
+  bool otaScreenDrawn_ = false;
+  uint32_t otaScreenAt_ = 0;
+  unsigned otaScreenPercent_ = 0;
+  ota::Stage otaScreenStage_ = ota::Stage::Checking;
   SemaphoreHandle_t apiMutex_ = nullptr;
   std::atomic<bool> eewApiPriority_{false};
   std::atomic<int> eewTicketStatus_{0}, eewReasonCode_{0};
@@ -305,7 +310,7 @@ class App {
                          progress.status != app.otaProgress_.status ||
                          percent(progress) != percent(app.otaProgress_);
     app.otaProgress_ = progress;
-    if (changed) ++app.shared_.revision;
+    if (changed && !app.otaInstallScreen_.load()) ++app.shared_.revision;
     xSemaphoreGive(app.lock_);
   }
 
@@ -404,6 +409,13 @@ class App {
       xSemaphoreGive(lock_);
       if (available) {
         otaCancelRequested_ = false;
+        xSemaphoreTake(lock_, portMAX_DELAY);
+        otaProgress_ = {ota::Stage::Checking, 0, offer.size, ota::Status::Available};
+        xSemaphoreGive(lock_);
+        otaScreenReady_ = false;
+        otaInstallScreen_ = true;
+        const uint32_t screenWait = millis();
+        while (!otaScreenReady_.load() && millis() - screenWait < 2000) vTaskDelay(pdMS_TO_TICKS(20));
         result = ota::install(offer, platform_.colorBits() == 24, otaProgressCallback, this, &otaCancelRequested_);
         otaSetResult(result);
       } else {
@@ -415,7 +427,7 @@ class App {
       otaSetResult(result);
     }
     if (result == ota::Status::RebootRequired) otaRestartAt_ = millis() + 1500;
-    else otaBusy_ = false;
+    else { otaInstallScreen_ = false; otaBusy_ = false; }
   }
 
   static void onTime(struct timeval*) {
@@ -2251,6 +2263,49 @@ class App {
     }
     xSemaphoreGive(lock_);
   }
+  void drawOtaInstallScreen(uint32_t now) {
+    ota::Offer offer{};
+    ota::Progress progress{};
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    offer = otaOffer_;
+    progress = otaProgress_;
+    xSemaphoreGive(lock_);
+    const unsigned percent = progress.total ? std::min<uint64_t>(100, uint64_t(progress.received) * 100 / progress.total) : 0;
+    const bool first = !otaScreenDrawn_;
+    const bool stageChanged = progress.stage != otaScreenStage_;
+    if (!first && !stageChanged && (now - otaScreenAt_ < 1500 || percent == otaScreenPercent_)) return;
+
+    const auto bg = rgb(0x101b32), ink = rgb(0xf2f5f8), sub = rgb(0x9fb6cc), accent = rgb(0x73e2bf);
+    DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering,
+                         controller_.scene(), false);
+    if (first) {
+      renderResources_.invalidateClock();
+      renderResources_.invalidateStatus();
+      deviceStatusDrawn_ = false;
+      canvas.fill(bg);
+      canvas.text(640, 178, 56, "ファームウェアを更新中", ink, false, true);
+      canvas.text(640, 244, 36, std::string("Pixovue v") + offer.version, sub, false, true);
+      canvas.text(640, 715, 32, "電源を切らずにお待ちください", ink, false, true);
+    }
+    canvas.rect(100, 300, 1080, 350, bg);
+    canvas.text(640, 368, 36, progress.stage == ota::Stage::Downloading ? "ダウンロード・書き込み中" : otaStageText(progress.stage), sub, false, true);
+    canvas.rect(160, 418, 960, 32, rgb(0x394955));
+    if (percent) canvas.rect(160, 418, 960 * percent / 100, 32, accent);
+    canvas.text(640, 520, 48, std::to_string(percent) + "%", ink, false, true);
+    if (progress.stage == ota::Stage::Downloading) {
+      canvas.rect(450, 572, 380, 68, rgb(0x394955));
+      canvas.text(640, 620, 30, "更新を中止", ink, false, true);
+    }
+    if (first) platform_.update();
+    else platform_.update(100, 300, 1080, 350);
+    renderedView_ = "ota";
+    otaScreenDrawn_ = true;
+    otaScreenReady_ = true;
+    otaScreenAt_ = now;
+    otaScreenPercent_ = percent;
+    otaScreenStage_ = progress.stage;
+  }
+
   void drawSettings(DisplayCanvas& c) {
     const auto bg = rgb(0x101b32), ink = rgb(0xf2f5f8), sub = rgb(0x9fb6cc), accent = rgb(0x73e2bf);
     c.fill(bg);
@@ -3162,6 +3217,23 @@ class App {
     if (controller_.chimeDue() && !chimeFailed_ && chimeQueue_) {
       const uint8_t volume = settings_.chime.volumePct;
       xQueueOverwrite(chimeQueue_, &volume);
+    }
+    if (otaInstallScreen_.load()) {
+      refreshDisaster(now, epoch, controller_.scene());
+      if (!eewDetail_) {
+        const auto sample = platform_.touch();
+        if (otaScreenDrawn_ && sample.released && sample.x >= 450 && sample.x < 830 &&
+            sample.y >= 572 && sample.y < 640 && otaScreenStage_ == ota::Stage::Downloading) {
+          otaCancelRequested_ = true;
+        }
+        touchDown_ = false;
+        drawOtaInstallScreen(now);
+        return;
+      }
+    }
+    if (otaScreenDrawn_) {
+      otaScreenDrawn_ = false;
+      dirty_ = true;
     }
     const auto touch = platform_.touch();
     const bool mapOpen=disasterDetail_&&((disasterTab_==2&&historyMap_)||(disasterTab_==3&&disasterPage_==0))&&!eewDetail_;
