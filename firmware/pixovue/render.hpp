@@ -50,6 +50,11 @@ struct Canvas {
     if (alpha >= 128) rect(x, y, w, h, color);
   }
   virtual void clockBackdrop() {}
+  // Expensive map renderers call this at bounded intervals. Host canvases keep
+  // the default no-op; hardware canvases may yield to the system task.
+  virtual void renderCheckpoint() {}
+  virtual bool restoreCachedRegion(uint64_t, int, int, int, int) { return false; }
+  virtual void captureCachedRegion(uint64_t, int, int, int, int) {}
   virtual bool mapPng(int, int, int, int, const uint8_t*, size_t) { return false; }
   virtual bool logoPng(int, int, int, const uint8_t*, size_t) { return false; }
 };

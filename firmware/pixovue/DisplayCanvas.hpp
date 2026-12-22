@@ -18,6 +18,11 @@ struct RenderResources {
   int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
   uint8_t* statusBase = nullptr;
   size_t statusCapacity = 0;
+  uint8_t* mapBase = nullptr;
+  size_t mapCapacity = 0;
+  uint64_t mapKey = 0;
+  int mapX=0, mapY=0, mapW=0, mapH=0, mapBpp=0;
+  bool mapValid = false;
   bool statusValid = false;
   StatusOverlayRect statusRect{};
   void invalidateClock() { clockValid = false; }
@@ -26,6 +31,7 @@ struct RenderResources {
     if (gradient) heap_caps_free(gradient);
     if (clockBase) heap_caps_free(clockBase);
     if (statusBase) heap_caps_free(statusBase);
+    if (mapBase) heap_caps_free(mapBase);
   }
 };
 class DisplayCanvas final : public Canvas, public aa::PixelWriter {
@@ -34,6 +40,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   RenderResources& resources_;
   quality::Settings quality_;
   bool cacheClock_ = false;
+  mutable uint32_t checkpointAt_ = 0;
   SceneId scene_ = SceneId::Clock;
   static uint32_t packed(Color c) { return uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b; }
   static uint32_t packed(aa::Rgb c) { return uint32_t(c.r) << 16 | uint32_t(c.g) << 8 | c.b; }
@@ -102,6 +109,41 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   int width() const override { return display_.width(); }
   int height() const override { return display_.height(); }
+  void renderCheckpoint() override {
+    const uint32_t now = millis();
+    if (uint32_t(now - checkpointAt_) >= 12) {
+      checkpointAt_ = now;
+      vTaskDelay(1);
+    }
+  }
+  bool restoreCachedRegion(uint64_t key, int x, int y, int w, int h) override {
+    auto& r = resources_;
+    const uint64_t fullKey = key ^ (uint64_t(uint32_t(x)) << 32) ^ uint32_t(y) ^
+        (uint64_t(uint32_t(w)) << 17) ^ (uint64_t(uint32_t(h)) << 1) ^
+        (uint64_t(platform_.colorBits()) << 56) ^ (uint64_t(quality_.mode) << 48) ^ quality_.dithering;
+    return r.mapValid && r.mapKey == fullKey && r.mapX == x && r.mapY == y && r.mapW == w && r.mapH == h &&
+        r.mapBpp == platform_.bytesPerPixel() && restoreFramebufferRegion(
+            static_cast<uint8_t*>(platform_.framebuffer()), width(), height(), platform_.bytesPerPixel(),
+            x, y, w, h, r.mapBase, r.mapCapacity);
+  }
+  void captureCachedRegion(uint64_t key, int x, int y, int w, int h) override {
+    auto& r = resources_;
+    r.mapValid = false;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width() || y + h > height()) return;
+    const size_t need = size_t(w) * h * platform_.bytesPerPixel();
+    if (need > r.mapCapacity) {
+      if (r.mapBase) heap_caps_free(r.mapBase);
+      r.mapBase = static_cast<uint8_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+      r.mapCapacity = r.mapBase ? need : 0;
+    }
+    if (!r.mapBase) return;
+    r.mapKey = key ^ (uint64_t(uint32_t(x)) << 32) ^ uint32_t(y) ^
+        (uint64_t(uint32_t(w)) << 17) ^ (uint64_t(uint32_t(h)) << 1) ^
+        (uint64_t(platform_.colorBits()) << 56) ^ (uint64_t(quality_.mode) << 48) ^ quality_.dithering;
+    r.mapX=x; r.mapY=y; r.mapW=w; r.mapH=h; r.mapBpp=platform_.bytesPerPixel();
+    r.mapValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()), width(), height(),
+        r.mapBpp, x, y, w, h, r.mapBase, r.mapCapacity);
+  }
   aa::Rgb read(int x, int y) const override {
     auto c = platform_.readRgb(x, y);
     return {uint8_t(c >> 16), uint8_t(c >> 8), uint8_t(c)};

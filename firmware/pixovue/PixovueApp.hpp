@@ -38,6 +38,7 @@
 #include "WifiSettings.hpp"
 #include "generated/Traffic.hpp"
 #include "render.hpp"
+#include "ResetDiagnostics.hpp"
 
 namespace pixovue {
 inline std::string clockText(time_t epoch) {
@@ -104,6 +105,8 @@ struct SharedData {
 };
 
 class App {
+  resetdiag::Diagnostics resetDiagnostics_;
+  uint32_t resetSampleAt_ = 0;
   miruba::DevicePlatform platform_;
   miruba::ConfigStore configStore_;
   SettingsStore settingsStore_;
@@ -1418,6 +1421,9 @@ class App {
             ambientAuthBlocked_ ? "auth-error" : ambientEndpoint_.configured() ? "configured" : "unconfigured",
             chimeFailed_ ? "unavailable" : chimeEnabled_ ? "enabled" : "off");
       }
+      else if (!overflow_ && !strcmp(serialLine_, "RESETSTATUS")) {
+        resetDiagnostics_.print(platform_.serial());
+      }
 #ifdef PIXOVUE_FIXTURE
       else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
 #endif
@@ -2674,9 +2680,11 @@ class App {
   void begin() {
     ready_ = platform_.begin();
     if (!ready_) return;
+    resetDiagnostics_.begin(platform_.serial());
     platform_.setBrightness(13);
     settings_ = settingsStore_.load();
     controller_.apply(settings_);
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 1);
 #ifdef PIXOVUE_FIXTURE
     Settings training=settings_;
     for(auto& entry:training.rotation)if(entry.id==SceneId::Infra||entry.id==SceneId::InfraWorld)entry.enabled=true;
@@ -2735,6 +2743,11 @@ class App {
   }
   void tick(uint32_t now) {
     if (!ready_) return;
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 2);
+    if (now - resetSampleAt_ >= 1000) {
+      resetSampleAt_ = now;
+      resetDiagnostics_.sampleHeap();
+    }
     serviceSerial(now);
     serviceWifi();
     const time_t epoch = time(nullptr);
@@ -2961,6 +2974,7 @@ class App {
     const bool ui = settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     refreshDeviceStatus(now, epoch, scene, ui);
     if (diagnosticOpen_ && !eewDetail_) {
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 7);
       deviceStatusDrawn_ = false;
       renderResources_.invalidateStatus();
       drawDiagnosticFrame(now);
@@ -2988,6 +3002,7 @@ class App {
                         true);
           else
             canvas.text(80, canvas.height() * 62 / 100, 268, data.time, ambientForeground(dark));
+          resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 5);
           platform_.update(renderResources_.patchX, renderResources_.patchY, renderResources_.patchW,
                            renderResources_.patchH);
           recordFrame(start, now);
@@ -2997,6 +3012,11 @@ class App {
         auto& display = platform_.display();
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
                              !ui && !disasterDetail_ && !eewDetail_);
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene),
+                                   (scene == SceneId::Infra || scene == SceneId::InfraWorld) &&
+                                           infraView_ == infra::View::World
+                                       ? 3
+                                       : 2);
         if (eewDetail_) { drawEewDetail(canvas); renderedView_="eew"; }
         else if (wifiUi_.page != miruba::WifiSettings::Page::Closed)
           wifiUi_.draw(display);
@@ -3020,7 +3040,9 @@ class App {
         if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
 #endif
         canvas.captureStatusBackdrop();
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
         drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 4);
         platform_.update();
         drawnDeviceStatus_ = deviceStatus_;
         deviceStatusDrawn_ = true;
@@ -3046,6 +3068,7 @@ class App {
       }
       drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
       const auto rect = statusOverlayRect(canvas.width(), canvas.height());
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 4);
       platform_.update(rect.x, rect.y, rect.w, rect.h);
       drawnDeviceStatus_ = deviceStatus_;
       deviceStatusDrawn_ = true;

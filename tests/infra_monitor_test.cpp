@@ -50,6 +50,13 @@ int main(){
   assert(pixovue::infra_world::statusFor(worldHistory,"AE")==pixovue::infra_world::ProviderRegion);
   assert(pixovue::infra_world::statusFor(worldHistory,"CO")==pixovue::infra_world::RecentReport);
   assert(pixovue::infra_world::statusFor(worldHistory,"JP")==pixovue::infra_world::None);
+  const auto geoStates=pixovue::infra_world::countryStatuses(worldHistory);
+  const auto geoKey=pixovue::infra_world::worldMapCacheKey(geoStates);
+  Snapshot freshnessOnly=worldHistory;strcpy(freshnessOnly.worldLastSuccess,"2026-12-22T00:00:00Z");
+  strcpy(freshnessOnly.events[0].updatedAt,"2026-12-22T00:00:00Z");
+  assert(pixovue::infra_world::worldMapCacheKey(pixovue::infra_world::countryStatuses(freshnessOnly))==geoKey);
+  Snapshot changedScope=worldHistory;strcpy(changedScope.events[0].countries[0],"JP");
+  assert(pixovue::infra_world::worldMapCacheKey(pixovue::infra_world::countryStatuses(changedScope))!=geoKey);
   Service service{};strcpy(service.severity,"unknown");strcpy(service.observationKind,"page_only");
   assert(!strcmp(serviceLabel(service),"サイト応答・状態不明"));
   strcpy(service.observationKind,"no_report");assert(!strcmp(serviceLabel(service),"障害公表なし"));
