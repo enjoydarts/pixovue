@@ -71,10 +71,13 @@ function parseRow(row: Record<string, unknown>, expected: NormalizeExpected): Pa
   // latest commonly contains versions outside the selected 15-minute window; those are not bad schema.
   if (timestamp < expected.windowStart || timestamp >= expected.windowEnd) return 'skip';
   const fw = row.fw;
-  if (!integer(fw) || fw !== 4800 || (row.type !== undefined && row.type !== 'ping')) return 'unsupported';
+  if (!integer(fw) || (row.type !== undefined && row.type !== 'ping')) return 'unsupported';
+  if ((fw === 4800 && row.mver !== undefined)
+      || (fw === 5130 && (!validMver(row.mver) || !row.mver.startsWith('2.')))
+      || (fw !== 4800 && fw !== 5130)) return 'unsupported';
   if (!integer(row.dup) || row.dup < 0 || row.dup > 100) return 'invalid';
-  // The API exposes only a duplicate count here; the duplicate packet representation is not
-  // established, so a nonzero count is unsupported and never contributes to metrics.
+  // Only zero-duplicate rows have been observed. Positive duplicate rows remain fail-closed
+  // until a real public sample confirms how top-level counts map to per-packet markers.
   if (row.dup !== 0) return 'unsupported';
   if (row.dst_name !== undefined && row.dst_name !== expected.target) return 'invalid';
 
@@ -92,6 +95,8 @@ function parseRow(row: Record<string, unknown>, expected: NormalizeExpected): Pa
   let errors = 0;
   for (const packet of Array.isArray(result) ? result : []) {
     if (!isRecord(packet)) return 'invalid';
+    if (packet.dup !== undefined && (!integer(packet.dup) || packet.dup < 0 || packet.dup > 1)) return 'invalid';
+    if (packet.dup === 1) return 'unsupported';
     if (packet.x === '*') { timeouts++; continue; }
     if (packet.error !== undefined || (packet.x !== undefined && typeof packet.x === 'string')) { errors++; continue; }
     if (!finite(packet.rtt) || packet.rtt <= 0 || packet.rtt > 60_000) return 'invalid';
@@ -105,6 +110,10 @@ function parseRow(row: Record<string, unknown>, expected: NormalizeExpected): Pa
     kind: rowError || errors > 0 ? 'error' : 'ok',
   };
   return { sample, fingerprint: JSON.stringify([sample.sent, sample.received, sample.rtts, sample.timeouts, sample.errors, sample.kind]) };
+}
+
+function validMver(value: unknown): value is string {
+  return typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value);
 }
 
 /** Parses RIPE Atlas latest responses without retaining raw payloads or addresses. */

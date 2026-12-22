@@ -85,6 +85,15 @@ test('normalizer rejects conflicts, unknown firmware, invalid values, future tim
   assert.equal(duplicated.samples[0]!.kind, 'error');
   const malformedDup = normalizeLatest([row(1, 1_000_100, { dup: -1 })], expected(probes));
   assert.equal(malformedDup.invalid, 1);
+  const nestedDup = normalizeLatest([row(1, 1_000_100,
+    { result: [{ rtt: 10, dup: 1 }, { rtt: 12 }, { rtt: 14 }], rcvd: 3 })], expected(probes));
+  assert.equal(nestedDup.unsupported, 1);
+  const fw5130 = normalizeLatest([row(1, 1_000_100, { fw: 5130, mver: '2.2.0' })], expected(probes));
+  assert.equal(fw5130.samples.length, 1);
+  const fw5130Unversioned = normalizeLatest([row(1, 1_000_100, { fw: 5130 })], expected(probes));
+  assert.equal(fw5130Unversioned.unsupported, 1);
+  const unobservedFw = normalizeLatest([row(1, 1_000_100, { fw: 5100, mver: '2.2.0' })], expected(probes));
+  assert.equal(unobservedFw.unsupported, 1);
 });
 
 test('explicit timeout counts as loss but missing/error packets do not become successful received packets', () => {
