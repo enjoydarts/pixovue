@@ -9,10 +9,10 @@ Pixovue includes an opt-in scene showing ICMP reachability, round-trip time (RTT
 
 ## Reading the scene
 
-- The world map covers countries and territories listed by the RIPE Atlas Probe API. Countries with eligible public probes receive independent observations for each address family. Areas awaiting selection, with insufficient coverage, or with no eligible probes appear grey.
+- The world map covers countries and territories listed by the RIPE Atlas Probe API. Countries with eligible public probes receive independent observations for each address family. The coverage count shows how many countries and territories have recent reports for the selected address family. Cyan outline markers identify recent observations with incomplete coverage or a baseline still being established. Areas awaiting selection or with no eligible probes appear grey.
 - Choose IPv4 or IPv6, then tap a country to inspect coverage, distinct ASNs, and the selected root's RTT and packet loss. Switch A, F, or K to examine the other targets. The map state uses evidence from all three roots.
 - **Within baseline**, **watch**, and **suspected degradation** describe observations under Pixovue's provisional statistical thresholds. The initial baseline is built from sufficient historical observation windows. Individual target changes, measurement failures, incomplete coverage, and stale observations do not establish a regional outage.
-- The selected country's window and retrieval timestamps indicate how recent its data is. The global collector rotates through countries within a bounded request budget, so their timestamps can differ. Observations more than 30 minutes old are marked stale. Missing results are kept distinct from measured packet loss. A historical state is labelled with its observation time.
+- The selected country's window and retrieval timestamps indicate how recent its data is. The REST collector rotates through countries within a bounded request budget. With streaming, regions typically share an aligned 15-minute window. Their timestamps can differ when coverage is missing. Observations more than 30 minutes old are marked stale. Missing results are kept distinct from measured packet loss. A historical state is labelled with its observation time.
 
 ICMP responses from DNS roots provide a limited view of network conditions. They do not establish the health of a whole country, ISP, web service, or recursive DNS resolver. Anycast routing, ICMP filtering, and sampling bias may affect the observations.
 

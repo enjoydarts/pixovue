@@ -23,7 +23,7 @@ test("reads the latest summarized Sifto items with server-only owner bearer auth
   assert.equal(result.source, "sifto");
   assert.equal(result.status, "ok");
   assert.deepEqual(result.payload?.items, [{ id: "item-1", title: "Headline", summary: "Brief summary",
-    publisher: "Publisher", publishedAt: "2026-12-20T09:30:00.000Z" }]);
+    publisher: "Publisher", publishedAt: "2026-12-20T09:30:00.000Z", ingestedAt: "2026-12-20T09:30:00.000Z" }]);
   const url = new URL(seen.url!);
   assert.equal(url.pathname, "/api/integrations/pixovue/news");
   assert.equal(url.search, "");
@@ -39,6 +39,26 @@ test("drops incomplete or future items", async () => {
   ] }, {}));
   assert.equal(result?.payload?.items.length, 1);
   assert.equal(result?.payload?.items[0]?.summary, "Summary");
+});
+
+test("orders equal publication dates by intake time and uses intake freshness", async () => {
+  const result = await fetchNews(env, NOW, mockFetch({ items: [
+    { id: "older-intake", title: "First", publisher: "Publisher", summary: "Text",
+      published_at: "2026-12-20T09:00:00Z", ingested_at: "2026-12-20T09:10:00Z" },
+    { id: "newer-intake", title: "Second", publisher: "Publisher", summary: "Text",
+      published_at: "2026-12-20T09:00:00Z", ingested_at: "2026-12-20T09:50:00Z" },
+    { id: "fresh-null-published", title: "Third", publisher: "Publisher", summary: "Text",
+      published_at: null, ingested_at: "2026-12-20T09:40:00Z" },
+    { id: "old-intake", title: "Old intake", publisher: "Publisher", summary: "Text",
+      published_at: "2026-12-20T09:00:00Z", ingested_at: "2026-12-19T09:59:00Z" },
+  ] }, {}));
+  assert.ok(result);
+  assert.deepEqual(result.payload?.items.map(item => [item.id, item.publishedAt, item.ingestedAt]), [
+    ["newer-intake", "2026-12-20T09:00:00.000Z", "2026-12-20T09:50:00.000Z"],
+    ["fresh-null-published", null, "2026-12-20T09:40:00.000Z"],
+    ["older-intake", "2026-12-20T09:00:00.000Z", "2026-12-20T09:10:00.000Z"],
+  ]);
+  assert.equal(result.observedAt, "2026-12-20T09:50:00Z");
 });
 
 test("returns null when credentials or a valid response are missing", async () => {

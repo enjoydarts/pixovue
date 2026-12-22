@@ -1,7 +1,7 @@
 import { makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
 
 export type NewsPayload = {
-  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string }[];
+  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string | null; ingestedAt: string }[];
 };
 
 /** Dedicated owner-scoped news reader token issued by Sifto. */
@@ -16,6 +16,7 @@ type RawItem = {
   publisher?: unknown;
   summary?: unknown;
   published_at?: unknown;
+  ingested_at?: unknown;
 };
 
 const DEFAULT_ORIGIN = "https://api.sifto.net";
@@ -71,12 +72,24 @@ export async function fetchNews(
       const publisher = nonempty(item?.publisher, 96);
       const summary = nonempty(item?.summary);
       const publishedAt = nonempty(item?.published_at);
-      const timestamp = publishedAt ? Date.parse(publishedAt) : NaN;
-      if (!id || !title || !publisher || !summary || !Number.isFinite(timestamp) || timestamp > now.getTime() || now.getTime() - timestamp > 86_400_000 || items.some(existing => existing.id === id)) continue;
-      latest = Math.max(latest, timestamp);
-      items.push({ id, title, summary, publisher, publishedAt: new Date(timestamp).toISOString() });
+      const parsedPublished = publishedAt ? Date.parse(publishedAt) : NaN;
+      const rawIngested = item?.ingested_at;
+      // Older Sifto responses have no intake timestamp. Keep compatibility by using
+      // their published timestamp as the temporary ordering/freshness key.
+      const ingestedAt = rawIngested === undefined || rawIngested === null
+        ? parsedPublished
+        : typeof rawIngested === "string" ? Date.parse(rawIngested) : NaN;
+      if (!id || !title || !publisher || !summary || !Number.isFinite(ingestedAt)
+          || ingestedAt > now.getTime() || now.getTime() - ingestedAt > 86_400_000
+          || items.some(existing => existing.id === id)) continue;
+      const canonicalIngested = new Date(ingestedAt).toISOString();
+      const canonicalPublished = Number.isFinite(parsedPublished) && parsedPublished <= now.getTime()
+        ? new Date(parsedPublished).toISOString() : null;
+      latest = Math.max(latest, ingestedAt);
+      items.push({ id, title, summary, publisher, publishedAt: canonicalPublished, ingestedAt: canonicalIngested });
     }
     if (!items.length) return null;
+    items.sort((left, right) => Date.parse(right.ingestedAt) - Date.parse(left.ingestedAt) || right.id.localeCompare(left.id));
     return makeEnvelope("sifto", new Date(latest).toISOString(), now, 900, { items });
   } catch (error) {
     if (error instanceof SourceError) throw error;

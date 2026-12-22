@@ -34,7 +34,10 @@ struct Indoor {
 };
 struct News {
   Meta meta{};
-  struct Item { char id[96]{}, title[193]{}, summary[513]{}, publisher[97]{}; int64_t publishedAt = 0; };
+  struct Item {
+    char id[96]{}, title[193]{}, summary[513]{}, publisher[97]{};
+    int64_t publishedAt = 0, ingestedAt = 0;
+  };
   Item items[10]{};
   size_t itemCount = 0;
 };
@@ -216,14 +219,25 @@ inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
   if (items.isNull() || items.size() > 10) return false;
   for (JsonVariantConst item : items) {
     if (!object(item)) continue;
+    const JsonObjectConst itemObject = item.as<JsonObjectConst>();
     News::Item selected{};
+    const JsonVariantConst publishedValue = itemObject["publishedAt"];
+    const bool publishedPresent = !publishedValue.isUnbound() && !publishedValue.isNull();
     const char* published = item["publishedAt"] | static_cast<const char*>(nullptr);
+    const JsonVariantConst ingestedValue = itemObject["ingestedAt"];
     if (!copyText(item["id"], selected.id, sizeof(selected.id)) ||
         !copyText(item["title"], selected.title, sizeof(selected.title)) ||
         !copyText(item["summary"], selected.summary, sizeof(selected.summary)) ||
-        !copyText(item["publisher"], selected.publisher, sizeof(selected.publisher)) ||
-        !published || !isoEpoch(published, selected.publishedAt) || selected.publishedAt > now ||
-        now - selected.publishedAt > 86400) continue;
+        !copyText(item["publisher"], selected.publisher, sizeof(selected.publisher))) continue;
+    if (publishedPresent && (!published || !isoEpoch(published, selected.publishedAt))) continue;
+    if (!ingestedValue.isUnbound()) {
+      const char* ingested = item["ingestedAt"] | static_cast<const char*>(nullptr);
+      if (!ingested || !isoEpoch(ingested, selected.ingestedAt)) continue;
+    } else {
+      if (!publishedPresent) continue;
+      selected.ingestedAt = selected.publishedAt;
+    }
+    if (selected.ingestedAt > now || now - selected.ingestedAt > 86400) continue;
     bool duplicate = false;
     for (size_t i = 0; i < candidate.itemCount; ++i) if (!std::strcmp(candidate.items[i].id, selected.id)) duplicate = true;
     if (!duplicate) candidate.items[candidate.itemCount++] = selected;

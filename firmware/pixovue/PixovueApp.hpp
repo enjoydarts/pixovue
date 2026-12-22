@@ -1676,7 +1676,7 @@ class App {
     }
   }
   bool newsItemValid(const ambient::News::Item& item, time_t now) const {
-    return item.id[0] && notExpired(item.publishedAt, now, 86400);
+    return item.id[0] && notExpired(item.ingestedAt, now, 86400);
   }
   const ambient::News::Item* currentNews(time_t now) const {
     for (unsigned i = 0; i < shared_.news.itemCount; ++i) {
@@ -1874,7 +1874,7 @@ class App {
       if (const auto* item = currentNews(now)) {
         d.headline = item->title;
         d.summary = item->summary;
-        d.publisher = std::string(item->publisher) + "　" + clockText(item->publishedAt);
+        d.publisher = std::string(item->publisher) + "　取込 " + clockText(item->ingestedAt);
         if (shared_.news.meta.stale || now > shared_.news.meta.expiresAt) d.publisher += "　旧データ";
       }
     }
