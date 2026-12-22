@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { cachedJourneyMap, type JourneyMapReference } from "../map-cache.ts";
-import { planJourneyMap, fetchJourneyMapPng, JourneyMapError } from "./journey-map.ts";
+import { planJourneyMap, planJourneyMapAtLocation, fetchJourneyMapPng, JourneyMapError } from "./journey-map.ts";
 import { resolveCoarseLocality } from "./locality.ts";
 import { isoSeconds, makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
 
@@ -251,6 +251,7 @@ export async function fetchJourney(
     const payload: JourneyPayload = { date: day.date, distanceKm: Math.round(summaryData.distance_m / 100) / 10 };
     if (env.GEOLOGKIT_LOCATION_CONSENT === "true") {
       payload.routeStatus = "unavailable";
+      if (env.DB && env.GEOLOGKIT_MAP_ENABLED === "true") payload.mapStatus = "insufficient";
       let historyLatest: RecordPoint | undefined;
       try {
         const history = await completeHistory(url, token, common, fetcher);
@@ -264,7 +265,6 @@ export async function fetchJourney(
           } else payload.routeStatus = "insufficient";
         }
         if (env.DB && env.GEOLOGKIT_MAP_ENABLED === "true") {
-          payload.mapStatus = "insufficient";
           try {
             const rows = object(history)?.data;
             const plan = Array.isArray(rows) ? planJourneyMap(rows) : null;
@@ -309,6 +309,29 @@ export async function fetchJourney(
           : null;
       }
       if (location) {
+        if (env.DB && env.GEOLOGKIT_MAP_ENABLED === "true" && payload.mapStatus === "insufficient" &&
+            location.accuracyM !== null && location.accuracyM <= 1000) {
+          const plan = planJourneyMapAtLocation(location.latitude, location.longitude);
+          if (plan) {
+            payload.mapStatus = "cache-unavailable";
+            try {
+              const map = await cachedJourneyMap(env.DB, plan.areaKey, now, async () => {
+                payload.mapStatus = "tile-unavailable";
+                const png = await fetchJourneyMapPng(plan, fetcher);
+                payload.mapStatus = "cache-unavailable";
+                return png;
+              });
+              if (map) {
+                payload.map = map;
+                payload.mapStatus = "ready";
+                delete payload.points;
+                if (payload.routeStatus !== "unavailable") payload.routeStatus = "insufficient";
+              }
+            } catch (error) {
+              if (error instanceof JourneyMapError) payload.mapStatus = `tile-${error.code}`;
+            }
+          }
+        }
         const locality = await resolveCoarseLocality(location.latitude, location.longitude, fetcher);
         if (locality) {
           const offset = 9 * 3_600_000;

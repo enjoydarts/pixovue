@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fetchJourney, type JourneyEnv } from "../src/providers/journey.ts";
+import { planJourneyMapAtLocation } from "../src/providers/journey-map.ts";
+import type { D1Database } from "@cloudflare/workers-types";
 
 const NOW = new Date("2026-12-20T10:15:00.000Z"); // 19:15 JST
 const env: JourneyEnv = {
@@ -133,6 +135,35 @@ test("shows a labeled last measured locality when today's route has no valid fix
   assert.equal(JSON.parse(String(requests[2]?.body)).params.name, "get_latest_location");
   assert.equal(JSON.stringify(result).includes("35.123456"), false);
   assert.equal(JSON.stringify(result).includes("139.654321"), false);
+});
+
+test("shows a coarse map of the last successful fix even without today's accurate history", async () => {
+  const mapId = "00000000-0000-4000-8000-000000000001";
+  const plan = planJourneyMapAtLocation(35.123456, 139.654321);
+  assert.ok(plan);
+  assert.equal(plan.points, undefined);
+  const db = { prepare(sql: string) {
+    assert.match(sql, /^SELECT id FROM journey_maps/);
+    return { bind(areaKey: string) {
+      assert.equal(areaKey, plan.areaKey);
+      return { first: async () => ({ id: mapId }) };
+    } };
+  } } as unknown as D1Database;
+  const result = await fetchJourney({ ...env, DB: db, GEOLOGKIT_LOCATION_CONSENT: "true", GEOLOGKIT_MAP_ENABLED: "true" }, NOW, mockFetch([
+    { data: { distance_m: 1200 } },
+    { data: [{ status: "no_fix" }], next_cursor: null, has_more: false },
+    { device_id: "owned-device", data: { status: "ok", lat: 35.123456, lon: 139.654321,
+      accuracy_m: 55, observed_at: "2026-12-18T22:36:30Z" } },
+    { response: { location: [{ prefecture: "千葉県", city: "柏市", distance: 120 }] } },
+  ], []));
+  assert.equal(result?.payload?.distanceKm, 1.2);
+  assert.equal(result?.payload?.mapStatus, "ready");
+  assert.deepEqual(result?.payload?.map, { id: mapId, width: 512, height: 512 });
+  assert.equal(result?.payload?.points, undefined);
+  assert.equal(result?.payload?.routeStatus, "insufficient");
+  assert.equal(result?.payload?.locality, "最終測位 12/19 07:36 千葉県柏市周辺");
+  assert.equal(JSON.stringify(result).includes("35.123456"), false);
+  assert.equal(JSON.stringify(result).includes(plan.areaKey), false);
 });
 
 test("last measured locality is omitted for future, wrong-device or imprecise position", async () => {

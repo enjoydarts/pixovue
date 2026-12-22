@@ -36,6 +36,15 @@ function distance(a: JourneyMapRow, b: JourneyMapRow): number {
   return EARTH * 2 * Math.asin(Math.sqrt(Math.sin(dlat / 2) ** 2 + Math.cos(la) * Math.cos(lb) * Math.sin(dlon / 2) ** 2));
 }
 
+function tileBlock(z: number, midX: number, midY: number): JourneyMapPlan {
+  const x0 = Math.max(0, Math.min(2 ** z - 2, Math.floor(midX / 2) * 2));
+  const y0 = Math.max(0, Math.min(2 ** z - 2, Math.floor(midY / 2) * 2));
+  return {
+    areaKey: `gsi-pale-dark-v2:${z}:${x0}:${y0}`,
+    tiles: [0, 1, 2, 3].map((i) => ({ z, x: x0 + (i % 2), y: y0 + Math.floor(i / 2) })) as JourneyMapPlan["tiles"],
+  };
+}
+
 /** Selects a fixed 2x2 tile block, at no more than city-level zoom. */
 export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
   const good = validRows(rows.slice(0, 3000));
@@ -49,10 +58,8 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
   }
   if (z < MIN_ZOOM) z = MIN_ZOOM;
   const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
-  const x0 = Math.max(0, Math.min(2 ** z - 2, Math.floor(midX / 2) * 2));
-  const y0 = Math.max(0, Math.min(2 ** z - 2, Math.floor(midY / 2) * 2));
-  const tiles = [0, 1, 2, 3].map((i) => ({ z, x: x0 + (i % 2), y: y0 + Math.floor(i / 2) })) as JourneyMapPlan["tiles"];
-  const key = `gsi-pale-dark-v2:${z}:${x0}:${y0}`;
+  const plan = tileBlock(z, midX, midY);
+  const { x: x0, y: y0 } = plan.tiles[0];
   let run: JourneyMapRow[] = [], prev: JourneyMapRow | undefined;
   const runs: JourneyMapRow[][] = [];
   const finish = () => { if (run.length) runs.push(run); run = []; prev = undefined; };
@@ -96,7 +103,14 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
     if (bounded.length) bounded.push(null);
     for (let i = 0; i < count; i++) bounded.push(segment[Math.round(i * (segment.length - 1) / (count - 1))]!);
   }
-  return { areaKey: key, tiles, ...(bounded.length ? { points: bounded } : {}) };
+  return { ...plan, ...(bounded.length ? { points: bounded } : {}) };
+}
+
+/** Plans the same coarse tile block around one authorized measured location. */
+export function planJourneyMapAtLocation(lat: number, lon: number): JourneyMapPlan | null {
+  if (!Number.isFinite(lat) || Math.abs(lat) > 85.05112878 || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
+  const center = world(lat, lon, MAX_ZOOM);
+  return tileBlock(MAX_ZOOM, center.x, center.y);
 }
 
 function u32(b: Uint8Array, i: number) { return new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(i); }
