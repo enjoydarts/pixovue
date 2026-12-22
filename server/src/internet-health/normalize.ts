@@ -1,4 +1,4 @@
-import type { AddressFamily } from './registry.ts';
+import { matchesMeasurementTargetAddress, matchesMeasurementTargetName, REGISTRY, type AddressFamily } from './registry.ts';
 
 export interface NormalizeExpected {
   measurementId: number;
@@ -72,17 +72,26 @@ function parseRow(row: Record<string, unknown>, expected: NormalizeExpected): Pa
   if (timestamp < expected.windowStart || timestamp >= expected.windowEnd) return 'skip';
   const fw = row.fw;
   if (!integer(fw) || (row.type !== undefined && row.type !== 'ping')) return 'unsupported';
-  if ((fw === 4800 && row.mver !== undefined)
+  // Exact observed firmware allowlist: 4790/4800 use the documented 4750 data structure;
+  // 5130 uses the documented 5000 structure and its semver major is checked below.
+  if (((fw === 4790 || fw === 4800) && row.mver !== undefined)
       || (fw === 5130 && (!validMver(row.mver) || !row.mver.startsWith('2.')))
-      || (fw !== 4800 && fw !== 5130)) return 'unsupported';
+      || (fw !== 4790 && fw !== 4800 && fw !== 5130)) return 'unsupported';
   if (!integer(row.dup) || row.dup < 0 || row.dup > 100) return 'invalid';
   // Only zero-duplicate rows have been observed. Positive duplicate rows remain fail-closed
   // until a real public sample confirms how top-level counts map to per-packet markers.
   if (row.dup !== 0) return 'unsupported';
-  if (row.dst_name !== undefined && row.dst_name !== expected.target) return 'invalid';
+  const measurement = REGISTRY.find((entry) => entry.id === expected.measurementId);
+  if (!measurement || measurement.af !== expected.af) return 'invalid';
+  const rowError = row.error !== undefined;
+  if (measurement.target !== expected.target) return 'invalid';
+  const hasDstName = row.dst_name !== undefined && row.dst_name !== null;
+  const hasDstAddress = row.dst_addr !== undefined && row.dst_addr !== null;
+  if ((!rowError && !hasDstName && !hasDstAddress)
+      || (hasDstName && !matchesMeasurementTargetName(row.dst_name, measurement))
+      || (hasDstAddress && !matchesMeasurementTargetAddress(row.dst_addr, measurement))) return 'invalid';
 
   const result = row.result;
-  const rowError = row.error !== undefined;
   if ((!Array.isArray(result) && !rowError) || (Array.isArray(result) && result.length > 100)) return 'invalid';
   const sent = row.sent;
   const received = row.rcvd;

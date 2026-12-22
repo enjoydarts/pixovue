@@ -4,7 +4,8 @@ import { aggregateWindow, applyRootCandidate, countryCandidate } from '../src/in
 import { buildBaseline } from '../src/internet-health/baseline.ts';
 import { cohortVersion, parseProbes, selectCohort } from '../src/internet-health/cohort.ts';
 import { normalizeLatest } from '../src/internet-health/normalize.ts';
-import { REGISTRY, validateMeasurementMetadata } from '../src/internet-health/registry.ts';
+import { matchesMeasurementTargetAddress, matchesMeasurementTargetName, REGISTRY, ROOT_TARGET_ADDRESSES,
+  validateMeasurementMetadata } from '../src/internet-health/registry.ts';
 import { advanceState, initialState } from '../src/internet-health/state.ts';
 
 const measurement = REGISTRY[0]!;
@@ -13,7 +14,7 @@ const probeSet = (count = 12) => Array.from({ length: count }, (_, index) => ({
 }));
 const row = (probeId: number, timestamp = 1_000_100, overrides: Record<string, unknown> = {}) => ({
   fw: 4800, lts: 0, msm_id: measurement.id, prb_id: probeId, timestamp, af: 4,
-  type: 'ping', dst_name: measurement.target, dup: 0, sent: 3, rcvd: 3,
+  type: 'ping', dst_name: measurement.target, dst_addr: ROOT_TARGET_ADDRESSES.A[4], dup: 0, sent: 3, rcvd: 3,
   result: [{ rtt: 10 }, { rtt: 12 }, { rtt: 14 }], ...overrides,
 });
 const expected = (probes = probeSet()) => ({ measurementId: measurement.id, af: 4 as const,
@@ -63,6 +64,22 @@ test('normalizer supports Atlas latest array and keyed-object shapes and removes
   assert.equal(normalizeLatest(keyed, expected(probes)).samples.length, 2);
 });
 
+test('target validation accepts only the measured root hostname or official AF address', () => {
+  assert.equal(matchesMeasurementTargetName(measurement.target, measurement), true);
+  assert.equal(matchesMeasurementTargetName(ROOT_TARGET_ADDRESSES.A[4], measurement), true);
+  assert.equal(matchesMeasurementTargetAddress(ROOT_TARGET_ADDRESSES.F[4], measurement), false);
+  assert.equal(matchesMeasurementTargetAddress(ROOT_TARGET_ADDRESSES.A[6], measurement), false);
+  const ipv6 = REGISTRY.find((entry) => entry.root === 'A' && entry.af === 6)!;
+  assert.equal(matchesMeasurementTargetAddress('2001:0503:ba3e:0000:0000:0000:0002:0030', ipv6), true);
+  const probes = probeSet(1);
+  assert.equal(normalizeLatest([row(1, 1_000_100, { dst_name: ROOT_TARGET_ADDRESSES.A[4] })], expected(probes)).samples[0]?.kind, 'ok');
+  assert.equal(normalizeLatest([row(1, 1_000_100, { dst_name: undefined })], expected(probes)).samples[0]?.kind, 'ok');
+  assert.equal(normalizeLatest([row(1, 1_000_100, { dst_addr: undefined })], expected(probes)).samples[0]?.kind, 'ok');
+  assert.equal(normalizeLatest([row(1, 1_000_100, { dst_name: ROOT_TARGET_ADDRESSES.F[4] })], expected(probes)).invalid, 1);
+  assert.equal(normalizeLatest([row(1, 1_000_100, { dst_name: undefined, dst_addr: undefined })], expected(probes)).invalid, 1);
+  assert.equal(normalizeLatest([row(1)], { ...expected(probes), target: ROOT_TARGET_ADDRESSES.A[4] }).invalid, 1);
+});
+
 test('normalizer rejects conflicts, unknown firmware, invalid values, future timestamps and negative RTT', () => {
   const probes = probeSet(2);
   const duplicateConflict = normalizeLatest([row(1), row(1, 1_000_100,
@@ -90,6 +107,8 @@ test('normalizer rejects conflicts, unknown firmware, invalid values, future tim
   assert.equal(nestedDup.unsupported, 1);
   const fw5130 = normalizeLatest([row(1, 1_000_100, { fw: 5130, mver: '2.2.0' })], expected(probes));
   assert.equal(fw5130.samples.length, 1);
+  const fw4790 = normalizeLatest([row(1, 1_000_100, { fw: 4790 })], expected(probes));
+  assert.equal(fw4790.samples.length, 1);
   const fw5130Unversioned = normalizeLatest([row(1, 1_000_100, { fw: 5130 })], expected(probes));
   assert.equal(fw5130Unversioned.unsupported, 1);
   const unobservedFw = normalizeLatest([row(1, 1_000_100, { fw: 5100, mver: '2.2.0' })], expected(probes));
