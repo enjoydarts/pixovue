@@ -9,6 +9,9 @@ export default defineConfig(({mode})=>{
   const enabled=(id:string)=>live&&providers.has(id);
   const airQualityEnabled=enabled('air-quality')&&process.env.AIR_QUALITY_NONCOMMERCIAL_CONFIRMED==='true';
   const satelliteEnabled=enabled('satellite')&&process.env.SATELLITE_USAGE_CONFIRMED==='true';
+  const assetBucket=process.env.PIXOVUE_ASSETS_R2_BUCKET;
+  const earthBucket=assetBucket??process.env.PIXOVUE_EARTH_R2_BUCKET;
+  const logoBucket=assetBucket??process.env.INFRA_R2_BUCKET;
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
@@ -42,7 +45,7 @@ export default defineConfig(({mode})=>{
       PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       SATELLITE_USAGE_CONFIRMED:bindings.text(String(satelliteEnabled)),
-      EARTH_IMAGES:satelliteEnabled&&process.env.PIXOVUE_EARTH_R2_BUCKET?bindings.r2({name:process.env.PIXOVUE_EARTH_R2_BUCKET}):undefined,
+      EARTH_IMAGES:satelliteEnabled&&earthBucket?bindings.r2({name:earthBucket}):undefined,
       PIXOVUE_DISASTER_LOCATION_CONSENT:bindings.text(process.env.PIXOVUE_DISASTER_LOCATION_CONSENT??'false'),
       PIXOVUE_JMA_FIXED_OFFICE_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_OFFICE_CODE??''),
       PIXOVUE_JMA_FIXED_AREA_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_AREA_CODE??''),
@@ -70,7 +73,7 @@ export default defineConfig(({mode})=>{
       INFRA_RADAR_TOKEN:enabled('infra')&&process.env.INFRA_RADAR_ENABLED==='true'?bindings.secret():undefined,
       INFRA_ADMIN_TOKEN_HASH:enabled('infra')&&process.env.INFRA_ADMIN_ENABLED==='true'?bindings.secret():undefined,
       INFRA_LOGO_BUDGET:bindings.text(process.env.INFRA_LOGO_BUDGET??'0'),
-      INFRA_LOGOS:enabled('infra')&&process.env.INFRA_R2_BUCKET?bindings.r2({name:process.env.INFRA_R2_BUCKET}):undefined,
+      INFRA_LOGOS:enabled('infra')&&logoBucket?bindings.r2({name:logoBucket}):undefined,
       LOGO_DEV_SECRET_KEY:enabled('infra')&&process.env.INFRA_LOGO_FETCH_ENABLED==='true'?bindings.secret():undefined,
       DMDATA_DEVICE_TOKEN_HASHES:enabled('dmdata')?bindings.secret():undefined,
       TOMTOM_API_KEY:enabled('traffic')?bindings.secret():undefined,

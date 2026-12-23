@@ -2,17 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { encode } from "fast-png";
-import { refreshSatellite, readSatelliteAsset, SATELLITE_LAYER, type SatelliteEnv } from "../src/providers/satellite.ts";
+import { refreshSatellite, readSatelliteAsset, SATELLITE_LAYER, SATELLITE_ATTRIBUTION, type SatelliteEnv } from "../src/providers/satellite.ts";
 
 const now = new Date("2026-12-23T06:00:00.000Z");
 const domains = `<Domains xmlns:ows="http://www.opengis.net/ows/1.1"><DimensionDomain><ows:Identifier>time</ows:Identifier><Domain>2026-12-23T02:50:00Z/2026-12-23T05:40:00Z/PT10M</Domain></DimensionDomain></Domains>`;
 function png(color = [15, 120, 200]) {
   const data = new Uint8Array(512 * 512 * 3);
-  for (let i = 0; i < data.length; i += 3) {
-    data[i] = color[0]!; data[i + 1] = color[1]!; data[i + 2] = color[2]!;
+  for (let y = 0; y < 512; y++) for (let x = 0; x < 512; x++) {
+    const offset = (y * 512 + x) * 3;
+    data[offset] = (x * 3 + y * 5 + color[0]!) & 255;
+    data[offset + 1] = (x * 7 + y * 11 + color[1]!) & 255;
+    data[offset + 2] = (x * 13 + y * 17 + color[2]!) & 255;
   }
   return encode({ width: 512, height: 512, data, depth: 8, channels: 3 });
 }
+function blankPng() {
+  return encode({ width: 512, height: 512, data: new Uint8Array(512 * 512 * 4), depth: 8, channels: 4 });
+}
+function solidPng() {
+  const data = new Uint8Array(512 * 512 * 3);
+  for (let i = 0; i < data.length; i += 3) { data[i] = 12; data[i + 1] = 12; data[i + 2] = 12; }
+  return encode({ width: 512, height: 512, data, depth: 8, channels: 3 });
+}
+
 function pngResponseBody(bytes: Uint8Array) {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -84,6 +96,73 @@ test("uses bounded GIBS DescribeDomains and validated WMS image, stores a conten
   assert.deepEqual(new Uint8Array(await response!.arrayBuffer()), image);
 });
 
+test("rejects a transparent newest frame and falls back to an earlier rendered timestamp", async () => {
+  const { bucket, records } = fakeBucket();
+  const domain = domains.replace("05:40:00Z", "06:00:00Z");
+  const blank = blankPng();
+  const good = png();
+  const calls: string[] = [];
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("REQUEST") === "DescribeDomains") return new Response(domain, { headers: { "content-type": "text/xml" } });
+    const time = url.searchParams.get("TIME") ?? ""; calls.push(time);
+    return new Response(pngResponseBody(time === "2026-12-23T05:40:00Z" ? good : time === "2026-12-23T05:50:00Z" ? solidPng() : blank), { headers: { "content-type": "image/png" } });
+  }) as typeof fetch;
+  const result = await refreshSatellite(enabledEnv(bucket), now, fetcher);
+  assert.equal(result.status, "fresh");
+  assert.equal(result.observed_at, "2026-12-23T05:40:00Z");
+  assert.deepEqual(calls, ["2026-12-23T06:00:00Z", "2026-12-23T05:50:00Z", "2026-12-23T05:40:00Z"]);
+  const response = await readSatelliteAsset(enabledEnv(bucket), result.asset_id!, now);
+  assert.equal(response?.status, 200);
+  assert.deepEqual(new Uint8Array(await response!.arrayBuffer()), good);
+  assert.equal(records.size, 2);
+});
+
+test("bounds blank-frame fallback to six advertised timestamps", async () => {
+  const { bucket } = fakeBucket();
+  const domain = domains.replace("05:40:00Z", "06:00:00Z");
+  let imageCalls = 0;
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("REQUEST") === "DescribeDomains") return new Response(domain, { headers: { "content-type": "text/xml" } });
+    imageCalls++;
+    return new Response(pngResponseBody(blankPng()), { headers: { "content-type": "image/png" } });
+  }) as typeof fetch;
+  const result = await refreshSatellite(enabledEnv(bucket), now, fetcher);
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.asset_id, null);
+  assert.equal(imageCalls, 6);
+});
+
+test("stops timestamp fallback immediately on 429 and supplies a bounded default retry delay", async () => {
+  const { bucket } = fakeBucket();
+  const domain = domains.replace("05:40:00Z", "06:00:00Z");
+  let imageCalls = 0;
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("REQUEST") === "DescribeDomains") return new Response(domain, { headers: { "content-type": "text/xml" } });
+    imageCalls++;
+    return new Response("", { status: 429 });
+  }) as typeof fetch;
+  const result = await refreshSatellite(enabledEnv(bucket), now, fetcher);
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.retry_after, 60);
+  assert.equal(imageCalls, 1);
+});
+
+test("does not serve an older cached transparent image even when metadata looks valid", async () => {
+  const { bucket, records } = fakeBucket();
+  const id = "a".repeat(64);
+  const metadata = { status: "fresh", observed_at: "2026-12-23T05:40:00Z", fetched_at: now.toISOString(),
+    expires_at: "2026-12-23T17:40:00Z", asset_id: id, layer_id: SATELLITE_LAYER,
+    attribution: SATELLITE_ATTRIBUTION, retry_after: null };
+  records.set(`earth/satellite/images/${id}.png`, { bytes: blankPng(), httpMetadata: { contentType: "image/png" },
+    customMetadata: { layer_id: SATELLITE_LAYER }, uploaded: now });
+  records.set("earth/satellite/latest.json", { bytes: new TextEncoder().encode(JSON.stringify(metadata)),
+    httpMetadata: { contentType: "application/json" }, customMetadata: {}, uploaded: now });
+  assert.equal(await readSatelliteAsset(enabledEnv(bucket), id, now), null);
+});
+
 test("returns stale last good metadata when provider requests fail", async () => {
   const { bucket } = fakeBucket();
   const env = enabledEnv(bucket);
@@ -130,7 +209,7 @@ test("rejects oversized, HTML, malformed and wrong-sized image responses without
   }) as typeof fetch;
   for (const [contentType, body] of [["text/html", png()], ["image/png", new Uint8Array([1, 2, 3])], ["image/png", encode({width:1,height:1,data:new Uint8Array([0,0,0]),depth:8,channels:3})]] as const) {
     const result = await refreshSatellite(env, new Date(now.getTime() + 20_000), badImageFetch(contentType, body));
-    assert.equal(result.status, "stale");
+    assert.equal(result.status, "fresh");
     assert.equal(result.asset_id, first.asset_id);
   }
   const oversized = new Uint8Array(512 * 1024 + 1);

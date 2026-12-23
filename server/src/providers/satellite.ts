@@ -4,7 +4,7 @@ import { SaxesParser } from "saxes";
 import { isoSeconds } from "../types.ts";
 
 export const SATELLITE_LAYER = "Himawari_AHI_Band13_Clean_Infrared";
-export const SATELLITE_ATTRIBUTION = "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS). Himawari-9/AHI Band 13 imagery is provided through NASA Marshall Space Flight Center SPoRT.";
+export const SATELLITE_ATTRIBUTION = "NASA GIBS/ESDIS imagery; Himawari-9/AHI Band 13 via NASA Marshall Space Flight Center SPoRT.";
 const DOMAIN_URL = "https://gibs.earthdata.nasa.gov/wmts/epsg4326/best/wmts.cgi";
 const MAP_URL = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi";
 const DOMAIN_MAX_BYTES = 16_384;
@@ -13,6 +13,10 @@ const FRESH_MS = 90 * 60_000;
 const HARD_TTL_MS = 12 * 60 * 60_000;
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const MAX_IMAGES = 7;
+const MAX_FRAME_CANDIDATES = 6;
+const FALLBACK_BUDGET_MS = 16_000;
+const MIN_VISIBLE_PIXELS = 256;
+const MIN_DISTINCT_COLORS = 8;
 const IMAGE_PREFIX = "earth/satellite/images/";
 const LATEST_KEY = "earth/satellite/latest.json";
 
@@ -60,24 +64,14 @@ function storedSnapshot(value: unknown): SatelliteSnapshot | null {
   return item as SatelliteSnapshot;
 }
 
-function parseLatestDomain(xml: string, now: Date): string | null {
-  let inDimension = false;
-  let timeDimension = false;
-  let inDomain = false;
-  let identifierText = "";
-  let domainText = "";
-  let selectedDomain = "";
+function parseDomainCandidates(xml: string, now: Date): string[] {
+  let inDimension = false, timeDimension = false, inDomain = false;
+  let identifierText = "", domainText = "", selectedDomain = "";
   const parser = new SaxesParser({ xmlns: true });
   parser.on("opentag", (tag) => {
-    if (tag.local === "DimensionDomain") {
-      inDimension = true;
-      timeDimension = false;
-    } else if (inDimension && tag.local === "Identifier") {
-      identifierText = "";
-    } else if (inDimension && tag.local === "Domain") {
-      inDomain = true;
-      domainText = "";
-    }
+    if (tag.local === "DimensionDomain") { inDimension = true; timeDimension = false; }
+    else if (inDimension && tag.local === "Identifier") identifierText = "";
+    else if (inDimension && tag.local === "Domain") { inDomain = true; domainText = ""; }
   });
   parser.on("text", (value) => {
     if (inDimension && !inDomain) identifierText += value;
@@ -85,26 +79,39 @@ function parseLatestDomain(xml: string, now: Date): string | null {
   });
   parser.on("closetag", (tag) => {
     if (tag.local === "Identifier" && inDimension) timeDimension = identifierText.trim() === "time";
-    if (tag.local === "Domain" && inDimension) {
-      if (timeDimension) selectedDomain = domainText;
-      inDomain = false;
-    }
+    if (tag.local === "Domain" && inDimension) { if (timeDimension) selectedDomain = domainText; inDomain = false; }
     if (tag.local === "DimensionDomain") inDimension = false;
   });
   parser.write(xml).close();
   const domain = selectedDomain.trim();
-  if (!domain || domain.length > 12_000) return null;
-  let latest = Number.NEGATIVE_INFINITY;
+  if (!domain || domain.length > 12_000) return [];
+  const candidates = new Set<number>();
+  const durationMs = (value: string): number | null => {
+    const match = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value);
+    if (!match) return null;
+    const result = Number(match[1] ?? 0) * 86_400_000 + Number(match[2] ?? 0) * 3_600_000 + Number(match[3] ?? 0) * 60_000 + Number(match[4] ?? 0) * 1000;
+    return Number.isFinite(result) && result > 0 && result <= 86_400_000 ? result : null;
+  };
   for (const period of domain.split(",")) {
     const parts = period.trim().split("/");
-    const candidate = parts.length === 1 ? parts[0] : parts.length >= 2 ? parts[1] : "";
-    const timestamp = Date.parse(candidate ?? "");
-    if (Number.isFinite(timestamp) && timestamp <= now.getTime() + 5 * 60_000) latest = Math.max(latest, timestamp);
+    if (parts.length === 1) {
+      const timestamp = Date.parse(parts[0] ?? "");
+      if (Number.isFinite(timestamp) && timestamp <= now.getTime() + 5 * 60_000 && now.getTime() - timestamp <= HARD_TTL_MS) candidates.add(timestamp);
+      continue;
+    }
+    const start = Date.parse(parts[0] ?? ""), end = Date.parse(parts[1] ?? "");
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+    const step = parts[2] ? durationMs(parts[2]) : null;
+    if (step) {
+      for (let timestamp = end, count = 0; timestamp >= start && count < 288; timestamp -= step, count++) {
+        if (timestamp <= now.getTime() + 5 * 60_000 && now.getTime() - timestamp <= HARD_TTL_MS) candidates.add(timestamp);
+      }
+    } else if (end <= now.getTime() + 5 * 60_000 && now.getTime() - end <= HARD_TTL_MS) candidates.add(end);
   }
-  return Number.isFinite(latest) ? isoSeconds(new Date(latest)) : null;
+  return [...candidates].sort((a, b) => b - a).slice(0, MAX_FRAME_CANDIDATES).map((timestamp) => isoSeconds(new Date(timestamp)));
 }
 
-function pngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+function validatedImage(bytes: Uint8Array): { width: number; height: number } | null {
   if (bytes.length < 33 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71 ||
       bytes[4] !== 13 || bytes[5] !== 10 || bytes[6] !== 26 || bytes[7] !== 10 ||
       String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
@@ -113,7 +120,24 @@ function pngDimensions(bytes: Uint8Array): { width: number; height: number } | n
   if (width !== 512 || height !== 512) return null;
   try {
     const image = decode(bytes, { checkCrc: true });
-    if (image.width !== width || image.height !== height || image.data.length > 512 * 512 * 4) return null;
+    if (image.width !== width || image.height !== height || image.data.length > 512 * 512 * 4 ||
+        ![1, 2, 3, 4].includes(image.channels)) return null;
+    const colors = new Set<string>();
+    let visible = 0, minimumLuma = 255, maximumLuma = 0;
+    for (let offset = 0; offset < image.data.length; offset += image.channels) {
+      const red = image.data[offset] ?? 0;
+      const green = image.channels >= 3 ? image.data[offset + 1] ?? red : red;
+      const blue = image.channels >= 3 ? image.data[offset + 2] ?? red : red;
+      const alpha = image.channels === 2 ? image.data[offset + 1] ?? 0 : image.channels === 4 ? image.data[offset + 3] ?? 0 : 255;
+      if (alpha < 16) continue;
+      visible++;
+      colors.add(`${red},${green},${blue}`);
+      const luma = Math.round((red * 299 + green * 587 + blue * 114) / 1000);
+      minimumLuma = Math.min(minimumLuma, luma);
+      maximumLuma = Math.max(maximumLuma, luma);
+      if (colors.size >= MIN_DISTINCT_COLORS && visible >= MIN_VISIBLE_PIXELS && maximumLuma - minimumLuma >= 4) break;
+    }
+    if (visible < MIN_VISIBLE_PIXELS || colors.size < MIN_DISTINCT_COLORS || maximumLuma - minimumLuma < 4) return null;
   } catch { return null; }
   return { width, height };
 }
@@ -138,10 +162,10 @@ async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8
   return bytes;
 }
 
-type RequestResult = { bytes: Uint8Array | null; retryAfter: number | null };
-async function request(fetcher: typeof fetch, url: string, maxBytes: number, accept: string): Promise<RequestResult> {
+type RequestResult = { bytes: Uint8Array | null; retryAfter: number | null; stopFallback: boolean };
+async function request(fetcher: typeof fetch, url: string, maxBytes: number, accept: string, timeoutMs = 8_000): Promise<RequestResult> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8_000);
+  const timeout = setTimeout(() => controller.abort(), Math.max(1, Math.min(8_000, timeoutMs)));
   try {
     const response = await fetcher(url, {
       method: "GET", redirect: "manual", signal: controller.signal,
@@ -149,13 +173,17 @@ async function request(fetcher: typeof fetch, url: string, maxBytes: number, acc
     });
     if (response.status === 429) {
       const value = response.headers.get("retry-after");
-      const seconds = value && /^\d+$/.test(value) ? Number(value) : value ? Math.ceil((Date.parse(value) - Date.now()) / 1000) : null;
-      return { bytes: null, retryAfter: seconds !== null && Number.isFinite(seconds) ? Math.max(0, Math.min(86_400, seconds)) : null };
+      const parsed = value && /^\d+$/.test(value) ? Number(value) : value ? Math.ceil((Date.parse(value) - Date.now()) / 1000) : 60;
+      const retryAfter = Number.isFinite(parsed) ? Math.max(0, Math.min(86_400, parsed)) : 60;
+      return { bytes: null, retryAfter, stopFallback: true };
     }
+    if (!response.ok) return { bytes: null, retryAfter: null, stopFallback: true };
     const type = (response.headers.get("content-type") ?? "").split(";", 1)[0]!.trim().toLowerCase();
-    if (!type || (accept === "image/png" ? type !== "image/png" : !["application/xml", "text/xml"].includes(type))) return { bytes: null, retryAfter: null };
-    return { bytes: await boundedBytes(response, maxBytes), retryAfter: null };
-  } catch { return { bytes: null, retryAfter: null }; }
+    if (!type || (accept === "image/png" ? type !== "image/png" : !["application/xml", "text/xml"].includes(type)))
+      return { bytes: null, retryAfter: null, stopFallback: true };
+    const bytes = await boundedBytes(response, maxBytes);
+    return { bytes, retryAfter: null, stopFallback: bytes === null };
+  } catch { return { bytes: null, retryAfter: null, stopFallback: true }; }
   finally { clearTimeout(timeout); }
 }
 
@@ -179,9 +207,24 @@ function mapUrl(observedAt: string): string {
   return `${MAP_URL}?${params}`;
 }
 
-async function loadLatest(bucket: R2Bucket): Promise<SatelliteSnapshot | null> {
+async function loadLatestMetadata(bucket: R2Bucket): Promise<SatelliteSnapshot | null> {
   try { return storedSnapshot(await (await bucket.get(LATEST_KEY))?.json()); }
   catch { return null; }
+}
+
+async function imageIsValid(bucket: R2Bucket, snapshot: SatelliteSnapshot, now: Date): Promise<boolean> {
+  if (!snapshot.asset_id || Date.parse(snapshot.expires_at) <= now.getTime()) return false;
+  try {
+    const object = await bucket.get(`${IMAGE_PREFIX}${snapshot.asset_id}.png`);
+    if (!object || object.httpMetadata?.contentType !== "image/png" || object.customMetadata?.layer_id !== SATELLITE_LAYER ||
+        object.size <= 0 || object.size > IMAGE_MAX_BYTES) return false;
+    return validatedImage(new Uint8Array(await object.arrayBuffer())) !== null;
+  } catch { return false; }
+}
+
+async function loadLatestValid(bucket: R2Bucket, now: Date): Promise<SatelliteSnapshot | null> {
+  const snapshot = await loadLatestMetadata(bucket);
+  return snapshot && await imageIsValid(bucket, snapshot, now) ? snapshot : null;
 }
 
 async function cleanup(bucket: R2Bucket, now: Date, keepKey: string): Promise<void> {
@@ -203,27 +246,35 @@ export async function refreshSatellite(
 ): Promise<SatelliteSnapshot> {
   const bucket = env.EARTH_IMAGES;
   if (env.PIXOVUE_SATELLITE_ENABLED !== "true" || !bucket) return unavailable(now, "disabled");
-  const previous = await loadLatest(bucket);
+  const previous = await loadLatestValid(bucket, now);
   const domainResult = await request(fetcher, domainUrl(now), DOMAIN_MAX_BYTES, "application/xml");
   const domains = domainResult.bytes;
   if (!domains) return previous ? { ...previous, status: "stale", retry_after: domainResult.retryAfter } : { ...unavailable(now), retry_after: domainResult.retryAfter };
+  let candidates: string[] = [];
+  try { candidates = parseDomainCandidates(new TextDecoder().decode(domains), now); }
+  catch { candidates = []; }
+  if (!candidates.length) return previous ? { ...previous, status: "stale", retry_after: null } : unavailable(now);
   let observedAt: string | null = null;
-  try { observedAt = parseLatestDomain(new TextDecoder().decode(domains), now); }
-  catch { observedAt = null; }
-  if (!observedAt) return previous ? { ...previous, status: "stale", retry_after: null } : unavailable(now);
-  const age = now.getTime() - Date.parse(observedAt);
-  if (age < -5 * 60_000 || age > HARD_TTL_MS) return previous ? { ...previous, status: "stale", retry_after: null } : unavailable(now);
-  if (previous?.observed_at === observedAt && previous.asset_id) {
-    const status = age <= FRESH_MS ? "fresh" as const : "stale" as const;
-    if (status === previous.status && previous.retry_after === null) return previous;
-    const same = { ...previous, status, retry_after: null };
-    try { await bucket.put(LATEST_KEY, JSON.stringify(same), { httpMetadata: { contentType: "application/json" } }); }
-    catch { return { ...previous, status: "stale" }; }
-    return same;
+  let png: Uint8Array | null = null;
+  let retryAfter: number | null = null;
+  const fallbackDeadline = Date.now() + FALLBACK_BUDGET_MS;
+  for (const candidate of candidates) {
+    if (previous && Date.parse(previous.observed_at!) >= Date.parse(candidate)) break;
+    const remaining = fallbackDeadline - Date.now();
+    if (remaining <= 0) break;
+    const imageResult = await request(fetcher, mapUrl(candidate), IMAGE_MAX_BYTES, "image/png", remaining);
+    retryAfter = imageResult.retryAfter ?? retryAfter;
+    if (imageResult.bytes && validatedImage(imageResult.bytes)) { observedAt = candidate; png = imageResult.bytes; break; }
+    if (imageResult.stopFallback || imageResult.retryAfter !== null) break;
   }
-  const imageResult = await request(fetcher, mapUrl(observedAt), IMAGE_MAX_BYTES, "image/png");
-  const png = imageResult.bytes;
-  if (!png || !pngDimensions(png)) return previous ? { ...previous, status: "stale", retry_after: imageResult.retryAfter } : { ...unavailable(now), retry_after: imageResult.retryAfter };
+  if (!observedAt || !png) {
+    if (previous) {
+      const age = now.getTime() - Date.parse(previous.observed_at!);
+      return { ...previous, status: age <= FRESH_MS ? "fresh" : "stale", retry_after: retryAfter };
+    }
+    return { ...unavailable(now), retry_after: retryAfter };
+  }
+  const age = now.getTime() - Date.parse(observedAt);
   const digestInput = new Uint8Array(png.byteLength);
   digestInput.set(png);
   const digest = await crypto.subtle.digest("SHA-256", digestInput.buffer as ArrayBuffer);
@@ -235,7 +286,7 @@ export async function refreshSatellite(
     asset_id: assetId, layer_id: SATELLITE_LAYER, attribution: SATELLITE_ATTRIBUTION, retry_after: null,
   };
   try {
-    const current = await loadLatest(bucket);
+    const current = await loadLatestValid(bucket, now);
     if (current?.observed_at && Date.parse(current.observed_at) > Date.parse(observedAt)) {
       const currentAge = now.getTime() - Date.parse(current.observed_at);
       return { ...current, status: currentAge <= FRESH_MS ? "fresh" : "stale" };
@@ -259,13 +310,13 @@ export async function readSatelliteAsset(
   const bucket = env.EARTH_IMAGES;
   if (env.PIXOVUE_SATELLITE_ENABLED !== "true" || !bucket || !/^[a-f0-9]{64}$/.test(assetId)) return null;
   try {
-    const snapshot = await loadLatest(bucket);
+    const snapshot = await loadLatestMetadata(bucket);
     if (!snapshot || snapshot.asset_id !== assetId || Date.parse(snapshot.expires_at) <= now.getTime()) return null;
     const object = await bucket.get(`${IMAGE_PREFIX}${assetId}.png`);
     if (!object || object.httpMetadata?.contentType !== "image/png" ||
         object.customMetadata?.layer_id !== SATELLITE_LAYER || object.size <= 0 || object.size > IMAGE_MAX_BYTES) return null;
     const bytes = new Uint8Array(await object.arrayBuffer());
-    if (!pngDimensions(bytes)) return null;
+    if (!validatedImage(bytes)) return null;
     return new Response(bytes.buffer as ArrayBuffer, { status: 200, headers: {
       "Content-Type": "image/png", "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
       "Content-Length": String(bytes.byteLength),
