@@ -19,7 +19,7 @@ These outcomes describe software and host-preview evidence. They do not claim ph
 
 ## Scene and screenshot inventory
 
-Pixovue has 21 normal scenes. The 27 checked-in gallery images include scene examples, detail/subview examples, and four disaster overlays; they are not one image per scene. “Code review” means the screen’s renderer and controls were inspected in source, without claiming an individually inspected screenshot for that state.
+Pixovue has 21 normal scenes. The 28 checked-in gallery images include scene examples, detail/subview examples, and four disaster overlays; they are not one image per scene. “Code review” means the screen’s renderer and controls were inspected in source, without claiming an individually inspected screenshot for that state.
 
 | Scene | Public screenshot(s) | Main controls or subviews | Data source or basis |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Pixovue has 21 normal scenes. The 27 checked-in gallery images include scene exa
 | Astronomy | Local preview | Sunrise, sunset and moon age | Authorized location and local calculations |
 | Cost | Local preview | Estimated daily/monthly spend and request counts | Sifto usage data |
 | Night | Local preview | Dim clock display | Device time and configured night schedule |
-| Infra | `services.png` | Service status and source freshness | Official provider status sources; optional authorized/passive sources |
+| Infra | `services.png`, `service-incident.png` | Service overview and affected services | Official provider status sources; optional authorized/passive sources |
 | InfraWorld | `world.png` | Global report map, official events and Radar observations | Official status sources and Cloudflare Radar |
 | Internet Health | `internet-health.png` | IPv4/IPv6, country selection, Root A/F/K | RIPE Atlas aggregate observations; the gallery uses synthetic data |
 | Earth | `earth-events.png`, `earth-day-night.png` | Natural events and day/night views; satellite imagery is an optional view | NASA EONET, NASA GIBS when configured, local solar calculation |
@@ -83,11 +83,11 @@ All 13 settings pages were rendered using synthetic state and the shared firmwar
 
 ## Evidence and limits
 
-- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 303 updated render traces produced zero findings under the same text checks. The 304 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
-- The 330 entries include 326 matched views and four new price-list renders. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
+- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 304 updated render traces produced zero findings under the same text checks. The 305 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
+- The 332 entries include 326 matched views, four new price-list renders and two incident images. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
 - Ambient home renders and detail renders were reviewed as separate display modes.
 - The four disaster gallery images were visually inspected as synthetic training examples.
-- The 27 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.
+- The 28 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.
 - The host preview uses the firmware renderer, bundled fonts and synthetic fixtures at 1280 × 800. RGB888 and RGB565 output are available. A host image is not a measurement of the physical panel.
 - Host traces cannot verify touch response, physical panel contrast, real-world legibility, timing or live provider availability.
 - Repository sources and fixtures contain no production credentials or private provider responses. Availability and freshness of live providers depend on deployment configuration.
@@ -119,4 +119,4 @@ To compare local design references, pass a directory as the second argument. It 
 SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mjs build/ui-audit /path/to/local-mocks
 ```
 
-`sh tools/ui-gallery.sh` copies only the 27 explicitly listed synthetic images from the latest `build/ui-audit/after/` folders into `docs/screenshots/`. It does not copy private references or comparison images.
+`sh tools/ui-gallery.sh` copies only the 28 explicitly listed synthetic images from the latest `build/ui-audit/after/` folders into `docs/screenshots/`. It does not copy private references or comparison images.

@@ -557,6 +557,13 @@ static bool readmeScreenshots(const std::string& output, const infra::Snapshot& 
 #endif
   drawStatusOverlay(services, status, Preview::W, Preview::H);
   if (!services.save(output + "/services.png")) return false;
+#if PIXOVUE_HOME_PREVIEW
+  Preview outage(false);
+  infra::renderHome(outage,snapshot,infra::View::Services,false,1);
+  outage.synthetic();outage.homeActions(SceneId::Infra);
+  drawStatusOverlay(outage,status,Preview::W,Preview::H);
+  if(!outage.save(output+"/service-incident.png"))return false;
+#endif
   Preview world(false);
 
 #if PIXOVUE_HOME_PREVIEW

@@ -12,7 +12,9 @@ The README screenshots are 1280 × 800 host-side renders using the same scene re
 | **Indoor conditions** | **Infrastructure services** |
 | ![Indoor conditions](screenshots/indoor.png) | ![Service status with synthetic reports](screenshots/services.png) |
 
-![World map with synthetic connectivity reports](screenshots/world.png)
+| Service incident | World connectivity |
+| --- | --- |
+| ![Synthetic service incident](screenshots/service-incident.png) | ![World map with synthetic connectivity reports](screenshots/world.png) |
 
 ### Disaster information (training fixtures)
 
@@ -65,6 +67,6 @@ sh tools/ui-audit.sh after
 sh tools/ui-gallery.sh
 ```
 
-The second command refreshes only the 27 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
+The second command refreshes only the 28 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
 
 No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for map and brand assets.

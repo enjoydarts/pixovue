@@ -129,5 +129,36 @@ int main(){
   strcpy(service.observationKind,"stale");assert(!strcmp(serviceLabel(service),"更新停止"));
   strcpy(service.observationKind,"fetch_error");assert(!strcmp(serviceLabel(service),"取得失敗"));
 
+  Snapshot serviceHome{};serviceHome.available=true;serviceHome.serviceCount=6;strcpy(serviceHome.quality,"fresh");strcpy(serviceHome.lastSuccess,"2026-12-24T01:00:00Z");
+  const char* ids[]={"slow","partial","major","old","failed","degraded"};
+  const char* names[]={"性能低下サービス","一部障害サービス","重大障害サービス","古い障害","取得失敗サービス","低下サービス"};
+  const char* severities[]={"degraded","partial_outage","major_outage","major_outage","major_outage","degraded"};
+  for(size_t i=0;i<6;++i){auto& q=serviceHome.services[i];strcpy(q.id,ids[i]);strcpy(q.name,names[i]);strcpy(q.severity,severities[i]);strcpy(q.quality,"fresh");strcpy(q.observationKind,"official_incident");strcpy(q.observationAt,"2026-12-24T01:00:00Z");}
+  strcpy(serviceHome.services[3].quality,"stale");strcpy(serviceHome.services[4].observationKind,"fetch_error");
+  assert(incidentCount(serviceHome)==4);
+  assert(incidentAt(serviceHome,0)==&serviceHome.services[2]);
+  assert(incidentAt(serviceHome,1)==&serviceHome.services[1]);
+  assert(incidentAt(serviceHome,2)==&serviceHome.services[0]);
+  assert(incidentAt(serviceHome,3)==&serviceHome.services[5]);
+  assert(incidentAt(serviceHome,4)==nullptr);
+  auto& legacyIncident=serviceHome.services[4];strcpy(legacyIncident.observationKind," ");strcpy(legacyIncident.eventId,"old-format-event");strcpy(legacyIncident.quality,"fresh");strcpy(legacyIncident.severity,"major_outage");
+  assert(!currentServiceIncident(legacyIncident));
+  legacyIncident.observationKind[0]=0;
+  assert(currentServiceIncident(legacyIncident)&&incidentCount(serviceHome)==5);
+  strcpy(legacyIncident.quality,"stale");assert(!currentServiceIncident(legacyIncident));
+  strcpy(legacyIncident.quality,"fresh");strcpy(legacyIncident.observationKind,"fetch_error");assert(!currentServiceIncident(legacyIncident));
+  DetailCanvas homeCanvas;
+  assert(renderHome(homeCanvas,serviceHome,View::Services));
+  assert(homeCanvas.has("重大障害"));
+  homeCanvas.labels.clear();
+  assert(renderHome(homeCanvas,serviceHome,View::Services,false,1));
+  assert(homeCanvas.has("重大障害サービス")&&homeCanvas.has("進行中の障害　1 / 4"));
+  homeCanvas.labels.clear();
+  assert(renderHome(homeCanvas,serviceHome,View::Services,false,4));
+  assert(homeCanvas.has("低下サービス")&&homeCanvas.has("進行中の障害　4 / 4"));
+  homeCanvas.labels.clear();
+  assert(renderHome(homeCanvas,serviceHome,View::Services,false,1,true));
+  assert(homeCanvas.has("更新停止")&&homeCanvas.has("最新のサービス状況を確認できません"));
+
 
 }

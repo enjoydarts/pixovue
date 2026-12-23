@@ -144,7 +144,7 @@ int main() {
   detailTimer.tick(180001,600,true,false);
   assert(detailTimer.scene()==SceneId::Weather);
   Controller paged;
-  bool pageAvailable[14]{};
+  bool pageAvailable[kSceneCount]{};
   assert(!s.rotation[12].enabled&&s.rotation[12].id==SceneId::InternetHealth);
   assert(!s.rotation[13].enabled&&s.rotation[13].id==SceneId::Earth);
   assert(!s.rotation[14].enabled&&s.rotation[14].id==SceneId::AirQuality);
@@ -157,10 +157,10 @@ int main() {
   paged.tick(60000,600,true,false,pageAvailable);
   assert(paged.scene()==SceneId::Infra&&paged.infraPage()==0);
   for(size_t page=1;page<4;++page){
-    paged.tick(60000+30000*page,600,true,false,pageAvailable);
+    paged.tick(60000+7500*page,600,true,false,pageAvailable);
     assert(paged.scene()==SceneId::Infra&&paged.infraPage()==page);
   }
-  paged.tick(180000,600,true,false,pageAvailable);
+  paged.tick(90000,600,true,false,pageAvailable);
   assert(paged.scene()==SceneId::InfraWorld&&paged.infraPage()==0);
   paged.previous(180001,pageAvailable);
   assert(paged.scene()==SceneId::Infra);
@@ -168,6 +168,22 @@ int main() {
   assert(paged.scene()==SceneId::InfraWorld);
   paged.next(180003,pageAvailable);
   assert(paged.scene()==SceneId::Clock);
+  Settings incidentSettings;
+  incidentSettings.smartRotation.enabled=true;
+  Controller incidents(incidentSettings);
+  SmartRotationInput serviceInput{};
+  incidents.setInfraPageCount(3);
+  incidents.tick(0,600,true,false,pageAvailable,0,&serviceInput);
+  incidents.tick(60000,600,true,false,pageAvailable,1,&serviceInput);
+  assert(incidents.scene()==SceneId::Infra&&incidents.infraPage()==0);
+  incidents.tick(70000,600,true,false,pageAvailable,1,&serviceInput);
+  assert(incidents.infraPage()==1);
+  incidents.tick(80000,600,true,false,pageAvailable,1,&serviceInput,true);
+  assert(incidents.infraPage()==1);
+  incidents.tick(80001,600,true,false,pageAvailable,1,&serviceInput);
+  assert(incidents.infraPage()==2);
+  incidents.setInfraPageCount(1);
+  assert(incidents.infraPage()==0);
   Settings smartSettings;
   for (auto& entry : smartSettings.rotation) entry.enabled = false;
   smartSettings.rotation[0].enabled = true;

@@ -272,6 +272,7 @@ class App {
   std::atomic<size_t> infraOffset_{0};
   size_t infraAwsOffset_=0,infraAutoPage_=0,infraWorldOffset_=0;
   uint32_t infraWorldPageAt_=0;
+  char displayedIncidentService_[32]{};
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
   bool infraDetailReady_=false,infraDetailFailed_=false;
   uint32_t infraDetailRequest_=0,infraDetailRetryAt_=0;
@@ -2217,14 +2218,15 @@ class App {
     available_[static_cast<unsigned>(SceneId::OutdoorConditions)] = enabled(SceneId::OutdoorConditions);
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
-    controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
+    controller_.setInfraPageCount(1+(infraPublished_?infra::incidentCount(*infraPublished_):0));
     return;
 #endif
     if (!trusted_) return;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    available_[static_cast<unsigned>(SceneId::Infra)] = bool(infraPublished_);
+    available_[static_cast<unsigned>(SceneId::Infra)] = enabled(SceneId::Infra);
     available_[static_cast<unsigned>(SceneId::InfraWorld)] = bool(infraPublished_);
-    controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
+    const bool expired=infraLastGood_&&millis()-infraLastGood_>120000;
+    controller_.setInfraPageCount(1+(infraPublished_&&!expired?infra::incidentCount(*infraPublished_):0));
     const auto& weather = shared_.weather;
     const auto& board = shared_.board;
     available_[1] = weather.current.valid && notExpired(shared_.weatherFetchedAt, now, 10800);
@@ -3708,6 +3710,20 @@ class App {
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=earthPublished_;xSemaphoreGive(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
         else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
+          if(touchScene==SceneId::Infra||touchScene==SceneId::InfraWorld){
+            xSemaphoreTake(lock_,portMAX_DELAY);
+            infraView_=touchScene==SceneId::Infra?infra::View::Services:infra::View::World;
+            infraOffset_=0;
+            if(touchScene==SceneId::Infra&&infraAutoPage_&&infraPublished_){
+              const auto* incident=infra::incidentAt(*infraPublished_,infraAutoPage_-1);
+              if(incident&&!strcmp(incident->id,displayedIncidentService_)){
+                infraOffset_=size_t(incident-infraPublished_->services)/12*12;
+                if(incident->eventId[0])openInfraDetailLocked(incident->eventId,infra::View::Services);
+                else if(!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
+              }
+            }
+            xSemaphoreGive(lock_);
+          }
           dirty_ = true;
         } else if(homeRegion>=0) {
           dirty_=true;
@@ -3944,8 +3960,8 @@ class App {
     if(scene!=lastScene_&&infraView_==infra::View::Detail){xSemaphoreTake(lock_,portMAX_DELAY);closeInfraDetailLocked();xSemaphoreGive(lock_);infraView_=infra::View::Services;}
     refreshDisaster(now, epoch, scene);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
-      if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=infraAutoPage_*12;}
-      else if(scene==SceneId::Infra&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=infraAutoPage_*12;infraView_=infra::View::Services;dirty_=true;}
+      if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=0;}
+      else if(scene==SceneId::Infra&&!homeDetail_.activeFor(scene)&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=0;infraView_=infra::View::Services;dirty_=true;}
       xSemaphoreTake(lock_,portMAX_DELAY);
       if(infraView_==infra::View::World&&infraPublished_){
         infra::WorldRow rows[infra::kEvents]{};const size_t count=infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents);
@@ -4049,9 +4065,19 @@ class App {
           else {
             xSemaphoreTake(lock_,portMAX_DELAY);
             auto snapshot=infraPublished_;
+            const bool expired=infraLastGood_&&millis()-infraLastGood_>120000;
+            const auto* item=scene==SceneId::Infra&&snapshot&&infraAutoPage_&&!expired?
+              infra::incidentAt(*snapshot,infraAutoPage_-1):nullptr;
+            strlcpy(displayedIncidentService_,item?item->id:"",sizeof(displayedIncidentService_));
+            std::shared_ptr<const uint8_t> logo;
+            size_t logoBytes=0;
+            if(item&&item->logoHash[0])for(const auto& entry:infraLogos_){
+              if(entry.bytes&&!strcmp(item->logoHash,entry.hash)){logo=entry.bytes;logoBytes=entry.size;break;}
+            }
             xSemaphoreGive(lock_);
             static const infra::Snapshot emptyInfra{};
-            infra::renderHome(canvas,snapshot?*snapshot:emptyInfra,infraView_,disasterBanner_);
+            const auto homeView=scene==SceneId::Infra?infra::View::Services:infra::View::World;
+            infra::renderHome(canvas,snapshot?*snapshot:emptyInfra,homeView,disasterBanner_,infraAutoPage_,expired,logo.get(),logoBytes);
           }
 
           renderedView_=sceneName(scene);

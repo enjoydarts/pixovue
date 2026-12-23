@@ -403,28 +403,35 @@ class Controller {
     }
     if (holdScene) return;
     if (paused_) return;
+    const bool smartActive = settings_.smartRotation.enabled && smartInput && !smartInput->suppressed &&
+                             !smartNightBlocked();
+    const uint32_t dwell=1000u*(manual_?settings_.resumeAfterSec:
+      smartActive?std::max<uint16_t>(duration(),settings_.smartRotation.minSwitchIntervalSec):duration());
+    // The overview and incidents share the scene's time budget. A busy scene
+    // can run longer so that every incident has at least six seconds on screen.
+    const bool paged=scene_==SceneId::Infra&&infraPages_>1;
+    const uint32_t interval=paged?std::max<uint32_t>(6000u,dwell/infraPages_):dwell;
+    if(now-started_<interval)return;
+    if(paged&&infraPage_+1<infraPages_){
+      ++infraPage_;
+      started_=now;
+      return;
+    }
     if (manual_) {
-      if (now - started_ < uint32_t(settings_.resumeAfterSec) * 1000u) return;
       manual_ = false;
       smartPriority_ = 0; smartEvidence_ = 0;
       advance(1, available);
       started_ = now;
       return;
     }
-    if (now - started_ >= uint32_t(duration()) * 1000u) {
-      const bool smartActive = settings_.smartRotation.enabled && smartInput && !smartInput->suppressed &&
-                               !smartNightBlocked();
-      if (smartActive && now - started_ < uint32_t(settings_.smartRotation.minSwitchIntervalSec) * 1000u) return;
-      if (smartActive) advanceSmart(now, available, *smartInput);
-      else if(scene_==SceneId::Infra&&infraPage_+1<infraPages_)++infraPage_;
-      else {
-        smartPriority_ = 0; smartEvidence_ = 0;
-        if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
-        advance(1, available);
-        if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
-      }
-      started_ = now;
+    if (smartActive) advanceSmart(now, available, *smartInput);
+    else {
+      smartPriority_ = 0; smartEvidence_ = 0;
+      if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
+      advance(1, available);
+      if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
     }
+    started_ = now;
   }
   void next(uint32_t now, const bool* available = nullptr) { step(1, now, available); }
   void previous(uint32_t now, const bool* available = nullptr) { step(-1, now, available); }

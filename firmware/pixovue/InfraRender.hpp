@@ -247,7 +247,32 @@ inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   if(d.nextCursor[0])navButton(c,{w-262,h-97,230,50},"次の更新");
   navButton(c,returnLink,"戻る");
 }
-inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVisible=false){
+inline bool currentServiceIncident(const Service& service) {
+  const bool explicitIncident=!strcmp(service.observationKind,"official_incident");
+  const bool legacyIncident=!service.observationKind[0]&&service.eventId[0];
+  if(!explicitIncident&&!legacyIncident)return false;
+  if(!strcmp(service.quality,"stale")||!strcmp(service.quality,"unavailable"))return false;
+  return !strcmp(service.severity,"major_outage")||!strcmp(service.severity,"partial_outage")||!strcmp(service.severity,"degraded");
+}
+inline bool serviceSnapshotCurrent(const Snapshot& s){
+  return s.available&&s.serviceCount&&strcmp(s.quality,"stale")&&strcmp(s.quality,"unavailable");
+}
+inline size_t incidentCount(const Snapshot& snapshot) {
+  if(!serviceSnapshotCurrent(snapshot))return 0;
+  size_t count=0;
+  for(size_t i=0;i<std::min(snapshot.serviceCount,kServices);++i)count+=currentServiceIncident(snapshot.services[i]);
+  return count;
+}
+inline const Service* incidentAt(const Snapshot& snapshot,size_t index) {
+  if(!serviceSnapshotCurrent(snapshot))return nullptr;
+  const char* priorities[]={"major_outage","partial_outage","degraded"};
+  for(const char* severity:priorities)for(size_t i=0;i<std::min(snapshot.serviceCount,kServices);++i){
+    const auto& service=snapshot.services[i];
+    if(currentServiceIncident(service)&&!strcmp(service.severity,severity)){if(!index)return &service;--index;}
+  }
+  return nullptr;
+}
+inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVisible=false,size_t page=0,bool stale=false,const uint8_t* logo=nullptr,size_t logoBytes=0){
   using namespace pixovue::home;
   pixovue::home::background(c,Tone::Blue);
   if(view==View::World){
@@ -270,22 +295,58 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     column(c,0,3,"リージョン",known?std::to_string(s.regionCount):"—",known?"確認対象":"取得できません",known?ink:muted);column(c,1,3,"影響",known?std::to_string(affected):"—",known?"影響サービス":"データ未取得",known?ink:muted);column(c,2,3,"重大障害",known?std::to_string(major):"—",known?qualityLabel(s.quality):"状態未確認",major?issue:known?normal:muted);
     footer(c,"AWS Health / 公式ステータス",notificationVisible);return true;
   }
-  size_t major=0,partial=0;const Service* important=nullptr;
-  for(size_t i=0;i<s.serviceCount;++i){const auto& q=s.services[i];major+=!strcmp(q.severity,"major_outage");partial+=!strcmp(q.severity,"partial_outage");if(!important&&!strcmp(q.severity,"major_outage"))important=&q;}
-  if(!important)for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"partial_outage")){important=&s.services[i];break;}
-  if(!important&&s.serviceCount) { important=&s.services[0]; }
-  const bool known=s.available&&s.serviceCount;
-  const std::string importantName=known?important->name:"サービス状況";
-  const std::string importantStatus=known?serviceLabel(*important):"状態未確認";
-  header(c,"サービス稼働",importantName+" / "+importantStatus);
-  metric(c,known?importantStatus:"未取得",{},64,370,620,84,known?serviceColor(*important):muted);
-  label(c,70,430,620,known?"注目サービスの公開状態":"サービスデータを取得できません",28);
-  c.circle({1010,290},104,rgb(0x263b4a));c.circle({1010,290},73,rgb(0x3a5968));
-  if(known)c.text(1010,318,42,std::string(important->name).substr(0,3),ink,false,true);
+  stale=stale||!strcmp(s.quality,"stale");
+  const bool known=!stale&&serviceSnapshotCurrent(s);
+  const size_t incidents=known?incidentCount(s):0;
+  const auto* incident=page&&page<=incidents?incidentAt(s,page-1):nullptr;
+  const auto ring=[&](Color color){
+    for(int i=0;i<90;++i){
+      const float a=i*.06981317f;
+      c.line({960+int(150*std::cos(a)),292+int(150*std::sin(a))},
+             {960+int(164*std::cos(a)),292+int(164*std::sin(a))},color,5);
+    }
+  };
+  if(incident){
+    const auto tone=!strcmp(incident->severity,"major_outage")?issue:caution;
+    header(c,"サービス稼働","進行中の障害　"+std::to_string(page)+" / "+std::to_string(incidents));
+    home::label(c,64,304,690,incident->name,90,ink);
+    home::label(c,64,423,690,severityLabel(incident->severity),64,tone);
+    ring(tone);
+    if(!logo)if(const auto* brand=logos::find(incident->id)){logo=brand->png;logoBytes=brand->size;}
+    if(logo&&logoBytes)c.rect(884,216,152,152,rgb(0xe8eef1));
+    if(!logo||!logoBytes||!c.logoPng(896,228,128,logo,logoBytes)){
+      c.circle({960,292},118,rgb(0x263b4a));
+      c.text(960,333,108,"!",tone,false,true);
+    }
+    divider(c);
+    const char* impact=incident->observationScope[0]?incident->observationScope:incident->scope;
+    column(c,0,3,"影響範囲",impact[0]?impact:"未確認","公式発表");
+    column(c,1,3,"最終確認",timestamp(incident->observationAt[0]?incident->observationAt:incident->lastSuccess),"JST");
+    column(c,2,3,"監視対象",std::to_string(s.serviceCount),"サービス");
+    footer(c,"サービス提供元の公式発表",notificationVisible);
+    return true;
+  }
+  size_t major=0,partial=0;
+  if(known)for(size_t i=0;i<s.serviceCount;++i){
+    const auto& service=s.services[i];
+    if(!currentServiceIncident(service))continue;
+    major+=!strcmp(service.severity,"major_outage");
+    partial+=!strcmp(service.severity,"partial_outage");
+  }
+  header(c,"サービス稼働",stale?"更新停止":known?"最終確認 "+timestamp(s.lastSuccess)+" JST":"状態未確認");
+  const auto tone=!known?muted:major?issue:incidents?caution:normal;
+  metric(c,known?std::to_string(incidents):"--",known?"件":"",64,365,600,198,tone);
+  home::label(c,64,442,675,stale?"最新のサービス状況を確認できません":
+              known?"障害・性能低下を公表中":"サービスデータを取得できません",34,ink);
+  ring(tone);
+  c.text(960,257,28,"監視対象",muted,false,true);
+  c.text(960,358,88,s.serviceCount?std::to_string(s.serviceCount):"--",ink,false,true);
   divider(c);
-  column(c,0,3,"監視対象",known?std::to_string(s.serviceCount):"未取得",known?"サービス":"状態未確認",known?ink:muted);
-  column(c,1,3,"重大障害",known?std::to_string(major):"未取得",known?"公表中":"状態未確認",major?issue:known?normal:muted);
-  column(c,2,3,"一部障害",known?std::to_string(partial):"未取得",s.lastSuccess[0]?timestamp(s.lastSuccess):"時刻未確認",partial?caution:known?normal:muted);
-  footer(c,"サービス提供元の公開情報 / 状態が未公表の場合があります",notificationVisible);return true;
+  const char* kinds[]={"重大障害","一部障害","性能低下"};
+  const size_t counts[]={major,partial,incidents-major-partial};
+  for(int i=0;i<3;++i)column(c,i,3,kinds[i],known?std::to_string(counts[i])+"件":"未確認",{},
+                            counts[i]?(i?caution:issue):ink);
+  footer(c,"サービス提供元の公開情報 / 状態が未公表の場合があります",notificationVisible);
+  return true;
 }
 }

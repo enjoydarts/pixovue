@@ -6,7 +6,7 @@ src=build/ui-audit/after
 dest=docs/screenshots
 if [ "${1:-}" = --audit ]; then dest="$src/gallery"; fi
 mkdir -p "$dest"
-for scene in clock weather forecast indoor markets services world weather-alert earthquake-warning tsunami-warning typhoon-map; do
+for scene in clock weather forecast indoor markets services service-incident world weather-alert earthquake-warning tsunami-warning typhoon-map; do
   cp "$src/classic/$scene.png" "$dest/$scene.png"
 done
 for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
