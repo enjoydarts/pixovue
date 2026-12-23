@@ -68,6 +68,7 @@ test('all DailyLife fixture scenes use synthetic metadata and the current final 
 test('static railway registry keeps unknown live status separate and clamps valid pages',()=>{
  const registryTime=new Date('2026-12-23T07:00:00Z');
  const response=readDailyTransitRegistry(registryTime,{region:'13',page:'999',favoriteRouteIds:''});assert.ok(response?.payload&&'nationwide'in response.payload);
+ assert.equal(Date.parse(response.expiresAt)-registryTime.getTime(),72*3600_000);
  assert.equal(response.status,'partial');assert.equal(response.payload.status,'out_of_coverage');assert.equal(response.payload.region.label,'東京都');
  assert.equal(response.payload.region.page,response.payload.region.pageCount-1);assert.ok(response.payload.region.routes.length<=5);
  assert.equal(response.payload.nationwide.coverage.length,47);assert.ok(response.payload.nationwide.coverage.every(item=>item.liveSupported===0&&item.liveFresh===0));

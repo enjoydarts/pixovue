@@ -6,6 +6,9 @@ import type {DailyTransitPayload,DailyRailEvent,DailyRailRoute,DailySourceMeta} 
 const ROOT=registry as unknown as Record<string,unknown>;
 const SOURCE_ID='mlit-n02-2025';
 const ATTRIBUTION='国土交通省 国土数値情報 N02/N03、CC BY 4.0。Pixovueで県境との照合・路線名の正規化を実施。運行状況データではありません。';
+// The firmware envelope validator accepts future expiries up to 96 hours.
+// Leave margin while retaining a multi-day cache lifetime for this static registry.
+const ENVELOPE_TTL_MS=72*3600_000;
 const emptyEvents:DailyRailEvent[]=[];
 function meta(now:Date,revision:string,status:'out_of_coverage'|'unknown'='out_of_coverage'):DailySourceMeta{
   return {sourceId:SOURCE_ID,attribution:ATTRIBUTION,status,kind:'operator_status',fetchedAt:isoSeconds(now),revision,reasonCode:'no_live_rail_feed'};
@@ -37,5 +40,5 @@ export function readDailyTransitRegistry(now:Date,options:{region:string|null;pa
     meta:common,nationwide:{events:emptyEvents,coverage,meta:common},region:{code:options.region,label:regionLabel,routes:regionRoutes,totalRoutes:options.region===null?null:routes.length,page:effectivePage,pageCount,meta:common},
     favoriteRoutes,favoriteEvents:emptyEvents,favoritesMeta:common};
   const payload=normalizeDailyTransit(input,now);if(!payload)return null;
-  return {source:SOURCE_ID,observedAt:null,fetchedAt:isoSeconds(now),expiresAt:isoSeconds(new Date(now.getTime()+7*86400_000)),status:'partial',payload};
+  return {source:SOURCE_ID,observedAt:null,fetchedAt:isoSeconds(now),expiresAt:isoSeconds(new Date(now.getTime()+ENVELOPE_TTL_MS)),status:'partial',payload};
 }
