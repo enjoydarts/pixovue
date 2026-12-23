@@ -39,6 +39,7 @@
 #include "SettingsStore.hpp"
 #include "SceneData.hpp"
 #include "SceneRender.hpp"
+#include "SmartSettingsControls.hpp"
 #include "StatusOverlay.hpp"
 #include "TrafficRestrictions.hpp"
 #include "Weather.hpp"
@@ -2724,19 +2725,39 @@ class App {
     }
     else if (settingsPage_ == 8) {
       const auto& smart = draft_.smartRotation;
-      c.text(80, 174, 34, std::string("スマート切替　") + (smart.enabled ? "有効" : "無効"), smart.enabled ? accent : sub);
-      c.text(80, 238, 28, std::string("夜間の通常表示復帰中は優先抑制　") + (smart.quietAtNight ? "ON" : "OFF"), ink);
-      c.text(80, 296, 28, std::string("切替理由を表示　") + (smart.showReason ? "有効" : "無効"), ink);
-      c.text(80, 366, 26, std::string("降水予報　") + (smart.precipitation ? "有効" : "無効") + "　(60分以内に降水確率70%以上)", ink);
-      c.text(80, 416, 26, std::string("通信障害　") + (smart.infraAnomaly ? "有効" : "無効") + "　(稼働中の重大障害)", ink);
-      c.text(80, 466, 26, std::string("大気質　") + (smart.airQuality ? "有効" : "無効") + "　(独立した更新値の確認後)", ink);
-      c.text(80, 516, 26, std::string("宇宙天気　") + (smart.spaceWeather ? "有効" : "無効") + "　(Kp 5以上 / 強いX線)", ink);
-      c.text(80, 566, 26, std::string("自然現象新着　")+(smart.earthEvent?"有効":"無効")+"　(新規ID・2時間以内)",ink);
-      c.text(80, 597, 20, "市場・移動は判定材料不足のため自動優先しません", sub);
-      c.text(80, 630, 24, std::string("連続優先上限 ") + std::to_string(smart.maxPriorityConsecutive) + "　待ち判定 "+std::to_string(smart.maxStarvationSec)+"秒", sub);
-      c.text(80, 664, 20, "設定と利用可能画面による実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+"秒",sub);
+      c.text(80,174,34,"切替方式",ink);
+      for(size_t i=0;i<2;++i){
+        const auto& b=smart_controls::mode[i].box;
+        const bool selected=smart.enabled==(i==1);
+        c.rect(b.x,b.y,b.w,b.h,selected?accent:rgb(0x24384a));
+        c.text(b.x+b.w/2,b.y+47,30,i==1?"Smart 有効":"固定順",selected?rgb(0x10222e):ink,false,true);
+      }
+      auto row=[&](size_t index,const char* label,const std::string& value,bool enabled){
+        const auto& b=smart_controls::rules[index].box;
+        c.rect(b.x,b.y,b.w,b.h,rgb(0x24384a));
+        c.text(b.x+22,b.y+40,27,label,ink);
+        c.rect(b.x+b.w-154,b.y+8,142,b.h-16,enabled?rgb(0x315b4f):rgb(0x394955));
+        c.text(b.x+b.w-83,b.y+40,25,value,enabled?accent:sub,false,true);
+      };
+      row(0,"夜間の優先抑制",smart.quietAtNight?"ON":"OFF",smart.quietAtNight);
+      row(1,"切替理由を表示",smart.showReason?"ON":"OFF",smart.showReason);
+      row(2,"降水予報",smart.precipitation?"ON":"OFF",smart.precipitation);
+      row(3,"通信障害",smart.infraAnomaly?"ON":"OFF",smart.infraAnomaly);
+      row(4,"大気質",smart.airQuality?"ON":"OFF",smart.airQuality);
+      row(5,"宇宙天気",smart.spaceWeather?"ON":"OFF",smart.spaceWeather);
+      row(6,"自然現象新着",smart.earthEvent?"ON":"OFF",smart.earthEvent);
+      row(7,"連続優先上限",std::to_string(smart.maxPriorityConsecutive),true);
+      row(8,"待ち判定",std::to_string(smart.maxStarvationSec)+"秒",true);
+      c.text(640,470,23,"市場・移動は判定材料不足",sub);
+      c.text(80,632,24,"実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+" 秒",sub);
+      c.text(80,668,23,"保存すると切替方式を適用します",sub);
     }
     const int footer = platform_.display().height() - 34;
+    if(settingsPage_==8){
+      c.rect(52,footer-39,176,62,rgb(0x315b4f));
+      c.rect(260,footer-39,230,62,rgb(0x24384a));
+      c.rect(535,footer-39,330,62,rgb(0x24384a));
+    }
     c.text(80, footer, 32, "保存", accent);
     c.text(325, footer, 32, "破棄", ink);
     c.text(600, footer, 32, "次の設定", ink);
@@ -2789,17 +2810,21 @@ class App {
       return;
     }
     if (settingsPage_ == 8) {
-      if (y < 220) draft_.smartRotation.enabled = !draft_.smartRotation.enabled;
-      else if (y < 275) draft_.smartRotation.quietAtNight = !draft_.smartRotation.quietAtNight;
-      else if (y < 330) draft_.smartRotation.showReason = !draft_.smartRotation.showReason;
-      else if (y < 400) draft_.smartRotation.precipitation = !draft_.smartRotation.precipitation;
-      else if (y < 450) draft_.smartRotation.infraAnomaly = !draft_.smartRotation.infraAnomaly;
-      else if (y < 500) draft_.smartRotation.airQuality = !draft_.smartRotation.airQuality;
-      else if (y < 550) draft_.smartRotation.spaceWeather = !draft_.smartRotation.spaceWeather;
-      else if (y < 580) draft_.smartRotation.earthEvent = !draft_.smartRotation.earthEvent;
-      else if (y >= 600 && y < 670) {
-        if (x < 600) draft_.smartRotation.maxPriorityConsecutive = draft_.smartRotation.maxPriorityConsecutive % 4 + 1;
-        else draft_.smartRotation.maxStarvationSec = draft_.smartRotation.maxStarvationSec >= 1800 ? 300 : draft_.smartRotation.maxStarvationSec + 300;
+      auto& smart=draft_.smartRotation;
+      using Action=smart_controls::Action;
+      switch(smart_controls::at(x,y)){
+        case Action::Fixed:smart.enabled=false;break;
+        case Action::Smart:smart.enabled=true;break;
+        case Action::Quiet:smart.quietAtNight=!smart.quietAtNight;break;
+        case Action::Reason:smart.showReason=!smart.showReason;break;
+        case Action::Rain:smart.precipitation=!smart.precipitation;break;
+        case Action::Infra:smart.infraAnomaly=!smart.infraAnomaly;break;
+        case Action::Air:smart.airQuality=!smart.airQuality;break;
+        case Action::Space:smart.spaceWeather=!smart.spaceWeather;break;
+        case Action::Earth:smart.earthEvent=!smart.earthEvent;break;
+        case Action::Streak:smart.maxPriorityConsecutive=smart.maxPriorityConsecutive%4+1;break;
+        case Action::Wait:smart.maxStarvationSec=smart.maxStarvationSec>=1800?300:smart.maxStarvationSec+300;break;
+        case Action::None:break;
       }
       return;
     }

@@ -19,10 +19,12 @@ struct Palette {
   Color background, panel, ink, muted, accent, grid, sea, land;
 };
 inline Palette palette(bool dark) {
-  if (dark) return {rgb(0x101923), rgb(0x1a2835), rgb(0xeaf1f5), rgb(0x9fb4c4),
-                    rgb(0x73d9c7), rgb(0x405363), rgb(0x142a3b), rgb(0x3b5b65)};
-  return {rgb(0xeaf0f2), rgb(0xf9fcfd), rgb(0x16313d), rgb(0x4e6875),
-          rgb(0x147e79), rgb(0xc4d4dd), rgb(0xb9d9e7), rgb(0x769f96)};
+  // The established Ambient/Indoor/Infrastructure scenes retain a subdued
+  // navy surface during daytime, including the automatic/light theme.
+  if (dark) return {rgb(0x101923), rgb(0x182835), rgb(0xeaf5fe), rgb(0xb1c3d2),
+                    rgb(0x73e2bf), rgb(0x354959), rgb(0x132a3d), rgb(0x345265)};
+  return {rgb(0x152a39), rgb(0x203949), rgb(0xe4edf5), rgb(0xb1c3d2),
+          rgb(0x73e2bf), rgb(0x344b5c), rgb(0x142d3e), rgb(0x3b5b6a)};
 }
 struct Rect {
   int x, y, w, h;
@@ -54,8 +56,7 @@ inline void heading(Canvas& c, const Palette& p, const char* title, const char* 
 }
 inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool selected) {
   c.rect(b.x, b.y, b.w, b.h, selected ? p.accent : p.grid);
-  c.text(b.x+b.w/2, b.y+b.h/2+7, 22, label,
-         selected ? (p.background.r>128?rgb(0xffffff):rgb(0x10252b)) : p.ink, false, true);
+  c.text(b.x+b.w/2, b.y+b.h/2+7, 22, label, selected ? rgb(0x10252b) : p.ink, false, true);
 }
 template <size_t N>
 inline void tabBar(Canvas& c, const Palette& p, const char* const (&labels)[N], int selected) {

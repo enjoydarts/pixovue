@@ -90,7 +90,7 @@ for (const scene of ['earth', 'air_quality', 'space_weather']) {
 JS
 build/host/infra-preview build/new-scene-fixtures build/new-scene-preview --earth-air-space
 for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
-  cp "build/new-scene-preview/${scene}-dark-rgb888.png" "docs/screenshots/${scene}.png"
+  cp "build/new-scene-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
 done
 ```
 

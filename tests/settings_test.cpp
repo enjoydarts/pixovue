@@ -4,9 +4,15 @@
 #include <iterator>
 
 #include "SettingsStore.hpp"
+#include "SmartSettingsControls.hpp"
 
 using namespace pixovue;
 int main() {
+  using SmartAction = pixovue::smart_controls::Action;
+  assert(pixovue::smart_controls::at(540,126)==SmartAction::Fixed);
+  assert(pixovue::smart_controls::at(1199,197)==SmartAction::Smart);
+  assert(pixovue::smart_controls::at(853,160)==SmartAction::None);
+  assert(pixovue::smart_controls::at(899,230)==SmartAction::Reason);
   std::ifstream input("examples/defaults.json");
   const std::string json((std::istreambuf_iterator<char>(input)), {});
   Settings defaults;

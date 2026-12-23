@@ -116,7 +116,7 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
   for(bool low:{false,true})for(bool dark:{false,true}) {
     const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
     auto save=[&](Preview& preview,const char* name) {
-      preview.text(850,51,20,"合成データ",dark?rgb(0xffdf96):rgb(0x7e590d),true);
+      preview.text(850,51,20,"合成データ",rgb(0xffdf96),true);
       drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
       return preview.save(output+"/"+name+suffix);
     };
