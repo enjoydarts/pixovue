@@ -238,6 +238,14 @@ class Controller {
     manual_=true;
     started_=now;
   }
+  void returnToClock(uint32_t now, bool wasPaused) {
+    scene_ = SceneId::Clock;
+    infraPage_ = 0;
+    started_ = now;
+    manual_ = false;
+    awake_ = false;
+    paused_ = wasPaused;
+  }
   void togglePause(uint32_t now) {
     if (night_) {
       awake_ = true;

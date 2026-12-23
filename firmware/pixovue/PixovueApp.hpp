@@ -266,6 +266,11 @@ class App {
   bool ready_ = false, settingsOpen_ = false, touchDown_ = false, dirty_ = true;
   bool touchCancelled_ = false;
   int touchTravel_ = 0;
+  bool clockTapCandidate_ = false;
+  SceneId clockTapScene_ = SceneId::Clock;
+  uint32_t clockTapAt_ = 0;
+  int clockTapX_ = 0, clockTapY_ = 0;
+  bool clockTapPaused_ = false;
   uint32_t downAt_ = 0, editAt_ = 0, lastFrame_ = 0, lastRevision_ = 0, serialAt_ = 0;
   uint32_t transitionAt_ = 0;
   bool transitionActive_ = false;
@@ -3227,6 +3232,7 @@ class App {
           otaCancelRequested_ = true;
         }
         touchDown_ = false;
+        clockTapCandidate_ = false;
         drawOtaInstallScreen(now);
         return;
       }
@@ -3244,7 +3250,7 @@ class App {
       else if(touch.count==1&&!mapGesture_){mapGesture_=true;}
       mapTouchX_=touch.x;mapTouchY_=touch.y;pinchDistance_=touch.count>=2?pinchDistance_:0;
     }
-    if(mapGesture_&&touch.released){mapGesture_=false;pinchDistance_=0;touchDown_=false;return;}
+    if(mapGesture_&&touch.released){mapGesture_=false;pinchDistance_=0;touchDown_=false;clockTapCandidate_=false;return;}
 
     if (touch.pressed && !touchDown_ && touch.count == 1) {
       touchDown_ = true;
@@ -3260,8 +3266,37 @@ class App {
     }
     if (touch.released && touchDown_) {
       touchDown_ = false;
-      if (touchCancelled_) return;
+      if (touchCancelled_) { clockTapCandidate_ = false; return; }
       pendingTouchMicros_ = esp_timer_get_time();
+      const SceneId touchScene = controller_.scene();
+      const bool clockShortcutScene = touchScene != SceneId::Clock && touchScene != SceneId::Night;
+      const bool shortStationaryTap = touchTravel_ < 24 && now - downAt_ < 800;
+      if (!shortStationaryTap) {
+        clockTapCandidate_ = false;
+      } else if (clockShortcutScene && !settingsOpen_ && !diagnosticOpen_ &&
+                 wifiUi_.page == miruba::WifiSettings::Page::Closed &&
+                 !disasterDetail_ && !eewDetail_ && !otaInstallScreen_.load()) {
+        constexpr uint32_t kClockDoubleTapMs = 350;
+        constexpr int kClockDoubleTapDistance = 80;
+        const bool secondTap = clockTapCandidate_ && clockTapScene_ == touchScene &&
+            now - clockTapAt_ <= kClockDoubleTapMs &&
+            std::abs(touch.x - clockTapX_) <= kClockDoubleTapDistance &&
+            std::abs(touch.y - clockTapY_) <= kClockDoubleTapDistance;
+        if (secondTap) {
+          clockTapCandidate_ = false;
+          controller_.returnToClock(now, clockTapPaused_);
+          dirty_ = true;
+          return;
+        }
+        clockTapCandidate_ = true;
+        clockTapAt_ = now;
+        clockTapX_ = touch.x;
+        clockTapY_ = touch.y;
+        clockTapPaused_ = controller_.paused();
+        clockTapScene_ = touchScene;
+      } else {
+        clockTapCandidate_ = false;
+      }
       if(eewDetail_){
         if(touch.y>platform_.display().height()-140 && touch.x<platform_.display().width()/2){
           xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
