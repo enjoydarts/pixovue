@@ -82,7 +82,7 @@ int main() {
   noMiniClock.dim = true;  // Night uses the same layout with a dim palette.
   assert(noMiniClock != unknown);
 
-  for (const auto dims : {std::pair<int, int>{1280, 800}, {1280, 720}, {800, 480}}) {
+  for (const auto& dims : {std::pair<int, int>{1280, 800}, {1280, 720}, {800, 480}}) {
     const auto box = statusOverlayRect(dims.first, dims.second);
     assert(box.x >= 0 && box.y >= 0 && box.x + box.w <= dims.first && box.y + box.h <= dims.second);
     canvas.width = dims.first;

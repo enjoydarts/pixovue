@@ -17,6 +17,11 @@ int main() {
   const std::string json((std::istreambuf_iterator<char>(input)), {});
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
+  Settings invalidRegion=defaults;
+  invalidRegion.daily.transitFixedRegion[0]='1';
+  invalidRegion.daily.transitFixedRegion[1]='3';
+  invalidRegion.daily.transitFixedRegion[2]='x';
+  assert(!valid(invalidRegion));
   assert(defaults.brightnessPct == 55 && defaults.rotation[5].enabled && !defaults.rotation[6].enabled);
   assert(!defaults.disaster.tsunamiWarningSound&&!defaults.disaster.tsunamiAdvisorySound);
   assert(defaults.disaster.tsunamiWarningDay==40&&defaults.disaster.tsunamiWarningNight==25);

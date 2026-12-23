@@ -172,12 +172,13 @@ inline bool valid(const Settings& s) {
   if (static_cast<unsigned>(s.theme) > 2 || static_cast<unsigned>(s.motion) > 1 ||
       static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation)
     return false;
+  const auto terminated=[](const auto& text){return std::find(text,text+sizeof(text),'\0')!=text+sizeof(text);};
   if(s.daily.favoriteRouteCount>8||s.daily.fuelProduct>3||
-     strnlen(s.daily.costSeriesId,sizeof(s.daily.costSeriesId))>=sizeof(s.daily.costSeriesId))return false;
-  auto validCode=[](const char code[3]){return !code[0]||(std::strlen(code)==2&&code[0]>='0'&&code[0]<='9'&&code[1]>='0'&&code[1]<='9'&&((code[0]-'0')*10+code[1]-'0')>=1&&((code[0]-'0')*10+code[1]-'0')<=47);};
+     !terminated(s.daily.costSeriesId))return false;
+  auto validCode=[](const char (&code)[3]){return !code[0]||(code[2]=='\0'&&code[0]>='0'&&code[0]<='9'&&code[1]>='0'&&code[1]<='9'&&((code[0]-'0')*10+code[1]-'0')>=1&&((code[0]-'0')*10+code[1]-'0')<=47);};
   if(!validCode(s.daily.transitFixedRegion)||!validCode(s.daily.fuelFixedPrefecture))return false;
   for(size_t i=0;i<s.daily.favoriteRouteCount;++i)if(!s.daily.favoriteRouteIds[i][0]||
-    strnlen(s.daily.favoriteRouteIds[i],sizeof(s.daily.favoriteRouteIds[i]))>=sizeof(s.daily.favoriteRouteIds[i]))return false;
+    !terminated(s.daily.favoriteRouteIds[i]))return false;
   if (s.schemaVersion != 1 || s.brightnessPct < 1 || s.brightnessPct > 100 || s.nightBrightnessPct < 1 ||
       s.nightBrightnessPct > 100 || s.resumeAfterSec < 10 || s.resumeAfterSec > 600 ||
       s.transitionMs > 5000 || s.nightFromMinute >= 1440 || s.nightUntilMinute >= 1440 ||
