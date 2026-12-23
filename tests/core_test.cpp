@@ -4,6 +4,18 @@
 #include <iostream>
 using namespace pixovue;
 int main() {
+  assert(settings_navigation::menuPageAt(0)==0&&settings_navigation::menuPageAt(1)==11);
+  assert(settings_navigation::menuPageAt(11)==7&&settings_navigation::menuPageAt(12)==-1);
+  assert(settings_navigation::adjacent(0,1)==11&&settings_navigation::adjacent(11,1)==1);
+  assert(settings_navigation::adjacent(11,-1)==0&&settings_navigation::adjacent(0,-1)==0);
+  assert(settings_navigation::adjacent(7,1)==7&&settings_navigation::adjacent(12,-1)==settings_navigation::kMenuPage);
+  assert(settings_navigation::menuItemAt(56,145)==0&&settings_navigation::menuItemAt(656,145)==1);
+  assert(settings_navigation::menuItemAt(624,145)==-1&&settings_navigation::menuItemAt(56,217)==-1);
+  assert(settings_navigation::rotationRowHeight(800)==60);
+  assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(719,800,true)==19);
+  assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(720,800,true)==-1);
+  assert(settings_navigation::footerActionAt(56,720,800)==0&&settings_navigation::footerActionAt(276,720,800)==-1);
+  assert(settings_navigation::footerActionAt(1004,783,800)==4&&settings_navigation::footerActionAt(1004,784,800)==-1);
   assert(marketDate(20261220) == "2026/12/20");
   assert(marketDate(20260109) == "2026/01/09");
   assert(marketDate(0) == "—");

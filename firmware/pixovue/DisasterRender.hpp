@@ -40,6 +40,19 @@ inline void navigation(Canvas& c, int selectedTab) {
   c.text(1124,758,30,"閉じる ×",rgb(0xf1f5f9),false,true);
 }
 
+inline int navigationTabAt(int x, int y) {
+  if (y < 719 || y >= 777) return -1;
+  for (int i = 0; i < 4; ++i) {
+    const int left = 40 + i * 216;
+    if (x >= left && x < left + 202) return i;
+  }
+  return -1;
+}
+
+inline bool navigationCloseAt(int x, int y) {
+  return x >= 1008 && x < 1240 && y >= 719 && y < 777;
+}
+
 inline void actionButton(Canvas& c, int x, int y, int w, int h, std::string_view label,
                          Color accent, Color panel, int font = 24) {
   c.rect(x, y, w, h, panel);
@@ -101,7 +114,7 @@ inline void renderWeatherAlert(Canvas& c, int height, const ambient::WeatherAler
     c.text(62,y+10,31,item.name,ink);
     c.text(1210,y+10,23,item.issuedAt?formatTimestamp(item.issuedAt):"発表時刻未確認",sub,true);
   }
-  if(a.count>4){const size_t pages=(a.count-1+2)/3;actionButton(c,1060,635,180,44,std::to_string(page+1)+" / "+std::to_string(pages)+"　次へ",ink,rgb(0x354354),22);}
+  if(a.count>4){const size_t pages=(a.count-1+2)/3;actionButton(c,1060,625,180,44,std::to_string(page+1)+" / "+std::to_string(pages)+"　次へ",ink,rgb(0x354354),22);}
   c.text(60,695,22,"補助表示　気象庁の公式防災情報を確認してください",sub);
   c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"区域地図",ink,false,true);
   navigation(c, 0);

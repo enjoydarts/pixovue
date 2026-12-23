@@ -178,6 +178,13 @@ int main() {
   render(c, SceneId::Traffic, fixture, 1280, 720);
   fixture.trafficOverviewValid = false;
   render(c, SceneId::Traffic, Data{}, 1280, 720);
+  Data rateLimited{};
+  rateLimited.trafficWait = "共有APIの取得制限中　次回確認 23:45";
+  c.texts.clear();
+  render(c, SceneId::Traffic, rateLimited, 1280, 720);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
+    return call.value == rateLimited.trafficWait;
+  }));
   c.h = 800;
   render(c, SceneId::Cost, fixture, 1280, 800);
   c.h = 720;

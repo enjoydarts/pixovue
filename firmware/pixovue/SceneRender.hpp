@@ -35,6 +35,19 @@ inline constexpr Rect earthMap{32, 142, 824, 412};
 inline constexpr Rect solarMap{32, 135, 1000, 500};
 inline constexpr Rect tabs{32, 704, 1216, 44};
 
+inline Rect rowButton(Rect row,int index,int count,int gap=6) {
+  if(count<=0||index<0||index>=count)return {row.x,row.y,0,row.h};
+  gap=std::max(0,gap);
+  const int buttonSpace=std::max(0,row.w-gap*(count-1));
+  const int base=buttonSpace/count,remainder=buttonSpace%count;
+  const int x=row.x+index*(base+gap)+std::min(index,remainder);
+  return {x,row.y,base+(index<remainder?1:0),row.h};
+}
+inline int rowButtonAt(Rect row,int x,int y,int count,int gap=6) {
+  for(int index=0;index<count;++index)if(rowButton(row,index,count,gap).contains(x,y))return index;
+  return -1;
+}
+
 inline std::string timeText(int64_t epoch, bool utc = false) {
   if (epoch <= 0) return "未確認";
   const time_t at = static_cast<time_t>(epoch + (utc ? 0 : 9*3600));
@@ -61,12 +74,11 @@ inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool 
 }
 template <size_t N>
 inline void tabBar(Canvas& c, const Palette& p, const char* const (&labels)[N], int selected) {
-  const int width = tabs.w / int(N);
   for (size_t i = 0; i < N; ++i)
-    button(c,p,{tabs.x+int(i)*width,tabs.y,width-6,tabs.h}, labels[i], int(i)==selected);
+    button(c,p,rowButton(tabs,int(i),int(N)), labels[i], int(i)==selected);
 }
 inline int tabAt(int x,int y,int count) {
-  return tabs.contains(x,y) && count>0 ? std::min(count-1,(x-tabs.x)*count/tabs.w) : -1;
+  return rowButtonAt(tabs,x,y,count);
 }
 inline Point project(Rect map, double latitude, double longitude) {
   const equalearth::Viewport view(map.w,map.h);
@@ -159,8 +171,8 @@ inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
   c.text(1070,257,23,number(sun.longitude,1)+"° 経度",p.ink);
   c.text(1070,321,20,"明部 昼",p.muted);
   c.text(1070,355,20,"暗部 夜",p.muted);
-  c.text(1050,660,17,"計算時刻",p.muted);
-  c.text(1050,683,17,timeText(now,true),p.ink);
+  c.text(1070,555,17,"計算時刻",p.muted);
+  c.text(1070,583,17,timeText(now,true),p.ink);
   c.text(32,670,20,"Natural Earth / Equal Earth / 太陽中心による昼夜境界の概算",p.muted);
 }
 
@@ -238,7 +250,7 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
     counts[0]=s.total;
   }
   for(int i=0;i<6;++i) {
-    const Rect b{32+136*i,567,130,48};
+    const Rect b=rowButton({32,567,816,48},i,6);
     const std::string label=std::string(earthCategories[i])+" "+std::to_string(counts[i]);
     button(c,p,b,label.c_str(),i==ui.category);
   }
@@ -254,14 +266,14 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
   c.text(32,685,18,"NASA EONET / "+freshness+" "+timeText(s.meta.fetchedAt)+(s.truncated?" / 部分データ":""),p.accent);
 }
 inline void satellite(Canvas& c,const Palette& p,const scenedata::Satellite& sat,int64_t now,const uint8_t* image,size_t bytes) {
-  c.rect(32,128,620,550,p.panel);
+  c.rect(32,128,620,565,p.panel);
   const bool valid=sat.available&&sat.observedAt>0&&sat.observedAt<=now&&now-sat.observedAt<=43200&&(!sat.expiresAt||now<=sat.expiresAt);
   if(!valid||!image||!bytes||!c.mapPng(86,146,512,512,image,bytes)) {
     c.rect(86,146,512,512,p.sea);
     c.text(342,390,30,valid?"画像を取得中":"衛星画像未取得",p.ink,false,true);
     c.text(342,432,19,"自然現象・昼夜境界は表示できます",p.muted,false,true);
   }
-  c.rect(680,128,568,550,p.panel);
+  c.rect(680,128,568,565,p.panel);
   c.text(710,176,29,"静止気象衛星",p.ink);
   c.text(710,222,38,"ひまわり / 赤外",p.ink);
   c.text(710,265,22,"アジア・西太平洋  /  部分域",p.muted);
@@ -283,8 +295,8 @@ inline void earth(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t 
 inline bool touchEarth(const scenedata::Earth& s,EarthUi& ui,int x,int y) {
   if(const int tab=tabAt(x,y,3);tab>=0) {ui.view=tab;return true;}
   if(ui.view!=0) return false;
-  if(y>=567&&y<615&&x>=32&&x<848) {
-    ui.category=std::min(5,(x-32)/136);ui.page=0;ui.selected=-1;return true;
+  if(const int category=rowButtonAt({32,567,816,48},x,y,6);category>=0) {
+    ui.category=category;ui.page=0;ui.selected=-1;return true;
   }
   std::array<int,scenedata::kEarthEvents> matches{};
   int count=0;

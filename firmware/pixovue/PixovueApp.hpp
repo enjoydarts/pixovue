@@ -299,6 +299,8 @@ class App {
   std::atomic<bool> nightSchedule_{true};
   std::atomic<bool> trafficEnabled_{false};
   std::atomic<int> trafficIncidentsHttp_{0};
+  std::atomic<uint32_t> trafficRetryDeadlineMs_{0};
+  std::atomic<bool> trafficRateLimited_{false};
   std::atomic<uint32_t> generation_{1};
   std::atomic<uint32_t> networkStackFree_{0};
   std::atomic<int> wifiBars_{0};
@@ -1150,7 +1152,7 @@ class App {
           auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
-          if (i == trafficIndex) trafficIncidentsHttp_ = result.status;
+          if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
           uint32_t interval = intervals[i];
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
@@ -1176,6 +1178,10 @@ class App {
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
           next[i] = millis() + backoff(result, failures[i], interval);
+          if (i == trafficIndex && result.status == 429) {
+            trafficRetryDeadlineMs_ = next[i];
+            trafficRateLimited_ = true;
+          }
           break;
         }
         if ((mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
@@ -1668,6 +1674,7 @@ class App {
     shared_.traffic.~TrafficSnapshot();
     new (&shared_.traffic) tab5::TrafficSnapshot{};
     trafficIncidentsHttp_ = 0;
+    trafficRateLimited_ = false; trafficRetryDeadlineMs_ = 0;
     shared_.indoor = ambient::Indoor{};
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
@@ -2653,6 +2660,11 @@ class App {
         if (tab5::detail::timestamp(r.fetchedAt, fetched)) d.traffic += "\n" + clockText(fetched) + " 確認";
         break;
       }
+      if (!d.trafficOverviewValid && d.traffic.empty() && trafficRateLimited_.load()) {
+        const int32_t remaining = static_cast<int32_t>(trafficRetryDeadlineMs_.load() - millis());
+        if (remaining > 0) d.trafficWait = "共有APIの取得制限中　次回確認 " + clockText(now + (remaining + 999) / 1000);
+        else trafficRateLimited_ = false;
+      }
     }
     xSemaphoreGive(lock_);
     return d;
@@ -2721,20 +2733,29 @@ class App {
 
   void drawSettings(DisplayCanvas& c) {
     const auto bg = rgb(0x101b32), ink = rgb(0xf2f5f8), sub = rgb(0x9fb6cc), accent = rgb(0x73e2bf);
+    const auto settingsSceneLabel=[](SceneId id)->const char*{
+      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境"};
+      const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
+    };
     c.fill(bg);
-    c.text(80, settingsPage_ == 0 ? 60 : 104, settingsPage_ == 0 ? 42 : 52, "Pixovue 設定", ink);
-    c.text(settingsPage_ == 0 ? statusOverlayRect(c.width(), c.height()).x - 16 : 1200,
-           settingsPage_ == 0 ? 60 : 100, 28,
-           settingsPage_ == 0   ? "表示順と時間"
-           : settingsPage_ == 1 ? "表示・夜間・連携"
-           : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : settingsPage_==7 ? "ファームウェア更新" : settingsPage_==8 ? "スマートローテーション" : settingsPage_==9 ? "スマート判定ルール" : settingsPage_==10 ? "日常モニター設定" : "表示順と時間 2 / 2",
-           sub, true);
-    if (settingsPage_ == 0) {
-      const int rowHeight = std::min<int>(64, (c.height() - 160) / 10);
+    const auto pageTitle=[&](){switch(settingsPage_){case 0:return "表示順・時間 1 / 2";case 11:return "表示順・時間 2 / 2";
+      case 1:return "画面・夜間・連携";case 2:return "描画品質";case 3:return "チャイム";case 4:return "防災情報";
+      case 5:return "緊急地震速報の音";case 6:return "津波の音";case 7:return "ファームウェア更新";
+      case 8:return "スマートローテーション";case 9:return "スマート判定ルール";case 10:return "日常モニター設定";default:return "設定メニュー";}};
+    c.text(80,92,46,"Pixovue 設定",ink);
+    c.text(1200,90,25,pageTitle(),sub,true);
+    if(settingsPage_==12){
+      static constexpr const char* labels[]={"表示順・時間（1 / 2）","表示順・時間（2 / 2）",
+        "画面・夜間・連携","描画品質","スマートローテーション","スマート判定ルール",
+        "日常モニター設定","チャイム","防災情報","緊急地震速報の音","津波の音","ファームウェア更新"};
+      for(size_t i=0;i<std::size(labels);++i){const int col=i%2,row=i/2,x=56+col*600,y=145+row*92;
+        c.rect(x,y,568,72,rgb(0x20324a));c.text(x+24,y+47,27,labels[i],ink);}
+    } else if (settingsPage_ == 0) {
+      const int rowHeight=settings_navigation::rotationRowHeight(c.height());
       for (int i = 0; i < 10; ++i) {
         auto e = draft_.rotation[i];
-        int y = 70 + i * rowHeight;
-        c.text(80, y + 40, 30, sceneName(e.id), ink);
+        int y = 120 + i * rowHeight;
+        c.text(80, y + 40, 30, settingsSceneLabel(e.id), ink);
         c.text(340, y + 40, 30, e.enabled ? "ON" : "OFF", e.enabled ? accent : sub);
         if (e.enabled) {
           const bool ready = available_[static_cast<unsigned>(e.id)];
@@ -2745,8 +2766,8 @@ class App {
         c.text(1050, y + 40, 30, "↑    ↓", sub);
       }
     } else if(settingsPage_==11){
-      const int rowHeight=std::min<int>(64,(c.height()-160)/10);
-      for(int local=0;local<10;++local){const int i=local+10;const auto e=draft_.rotation[i];const int y=70+local*rowHeight;c.text(80,y+40,30,sceneName(e.id),ink);c.text(340,y+40,30,e.enabled?"ON":"OFF",e.enabled?accent:sub);if(e.enabled){const bool ready=available_[static_cast<unsigned>(e.id)];c.text(412,y+40,20,ready?"取得済":"未取得",ready?accent:sub);}c.text(570,y+40,28,std::to_string(e.seconds)+" 秒",ink);c.text(780,y+40,30,"−     ＋",ink);c.text(1050,y+40,30,"↑    ↓",sub);}
+      const int rowHeight=settings_navigation::rotationRowHeight(c.height());
+      for(int local=0;local<10;++local){const int i=local+10;const auto e=draft_.rotation[i];const int y=120+local*rowHeight;c.text(80,y+40,30,settingsSceneLabel(e.id),ink);c.text(340,y+40,30,e.enabled?"ON":"OFF",e.enabled?accent:sub);if(e.enabled){const bool ready=available_[static_cast<unsigned>(e.id)];c.text(412,y+40,20,ready?"取得済":"未取得",ready?accent:sub);}c.text(570,y+40,28,std::to_string(e.seconds)+" 秒",ink);c.text(780,y+40,30,"−     ＋",ink);c.text(1050,y+40,30,"↑    ↓",sub);}
     } else if (settingsPage_ == 1) {
       c.text(80, 180, 32, "明るさ　" + std::to_string(draft_.brightnessPct) + "%　 − ＋", ink);
       c.text(640, 180, 32,
@@ -2938,27 +2959,30 @@ class App {
       c.rect(760,312,130,48,d.fuelAutoPrefecture?rgb(0x315b4f):rgb(0x24384a));c.text(825,344,23,"自動",d.fuelAutoPrefecture?accent:ink,false,true);
       c.rect(920,312,110,48,rgb(0x24384a));c.text(975,344,23,"地域 −",ink,false,true);c.rect(1040,312,110,48,rgb(0x24384a));c.text(1095,344,23,"地域 ＋",ink,false,true);
       c.text(80,420,30,std::string("燃料品目　")+fuelNames[d.fuelProduct],ink);
-      c.text(80,500,30,"生活物価の全国統計　提供状況を確認中",ink);
+      c.text(80,500,30,"生活物価　全国CPI・野菜卸売価格",ink);
       c.text(80,580,30,std::string("暑さ指数　")+(d.wbgtEnabled?"ON":"OFF"),ink);
       c.text(80,650,22,"自動／地域−／地域＋ボタンで切替。お気に入りは鉄道画面から追加。",sub);
     }
-    const int footer = platform_.display().height() - 34;
-    if(settingsPage_==8){
-      c.rect(52,footer-39,176,62,rgb(0x315b4f));
-      c.rect(260,footer-39,230,62,rgb(0x24384a));
-      c.rect(535,footer-39,330,62,rgb(0x24384a));
+    const int footerTop=platform_.display().height()-settings_navigation::kFooterTopOffset,footerY=platform_.display().height()-34;
+    const int index=settingsPage_==settings_navigation::kMenuPage?-1:[&](){for(size_t i=0;i<settings_navigation::kPageOrder.size();++i)if(settings_navigation::kPageOrder[i]==settingsPage_)return int(i);return -1;}();
+    const Color disabled=rgb(0x1b2838);
+    const Color prevColor=index>0?rgb(0x24384a):disabled,nextColor=index>=0&&index<int(settings_navigation::kPageOrder.size())-1?rgb(0x24384a):disabled;
+    static constexpr const char* footerLabels[]={"保存","破棄","メニュー","前へ","次へ"};
+    auto footerButton=[&](int x,int width,const char* label,Color color,Color textColor){c.rect(x,footerTop,width,settings_navigation::kFooterHeight,color);c.text(x+width/2,footerY,23,label,textColor,false,true);};
+    for(size_t i=0;i<settings_navigation::kFooterX.size();++i){
+      const Color color=i==0?rgb(0x315b4f):i==2&&settingsPage_==settings_navigation::kMenuPage?rgb(0x315b4f):i==3?prevColor:i==4?nextColor:rgb(0x24384a);
+      const Color textColor=(i==3&&index<=0)||(i==4&&(index<0||index>=int(settings_navigation::kPageOrder.size())-1))?sub:ink;
+      footerButton(settings_navigation::kFooterX[i],settings_navigation::kFooterWidth,footerLabels[i],color,textColor);
     }
-    c.text(80, footer, 32, "保存", accent);
-    c.text(325, footer, 32, "破棄", ink);
-    c.text(600, footer, 32, "次の設定", ink);
-    c.text(1200, footer, 24, editNotice_, sub, true);
+    c.text(1245,116,18,editNotice_,sub,true);
   }
   void changeSettings(int x, int y, uint32_t now) {
     editAt_ = now;
     dirty_ = true;
     editNotice_ = "";
-    if (y >= platform_.display().height() - 90) {
-      if (x < 230) {
+    const int footerAction=settings_navigation::footerActionAt(x,y,platform_.display().height());
+    if (footerAction>=0) {
+      if (footerAction==0) {
         if (settingsStore_.save(draft_)) {
           xSemaphoreTake(lock_,portMAX_DELAY);settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;xSemaphoreGive(lock_);++dailyQueryRevision_;
           controller_.apply(settings_);
@@ -2966,10 +2990,25 @@ class App {
           settingsOpen_ = false;
         } else
           editNotice_ = "保存できません";
-      } else if (x < 500) {
+      } else if (footerAction==1) {
         settingsOpen_ = false;
-      } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 12;
+      } else if(footerAction==2)settingsPage_=settings_navigation::kMenuPage;
+      else if(footerAction==3&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,-1);
+      else if(footerAction==4&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,1);
+      return;
+    }
+    if(settingsPage_==settings_navigation::kMenuPage){
+      const int item=settings_navigation::menuItemAt(x,y);
+      if(item>=0)settingsPage_=settings_navigation::menuPageAt(static_cast<size_t>(item));
+      return;
+    }
+    if(settingsPage_==0||settingsPage_==11){
+      const int index=settings_navigation::rotationRowAt(y,platform_.display().height(),settingsPage_==11);
+      if(index<0)return;
+      auto& row=draft_.rotation[index];
+      if(x<530){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}
+      else if(x>=700&&x<950)row.seconds=std::clamp<int>(row.seconds+(x<820?-5:5),10,600);
+      else if(x>=950){int target=index+(x<1090?-1:1);if(target>=0&&target<20&&((index<10)==(target<10)))std::swap(row,draft_.rotation[target]);}
       return;
     }
     if (settingsPage_ == 7) {
@@ -3028,23 +3067,6 @@ class App {
       else if(y<545)editNotice_="全国生活物価データは未提供です";
       else if(y<625)d.wbgtEnabled=!d.wbgtEnabled;
       return;}
-    if (settingsPage_ == 0) {
-      const int rowHeight = std::min<int>(64, (platform_.display().height() - 160) / 10);
-      const int i = (y - 70) / rowHeight;
-      if (y < 70 || i >= 10) return;
-      auto& row = draft_.rotation[i];
-      if (x < 530) {
-        row.enabled = !row.enabled;
-        if (row.id == SceneId::News) draft_.allowHeadlines = row.enabled;
-      } else if (x >= 700 && x < 950)
-        row.seconds = std::clamp<int>(row.seconds + (x < 820 ? -5 : 5), 10, 600);
-      else if (x >= 950) {
-        int j = i + (x < 1090 ? -1 : 1);
-        if (j >= 0 && j < int(draft_.rotation.size())) std::swap(row, draft_.rotation[j]);
-      }
-      return;
-    }
-    if(settingsPage_==11){const int rowHeight=std::min<int>(64,(platform_.display().height()-160)/10);const int local=(y-70)/rowHeight;if(y<70||local>=10)return;const int i=local+10;auto& row=draft_.rotation[i];if(x<530){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}else if(x>=700&&x<950)row.seconds=std::clamp<int>(row.seconds+(x<820?-5:5),10,600);else if(x>=950){int j=i+(x<1090?-1:1);if(j>=10&&j<20)std::swap(row,draft_.rotation[j]);}return;}
     if (settingsPage_ == 2) {
       if (y < 220)
         draft_.renderQuality =
@@ -3674,7 +3696,7 @@ class App {
     if (!config_.wifiCount) {
       settingsOpen_ = true;
       draft_ = settings_;
-      settingsPage_ = 1;
+      settingsPage_ = 12;
       editAt_ = millis();
       openWifi();
     }
@@ -3820,8 +3842,9 @@ class App {
                 touchTravel_<=50&&releaseGesture!=Gesture::Next&&releaseGesture!=Gesture::Previous){
         controller_.holdCurrent(now);
         if(infraView_==infra::View::World){
-          if(touch.x>=880&&touch.y>=100&&touch.y<640){
-            const size_t index=infraWorldOffset_+(touch.y-100)/108;
+          const int worldCard=infra::worldCardAt(touch.x,touch.y);
+          if(worldCard>=0){
+            const size_t index=infraWorldOffset_+size_t(worldCard);
             xSemaphoreTake(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
             const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
             if(index<count)openInfraDetailLocked(rows[index].event->id,infra::View::World);
@@ -3832,7 +3855,7 @@ class App {
           }else if(touch.y>=760&&touch.x>1000){infraCountry_[0]=0;infraWorldOffset_=0;infraView_=infra::View::Services;}
           dirty_=true;
         }
-        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150){infraView_=infra::View::World;infraWorldOffset_=0;infraWorldPageAt_=now;}else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(touch.x>=32&&touch.x<1248&&touch.y>=96&&touch.y<696){size_t i=infraOffset_+size_t((touch.y-96)/200)*4+size_t((touch.x-32)/308);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
+        else if(infraView_==infra::View::Services){if(touch.y>=720&&touch.y<760){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(touch.y>=760){if(touch.x>1150){infraView_=infra::View::World;infraWorldOffset_=0;infraWorldPageAt_=now;}else if(touch.x>1000){infraAwsOffset_=0;infraView_=infra::View::Aws;}}else if(const int card=infra::serviceCardAt(touch.x,touch.y);card>=0){const size_t i=infraOffset_+size_t(card);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
         else if(infraView_==infra::View::Aws){
           xSemaphoreTake(lock_,portMAX_DELAY);
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
@@ -3842,8 +3865,8 @@ class App {
           else if(touch.y>=704){
             if(touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
             else selected=touch.x<360?6:7;
-          } else if(touch.y>=96&&touch.y<696){
-            selected=infraAwsOffset_+std::min<size_t>(5,(touch.y-96)/200*2+(touch.x>=640));
+          } else if(const int card=infra::awsCardAt(touch.x,touch.y);card>=0){
+            selected=infraAwsOffset_+size_t(card);
           }
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
             openInfraDetailLocked(infraPublished_->regions[selected].eventId,infra::View::Aws);
@@ -3888,7 +3911,10 @@ class App {
           if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);xSemaphoreGive(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
         }else if(scene==SceneId::CostOfLiving){
           std::shared_ptr<const dailydata::CostOfLiving> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
-          static const dailydata::CostOfLiving empty{};xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          static const dailydata::CostOfLiving empty{};
+          int previousView=0;
+          xSemaphoreTake(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          if(handled&&daily_render::costCpiNeedsRefresh(previousView,dailyCostUi_.view,snapshot?snapshot->cpiSeriesCount:0))++dailyQueryRevision_;
           if(handled&&snapshot&&dailyCostUi_.view!=0){const auto* rows=dailyCostUi_.view==2?snapshot->cpiSeries:snapshot->cards;const size_t count=dailyCostUi_.view==2?snapshot->cpiSeriesCount:snapshot->cardCount;
             if(dailyCostUi_.selected>=0&&size_t(dailyCostUi_.selected)<count){const char* selected=rows[dailyCostUi_.selected].seriesId;DailyMonitorSettings beforeSettings{};bool changed=false;
               xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;changed=strcmp(settings_.daily.costSeriesId,selected)!=0;if(changed)strlcpy(settings_.daily.costSeriesId,selected,sizeof(settings_.daily.costSeriesId));xSemaphoreGive(lock_);
@@ -3927,7 +3953,7 @@ class App {
         }
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
-        if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.y>=675&&touch.y<719){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
+        if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.x<1240&&touch.y>=675&&touch.y<710){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
           if(historyMap_){
             if(touch.y>=660&&touch.x<490){if(touch.x<180)quakeViewportReady_=false;else if(touch.x<334){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
@@ -3960,10 +3986,9 @@ class App {
           else if(touch.x>=935){disasterDetail_=false;disasterDetailUntil_=0;}
           else if(touch.x>=785){xSemaphoreTake(lock_,portMAX_DELAY);tsunamiMuted_=true;xSemaphoreGive(lock_);}
           dirty_=true;}
-        else if(touch.y>=platform_.display().height()-81){
-          if(touch.x>=40&&touch.x<904){disasterTab_=(touch.x-40)/216;weatherMap_=typhoonMap_=false;historyMap_=false;tsunamiViewportReady_=false;disasterPage_=0;disasterDetailUntil_=0;if(disasterTab_==2&&(!shownHistoryPage_||historyNew_)){historyNew_=false;resetHistoryFilter();}}
-          else if(touch.x>=1008)disasterDetail_=false;
-        }else if(touch.y>=620&&touch.x>=850){
+        else if(const int navTab=disaster_render::navigationTabAt(touch.x,touch.y);navTab>=0){disasterTab_=navTab;weatherMap_=typhoonMap_=false;historyMap_=false;tsunamiViewportReady_=false;disasterPage_=0;disasterDetailUntil_=0;if(disasterTab_==2&&(!shownHistoryPage_||historyNew_)){historyNew_=false;resetHistoryFilter();}}
+        else if(disaster_render::navigationCloseAt(touch.x,touch.y))disasterDetail_=false;
+        else if(touch.y>=625&&touch.y<669&&touch.x>=1060&&touch.x<1240){
           if(disasterTab_==0&&displayedAlerts_.count>4)disasterPage_=(disasterPage_+1)%int((displayedAlerts_.count-1+2)/3);
           else if(disasterTab_==1&&displayedTyphoons_&&displayedTyphoons_->count)disasterPage_=(disasterPage_+1)%int(displayedTyphoons_->count);
           else if(disasterTab_==3&&displayedLiveTsunami_){size_t count=0;for(size_t i=0;i<displayedLiveTsunami_->areaCount;++i)if(displayedLiveTsunami_->areas[i].active&&!displayedLiveTsunami_->areas[i].cancel)++count;if(count>4)disasterPage_=(disasterPage_+1)%int((count+3)/4);}
@@ -4001,7 +4026,7 @@ class App {
             settingsOpen_ = true;
             draft_ = settings_;
             editAt_ = now;
-            settingsPage_ = 0;
+            settingsPage_ = 12;
             break;
           default:
             break;

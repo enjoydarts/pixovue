@@ -12,7 +12,9 @@ using namespace pixovue;
 
 class RecordingCanvas final : public Canvas {
  public:
+  struct TextRecord { int x,y,size; std::string value; };
   std::vector<std::string> labels;
+  std::vector<TextRecord> texts;
   std::vector<std::array<int,4>> rectangles;
   void fill(Color) override {}
   void rect(int x,int y,int w,int h,Color) override {
@@ -21,7 +23,9 @@ class RecordingCanvas final : public Canvas {
   }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
-  void text(int,int,int,std::string_view value,Color,bool,bool) override { labels.emplace_back(value); }
+  void text(int x,int y,int size,std::string_view value,Color,bool,bool) override {
+    labels.emplace_back(value);texts.push_back({x,y,size,std::string(value)});
+  }
   bool contains(std::string_view value) const {
     for(const auto& label:labels) if(label.find(value)!=std::string::npos)return true;
     return false;
@@ -30,11 +34,18 @@ class RecordingCanvas final : public Canvas {
     for(const auto& r:rectangles)if(r==std::array<int,4>{x,y,w,h})return true;
     return false;
   }
+  bool hasTextAt(std::string_view value,int y) const {
+    for(const auto& row:texts)if(row.y==y&&row.value.find(value)!=std::string::npos)return true;
+    return false;
+  }
 };
 
 int main() {
   using namespace scenerender;
   constexpr int64_t now=1798005600;
+  const Rect firstTab=rowButton(tabs,0,3),lastTab=rowButton(tabs,2,3);
+  assert(firstTab.x==32&&lastTab.x+lastTab.w==1248);
+  assert(tabAt(32,704,3)==0&&tabAt(434,704,3)==-1&&tabAt(1247,704,3)==2&&tabAt(1248,704,3)==-1);
   const equalearth::Viewport projection(824,412);
   for(double latitude:{-90.0,-60.0,-23.4,0.0,36.2,60.0,90.0}){
     const auto projected=equalearth::atLatitude(latitude);
@@ -58,6 +69,8 @@ int main() {
   event.latitude=36;event.longitude=139;event.latitudeValid=event.longitudeValid=true;event.observedAt=now-60;
   std::strcpy(events.events[1].category,"volcanoes");
   EarthUi eu;
+  EarthUi categoryUi;assert(!touchEarth(events,categoryUi,164,580));
+  assert(touchEarth(events,categoryUi,169,580)&&categoryUi.category==1);
   const Point marker=project(earthMap,event.latitude,event.longitude);
   assert(touchEarth(events,eu,marker.x,marker.y)&&eu.selected==0);
   assert(touchEarth(events,eu,450,725)&&eu.view==1);
@@ -73,6 +86,11 @@ int main() {
   RecordingCanvas imageMissing;
   eu.view=1;earth(imageMissing,events,eu,now,true);
   assert(imageMissing.contains("衛星画像未取得"));
+  assert(imageMissing.hasRect(32,128,620,565)&&imageMissing.hasRect(680,128,568,565));
+  EarthUi dayUi;dayUi.view=2;RecordingCanvas dayNight;
+  earth(dayNight,events,dayUi,now,true);
+  assert(dayNight.hasRect(32,135,1000,500)&&dayNight.hasRect(1052,135,196,500));
+  assert(dayNight.hasTextAt("計算時刻",555)&&dayNight.hasTextAt("UTC",583));
   scenedata::AirQuality aq{};
   aq.meta.available=true;aq.meta.fetchedAt=now;aq.validAt=now;aq.aqiValid=true;aq.aqiUs=101;
   AirUi au;assert(touchAir(au,600,720)&&au.metric==1);assert(!touchAir(au,20,100));
@@ -102,12 +120,28 @@ int main() {
   assert(daily_render::touchRailway(*railway,railUi,100,670)&&railUi.favoriteToggle);
   assert(daily_render::touchRailway(*railway,railUi,1190,670)&&railUi.page==1&&railUi.selected==-1);
   RecordingCanvas waiting;
+  daily_render::RailUi mapUi;RecordingCanvas railMapCanvas;
+  daily_render::railway(railMapCanvas,*railway,mapUi,now,false);
+  assert(railMapCanvas.hasRect(32,130,480,500)&&railMapCanvas.hasRect(512,130,210,500));
+  assert(railMapCanvas.hasRect(746,130,502,500));
   daily_render::railway(waiting,*railway,railUi,now,false);
   assert(waiting.contains("路線一覧を取得中")&&!waiting.contains("合成鉄道本線"));
   railway->region.page=1;
   RecordingCanvas railPage;
   daily_render::railway(railPage,*railway,railUi,now,true);
   assert(railPage.contains("合成鉄道本線"));
+  dailydata::Railway noRegion{};noRegion.region.pageCount=3;noRegion.region.page=0;
+  noRegion.region.meta.status=dailydata::Status::OutOfCoverage;
+  std::strcpy(noRegion.region.meta.attribution,"合成鉄道情報の出典");
+  daily_render::RailUi noRegionUi;noRegionUi.view=1;RecordingCanvas noRegionCanvas;
+  daily_render::railway(noRegionCanvas,noRegion,noRegionUi,now,false);
+  assert(noRegionCanvas.hasRect(800,651,140,44)&&noRegionCanvas.hasRect(1108,651,140,44));
+  assert(noRegionCanvas.hasTextAt("合成鉄道情報の出典",620));
+  assert(!noRegionCanvas.hasTextAt("合成鉄道情報の出典",689));
+  int paginationPage=1;assert(daily_render::pageTouch(paginationPage,939,670,3)&&paginationPage==0);
+  assert(!daily_render::pageTouch(paginationPage,940,670,3));
+  assert(daily_render::pageTouch(paginationPage,1247,670,3)&&paginationPage==1);
+  assert(!daily_render::pageTouch(paginationPage,1248,670,3));
 
   auto fuel=std::make_unique<dailydata::FuelPrices>();
   fuel->meta.expiresAt=now-1;
@@ -115,8 +149,14 @@ int main() {
   fuel->products[0].value=171;fuel->products[0].valueValid=true;
   std::strcpy(fuel->products[0].unit,"円/L");
   daily_render::FuelUi fuelUi;
+  fuelUi.product=0;assert(!daily_render::touchFuel(fuelUi,355,350));
+  assert(daily_render::touchFuel(fuelUi,363,350)&&fuelUi.product==1);
+  daily_render::FuelUi compareUi;compareUi.view=1;
+  assert(!daily_render::touchFuel(compareUi,798,110));
+  assert(daily_render::touchFuel(compareUi,802,110)&&compareUi.product==1);
   RecordingCanvas fuelCanvas;
   daily_render::fuelPrices(fuelCanvas,*fuel,fuelUi,now,false);
+  assert(fuelCanvas.hasRect(780,397,135,40)&&fuelCanvas.hasRect(1066,397,134,40));
   assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
   assert(daily_render::touchFuel(fuelUi,1050,356)&&fuelUi.product==3);
   assert(daily_render::touchFuel(fuelUi,875,415)&&fuelUi.period==0);
@@ -126,11 +166,15 @@ int main() {
   std::strcpy(card.itemLabel,"合成野菜");std::strcpy(card.geographyLabel,"合成卸売市場");
   card.meta.status=dailydata::Status::Stale;std::strcpy(card.meta.attribution,"MAFF卸売統計");
   daily_render::CostUi costUi;
+  assert(daily_render::costCpiNeedsRefresh(0,2,0));
+  assert(!daily_render::costCpiNeedsRefresh(2,2,0)&&!daily_render::costCpiNeedsRefresh(0,2,1));
+  assert(!daily_render::costCpiNeedsRefresh(2,1,0));
   RecordingCanvas costCanvas;
   daily_render::cost(costCanvas,*costData,costUi,now,true);
   assert(costCanvas.contains("日次")&&costCanvas.contains("合成卸売市場"));
+  assert(!daily_render::touchCost(*costData,costUi,435,200)&&!daily_render::touchCost(*costData,costUi,100,375));
   assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
-  assert(daily_render::touchCost(*costData,costUi,870,310)&&costUi.period==0);
+  assert(daily_render::touchCost(*costData,costUi,870,290)&&costUi.period==0);
   costUi.view=1;RecordingCanvas retailTrend;
   daily_render::cost(retailTrend,*costData,costUi,now,true);
   assert(retailTrend.hasRect(80,340,1120,310));
@@ -151,7 +195,15 @@ int main() {
     std::strcpy(item.unit,"2025年=100");std::strcpy(item.geographyLabel,"全国");item.value=100+i;item.valueValid=true;item.frequency=dailydata::Frequency::Monthly;item.meta=cpi.meta;}
   cpi.value=111.2;std::strcpy(cpi.itemLabel,cpiNames[0]);
   costUi.view=2;costUi.selected=0;RecordingCanvas cpiCanvas;
+  assert(!daily_render::touchCost(*costData,costUi,233,140));
+  assert(daily_render::touchCost(*costData,costUi,236,140)&&costUi.selected==1);
+  assert(daily_render::touchCost(*costData,costUi,1247,140)&&costUi.selected==5);
+  assert(!daily_render::touchCost(*costData,costUi,1248,140));
+  costUi.selected=0;
   daily_render::cost(cpiCanvas,*costData,costUi,now,true);
+  assert(cpiCanvas.hasRect(80,249,128,42)&&cpiCanvas.hasRect(216,249,128,42));
+  assert(cpiCanvas.hasRect(780,268,206,42)&&cpiCanvas.hasRect(994,268,206,42));
+  assert(cpiCanvas.hasTextAt("消費者物価指数",334));
   assert(cpiCanvas.contains("111.2")&&cpiCanvas.contains("2025 年基準")&&cpiCanvas.contains("指数"));
   assert(cpiCanvas.contains("e-Stat")&&cpiCanvas.contains("公表 2026/12/23")&&!cpiCanvas.contains("MAFF卸売統計"));
   assert(cpiCanvas.contains("生鮮食品除く")&&cpiCanvas.contains("生鮮・エネ除く"));
@@ -160,7 +212,7 @@ int main() {
   RecordingCanvas longName;daily_render::cost(longName,*costData,costUi,now,true);
   assert(longName.contains("生鮮食品及びエネルギーを除く総合"));
   costUi.selected=0;
-  assert(daily_render::touchCost(*costData,costUi,230,300)&&costUi.cpiMetric==1);
+  assert(daily_render::touchCost(*costData,costUi,230,265)&&costUi.cpiMetric==1);
   RecordingCanvas yoyCanvas;daily_render::cost(yoyCanvas,*costData,costUi,now,true);
   assert(yoyCanvas.contains("2.8")&&yoyCanvas.contains("前年比")&&yoyCanvas.contains("%"));
   costUi.view=1;RecordingCanvas maffTrend;

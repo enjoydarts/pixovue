@@ -103,6 +103,10 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
   if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
   c.text(w-32,h-28,20,"AWS　世界地図",accent,true);
 }
+inline int serviceCardAt(int x,int y) {
+  for(int i=0;i<12;++i){const int left=32+(i%4)*308,top=96+(i/4)*200;if(x>=left&&x<left+292&&y>=top&&y<top+188)return i;}
+  return -1;
+}
 inline const char* awsRegionLabel(const Region& region) {
   if(!strcmp(region.severity,"unknown")&&region.covered&&!region.eventId[0])return "公表なし";
   return severityLabel(region.severity);
@@ -136,6 +140,10 @@ inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,s
     else {c.text(w-32,h-62,22,nextAwsPage(offset,s.regionCount)?"次の地域一覧":"優先6地域に戻る",accent,true);}
   }
   c.text(w-32,h-28,22,"一覧に戻る",accent,true);
+}
+inline int awsCardAt(int x,int y) {
+  for(int i=0;i<6;++i){const int left=32+(i%2)*608,top=96+(i/2)*200;if(x>=left&&x<left+592&&y>=top&&y<top+188)return i;}
+  return -1;
 }
 struct WorldRow {const Event* event;size_t index;};
 inline size_t worldRows(const Snapshot& snapshot,const char* country,WorldRow* rows,size_t capacity){
@@ -182,6 +190,10 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
   c.circle({560,h-67},7,rgb(0x7cbfb9));c.text(574,h-62,18,"終了7日以内",sub);
   c.text(880,h-62,20,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
   c.text(w-32,h-28,20,"一覧に戻る",accent,true);
+}
+inline int worldCardAt(int x,int y) {
+  for(int i=0;i<5;++i){const int top=100+i*108;if(x>=880&&x<1248&&y>=top&&y<top+100)return i;}
+  return -1;
 }
 inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {
   c.fill(background);c.text(32,54,38,"障害の詳細",ink);c.line({32,80},{w-32,80},rgb(0x34495b),1);c.line({32,h-96},{w-32,h-96},rgb(0x34495b),1);

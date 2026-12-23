@@ -91,7 +91,7 @@ struct Data {
   bool daylightKnown = false, daylight = false;
   Theme theme = Theme::Auto;
   std::string marketName = "USD / JPY", marketObserved, marketStatus, headline, summary, publisher, journey,
-              traffic, trafficAttribution, sunrise, sunset, moonAge, indoorObserved, journeyObserved,
+              traffic, trafficAttribution, trafficWait, sunrise, sunset, moonAge, indoorObserved, journeyObserved,
               costObserved, costDate, costMonth;
   bool trafficOverviewValid = false, trafficRestrictionCountValid = false, trafficRoadsTruncated = false;
   unsigned trafficCongestion = 0, trafficAccident = 0, trafficRestrictions = 0, trafficClosures = 0,
@@ -615,8 +615,9 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
           c.text(m, height - 43, 15, "表示は影響の大きい路線から " + std::to_string(shown) + " 件", secondary);
       } else {
         c.rect(m, 162, width - 2 * m, 150, panel);
-        paragraph(c, m + 25, 221, 26, width - 2 * m - 50, 3,
-                  d.traffic.empty() ? "交通情報を取得できません。しばらくしてから再確認してください。" : d.traffic,
+        const std::string fallback = d.traffic.empty() ? (d.trafficWait.empty() ?
+            "交通情報を取得できません。しばらくしてから再確認してください。" : d.trafficWait) : d.traffic;
+        paragraph(c, m + 25, 221, 26, width - 2 * m - 50, 3, fallback,
                   d.traffic.empty() ? secondary : foreground);
       }
       if (!d.trafficAttribution.empty()) c.text(width - m, bottom, 15, d.trafficAttribution, secondary, true);

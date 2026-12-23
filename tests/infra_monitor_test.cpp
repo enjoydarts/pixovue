@@ -12,6 +12,19 @@ struct DetailCanvas : pixovue::Canvas {
   bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
 };
 int main(){
+  // Tap regions match the rendered card rectangles and exclude the gutters.
+  assert(serviceCardAt(32,96)==0&&serviceCardAt(323,283)==0);
+  assert(serviceCardAt(324,150)==-1&&serviceCardAt(340,150)==1);
+  assert(serviceCardAt(32,284)==-1&&serviceCardAt(32,296)==4);
+  assert(serviceCardAt(1231,683)==11&&serviceCardAt(1248,200)==-1);
+  assert(awsCardAt(32,96)==0&&awsCardAt(623,283)==0);
+  assert(awsCardAt(624,150)==-1&&awsCardAt(640,150)==1);
+  assert(awsCardAt(32,284)==-1&&awsCardAt(32,296)==2);
+  assert(awsCardAt(1231,683)==5&&awsCardAt(1232,200)==-1);
+  assert(worldCardAt(880,100)==0&&worldCardAt(1247,199)==0);
+  assert(worldCardAt(1248,150)==-1&&worldCardAt(879,150)==-1);
+  assert(worldCardAt(900,200)==-1&&worldCardAt(900,208)==1);
+  assert(worldCardAt(900,532)==4&&worldCardAt(900,640)==-1);
   const char summary[]="{\"payload\":{\"version\":1,\"revision\":42,\"asOf\":\"2026-12-21T00:00:00Z\",\"quality\":\"fresh\",\"services\":[{\"id\":\"aws\",\"name\":\"AWS\",\"severity\":\"major_outage\",\"quality\":\"fresh\",\"scope\":\"global\",\"lastSuccess\":\"2026-12-21T00:00:00Z\",\"eventId\":\"e1\",\"logoHash\":\"abc\"}],\"nextCursor\":\"\"}}";
   Snapshot s{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),s));assert(s.available&&s.serviceCount==1&&!strcmp(s.revision,"42")&&!strcmp(s.services[0].name,"AWS"));
   struct LogoEntry { char hash[65]{}; };

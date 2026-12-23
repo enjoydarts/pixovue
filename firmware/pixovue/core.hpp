@@ -21,6 +21,44 @@ inline std::string marketDate(int32_t day) {
 enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20 };
 inline constexpr size_t kSceneCount = 21;
 inline constexpr size_t kRotationCount = kSceneCount - 1;
+namespace settings_navigation {
+inline constexpr int kMenuPage=12;
+inline constexpr std::array<int,12> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,7};
+constexpr int menuPageAt(size_t index){return index<kPageOrder.size()?kPageOrder[index]:-1;}
+constexpr int menuItemAt(int x,int y){
+  if(y<145)return -1;
+  const int row=(y-145)/92;
+  if(row>=6||((y-145)%92)>=72||x<56)return -1;
+  const int col=(x-56)/600;
+  if(col<0||col>1||x>=56+col*600+568)return -1;
+  return row*2+col;
+}
+constexpr int rotationRowHeight(int height){
+  if(height<=200)return 1;
+  const int value=(height-200)/10;
+  if(value<1)return 1;
+  return value<60?value:60;
+}
+constexpr int rotationRowAt(int y,int height,bool secondPage){
+  const int rowHeight=rotationRowHeight(height);
+  if(y<120)return -1;
+  const int local=(y-120)/rowHeight;
+  return local<10?(secondPage?10:0)+local:-1;
+}
+inline constexpr std::array<int,5> kFooterX{56,293,530,767,1004};
+inline constexpr int kFooterWidth=220,kFooterTopOffset=80,kFooterHeight=64;
+constexpr int footerActionAt(int x,int y,int height){
+  if(y<height-kFooterTopOffset||y>=height-kFooterTopOffset+kFooterHeight)return -1;
+  for(size_t i=0;i<kFooterX.size();++i)if(x>=kFooterX[i]&&x<kFooterX[i]+kFooterWidth)return static_cast<int>(i);
+  return -1;
+}
+constexpr int adjacent(int page,int direction){
+  size_t index=0;while(index<kPageOrder.size()&&kPageOrder[index]!=page)++index;
+  if(index==kPageOrder.size())return kMenuPage;
+  if(direction<0)return index==0?page:kPageOrder[index-1];
+  return index+1==kPageOrder.size()?page:kPageOrder[index+1];
+}
+}
 enum class Theme { Auto, Light, Dark };
 enum class Motion { Off, Gentle };
 enum class Gesture { None, Next, Previous, TogglePause, OpenSettings };
