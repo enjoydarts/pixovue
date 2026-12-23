@@ -87,6 +87,26 @@
       "id": "space_weather",
       "enabled": false,
       "seconds": 30
+    },
+    {
+      "id": "transit",
+      "enabled": false,
+      "seconds": 40
+    },
+    {
+      "id": "fuel_prices",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "cost_of_living",
+      "enabled": false,
+      "seconds": 40
+    },
+    {
+      "id": "outdoor_conditions",
+      "enabled": false,
+      "seconds": 30
     }
   ],
   "smartRotation": {
@@ -97,6 +117,7 @@
     "maxStarvationSec": 600,
     "minSwitchIntervalSec": 30,
     "cooldownSec": 300,
+    "outdoorForecastThreshold": 28,
     "rules": {
       "precipitation": true,
       "journey": true,
@@ -104,8 +125,35 @@
       "infraAnomaly": true,
       "airQuality": true,
       "spaceWeather": true,
-      "earthEvent": false
+      "earthEvent": false,
+      "transitDisruption": true,
+      "nationwideRailDisruption": false,
+      "fuelUpdated": true,
+      "livingPriceUpdated": true,
+      "outdoorExtreme": true,
+      "outdoorForecast": false
     }
+  },
+  "transit": {
+    "autoRegion": true,
+    "showNationwide": true,
+    "fixedRegion": null,
+    "favoriteRouteIds": [],
+    "departuresEnabled": false,
+    "vehiclesEnabled": false,
+    "commercialProviderEnabled": false
+  },
+  "fuelPrices": {
+    "autoPrefecture": true,
+    "fixedPrefecture": null,
+    "product": 0
+  },
+  "costOfLiving": {
+    "showNational": true,
+    "seriesId": ""
+  },
+  "outdoor": {
+    "wbgtEnabled": true
   },
   "night": {
     "enabled": true,

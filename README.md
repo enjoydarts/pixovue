@@ -5,7 +5,7 @@
 
 **A quiet, always-on dashboard for your desk, powered by an ESP32-P4.**
 
-Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, outdoor air quality and space weather. The display runs natively on the device and connects to an optional self-hosted API for live data.
+Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, outdoor air quality, space weather, railway coverage, fuel prices, living costs and outdoor conditions. The display runs natively on the device and connects to an optional self-hosted API for live data.
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 
@@ -30,6 +30,12 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 | ![Synthetic global natural events](docs/screenshots/earth-events.png) | ![Synthetic outdoor air quality forecast](docs/screenshots/air-quality.png) |
 | **Space Weather** | **Day and night** |
 | ![Synthetic solar and geomagnetic conditions](docs/screenshots/space-weather.png) | ![Calculated geometric daylight map](docs/screenshots/earth-day-night.png) |
+
+| Railway Monitor | Fuel Prices |
+| --- | --- |
+| ![Synthetic rail coverage and operating report](docs/screenshots/transit.png) | ![Synthetic weekly fuel price comparison](docs/screenshots/fuel-prices.png) |
+| **Cost of Living** | **Outdoor Conditions** |
+| ![Synthetic official price series](docs/screenshots/cost-of-living.png) | ![Synthetic outdoor weather and seasonal WBGT state](docs/screenshots/outdoor-conditions.png) |
 
 *Screenshots rendered by the firmware's scene renderer using synthetic values and events. Screens are 1280 × 800. [Reproduce the screenshots](docs/screenshots.md).*
 
@@ -56,6 +62,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
+- Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's railway registry and eligible operating reports, weekly fuel prices, official price statistics and outdoor weather conditions, with coverage and source status.
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.

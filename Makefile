@@ -61,10 +61,12 @@ test-settings:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/scene_data_test.cpp -o build/host/scene-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/daily_scene_test.cpp -o build/host/daily-scene
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/scene_render_test.cpp -o build/host/scene-render
 	build/host/infra-monitor
 	build/host/internet-health
 	build/host/scene-data
+	build/host/daily-scene
 	build/host/scene-render
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/solar_terminator_test.cpp -o build/host/solar-terminator
 	build/host/solar-terminator

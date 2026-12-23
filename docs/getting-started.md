@@ -58,6 +58,8 @@ cat "pixovue-d1001-v1-${version}/manifest.json"
 
 Check `firmware_version`, `source_commit` and the binary SHA-256 in the manifest. To roll back, download the ZIP for the previous `v<VERSION>` release, verify its checksum, and flash it using the included `flasher_args.json` or the matching commands above. Keep the selected profile and D1001 board revision in view when choosing the release.
 
+Firmware 2.6 and later also retain a compact settings record compatible with the 2 KiB limit of earlier firmware. Expanded scene settings are paired with that record and committed together. This keeps the existing rotation and basic device preferences readable by earlier firmware, and restores the additional scene settings when returning to a compatible newer version.
+
 ## Enable OTA from an existing USB installation
 
 OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. The new table keeps the existing NVS at `0x9000`/`0x6000` and PHY data at `0xf000`/`0x1000`, uses `ota_0` at `0x10000`, `ota_1` at `0x800000`, and puts the two-sector OTA selector at `0xFF0000`. The `ota_0` partition is `0x7B0000` bytes, `ota_1` remains `0x7F0000` bytes, and the optional 256 KiB `alert_audio` data partition occupies `0x7C0000` through `0x7FFFFF`. Every partition remains below 16 MiB, the supported access range for this D1001 flash driver. The build enforces the `0x7B0000` maximum for app images, checks the fixed OTA offsets, and rejects custom partition overlaps or flash bounds beyond 32 MiB.
@@ -108,6 +110,7 @@ These commands write the partition table and audio data only. Do not use whole-c
 - During night mode, a tap can temporarily brighten the screen. Double-tap to show the normal rotating scenes for five minutes, after which the display returns to night mode.
 - Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
 - Enable Earth Monitor, Air Quality and Space Weather independently in scene settings. Their subviews use on-screen tabs and controls. Smart Rotation is an opt-in normal-scene selection mode in Settings. See [the monitors guide](earth-air-space.md) for provider configuration and interpretation.
+- Enable Railway Monitor, Fuel Prices, Cost of Living and Outdoor Conditions independently in scene settings. Their availability depends on the deployment's configured sources. The [daily life monitors guide](daily-life-monitors.md) describes coverage, units, source conditions and the railway registry.
 - Hold for approximately 800 milliseconds to open Settings. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.
 - For the public settings format, see [`examples/defaults.json`](../examples/defaults.json).
 

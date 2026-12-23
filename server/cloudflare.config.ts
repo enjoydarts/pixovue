@@ -12,13 +12,16 @@ export default defineConfig(({mode})=>{
   const assetBucket=process.env.PIXOVUE_ASSETS_R2_BUCKET;
   const earthBucket=assetBucket??process.env.PIXOVUE_EARTH_R2_BUCKET;
   const logoBucket=assetBucket??process.env.INFRA_R2_BUCKET;
+  const dailyMaffEnabled=enabled('maff-vegetable')&&process.env.MAFF_PDL_CONFIRMED==='true';
+  const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
+  const dailyTransitAutoEnabled=enabled('daily-transit-auto');
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
   const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
-  const needsLocation=enabled('weather')||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
+  const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
   const geologkitNeeded=enabled('journey')||(needsLocation&&locationSource==='geologkit');
   const vistinkNeeded=enabled('indoor')||(needsLocation&&locationSource==='vistink');
   return {worker:{
@@ -44,6 +47,10 @@ export default defineConfig(({mode})=>{
       AIR_QUALITY_NONCOMMERCIAL_CONFIRMED:bindings.text(String(airQualityEnabled)),
       PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
+      PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),
+      PIXOVUE_DAILY_OUTDOOR_ENABLED:bindings.text(String(dailyOutdoorEnabled)),
+      PIXOVUE_DAILY_TRANSIT_AUTO_ENABLED:bindings.text(String(dailyTransitAutoEnabled)),
+      OPEN_METEO_NONCOMMERCIAL_CONFIRMED:bindings.text(String(dailyOutdoorEnabled)),
       SATELLITE_USAGE_CONFIRMED:bindings.text(String(satelliteEnabled)),
       EARTH_IMAGES:satelliteEnabled&&earthBucket?bindings.r2({name:earthBucket}):undefined,
       PIXOVUE_DISASTER_LOCATION_CONSENT:bindings.text(process.env.PIXOVUE_DISASTER_LOCATION_CONSENT??'false'),

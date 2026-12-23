@@ -17,6 +17,8 @@ export type WeatherPayload = {
     hourly: Array<{ time: string; humidity_pct: number | null; wind_mps_x10: number | null }>;
     daily: Array<{ date: string; max_wind_mps_x10: number | null }>;
   };
+  outdoor?: {currentUvIndex:number|null;hourly:Array<{time:string;temperatureC:number|null;apparentTemperatureC:number|null;humidityPct:number|null;windKmh:number|null;windGustKmh:number|null;precipitationPct:number|null;uvIndex:number|null}>;
+    dailyUvMax:Array<{date:string;uvIndexMax:number|null}>};
 };
 
 type RecordValue = Record<string, unknown>;
@@ -24,11 +26,11 @@ const HOUR = 3600000;
 const WMO_CODES = new Set([0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 99]);
 const currentUnits = { temperature_2m: '°C', relative_humidity_2m: '%', apparent_temperature: '°C',
   precipitation: 'mm', weather_code: 'wmo code', pressure_msl: 'hPa', wind_speed_10m: 'm/s',
-  wind_direction_10m: '°', wind_gusts_10m: 'm/s' };
+  wind_direction_10m: '°', wind_gusts_10m: 'm/s',uv_index:'index' };
 const hourlyUnits = { temperature_2m: '°C', relative_humidity_2m: '%', precipitation_probability: '%',
-  weather_code: 'wmo code', wind_speed_10m: 'm/s' };
+  weather_code: 'wmo code', wind_speed_10m: 'm/s',apparent_temperature:'°C',wind_gusts_10m:'m/s',uv_index:'index' };
 const dailyUnits = { temperature_2m_min: '°C', temperature_2m_max: '°C', weather_code: 'wmo code',
-  precipitation_probability_max: '%', wind_speed_10m_max: 'm/s' };
+  precipitation_probability_max: '%', wind_speed_10m_max: 'm/s',uv_index_max:'index' };
 
 function record(value: unknown): RecordValue | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : null;
@@ -50,7 +52,8 @@ function jstEpoch(value: unknown): number | null {
 }
 function correctUnits(value: unknown, units: Record<string, string>): boolean {
   const actual = record(value);
-  return !!actual && actual.time === 'iso8601' && Object.entries(units).every(([name, unit]) => actual[name] === unit);
+  return !!actual && actual.time === 'iso8601' && Object.entries(units).every(([name, unit]) =>
+    actual[name] === unit || (unit === 'index' && actual[name] === ''));
 }
 function indexedRows(section: RecordValue, fields: string[], limit: number): RecordValue[] | null {
   const times = section.time;
@@ -103,6 +106,8 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     const rawDays = indexedRows(d, Object.keys(dailyUnits), 5);
     if (!rawHours || !rawDays) return null;
     const hourly: WeatherPayload['hourly'] = [], hourlyMetrics: WeatherPayload['metrics']['hourly'] = [];
+    const outdoorHourly:NonNullable<WeatherPayload['outdoor']>['hourly']=[];
+    const currentUv=rounded(c.uv_index,0,50,10);
     const daily: WeatherPayload['daily'] = [], dailyMetrics: WeatherPayload['metrics']['daily'] = [];
     const start = Math.floor(nowMs / HOUR) * HOUR;
     let previous = -Infinity;
@@ -110,6 +115,13 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
       const epoch = jstEpoch(row.time);
       if (epoch === null || epoch <= previous || epoch % HOUR !== 0) return null;
       previous = epoch;
+      if(epoch>=start&&epoch<start+24*HOUR){
+        const time=isoSeconds(new Date(epoch)),temp=rounded(row.temperature_2m,-100,100),apparent=rounded(row.apparent_temperature,-120,120),
+          humidity=rounded(row.relative_humidity_2m,0,100),wind=rounded(row.wind_speed_10m,0,200),gust=rounded(row.wind_gusts_10m,0,300),
+          rain=rounded(row.precipitation_probability,0,100),rawUv=rounded(row.uv_index,0,50,10),uv=rawUv===null?null:rawUv/10;
+        outdoorHourly.push({time,temperatureC:temp,apparentTemperatureC:apparent,humidityPct:humidity,windKmh:wind===null?null:wind*3.6,
+          windGustKmh:gust===null?null:gust*3.6,precipitationPct:rain,uvIndex:uv});
+      }
       if (epoch < start || epoch >= start + 8 * HOUR) continue;
       const temperature = rounded(row.temperature_2m, -100, 100), rain = rounded(row.precipitation_probability, 0, 100), wmo = weatherCode(row.weather_code);
       if (temperature === null || rain === null || wmo === null) continue;
@@ -120,11 +132,13 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     }
     const today = jstTime(nowMs).slice(0, 10);
     previous = -Infinity;
+    const dailyUvMax:NonNullable<WeatherPayload['outdoor']>['dailyUvMax']=[];
     for (const row of rawDays) {
       if (typeof row.time !== 'string') return null;
       const epoch = jstEpoch(`${row.time}T00:00`);
       if (epoch === null || epoch <= previous) return null;
       previous = epoch;
+      if(row.time>=today&&epoch<jstEpoch(`${today}T00:00`)!+5*24*HOUR){const rawUv=rounded(row.uv_index_max,0,50,10);dailyUvMax.push({date:row.time,uvIndexMax:rawUv===null?null:rawUv/10});}
       if (row.time < today || epoch >= jstEpoch(`${today}T00:00`)! + 5 * 24 * HOUR) continue;
       const min = rounded(row.temperature_2m_min, -100, 100), max = rounded(row.temperature_2m_max, -100, 100);
       const rain = rounded(row.precipitation_probability_max, 0, 100), wmo = weatherCode(row.weather_code);
@@ -136,7 +150,8 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     const label = await resolveCoarseLocality(lat, lon, fetcher);
     const status = current && hourly.length === 8 && daily.length === 5 ? 'ok' : 'partial';
     const payload: WeatherPayload = { version: 1, status, location: { label, observed_at: isoSeconds(new Date(locationTime)) },
-      current, hourly, daily, jma: null, metrics: { current: currentMetrics, hourly: hourlyMetrics, daily: dailyMetrics } };
+      current, hourly, daily, jma: null, metrics: { current: currentMetrics, hourly: hourlyMetrics, daily: dailyMetrics },
+      outdoor:{currentUvIndex:currentUv===null?null:currentUv/10,hourly:outdoorHourly,dailyUvMax} };
     return makeEnvelope('open-meteo', isoSeconds(new Date(ct)), now, 1800, payload, status);
   } catch (error) {
     if (error instanceof SourceError && [401, 403, 429].includes(error.status)) throw error;

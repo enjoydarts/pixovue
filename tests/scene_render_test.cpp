@@ -1,6 +1,8 @@
 #include "SceneRender.hpp"
+#include "DailyRender.hpp"
 #include <cassert>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -83,4 +85,45 @@ int main() {
   assert(auroraMissing.contains("予測データなし"));
   assert(polarPoint({320,320},200,true,90,0).x==320);
   assert(polarPoint({320,320},200,false,-90,0).y==320);
+
+  auto railway=std::make_unique<dailydata::Railway>();
+  railway->region.pageCount=3;railway->region.routeCount=1;
+  std::strcpy(railway->region.routes[0].routeName,"合成鉄道本線");
+  daily_render::RailUi railUi;railUi.view=1;
+  assert(daily_render::touchRailway(*railway,railUi,100,180)&&railUi.selected==0);
+  assert(daily_render::touchRailway(*railway,railUi,100,670)&&railUi.favoriteToggle);
+  assert(daily_render::touchRailway(*railway,railUi,1190,670)&&railUi.page==1&&railUi.selected==-1);
+  RecordingCanvas waiting;
+  daily_render::railway(waiting,*railway,railUi,now,false);
+  assert(waiting.contains("路線一覧を取得中")&&!waiting.contains("合成鉄道本線"));
+  railway->region.page=1;
+  RecordingCanvas railPage;
+  daily_render::railway(railPage,*railway,railUi,now,true);
+  assert(railPage.contains("合成鉄道本線"));
+
+  auto fuel=std::make_unique<dailydata::FuelPrices>();
+  fuel->meta.expiresAt=now-1;
+  fuel->productCount=1;fuel->products[0].product=dailydata::FuelKind::Regular;
+  fuel->products[0].value=171;fuel->products[0].valueValid=true;
+  std::strcpy(fuel->products[0].unit,"円/L");
+  daily_render::FuelUi fuelUi;
+  RecordingCanvas fuelCanvas;
+  daily_render::fuelPrices(fuelCanvas,*fuel,fuelUi,now,false);
+  assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
+  assert(daily_render::touchFuel(fuelUi,1050,356)&&fuelUi.product==3);
+  assert(daily_render::touchFuel(fuelUi,875,415)&&fuelUi.period==0);
+
+  auto costData=std::make_unique<dailydata::CostOfLiving>();
+  costData->cardCount=1;auto& card=costData->cards[0];card.frequency=dailydata::Frequency::Daily;
+  std::strcpy(card.itemLabel,"合成野菜");std::strcpy(card.geographyLabel,"合成卸売市場");
+  daily_render::CostUi costUi;
+  RecordingCanvas costCanvas;
+  daily_render::cost(costCanvas,*costData,costUi,now,true);
+  assert(costCanvas.contains("日次")&&costCanvas.contains("合成卸売市場"));
+  assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
+  assert(daily_render::touchCost(*costData,costUi,870,310)&&costUi.period==0);
+  assert(std::strcmp(daily_render::wbgtLabel(24.9),"注意")==0);
+  assert(std::strcmp(daily_render::wbgtLabel(25),"警戒")==0);
+  assert(std::strcmp(daily_render::wbgtLabel(28),"厳重警戒")==0);
+  assert(std::strcmp(daily_render::wbgtLabel(31),"危険")==0);
 }

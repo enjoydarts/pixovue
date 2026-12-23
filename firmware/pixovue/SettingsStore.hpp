@@ -3,6 +3,8 @@
 #include <Preferences.h>
 
 #include <cstring>
+#include <cstdlib>
+#include <memory>
 
 #include "core.hpp"
 
@@ -10,7 +12,7 @@ namespace pixovue {
 inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
                                 "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health",
-                                "earth", "air_quality", "space_weather"};
+                                "earth", "air_quality", "space_weather", "transit", "fuel_prices", "cost_of_living", "outdoor_conditions"};
   const auto i = static_cast<unsigned>(id);
   return i < kSceneCount ? names[i] : "unknown";
 }
@@ -37,6 +39,30 @@ inline bool parseMinute(const char* value, uint16_t& minute) {
   if (h >= 24 || m >= 60) return false;
   minute = h * 60 + m;
   return true;
+}
+inline bool copySettingId(JsonVariantConst value,char* output,size_t capacity,bool required=true){
+  if(value.isNull()){if(capacity)output[0]='\0';return !required;}
+  if(!value.is<const char*>()||!capacity)return false;
+  const char* text=value.as<const char*>();const size_t length=std::strlen(text);
+  if((!length&&required)||length>=capacity)return false;
+  for(size_t i=0;i<length;++i){const char c=text[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c==':'||c=='.'))return false;}
+  strlcpy(output,text,capacity);return true;
+}
+inline bool copySettingCode(JsonVariantConst value,char output[3]){
+  if(!copySettingId(value,output,3))return false;
+  const int a=output[0]-'0',b=output[1]-'0';const int code=a*10+b;return output[0]>='0'&&output[0]<='9'&&output[1]>='0'&&output[1]<='9'&&code>=1&&code<=47;
+}
+inline bool copyCostSeries(JsonVariantConst value,char* output,size_t capacity){
+  if(!value.is<const char*>()||!capacity)return false;
+  const char* text=value.as<const char*>();const size_t length=std::strlen(text);
+  if(length>=capacity)return false;
+  size_t i=0;while(i<length){const uint8_t c=static_cast<uint8_t>(text[i]);if((c<0x20)||c==0x7f)return false;
+    if(c<0x80){++i;continue;}size_t count=0;uint32_t cp=0;if(c>=0xc2&&c<=0xdf){count=2;cp=c&0x1f;}else if(c>=0xe0&&c<=0xef){count=3;cp=c&0x0f;}else if(c>=0xf0&&c<=0xf4){count=4;cp=c&7;}else return false;
+    if(i+count>length)return false;
+    for(size_t j=1;j<count;++j){const uint8_t tail=static_cast<uint8_t>(text[i+j]);if((tail&0xc0)!=0x80)return false;cp=(cp<<6)|(tail&0x3f);}
+    if((count==3&&cp<0x800)||(count==4&&cp<0x10000)||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return false;
+    i+=count;}
+  strlcpy(output,text,capacity);return true;
 }
 inline const char* qualityName(quality::RenderQuality q) {
   switch (q) {
@@ -78,6 +104,24 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   rules["airQuality"] = s.smartRotation.airQuality;
   rules["spaceWeather"] = s.smartRotation.spaceWeather;
   rules["earthEvent"] = s.smartRotation.earthEvent;
+  rules["transitDisruption"] = s.smartRotation.transitDisruption;
+  rules["nationwideRailDisruption"] = s.smartRotation.nationwideRailDisruption;
+  rules["fuelUpdated"] = s.smartRotation.fuelUpdated;
+  rules["livingPriceUpdated"] = s.smartRotation.livingPriceUpdated;
+  rules["outdoorExtreme"] = s.smartRotation.outdoorExtreme;
+  rules["outdoorForecast"] = s.smartRotation.outdoorForecast;
+  smart["outdoorForecastThreshold"] = s.smartRotation.outdoorForecastThreshold;
+  auto transit=d["transit"].to<JsonObject>();
+  transit["autoRegion"]=s.daily.transitAutoRegion;transit["showNationwide"]=s.daily.showNationwide;
+  transit["fixedRegion"]=s.daily.transitFixedRegion[0]?s.daily.transitFixedRegion:nullptr;
+  transit["departuresEnabled"]=s.daily.departuresEnabled;transit["vehiclesEnabled"]=s.daily.vehiclesEnabled;
+  transit["commercialProviderEnabled"]=s.daily.commercialProviderEnabled;
+  auto favoriteIds=transit["favoriteRouteIds"].to<JsonArray>();
+  for(size_t i=0;i<s.daily.favoriteRouteCount;++i)favoriteIds.add(s.daily.favoriteRouteIds[i]);
+  auto fuel=d["fuelPrices"].to<JsonObject>();fuel["autoPrefecture"]=s.daily.fuelAutoPrefecture;
+  fuel["fixedPrefecture"]=s.daily.fuelFixedPrefecture[0]?s.daily.fuelFixedPrefecture:nullptr;fuel["product"]=s.daily.fuelProduct;
+  auto costSettings=d["costOfLiving"].to<JsonObject>();costSettings["showNational"]=s.daily.costShowNational;costSettings["seriesId"]=s.daily.costSeriesId;
+  auto outdoor=d["outdoor"].to<JsonObject>();outdoor["wbgtEnabled"]=s.daily.wbgtEnabled;
   auto entries = d["rotation"].to<JsonArray>();
   for (const auto& entry : s.rotation) {
     if (static_cast<unsigned>(entry.id) >= 14) continue;
@@ -88,14 +132,24 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   }
   auto extensions = d["rotationExtensions"].to<JsonArray>();
   for (const auto& entry : s.rotation) {
-    if (static_cast<unsigned>(entry.id) < 14) continue;
+    if (static_cast<unsigned>(entry.id) < 14 || static_cast<unsigned>(entry.id) > 16) continue;
     auto row = extensions.add<JsonObject>();
     row["id"] = sceneName(entry.id);
     row["enabled"] = entry.enabled;
     row["seconds"] = entry.seconds;
   }
+  auto dailyExtensions = d["dailyRotationExtensions"].to<JsonArray>();
+  for (const auto& entry : s.rotation) {
+    if (static_cast<unsigned>(entry.id) < 17) continue;
+    auto row = dailyExtensions.add<JsonObject>();
+    row["id"] = sceneName(entry.id);
+    row["enabled"] = entry.enabled;
+    row["seconds"] = entry.seconds;
+  }
   auto order = d["rotationOrder"].to<JsonArray>();
-  for (const auto& entry : s.rotation) order.add(sceneName(entry.id));
+  for (const auto& entry : s.rotation) if (static_cast<unsigned>(entry.id) < 17) order.add(sceneName(entry.id));
+  auto dailyOrder = d["dailyRotationOrder"].to<JsonArray>();
+  for (const auto& entry : s.rotation) dailyOrder.add(sceneName(entry.id));
   auto n = d["night"].to<JsonObject>();
   n["enabled"] = s.nightEnabled;
   n["from"] = minuteText(s.nightFromMinute);
@@ -131,6 +185,17 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   auto p = d["privacy"].to<JsonObject>();
   p["hidePreciseLocation"] = true;
   p["allowHeadlines"] = s.allowHeadlines;
+}
+inline void encodeLegacySettings(const Settings& s, JsonDocument& d) {
+  encodeSettings(s, d);
+  d.remove("smartRotation");
+  d.remove("transit");
+  d.remove("fuelPrices");
+  d.remove("costOfLiving");
+  d.remove("outdoor");
+  d.remove("rotationOrder");
+  d.remove("dailyRotationExtensions");
+  d.remove("dailyRotationOrder");
 }
 inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   if (!bytes || !length || length > 4096) return false;
@@ -181,8 +246,9 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   const bool legacyRotation = entryCount == 10 || entryCount == 11;
   const bool old12Rotation = entryCount == 12;
   const bool old13Rotation = entryCount == 13;
+  const bool legacy16Rotation = entryCount == 16;
   const bool fullRotation = entryCount == s.rotation.size();
-  if (!legacyRotation && !old12Rotation && !old13Rotation && !fullRotation) return false;
+  if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !fullRotation) return false;
   size_t i = 0;
   for (auto row : entries) {
     auto& e = s.rotation[i++];
@@ -194,6 +260,10 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   if (legacyRotation) {
     s.rotation[10] = {SceneId::Infra, true, 30};
     s.rotation[11] = {SceneId::InfraWorld, true, 30};
+  }
+  if(legacy16Rotation){
+    s.rotation[16]={SceneId::Transit,false,40};s.rotation[17]={SceneId::FuelPrices,false,30};
+    s.rotation[18]={SceneId::CostOfLiving,false,40};s.rotation[19]={SceneId::OutdoorConditions,false,30};
   }
   if(legacyRotation||old12Rotation||old13Rotation){
     // Normalize the pre-InternetHealth rotations first, then append the new
@@ -216,17 +286,28 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       ++index;
     }
   }
+  JsonArrayConst dailyExtensions=d["dailyRotationExtensions"].as<JsonArrayConst>();
+  if(!dailyExtensions.isNull()){
+    if(dailyExtensions.size()!=4)return false;
+    size_t index=16;
+    for(JsonVariantConst row:dailyExtensions){
+      if(!row.is<JsonObjectConst>()||!parseScene(row["id"]|"",s.rotation[index].id)||
+         !row["enabled"].is<bool>()||!row["seconds"].is<uint16_t>())return false;
+      s.rotation[index].enabled=row["enabled"].as<bool>();s.rotation[index].seconds=row["seconds"].as<uint16_t>();++index;
+    }
+  }
   JsonArrayConst order = d["rotationOrder"].as<JsonArrayConst>();
   if (!order.isNull()) {
-    if (order.size() != kRotationCount) return false;
-    std::array<RotationEntry, kRotationCount> ordered{};
+    const size_t expected=order.size()==16?16:kRotationCount;
+    if(order.size()!=expected)return false;
+    std::array<RotationEntry, kRotationCount> ordered=s.rotation;
     std::array<bool, kSceneCount> seen{};
     size_t index = 0;
     for (JsonVariantConst item : order) {
       SceneId id{};
       if (!parseScene(item | "", id)) return false;
       const auto numericId = static_cast<size_t>(id);
-      if (numericId >= seen.size() || id == SceneId::Night || seen[numericId]) return false;
+      if (numericId >= seen.size() || (expected==16&&numericId>=17) || id == SceneId::Night || seen[numericId]) return false;
       seen[numericId] = true;
       const auto existing = std::find_if(s.rotation.begin(), s.rotation.end(), [id](const RotationEntry& entry) {
         return entry.id == id;
@@ -234,7 +315,16 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       if (existing == s.rotation.end()) return false;
       ordered[index++] = *existing;
     }
+    if(index==16){size_t outIndex=16;for(const auto& row:s.rotation)if(static_cast<unsigned>(row.id)>=17)ordered[outIndex++]=row;if(outIndex!=kRotationCount)return false;}
     s.rotation = ordered;
+  }
+  JsonArrayConst dailyOrder=d["dailyRotationOrder"].as<JsonArrayConst>();
+  if(!dailyOrder.isNull()){
+    if(dailyOrder.size()!=kRotationCount)return false;
+    std::array<RotationEntry,kRotationCount> ordered{};std::array<bool,kSceneCount> seen{};size_t index=0;
+    for(JsonVariantConst item:dailyOrder){SceneId id{};if(!parseScene(item|"",id))return false;const auto numeric=static_cast<size_t>(id);if(numeric>=seen.size()||id==SceneId::Night||seen[numeric])return false;seen[numeric]=true;
+      const auto existing=std::find_if(s.rotation.begin(),s.rotation.end(),[id](const RotationEntry& entry){return entry.id==id;});if(existing==s.rotation.end())return false;ordered[index++]=*existing;}
+    s.rotation=ordered;
   }
   auto smart = d["smartRotation"];
   if (!smart.isNull()) {
@@ -263,7 +353,46 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     value.airQuality = rules["airQuality"].as<bool>();
     value.spaceWeather = rules["spaceWeather"].as<bool>();
     value.earthEvent = rules["earthEvent"].as<bool>();
+    if(!rules["transitDisruption"].isNull()){if(!rules["transitDisruption"].is<bool>())return false;value.transitDisruption=rules["transitDisruption"].as<bool>();}
+    if(!rules["nationwideRailDisruption"].isNull()){if(!rules["nationwideRailDisruption"].is<bool>())return false;value.nationwideRailDisruption=rules["nationwideRailDisruption"].as<bool>();}
+    if(!rules["fuelUpdated"].isNull()){if(!rules["fuelUpdated"].is<bool>())return false;value.fuelUpdated=rules["fuelUpdated"].as<bool>();}
+    if(!rules["livingPriceUpdated"].isNull()){if(!rules["livingPriceUpdated"].is<bool>())return false;value.livingPriceUpdated=rules["livingPriceUpdated"].as<bool>();}
+    if(!rules["outdoorExtreme"].isNull()){if(!rules["outdoorExtreme"].is<bool>())return false;value.outdoorExtreme=rules["outdoorExtreme"].as<bool>();}
+    if(!rules["outdoorForecast"].isNull()){if(!rules["outdoorForecast"].is<bool>())return false;value.outdoorForecast=rules["outdoorForecast"].as<bool>();}
+    if(!smart["outdoorForecastThreshold"].isNull()){if(!smart["outdoorForecastThreshold"].is<uint8_t>()||smart["outdoorForecastThreshold"].as<uint8_t>()<25||smart["outdoorForecastThreshold"].as<uint8_t>()>40)return false;value.outdoorForecastThreshold=smart["outdoorForecastThreshold"].as<uint8_t>();}
   }
+  auto transit=d["transit"];
+  if(!transit.isNull()){
+    if(!transit.is<JsonObjectConst>()||!transit["autoRegion"].is<bool>()||!transit["showNationwide"].is<bool>()||
+       !transit["departuresEnabled"].is<bool>()||!transit["vehiclesEnabled"].is<bool>()||!transit["commercialProviderEnabled"].is<bool>())return false;
+    s.daily.transitAutoRegion=transit["autoRegion"].as<bool>();s.daily.showNationwide=transit["showNationwide"].as<bool>();
+    s.daily.departuresEnabled=transit["departuresEnabled"].as<bool>();s.daily.vehiclesEnabled=transit["vehiclesEnabled"].as<bool>();
+    s.daily.commercialProviderEnabled=transit["commercialProviderEnabled"].as<bool>();
+    if(!transit["fixedRegion"].isNull()&&!copySettingCode(transit["fixedRegion"],s.daily.transitFixedRegion))return false;
+    auto favorites=transit["favoriteRouteIds"].as<JsonArrayConst>();if(!favorites.isNull()){
+      if(favorites.size()>8)return false;
+      size_t index=0;
+      for(JsonVariantConst id:favorites){char value[65]{};if(!copySettingId(id,value,sizeof(value)))return false;
+        for(size_t i=0;i<index;++i)if(!strcmp(value,s.daily.favoriteRouteIds[i]))return false;
+        strlcpy(s.daily.favoriteRouteIds[index++],value,sizeof(s.daily.favoriteRouteIds[0]));}
+      s.daily.favoriteRouteCount=static_cast<uint8_t>(index);
+    }
+  }
+  auto fuel=d["fuelPrices"];
+  if(!fuel.isNull()){
+    if(!fuel.is<JsonObjectConst>()||!fuel["autoPrefecture"].is<bool>())return false;
+    s.daily.fuelAutoPrefecture=fuel["autoPrefecture"].as<bool>();
+    if(!fuel["fixedPrefecture"].isNull()&&!copySettingCode(fuel["fixedPrefecture"],s.daily.fuelFixedPrefecture))return false;
+    if(!fuel["product"].isNull()){if(!fuel["product"].is<uint8_t>()||fuel["product"].as<uint8_t>()>3)return false;s.daily.fuelProduct=fuel["product"].as<uint8_t>();}
+  }
+  auto costSettings=d["costOfLiving"];
+  if(!costSettings.isNull()){
+    if(!costSettings.is<JsonObjectConst>()||!costSettings["showNational"].is<bool>()||
+       !copyCostSeries(costSettings["seriesId"],s.daily.costSeriesId,sizeof(s.daily.costSeriesId)))return false;
+    s.daily.costShowNational=costSettings["showNational"].as<bool>();
+  }
+  auto outdoor=d["outdoor"];
+  if(!outdoor.isNull()){if(!outdoor.is<JsonObjectConst>()||!outdoor["wbgtEnabled"].is<bool>())return false;s.daily.wbgtEnabled=outdoor["wbgtEnabled"].as<bool>();}
   auto n = d["night"];
   auto c = d["chime"];
   auto p = d["privacy"];
@@ -308,11 +437,39 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   return true;
 }
 class SettingsStore {
+  using ByteBuffer=std::unique_ptr<char,decltype(&std::free)>;
+  static constexpr size_t kLegacyMaxBytes=2048,kFullMaxBytes=4096;
+  static uint32_t hashBytes(const char* bytes,size_t length){
+    uint32_t hash=2166136261u;
+    for(size_t i=0;i<length;++i)hash=(hash^static_cast<uint8_t>(bytes[i]))*16777619u;
+    return hash?hash:1u;
+  }
+  static const char* extensionKey(uint8_t slot){return slot==1?"xa":"xb";}
+  static const char* extensionHashKey(uint8_t slot){return slot==1?"ha":"hb";}
   static bool read(Preferences& p, const char* key, Settings& s) {
     const size_t size = p.getBytesLength(key);
-    if (!size || size > 4096) return false;
-    char bytes[4097]{};
+    if (!size || size > kFullMaxBytes) return false;
+    char bytes[kFullMaxBytes+1]{};
     return p.getBytes(key, bytes, size) == size && decodeSettings(bytes, size, s);
+  }
+  static bool readExtended(Preferences& p,uint8_t slot,const char* baseKey,Settings& output){
+    const size_t baseSize=p.getBytesLength(baseKey);
+    if(!baseSize||baseSize>kFullMaxBytes)return false;
+    char bytes[kFullMaxBytes+1]{};
+    if(p.getBytes(baseKey,bytes,baseSize)!=baseSize)return false;
+    const uint32_t baseHash=hashBytes(bytes,baseSize);
+    if(p.getUInt(extensionHashKey(slot),0)!=baseHash)return false;
+    const size_t fullSize=p.getBytesLength(extensionKey(slot));
+    if(!fullSize||fullSize>kFullMaxBytes)return false;
+    return p.getBytes(extensionKey(slot),bytes,fullSize)==fullSize&&decodeSettings(bytes,fullSize,output);
+  }
+  static void mergeExtensions(Settings& destination,const Settings& source){
+    destination.smartRotation=source.smartRotation;
+    destination.daily=source.daily;
+    for(auto& row:destination.rotation)if(static_cast<unsigned>(row.id)>=17){
+      const auto match=std::find_if(source.rotation.begin(),source.rotation.end(),[&](const RotationEntry& candidate){return candidate.id==row.id;});
+      if(match!=source.rotation.end())row=*match;
+    }
   }
 
  public:
@@ -321,27 +478,64 @@ class SettingsStore {
     Preferences p;
     if (!p.begin("pixovue", true)) return s;
     const auto active = p.getUChar("active", 0);
+    bool found=false,migrate=false,recoveredFallback=false;
+    uint8_t loadedSlot=0;
     if (active == 1 || active == 2) {
-      if (!read(p, active == 1 ? "a" : "b", s)) read(p, active == 1 ? "b" : "a", s);
+      const char* key=active==1?"a":"b";
+      if(read(p,key,s)){
+        found=true;loadedSlot=active;Settings extended;
+        if(readExtended(p,active,key,extended))s=extended;
+        else{
+          migrate=true;const size_t activeSize=p.getBytesLength(key);
+          if(activeSize<=kLegacyMaxBytes){const uint8_t backup=active==1?2:1;const char* backupKey=backup==1?"a":"b";Settings preserved;
+            bool hasPreserved=readExtended(p,backup,backupKey,preserved);
+            if(!hasPreserved&&p.getBytesLength(backupKey)>kLegacyMaxBytes)hasPreserved=read(p,backupKey,preserved);
+            if(hasPreserved)mergeExtensions(s,preserved);
+          }
+        }
+      }else{
+        const uint8_t fallback=active==1?2:1;const char* fallbackKey=fallback==1?"a":"b";
+        if(read(p,fallbackKey,s)){
+          found=true;loadedSlot=fallback;migrate=true;recoveredFallback=true;Settings extended;
+          if(readExtended(p,fallback,fallbackKey,extended)){s=extended;migrate=false;}
+        }
+      }
     }
     p.end();
+    bool safeToMigrate=true;
+    if(found&&recoveredFallback){
+      Preferences repair;
+      if(!repair.begin("pixovue",false))safeToMigrate=false;
+      else{safeToMigrate=repair.putUChar("active",loadedSlot)==1;repair.end();}
+    }
+    if(found&&migrate&&safeToMigrate)save(s);
     return s;
   }
   bool save(const Settings& s) {
     if (!valid(s)) return false;
-    JsonDocument d;
-    encodeSettings(s, d);
-    char bytes[4097]{};
-    const auto length = serializeJson(d, bytes, sizeof bytes);
-    if (!length || length >= sizeof bytes - 1) return false;
+    JsonDocument fullDoc;encodeSettings(s,fullDoc);
+    ByteBuffer fullBytes(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
+    ByteBuffer legacyBytes(static_cast<char*>(std::calloc(kLegacyMaxBytes+1,1)),&std::free);
+    ByteBuffer verify(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
+    if(!fullBytes||!legacyBytes||!verify)return false;
+    const size_t fullLength=serializeJson(fullDoc,fullBytes.get(),kFullMaxBytes+1);
+    if(!fullLength||fullLength>kFullMaxBytes)return false;
+    JsonDocument legacyDoc;encodeLegacySettings(s,legacyDoc);
+    const size_t legacyLength=serializeJson(legacyDoc,legacyBytes.get(),kLegacyMaxBytes+1);
+    if(!legacyLength||legacyLength>kLegacyMaxBytes)return false;
+    const uint32_t legacyHash=hashBytes(legacyBytes.get(),legacyLength);
     Preferences p;
     if (!p.begin("pixovue", false)) return false;
     const auto active = p.getUChar("active", 0);
     const auto target = active == 1 ? 2 : 1;
-    const auto key = target == 1 ? "a" : "b";
-    Settings verify;
-    bool ok =
-        p.putBytes(key, bytes, length) == length && read(p, key, verify) && p.putUChar("active", target) == 1;
+    const char* key=target==1?"a":"b";const char* extKey=extensionKey(target);const char* hashKey=extensionHashKey(target);
+    bool ok=p.putBytes(extKey,fullBytes.get(),fullLength)==fullLength&&p.getBytesLength(extKey)==fullLength;
+    Settings verifyFull,verifyLegacy;
+    if(ok)ok=p.getBytes(extKey,verify.get(),fullLength)==fullLength&&hashBytes(verify.get(),fullLength)==hashBytes(fullBytes.get(),fullLength)&&decodeSettings(verify.get(),fullLength,verifyFull);
+    if(ok)ok=p.putUInt(hashKey,legacyHash)==sizeof(uint32_t)&&p.getUInt(hashKey,0)==legacyHash;
+    if(ok)ok=p.putBytes(key,legacyBytes.get(),legacyLength)==legacyLength&&p.getBytesLength(key)==legacyLength;
+    if(ok)ok=p.getBytes(key,verify.get(),legacyLength)==legacyLength&&hashBytes(verify.get(),legacyLength)==legacyHash&&decodeSettings(verify.get(),legacyLength,verifyLegacy);
+    if(ok)ok=p.putUChar("active",target)==1;
     p.end();
     return ok;
   }

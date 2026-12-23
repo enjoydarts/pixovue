@@ -290,6 +290,13 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.fill(dark);
       c.text(m,100,32,"通信実測を読み込み中",foreground);
       break;
+    case SceneId::Transit:
+    case SceneId::FuelPrices:
+    case SceneId::CostOfLiving:
+    case SceneId::OutdoorConditions:
+      c.fill(dark);
+      c.text(m,100,32,"日常モニターを読み込み中",foreground);
+      break;
     case SceneId::Clock: {
       Color a = rgb(0x253044), b = rgb(0x33404b);
       if (d.minuteOfDay >= 600 && d.minuteOfDay < 1020) {

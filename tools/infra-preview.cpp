@@ -6,12 +6,14 @@
 #include "StatusOverlay.hpp"
 #include "DisasterRender.hpp"
 #include "SceneRender.hpp"
+#include "DailyRender.hpp"
 
 #include <png.h>
 #include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 using namespace pixovue;
@@ -158,6 +160,60 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
   }
   return true;
 }
+static bool dailyLifeScreenshots(const std::string& input,const std::string& output) {
+  constexpr int64_t now=1798005600;
+  auto rail=std::make_unique<dailydata::Railway>();
+  auto fuel=std::make_unique<dailydata::FuelPrices>();
+  auto cost=std::make_unique<dailydata::CostOfLiving>();
+  auto outdoor=std::make_unique<dailydata::OutdoorConditions>();
+  auto load=[&](const char* scene,auto& data){
+    const auto json=readFile(input+"/"+scene+".json");
+    const bool ok=dailydata::decode(reinterpret_cast<const uint8_t*>(json.data()),json.size(),now,data);
+    if(!ok)std::cerr<<"daily scene fixture violates firmware contract: "<<scene<<'\n';
+    return ok;
+  };
+  if(!load("transit",*rail)||!load("fuel_prices",*fuel)||!load("cost_of_living",*cost)||!load("outdoor_conditions",*outdoor))return false;
+  StatusOverlayState overlay;overlay.showTime=true;overlay.time="15:00";
+  overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
+  for(bool low:{false,true})for(bool dark:{false,true}) {
+    const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
+    auto save=[&](Preview& preview,const char* name){
+      preview.text(850,51,20,"合成データ",rgb(0xffdf96),true);
+      drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
+      return preview.save(output+"/"+name+suffix);
+    };
+    for(int view=0;view<4;++view){
+      Preview p(low);daily_render::RailUi ui;ui.view=view;
+      daily_render::railway(p,*rail,ui,now,dark);
+      constexpr const char* names[]={"transit","transit-local","transit-favorites","transit-coverage"};
+      if(!save(p,names[view]))return false;
+    }
+    for(int view=0;view<2;++view){
+      Preview p(low);daily_render::FuelUi ui;ui.view=view;
+      daily_render::fuelPrices(p,*fuel,ui,now,dark);
+      constexpr const char* names[]={"fuel-prices","fuel-comparison"};
+      if(!save(p,names[view]))return false;
+    }
+    for(int view=0;view<3;++view){
+      Preview p(low);daily_render::CostUi ui;ui.view=view;
+      daily_render::cost(p,*cost,ui,now,dark);
+      constexpr const char* names[]={"cost-of-living","cost-history","cost-cpi"};
+      if(!save(p,names[view]))return false;
+    }
+    for(int metric=0;metric<3;++metric){
+      Preview p(low);daily_render::OutdoorUi ui;ui.metric=metric;
+      daily_render::outdoor(p,*outdoor,ui,now,dark);
+      constexpr const char* names[]={"outdoor-conditions","outdoor-uv","outdoor-wbgt"};
+      if(!save(p,names[metric]))return false;
+    }
+    Preview missing(low);auto empty=std::make_unique<dailydata::Railway>();
+    daily_render::railway(missing,*empty,{},now,dark);
+    if(!save(missing,"transit-unavailable"))return false;
+    Preview expired(low);daily_render::outdoor(expired,*outdoor,{},now+86401,dark);
+    if(!save(expired,"outdoor-expired"))return false;
+  }
+  return true;
+}
 static std::string fixtureTimestamp(time_t epoch) {
   const time_t jst = epoch + 9 * 3600;
   struct tm local{};
@@ -285,8 +341,9 @@ static bool readmeScreenshots(const std::string& output, const infra::Snapshot& 
 }
 int main(int argc,char**argv){
  if(argc==4&&std::string(argv[3])=="--earth-air-space")return earthAirSpaceScreenshots(argv[1],argv[2])?0:4;
+ if(argc==4&&std::string(argv[3])=="--daily-life")return dailyLifeScreenshots(argv[1],argv[2])?0:4;
  const bool readme=argc==4&&std::string(argv[3])=="--readme";
- if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme|--earth-air-space]\n";return 2;}
+ if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme|--earth-air-space|--daily-life]\n";return 2;}
  auto load=[&](const char* name){return readFile(std::string(argv[1])+"/"+name+".json");};
  auto summary=load("summary"),nextSummary=load("summary-page2"),regions=load("regions"),world=load("world"),detail=load("detail");
  infra::Snapshot s{};infra::Detail d{};

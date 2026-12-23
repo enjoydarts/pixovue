@@ -25,6 +25,10 @@ class Preferences {
     const auto entry = values.find(key(name));
     return entry != values.end() && entry->second.size() == 1 ? entry->second[0] : fallback;
   }
+  uint32_t getUInt(const char* name,uint32_t fallback)const{
+    const auto entry=values.find(key(name));if(entry==values.end()||entry->second.size()!=sizeof(uint32_t))return fallback;
+    uint32_t value=0;std::memcpy(&value,entry->second.data(),sizeof(value));return value;
+  }
 
   size_t getBytesLength(const char* name) const {
     const auto entry = values.find(key(name));
@@ -49,6 +53,7 @@ class Preferences {
     values[key(name)] = {value};
     return 1;
   }
+  size_t putUInt(const char* name,uint32_t value){if(failCommit)return 0;values[key(name)]=std::vector<uint8_t>(sizeof(value));std::memcpy(values[key(name)].data(),&value,sizeof(value));return sizeof(value);}
 
   bool clear() {
     for (auto it = values.begin(); it != values.end();) {

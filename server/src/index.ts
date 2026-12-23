@@ -9,11 +9,15 @@ import { fetchWeather } from './providers/weather.ts';
 import { airQualityAt, fetchAirQuality } from './providers/air-quality.ts';
 import { fetchEarth } from './providers/earth.ts';
 import { fetchSpaceWeather } from './providers/space-weather.ts';
+import { dailyLifeFixture,selectDailyLifeFixture } from './providers/daily-life-fixtures.ts';
+import { readDailyTransitRegistry } from './providers/daily-transit-registry.ts';
+import { fetchMaffVegetableWholesale,isSupportedMaffVegetable } from './providers/daily-cost-source.ts';
+import { dailyOutdoorFromWeather } from './providers/daily-outdoor.ts';
 import { refreshSatellite, readSatelliteAsset, type SatelliteEnv } from './providers/satellite.ts';
 import { readAuthorizedLocation } from './providers/location.ts';
 import { fetchTraffic, fetchTrafficLocation, type TrafficEnv } from './providers/traffic.ts';
 import { reserveTraffic, deferTraffic, recordTrafficAuthFailure } from './traffic-budget.ts';
-import { resolveDisasterArea, type DisasterEnv } from './providers/disaster-area.ts';
+import { resolveDisasterArea,spatialArea, type DisasterEnv } from './providers/disaster-area.ts';
 import { fetchJmaAlerts, acceptsJmaUpdate, type JmaAlertPayload } from './providers/jma-alerts.ts';
 import { fetchTyphoons } from './providers/typhoons.ts';
 import { startDmdataSocket, type DmdataEnv } from './providers/dmdata.ts';
@@ -53,6 +57,9 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     PIXOVUE_AIR_QUALITY_ENABLED?: string;
     AIR_QUALITY_NONCOMMERCIAL_CONFIRMED?: string;
     PIXOVUE_SPACE_WEATHER_ENABLED?: string;
+    PIXOVUE_DAILY_MAFF_ENABLED?: string;
+    PIXOVUE_DAILY_OUTDOOR_ENABLED?: string;
+    PIXOVUE_DAILY_TRANSIT_AUTO_ENABLED?: string;
     PIXOVUE_SATELLITE_ENABLED?: string;
     EARTH_IMAGES?: import('@cloudflare/workers-types').R2Bucket;
     DMDATA_ENABLED?: string;
@@ -220,6 +227,21 @@ const disasterPaths=new Set(['/v1/pixovue/disaster-area','/v1/pixovue/weather-al
 const socketPath='/v1/pixovue/dmdata/socket';
 const unavailableReason=(source:string,now:Date,reason:string)=>json({...unavailable(source,now),reason});
 
+async function readDailyTransitAutoRegion(env:Env,now:Date,fetcher:typeof fetch):Promise<string|null>{
+  if(env.PIXOVUE_DAILY_TRANSIT_AUTO_ENABLED!=='true'||!env.DB)return null;
+  try{
+    const result=await readScene(env.DB,'daily-transit-region','daily-transit-region',now,async()=>{
+      const noRegion=()=>({...unavailable('daily-transit-region',now),expiresAt:isoSeconds(new Date(now.getTime()+900_000))});
+      let location;try{location=await readAuthorizedLocation(env,now,fetcher,24*3600_000,true);}catch{return noRegion();}
+      if(!location||location.accuracyM===null)return noRegion();
+      const resolved=spatialArea(location.latitude,location.longitude,location.accuracyM),code=resolved.code?.slice(0,2);
+      if(!code||!/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(code))return noRegion();
+      return makeEnvelope('daily-transit-region',location.observedAt,now,900,{code},'ok');
+    });
+    const payload=result.payload as {code?:unknown}|null;return result.status==='stale'||typeof payload?.code!=='string'?null:payload.code;
+  }catch{return null;}
+}
+
 async function ownerPermitted(request:Request,env:Env):Promise<boolean>{
   return permitted(request,{...env,PIXOVUE_DEVICE_TOKEN_HASHES:env.DMDATA_DEVICE_TOKEN_HASHES});
 }
@@ -354,6 +376,47 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       return summary?json(summary):json({error:'world_unavailable'},503);
     }catch{return json({error:'world_unavailable'},503);}
   }
+  const dailyMatch=/^\/v1\/pixovue\/scenes\/(transit|fuel_prices|cost_of_living|outdoor_conditions)$/.exec(url.pathname);
+  if(dailyMatch){
+    const scene=dailyMatch[1] as 'transit'|'fuel_prices'|'cost_of_living'|'outdoor_conditions';
+    const allowed:Record<typeof scene,Set<string>>={transit:new Set(['region','page','favoriteRouteIds','auto']),fuel_prices:new Set(['prefecture','product']),cost_of_living:new Set(['seriesId']),outdoor_conditions:new Set()};
+    if([...url.searchParams.keys()].some(key=>!allowed[scene].has(key))||[...url.searchParams.keys()].some(key=>url.searchParams.getAll(key).length!==1))return json({error:'bad_query'},400);
+    const region=url.searchParams.get('region'),page=url.searchParams.get('page'),favorites=url.searchParams.get('favoriteRouteIds');
+    const auto=url.searchParams.get('auto');
+    const prefecture=url.searchParams.get('prefecture'),product=url.searchParams.get('product'),seriesId=url.searchParams.get('seriesId');
+    if(scene==='transit'&&(region!==null&&!/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(region)||page!==null&&!/^\d{1,4}$/.test(page)||favorites!==null&&new TextEncoder().encode(favorites).length>520||auto!==null&&auto!=='0'&&auto!=='1'))return json({error:'bad_query'},400);
+    if(scene==='fuel_prices'&&(prefecture!==null&&!/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(prefecture)||product!==null&&!['regular','premium','diesel','kerosene'].includes(product)))return json({error:'bad_query'},400);
+    if(scene==='cost_of_living'&&seriesId!==null&&((!seriesId.startsWith('maff:tokyo-central:vegetable:')||!isSupportedMaffVegetable(seriesId.slice('maff:tokyo-central:vegetable:'.length)))&&!(env.MODE==='fixture'&&seriesId.startsWith('synthetic-'))||new TextEncoder().encode(seriesId).byteLength>96))return json({error:'bad_query'},400);
+    if(env.MODE==='fixture'){
+      const fixture=dailyLifeFixture(scene,now);if(!fixture)return json(unavailable(`daily-life:${scene}`,now));
+      const selected=selectDailyLifeFixture(fixture,scene,url.searchParams);
+      return selected?await cachedSceneResponse(request,selected):json({error:'selection_not_found'},404);
+    }
+    if(scene==='transit'){
+      const resolvedRegion=region??(auto==='0'?null:await readDailyTransitAutoRegion(env,now,fetcher));
+      const result=readDailyTransitRegistry(now,{region:resolvedRegion,page,favoriteRouteIds:favorites});
+      return result?await cachedSceneResponse(request,result):json({error:'selection_not_found'},404);
+    }
+    if(scene==='cost_of_living'&&env.PIXOVUE_DAILY_MAFF_ENABLED==='true'&&env.DB){
+      try{
+        const result=await readScene(env.DB,'daily-cost','maff-tokyo-central-vegetable-wholesale',now,()=>fetchMaffVegetableWholesale(true,now,fetcher));
+        const payload=result.payload as (import('./providers/daily-life-contract.ts').DailyCostPayload&{seriesCatalog?:Array<{definition:import('./providers/daily-life-contract.ts').DailyPricePoint;history:import('./providers/daily-life-contract.ts').DailySeriesHistoryPoint[]}>})|null;
+        if(!payload)return await cachedSceneResponse(request,result);
+        const selected=seriesId?payload.seriesCatalog?.find(item=>item.definition.seriesId===seriesId):payload.seriesCatalog?.[0];if(!selected)return json({error:'selection_not_found'},404);
+        const {seriesCatalog:_internalCatalog,...publicPayload}=payload;
+        return await cachedSceneResponse(request,{...result,payload:{...publicPayload,selectedSeries:selected}});
+      }catch{return await cachedSceneResponse(request,unavailable('maff-tokyo-central-vegetable-wholesale',now));}
+    }
+    if(scene==='outdoor_conditions'&&env.PIXOVUE_DAILY_OUTDOOR_ENABLED==='true'&&env.DB){
+      try{
+        const key=env.PIXOVUE_LOCATION_SOURCE==='geologkit'?'weather:geologkit':'weather';
+        const weather=await readScene(env.DB,key,'open-meteo',now,()=>fetchWeather(env,now,fetcher));
+        return await cachedSceneResponse(request,dailyOutdoorFromWeather(weather as Envelope<import('./providers/weather.ts').WeatherPayload>,now));
+      }catch{return await cachedSceneResponse(request,unavailable('open-meteo-outdoor',now));}
+    }
+    const blocked=unavailable(`daily-life:${scene}`,now);
+    return json({...blocked,reason:scene==='fuel_prices'?'official_source_access_denied':scene==='outdoor_conditions'?'feature_or_consent_disabled':'source_or_feature_disabled'});
+  }
   if(url.pathname.startsWith('/v1/pixovue/infra/')){
     if(env.MODE==='fixture'){const result=infraFixture(url.pathname,url,now);return infraResponse(request,result)}
     if(env.INFRA_ENABLED!=='true'||!env.DB)return unavailableReason('infra',now,'disabled');
@@ -445,6 +508,10 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     const cacheKey=(scene==='weather'||scene==='astronomy')&&env.PIXOVUE_LOCATION_SOURCE==='geologkit'?`${scene}:geologkit`:scene;
     const data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='earth'||scene==='space_weather')return await cachedSceneResponse(request,data);
+    if(scene==='weather'&&data.payload&&typeof data.payload==='object'){
+      const {outdoor:_outdoor,...payload}=data.payload as Record<string,unknown>;
+      return sceneResponse({...data,payload},legacyWeather);
+    }
     // An owner turning off location consent must not receive cached route data.
     if (scene === 'journey' && env.GEOLOGKIT_LOCATION_CONSENT !== 'true' && data.payload && typeof data.payload === 'object') {
       const { points: _points, routeStatus: _routeStatus, map: _map, mapStatus: _mapStatus,

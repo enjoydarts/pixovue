@@ -40,6 +40,14 @@ Run `make preview-internet-health` to render the synthetic fixtures in RGB888 an
 
 ![Synthetic OVATION aurora model](screenshots/space-aurora.png)
 
+### Daily life monitors
+
+| Railway Monitor | Fuel Prices |
+| --- | --- |
+| ![Synthetic rail operator report and coverage](screenshots/transit.png) | ![Synthetic weekly fuel prices](screenshots/fuel-prices.png) |
+| **Cost of Living** | **Outdoor Conditions** |
+| ![Synthetic price-statistic cards](screenshots/cost-of-living.png) | ![Synthetic outdoor model values](screenshots/outdoor-conditions.png) |
+
 ## Regenerate
 
 Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.
@@ -91,6 +99,24 @@ JS
 build/host/infra-preview build/new-scene-fixtures build/new-scene-preview --earth-air-space
 for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
   cp "build/new-scene-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
+done
+```
+
+Generate synthetic daily life scenes with the same API contract. All provider observations, prices and rail reports are fictional. The host renders day and dark themes at both color depths, including unsupported and expired data.
+
+```sh
+mkdir -p build/daily-life-fixtures build/daily-life-preview
+node --input-type=module - <<'JS'
+import { dailyLifeFixture } from './server/src/providers/daily-life-fixtures.ts';
+import { writeFileSync } from 'node:fs';
+const now = new Date('2026-12-23T06:00:00Z');
+for (const scene of ['transit', 'fuel_prices', 'cost_of_living', 'outdoor_conditions']) {
+  writeFileSync(`build/daily-life-fixtures/${scene}.json`, JSON.stringify(dailyLifeFixture(scene, now)));
+}
+JS
+build/host/infra-preview build/daily-life-fixtures build/daily-life-preview --daily-life
+for scene in transit fuel-prices cost-of-living outdoor-conditions; do
+  cp "build/daily-life-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
 done
 ```
 

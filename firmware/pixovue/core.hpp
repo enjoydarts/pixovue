@@ -18,8 +18,8 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16 };
-inline constexpr size_t kSceneCount = 17;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20 };
+inline constexpr size_t kSceneCount = 21;
 inline constexpr size_t kRotationCount = kSceneCount - 1;
 enum class Theme { Auto, Light, Dark };
 enum class Motion { Off, Gentle };
@@ -39,6 +39,9 @@ struct SmartRotationConfig {
   uint16_t cooldownSec = 300;
   bool precipitation = true, journey = true, marketSession = true, infraAnomaly = true;
   bool airQuality = true, spaceWeather = true, earthEvent = false;
+  bool transitDisruption = true, nationwideRailDisruption = false;
+  bool fuelUpdated = true, livingPriceUpdated = true, outdoorExtreme = true, outdoorForecast = false;
+  uint8_t outdoorForecastThreshold = 28;
 };
 struct SmartRotationInput {
   std::array<uint8_t, kSceneCount> priority{};
@@ -112,6 +115,18 @@ struct DisasterConfig {
   uint8_t tsunamiWarningDay = 40, tsunamiWarningNight = 25, tsunamiAdvisoryDay = 20, tsunamiAdvisoryNight = 15;
   uint8_t forecastThreshold = 4;
 };
+struct DailyMonitorSettings {
+  bool transitAutoRegion=true,showNationwide=true,departuresEnabled=false,vehiclesEnabled=false,commercialProviderEnabled=false;
+  char transitFixedRegion[3]{};
+  char favoriteRouteIds[8][65]{};
+  uint8_t favoriteRouteCount=0;
+  bool fuelAutoPrefecture=true;
+  char fuelFixedPrefecture[3]{};
+  uint8_t fuelProduct=0;
+  bool costShowNational=true;
+  char costSeriesId[97]{};
+  bool wbgtEnabled=true;
+};
 struct Settings {
   uint16_t schemaVersion = 1;
   Theme theme = Theme::Auto;
@@ -136,8 +151,13 @@ struct Settings {
                                          {SceneId::InternetHealth, false, 30},
                                          {SceneId::Earth, false, 30},
                                          {SceneId::AirQuality, false, 30},
-                                         {SceneId::SpaceWeather, false, 30}}};
+                                         {SceneId::SpaceWeather, false, 30},
+                                         {SceneId::Transit, false, 40},
+                                         {SceneId::FuelPrices, false, 30},
+                                         {SceneId::CostOfLiving, false, 40},
+                                         {SceneId::OutdoorConditions, false, 30}}};
   SmartRotationConfig smartRotation{};
+  DailyMonitorSettings daily{};
   bool nightEnabled = true;
   uint16_t nightFromMinute = 1380;
   uint16_t nightUntilMinute = 420;
@@ -152,6 +172,12 @@ inline bool valid(const Settings& s) {
   if (static_cast<unsigned>(s.theme) > 2 || static_cast<unsigned>(s.motion) > 1 ||
       static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation)
     return false;
+  if(s.daily.favoriteRouteCount>8||s.daily.fuelProduct>3||
+     strnlen(s.daily.costSeriesId,sizeof(s.daily.costSeriesId))>=sizeof(s.daily.costSeriesId))return false;
+  auto validCode=[](const char code[3]){return !code[0]||(std::strlen(code)==2&&code[0]>='0'&&code[0]<='9'&&code[1]>='0'&&code[1]<='9'&&((code[0]-'0')*10+code[1]-'0')>=1&&((code[0]-'0')*10+code[1]-'0')<=47);};
+  if(!validCode(s.daily.transitFixedRegion)||!validCode(s.daily.fuelFixedPrefecture))return false;
+  for(size_t i=0;i<s.daily.favoriteRouteCount;++i)if(!s.daily.favoriteRouteIds[i][0]||
+    strnlen(s.daily.favoriteRouteIds[i],sizeof(s.daily.favoriteRouteIds[i]))>=sizeof(s.daily.favoriteRouteIds[i]))return false;
   if (s.schemaVersion != 1 || s.brightnessPct < 1 || s.brightnessPct > 100 || s.nightBrightnessPct < 1 ||
       s.nightBrightnessPct > 100 || s.resumeAfterSec < 10 || s.resumeAfterSec > 600 ||
       s.transitionMs > 5000 || s.nightFromMinute >= 1440 || s.nightUntilMinute >= 1440 ||

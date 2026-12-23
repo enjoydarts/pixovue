@@ -39,6 +39,8 @@
 #include "SettingsStore.hpp"
 #include "SceneData.hpp"
 #include "SceneRender.hpp"
+#include "DailyData.hpp"
+#include "DailyRender.hpp"
 #include "SmartSettingsControls.hpp"
 #include "StatusOverlay.hpp"
 #include "TrafficRestrictions.hpp"
@@ -203,6 +205,15 @@ class App {
   std::shared_ptr<const scenedata::Earth> earthPublished_{};
   std::shared_ptr<const scenedata::AirQuality> airQualityPublished_{};
   std::shared_ptr<const scenedata::SpaceWeather> spaceWeatherPublished_{};
+  std::shared_ptr<const dailydata::Railway> railwayPublished_{};
+  std::shared_ptr<const dailydata::FuelPrices> fuelPricesPublished_{};
+  std::shared_ptr<const dailydata::CostOfLiving> costOfLivingPublished_{};
+  std::shared_ptr<const dailydata::OutdoorConditions> outdoorPublished_{};
+  daily_render::RailUi dailyRailUi_{};
+  daily_render::FuelUi dailyFuelUi_{};
+  daily_render::CostUi dailyCostUi_{};
+  daily_render::OutdoorUi dailyOutdoorUi_{};
+  std::atomic<uint32_t> dailyQueryRevision_{1},dailyRailServerPage_{0};
   scenerender::EarthUi earthUi_{};
   scenerender::AirUi airUi_{};
   scenerender::SpaceUi spaceUi_{};
@@ -216,6 +227,17 @@ class App {
   size_t smartEarthCursor_=0;
   int64_t smartEarthSnapshot_=0, smartEarthEventAt_=0;
   uint32_t smartEarthEvidence_=0, smartEvaluatedAt_=0;
+  std::array<uint32_t,4> smartDailyEvidence_{};
+  std::array<uint32_t,2> smartDailyPendingEvidence_{};
+  std::array<int64_t,2> smartDailyPendingAt_{};
+  int64_t smartOutdoorObservedAt_=0;
+  uint8_t smartOutdoorHighCount_=0,smartOutdoorLowCount_=0;
+  bool smartOutdoorExtremeActive_=false;
+  std::array<uint32_t,64> smartTransitSeen_{};
+  size_t smartTransitSeenCursor_=0;
+  bool smartTransitBaselineReady_=false;
+  uint32_t smartTransitPendingNationalEvidence_=0;
+  int64_t smartTransitPendingNationalAt_=0;
   SmartRotationInput smartCachedInput_{};
   std::atomic<uint32_t> internetHealthDetailRetryAt_{0};
   uint8_t internetHealthDetailFailures_=0;
@@ -919,6 +941,22 @@ class App {
     xSemaphoreGive(lock_);
     return true;
   }
+  template <typename T>
+  bool decodeDaily(const uint8_t* body,size_t length,std::shared_ptr<const T> App::* field,uint32_t generation,uint32_t bit,uint32_t queryRevision){
+    if(length>30000)return false;
+    auto value=disasterStorage<T>();const int64_t now=time(nullptr);
+    if(!value||now<=0||!dailydata::decode(body,length,now,*value))return false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const auto& prior=this->*field;
+    const bool wasUsable=prior&&prior->meta.status!=dailydata::Status::Unavailable&&prior->meta.fetchedAt;
+    const bool nextUsable=value->meta.status!=dailydata::Status::Unavailable&&value->meta.fetchedAt;
+    const bool keepPrior=wasUsable&&!nextUsable;
+    if(!keepPrior&&ambientGeneration_.load()==generation&&dailyQueryRevision_.load()==queryRevision&&(ambientEnabledMask_.load()&bit)&&
+       (!prior||value->meta.fetchedAt>=prior->meta.fetchedAt)){
+      this->*field=value;++monitorSceneRevision_;++shared_.revision;
+    }
+    xSemaphoreGive(lock_);return true;
+  }
   uint32_t refreshEarthImage(const AmbientEndpoint& endpoint, uint32_t generation,
                              const std::shared_ptr<const scenedata::Earth>& snapshot, uint32_t& failures) {
     if (!snapshot || !snapshot->satellite.available || !snapshot->satellite.assetId[0]) {
@@ -1008,6 +1046,38 @@ class App {
     } else heap_caps_free(png);
     return backoff(result, failures, 60000);
   }
+  bool dailyRequestPath(unsigned dailyIndex,char* output,size_t capacity){
+    if(!output||!capacity)return false;
+    DailyMonitorSettings daily{};unsigned selectedProduct=0;int selectedCost=-1;std::shared_ptr<const dailydata::CostOfLiving> costSnapshot;
+    xSemaphoreTake(lock_,portMAX_DELAY);daily=settings_.daily;selectedProduct=std::min<unsigned>(3,dailyFuelUi_.product);selectedCost=dailyCostUi_.selected;costSnapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+    if(dailyIndex==0){
+      std::string path="/v1/pixovue/scenes/transit?";
+      if(!daily.transitAutoRegion&&daily.transitFixedRegion[0])path+="region="+std::string(daily.transitFixedRegion)+"&";
+      else if(!daily.transitAutoRegion)path+="auto=0&";
+      path+="page="+std::to_string(dailyRailServerPage_.load())+"&favoriteRouteIds=";
+      for(size_t i=0;i<daily.favoriteRouteCount;++i){if(i)path+=",";path+=daily.favoriteRouteIds[i];}
+      if(path.size()>=capacity)return false;
+      strlcpy(output,path.c_str(),capacity);return true;
+    }
+    if(dailyIndex==1){static constexpr const char* product[]={"regular","premium","diesel","kerosene"};
+      if(!daily.fuelAutoPrefecture&&daily.fuelFixedPrefecture[0])snprintf(output,capacity,"/v1/pixovue/scenes/fuel_prices?prefecture=%s&product=%s",daily.fuelFixedPrefecture,product[selectedProduct]);
+      else snprintf(output,capacity,"/v1/pixovue/scenes/fuel_prices?product=%s",product[selectedProduct]);
+      return true;}
+    if(dailyIndex==2){char series[97]{};strlcpy(series,daily.costSeriesId,sizeof(series));
+      if(!series[0]&&costSnapshot&&selectedCost>=0&&selectedCost<costSnapshot->cardCount)strlcpy(series,costSnapshot->cards[selectedCost].seriesId,sizeof(series));
+      if(series[0]){std::string encoded;constexpr char hex[]="0123456789ABCDEF";for(const unsigned char byte:std::string(series)){
+          if((byte>='a'&&byte<='z')||(byte>='A'&&byte<='Z')||(byte>='0'&&byte<='9')||byte=='-'||byte=='_'||byte=='.'||byte=='~'||byte==':')encoded.push_back(static_cast<char>(byte));
+          else{encoded.push_back('%');encoded.push_back(hex[byte>>4]);encoded.push_back(hex[byte&15]);}}
+        snprintf(output,capacity,"/v1/pixovue/scenes/cost_of_living?seriesId=%s",encoded.c_str());}
+      else strlcpy(output,"/v1/pixovue/scenes/cost_of_living",capacity);
+      return true;}
+    strlcpy(output,"/v1/pixovue/scenes/outdoor_conditions",capacity);return true;
+  }
+  bool persistDailySettings(const DailyMonitorSettings& before){
+    Settings snapshot{};xSemaphoreTake(lock_,portMAX_DELAY);snapshot=settings_;xSemaphoreGive(lock_);
+    if(settingsStore_.save(snapshot))return true;
+    xSemaphoreTake(lock_,portMAX_DELAY);settings_.daily=before;xSemaphoreGive(lock_);return false;
+  }
   void ambientNetwork() {
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!body) return;
@@ -1018,17 +1088,25 @@ class App {
                                   1u << static_cast<unsigned>(SceneId::Traffic),
                                   1u << static_cast<unsigned>(SceneId::Earth),
                                   1u << static_cast<unsigned>(SceneId::AirQuality),
-                                  1u << static_cast<unsigned>(SceneId::SpaceWeather)};
+                                  1u << static_cast<unsigned>(SceneId::SpaceWeather),
+                                  1u << static_cast<unsigned>(SceneId::Transit),
+                                  1u << static_cast<unsigned>(SceneId::FuelPrices),
+                                  1u << static_cast<unsigned>(SceneId::CostOfLiving),
+                                  1u << static_cast<unsigned>(SceneId::OutdoorConditions)};
     constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
                                     "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
                                     "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby",
                                     "/v1/pixovue/scenes/earth", "/v1/pixovue/scenes/air_quality",
-                                    "/v1/pixovue/scenes/space_weather"};
+                                    "/v1/pixovue/scenes/space_weather", "/v1/pixovue/scenes/transit",
+                                    "/v1/pixovue/scenes/fuel_prices", "/v1/pixovue/scenes/cost_of_living",
+                                    "/v1/pixovue/scenes/outdoor_conditions"};
     constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
-                                      1800000, 3600000, 900000};
+                                      1800000, 1800000, 3600000, 900000,
+                                      600000, 86400000, 86400000, 1800000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     constexpr unsigned trafficIndex = 6;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
+    uint32_t lastDailyQueryRevision=0;
     uint32_t earthImageAt = 0, earthImageFailures = 0;
     uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
     uint32_t internetHealthNext=0,internetHealthFailures=0,internetHealthReadySince=0;
@@ -1040,6 +1118,7 @@ class App {
         xSemaphoreTake(lock_, portMAX_DELAY);
         endpoint = ambientEndpoint_;
         generation = ambientGeneration_;
+        lastDailyQueryRevision=dailyQueryRevision_.load();
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
@@ -1053,6 +1132,8 @@ class App {
         const uint32_t bit = masks[i];
         if ((mask & bit) && !(previousMask & bit)) next[i] = now;
       }
+      const uint32_t queryRevision=dailyQueryRevision_.load();
+      if(queryRevision!=lastDailyQueryRevision){for(unsigned i=10;i<14;++i)next[i]=now;lastDailyQueryRevision=queryRevision;}
       const uint32_t healthBit=1u<<static_cast<unsigned>(SceneId::InternetHealth);
       if((mask&healthBit)&&!(previousMask&healthBit)){
         internetHealthNext=now;internetHealthFailures=0;
@@ -1065,7 +1146,8 @@ class App {
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           acquired=true;
-          auto result = fetchApiGated(endpoint.transportConfig(), paths[i], HTTP_METHOD_GET, body, 32768, 35000);
+          char requestPath[1024]{};const char* path=paths[i];if(i>=10){if(!dailyRequestPath(i-10,requestPath,sizeof(requestPath)))continue;path=requestPath;}
+          auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000);
           if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) trafficIncidentsHttp_ = result.status;
@@ -1086,6 +1168,10 @@ class App {
               case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); break;
               case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit); break;
               case 9: ok = decodeScene(body, result.length, &App::spaceWeatherPublished_, generation, bit); break;
+              case 10: ok = decodeDaily(body,result.length,&App::railwayPublished_,generation,bit,queryRevision); break;
+              case 11: ok = decodeDaily(body,result.length,&App::fuelPricesPublished_,generation,bit,queryRevision); break;
+              case 12: ok = decodeDaily(body,result.length,&App::costOfLivingPublished_,generation,bit,queryRevision); break;
+              case 13: ok = decodeDaily(body,result.length,&App::outdoorPublished_,generation,bit,queryRevision); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
@@ -1953,17 +2039,21 @@ class App {
           trafficRoutes += shared_.traffic.routes[i].status == tab5::TrafficRouteStatus::Ok;
         const unsigned news = shared_.news.itemCount;
         const bool indoor = shared_.indoor.temperatureValid || shared_.indoor.humidityValid;
-        const auto earth = earthPublished_;
-        const auto air = airQualityPublished_;
-        const auto space = spaceWeatherPublished_;
+        const auto earth=earthPublished_;const auto air=airQualityPublished_;const auto space=spaceWeatherPublished_;
         xSemaphoreGive(lock_);
-        platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld\n",
-                                  earth && earth->meta.available, earth ? unsigned(earth->count) : 0u, (long long)(earth ? earth->meta.fetchedAt : 0),
-                                  air && air->meta.available, air ? unsigned(air->count) : 0u, (long long)(air ? air->meta.fetchedAt : 0),
-                                  space && space->meta.available, space && space->kp.valid, space && space->xrayValid,
-                                  space && space->solarWindValid, space && space->auroraValid, (long long)(space ? space->meta.fetchedAt : 0));
         platform_.serial().printf("PIXOVUE SCENES hourly=%u daily=%u markets=%u charts=%u indoor=%d history=%u news=%u traffic_enabled=%d routes=%u\n",
                                   hourly, daily, markets, charts, indoor, history, news, trafficEnabled_.load(), trafficRoutes);
+        platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld\n",
+          unsigned(earth&&earth->meta.available),unsigned(earth?earth->count:0),static_cast<long long>(earth?earth->meta.fetchedAt:0),
+          unsigned(air&&air->meta.available),unsigned(air?air->count:0),static_cast<long long>(air?air->meta.fetchedAt:0),
+          unsigned(space&&space->meta.available),unsigned(space&&space->kp.valid),unsigned(space&&space->xrayValid),unsigned(space&&space->solarWindValid),unsigned(space&&space->auroraValid),static_cast<long long>(space?space->meta.fetchedAt:0));
+      } else if (!overflow_ && !strcmp(serialLine_, "DAILYSTATUS")) {
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        const auto rail=railwayPublished_;const auto fuel=fuelPricesPublished_;const auto living=costOfLivingPublished_;const auto outdoor=outdoorPublished_;
+        platform_.serial().printf("PIXOVUE DAILY transit=%u transit_at=%lld coverage=%u national_events=%u region_routes=%u region_page=%u/%u favorites=%u registry=%u fuel=%u fuel_at=%lld products=%u comparison=%u history=%u cost=%u cost_at=%lld cards=%u cpi=%u selected_history=%u outdoor=%u outdoor_at=%lld hours=%u uv_days=%u wbgt=%u alert=%u query_revision=%lu rail_page=%lu\n",
+          unsigned(enabled(SceneId::Transit)),static_cast<long long>(rail?rail->meta.fetchedAt:0),unsigned(rail?rail->coverageCount:0),unsigned(rail?rail->nationwideCount:0),unsigned(rail?rail->region.routeCount:0),unsigned(rail?rail->region.page+1:0),unsigned(rail?rail->region.pageCount:0),unsigned(rail?rail->favoriteRouteCount:0),unsigned(rail&&rail->staticRegistry.available),
+          unsigned(enabled(SceneId::FuelPrices)),static_cast<long long>(fuel?fuel->meta.fetchedAt:0),unsigned(fuel?fuel->productCount:0),unsigned(fuel?fuel->comparisonCount:0),unsigned(fuel?fuel->historyCount:0),unsigned(enabled(SceneId::CostOfLiving)),static_cast<long long>(living?living->meta.fetchedAt:0),unsigned(living?living->cardCount:0),unsigned(living?living->cpiSeriesCount:0),unsigned(living?living->selectedSeries.count:0),unsigned(enabled(SceneId::OutdoorConditions)),static_cast<long long>(outdoor?outdoor->meta.fetchedAt:0),unsigned(outdoor?outdoor->weather.hourCount:0),unsigned(outdoor?outdoor->weather.dailyUvMaxCount:0),unsigned(outdoor&&outdoor->wbgtObserved.valueValid),unsigned(outdoor&&outdoor->alert.level[0]),static_cast<unsigned long>(dailyQueryRevision_.load()),static_cast<unsigned long>(dailyRailServerPage_.load()));
+        xSemaphoreGive(lock_);
       } else if (!overflow_ && !strcmp(serialLine_, "TRAFFICSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
         const bool nearby = !strcmp(shared_.restrictions.common.profileId, "nearby");
@@ -2090,6 +2180,10 @@ class App {
     available_[static_cast<unsigned>(SceneId::Earth)] = enabled(SceneId::Earth);
     available_[static_cast<unsigned>(SceneId::AirQuality)] = enabled(SceneId::AirQuality);
     available_[static_cast<unsigned>(SceneId::SpaceWeather)] = enabled(SceneId::SpaceWeather);
+    available_[static_cast<unsigned>(SceneId::Transit)] = enabled(SceneId::Transit);
+    available_[static_cast<unsigned>(SceneId::FuelPrices)] = enabled(SceneId::FuelPrices);
+    available_[static_cast<unsigned>(SceneId::CostOfLiving)] = enabled(SceneId::CostOfLiving);
+    available_[static_cast<unsigned>(SceneId::OutdoorConditions)] = enabled(SceneId::OutdoorConditions);
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
     controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
@@ -2255,6 +2349,68 @@ class App {
         input.evidence[id] = static_cast<uint32_t>(highKp ? space.kp.time : space.xrayAt) ^
                              static_cast<uint32_t>((highKp ? space.kp.value : space.xrayFlux) * 1000000);
         if (!input.evidence[id]) input.evidence[id] = 1;
+      }
+    }
+    if(railwayPublished_&&railwayPublished_->meta.status==dailydata::Status::Fresh&&notExpired(railwayPublished_->meta.fetchedAt,now,3600)){
+      const auto eventKey=[&](const dailydata::RailEvent& event){uint32_t hash=2166136261u;const char* parts[]={event.canonicalRouteId,event.sourceEventId,event.revision};
+        for(const char* part:parts){for(const unsigned char* at=reinterpret_cast<const unsigned char*>(part);*at;++at)hash=(hash^*at)*16777619u;}
+        return hash?hash:1u;};
+      const auto activeEvent=[&](const dailydata::RailEvent& event){return event.status==dailydata::Status::DisruptionReported&&event.kind!=dailydata::RailKind::Resumed&&event.issuedAtValid&&
+        notExpired(event.issuedAt,now,6*3600)&&(!event.validUntilValid||event.validUntil>=now);};
+      uint32_t localEvidence=0;uint32_t localKeys[24]{};size_t localCount=0;
+      auto addLocal=[&](const dailydata::RailEvent& event){
+        if(!activeEvent(event))return;
+        const uint32_t key=eventKey(event);for(size_t i=0;i<localCount;++i)if(localKeys[i]==key)return;
+        if(localCount<24)localKeys[localCount++]=key;
+        localEvidence^=key;};
+      for(size_t i=0;i<railwayPublished_->region.routeCount;++i)if(railwayPublished_->region.routes[i].eventValid)addLocal(railwayPublished_->region.routes[i].event);
+      for(size_t i=0;i<railwayPublished_->favoriteRouteCount;++i)if(railwayPublished_->favoriteRoutes[i].eventValid)addLocal(railwayPublished_->favoriteRoutes[i].event);
+      if(config.transitDisruption&&localEvidence){const size_t id=static_cast<size_t>(SceneId::Transit);input.priority[id]=75;input.evidence[id]=localEvidence;}
+      for(size_t i=0;i<localCount;++i)if(std::find(smartTransitSeen_.begin(),smartTransitSeen_.end(),localKeys[i])==smartTransitSeen_.end())smartTransitSeen_[smartTransitSeenCursor_++%smartTransitSeen_.size()]=localKeys[i];
+      uint32_t newNationwideEvidence=0;
+      for(size_t i=0;i<railwayPublished_->nationwideCount;++i){const auto& event=railwayPublished_->nationwide[i];if(!activeEvent(event))continue;const uint32_t key=eventKey(event);
+        bool seen=std::find(smartTransitSeen_.begin(),smartTransitSeen_.end(),key)!=smartTransitSeen_.end();
+        if(!seen&&smartTransitBaselineReady_)newNationwideEvidence^=key;
+        if(!seen)smartTransitSeen_[smartTransitSeenCursor_++%smartTransitSeen_.size()]=key;
+      }
+      if(!smartTransitBaselineReady_)smartTransitBaselineReady_=true;
+      if(config.nationwideRailDisruption&&settings_.daily.showNationwide&&newNationwideEvidence){smartTransitPendingNationalEvidence_=newNationwideEvidence;smartTransitPendingNationalAt_=now;}
+      if(!config.nationwideRailDisruption||!settings_.daily.showNationwide)smartTransitPendingNationalEvidence_=0;
+      if(controller_.scene()==SceneId::Transit&&controller_.smartEvidence())smartTransitPendingNationalEvidence_=0;
+      if(config.nationwideRailDisruption&&settings_.daily.showNationwide&&smartTransitPendingNationalEvidence_&&now-smartTransitPendingNationalAt_<=24*3600){
+        const size_t id=static_cast<size_t>(SceneId::Transit);if(input.priority[id]<55){input.priority[id]=55;input.evidence[id]=smartTransitPendingNationalEvidence_;}}
+    }
+    auto dailyRevision=[&](const char* text,unsigned slot,SceneId scene,bool enabledRule,const dailydata::PayloadMeta& meta){
+      if(!enabledRule||meta.status!=dailydata::Status::Fresh||!meta.fetchedAt||!notExpired(meta.fetchedAt,now,48*3600))return;
+      const uint32_t current=revision(text);if(smartDailyEvidence_[slot]&&smartDailyEvidence_[slot]!=current){smartDailyPendingEvidence_[slot]=current;smartDailyPendingAt_[slot]=now;}
+      smartDailyEvidence_[slot]=current;
+      if(smartDailyPendingEvidence_[slot]&&controller_.scene()==scene&&controller_.smartEvidence()==smartDailyPendingEvidence_[slot])smartDailyPendingEvidence_[slot]=0;
+      if(smartDailyPendingEvidence_[slot]&&now-smartDailyPendingAt_[slot]<=48*3600){const size_t id=static_cast<size_t>(scene);
+        input.priority[id]=std::max<uint8_t>(input.priority[id],20);input.evidence[id]=smartDailyPendingEvidence_[slot];}
+    };
+    if(fuelPricesPublished_)dailyRevision(fuelPricesPublished_->meta.revision,0,SceneId::FuelPrices,config.fuelUpdated,fuelPricesPublished_->meta);
+    if(costOfLivingPublished_)dailyRevision(costOfLivingPublished_->meta.revision,1,SceneId::CostOfLiving,config.livingPriceUpdated,costOfLivingPublished_->meta);
+    bool validOutdoorAlert=false;
+    if(outdoorPublished_){const auto& alert=outdoorPublished_->alert;
+      validOutdoorAlert=alert.status==dailydata::Status::Fresh&&alert.meta.status==dailydata::Status::Fresh&&alert.level[0]&&alert.issuedAtValid&&
+        notExpired(alert.issuedAt,now,24*3600)&&(!alert.validUntilValid||alert.validUntil>=now);
+      const auto& wbgt=outdoorPublished_->wbgtObserved;
+      const bool validWbgt=wbgt.valueValid&&wbgt.meta.status==dailydata::Status::Fresh&&wbgt.meta.observedAtValid&&notExpired(wbgt.meta.observedAt,now,6*3600);
+      if(!validWbgt){smartOutdoorHighCount_=0;smartOutdoorLowCount_=0;smartOutdoorExtremeActive_=false;}
+      else if(config.outdoorExtreme&&wbgt.meta.observedAt>smartOutdoorObservedAt_){smartOutdoorObservedAt_=wbgt.meta.observedAt;
+        if(wbgt.value>=28){smartOutdoorHighCount_=std::min<uint8_t>(2,smartOutdoorHighCount_+1);smartOutdoorLowCount_=0;if(smartOutdoorHighCount_>=2)smartOutdoorExtremeActive_=true;}
+        else if(wbgt.value<27){smartOutdoorLowCount_=std::min<uint8_t>(2,smartOutdoorLowCount_+1);smartOutdoorHighCount_=0;if(smartOutdoorLowCount_>=2)smartOutdoorExtremeActive_=false;}
+        else{smartOutdoorHighCount_=0;smartOutdoorLowCount_=0;}
+      }
+      if(config.outdoorExtreme&&settings_.daily.wbgtEnabled&&(smartOutdoorExtremeActive_||validOutdoorAlert)){const size_t id=static_cast<size_t>(SceneId::OutdoorConditions);input.priority[id]=55;
+        input.evidence[id]=validOutdoorAlert?revision(outdoorPublished_->alert.meta.revision):static_cast<uint32_t>(smartOutdoorObservedAt_);if(!input.evidence[id])input.evidence[id]=1;}
+    }else{smartOutdoorHighCount_=0;smartOutdoorLowCount_=0;smartOutdoorExtremeActive_=false;}
+    if(config.outdoorForecast&&outdoorPublished_&&outdoorPublished_->wbgtMeta.status==dailydata::Status::Fresh&&
+       notExpired(outdoorPublished_->wbgtMeta.fetchedAt,now,6*3600)){
+      for(size_t i=0;i<outdoorPublished_->wbgtForecastCount;++i){const auto& point=outdoorPublished_->wbgtForecast[i];
+        if(point.meta.status!=dailydata::Status::Fresh||!point.valueValid||point.time<now+3600||point.time>now+3*3600||point.value<settings_.smartRotation.outdoorForecastThreshold)continue;
+        const size_t id=static_cast<size_t>(SceneId::OutdoorConditions);if(input.priority[id]<40){input.priority[id]=40;
+          input.evidence[id]=(static_cast<uint32_t>(point.time)^static_cast<uint32_t>(point.time>>32)^static_cast<uint32_t>(point.value*10));if(!input.evidence[id])input.evidence[id]=1;}break;
       }
     }
     xSemaphoreGive(lock_);
@@ -2569,11 +2725,11 @@ class App {
            settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
-           : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : settingsPage_==7 ? "ファームウェア更新" : "スマートローテーション",
+           : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : settingsPage_==7 ? "ファームウェア更新" : settingsPage_==8 ? "スマートローテーション" : settingsPage_==9 ? "スマート判定ルール" : settingsPage_==10 ? "日常モニター設定" : "表示順と時間 2 / 2",
            sub, true);
     if (settingsPage_ == 0) {
-      const int rowHeight = std::min<int>(64, (c.height() - 160) / int(draft_.rotation.size()));
-      for (int i = 0; i < int(draft_.rotation.size()); ++i) {
+      const int rowHeight = std::min<int>(64, (c.height() - 160) / 10);
+      for (int i = 0; i < 10; ++i) {
         auto e = draft_.rotation[i];
         int y = 70 + i * rowHeight;
         c.text(80, y + 40, 30, sceneName(e.id), ink);
@@ -2586,6 +2742,9 @@ class App {
         c.text(780, y + 40, 30, "−     ＋", ink);
         c.text(1050, y + 40, 30, "↑    ↓", sub);
       }
+    } else if(settingsPage_==11){
+      const int rowHeight=std::min<int>(64,(c.height()-160)/10);
+      for(int local=0;local<10;++local){const int i=local+10;const auto e=draft_.rotation[i];const int y=70+local*rowHeight;c.text(80,y+40,30,sceneName(e.id),ink);c.text(340,y+40,30,e.enabled?"ON":"OFF",e.enabled?accent:sub);if(e.enabled){const bool ready=available_[static_cast<unsigned>(e.id)];c.text(412,y+40,20,ready?"取得済":"未取得",ready?accent:sub);}c.text(570,y+40,28,std::to_string(e.seconds)+" 秒",ink);c.text(780,y+40,30,"−     ＋",ink);c.text(1050,y+40,30,"↑    ↓",sub);}
     } else if (settingsPage_ == 1) {
       c.text(80, 180, 32, "明るさ　" + std::to_string(draft_.brightnessPct) + "%　 − ＋", ink);
       c.text(640, 180, 32,
@@ -2759,6 +2918,27 @@ class App {
       c.text(640,470,23,"市場・移動は判定材料不足",sub);
       c.text(80,632,24,"実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+" 秒",sub);
       c.text(80,668,23,"保存すると切替方式を適用します",sub);
+    } else if(settingsPage_==9){
+      const auto& smart=draft_.smartRotation;const bool values[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
+      const char* labels[]={"移動の運行障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
+      for(int i=0;i<6;++i){const int x=80+(i%2)*560,y=150+(i/2)*78;c.rect(x,y,520,62,rgb(0x24384a));c.text(x+18,y+40,25,labels[i],ink);c.text(x+500,y+40,25,values[i]?"ON":"OFF",values[i]?accent:sub,true);}
+      c.text(80,430,23,"市場・移動は根拠不足のため対象外。外出予報は初期OFFです。",sub);
+      c.text(80,500,25,"外出予報のWBGT閾値　"+std::to_string(smart.outdoorForecastThreshold)+"　（タップで変更）",ink);
+    } else if(settingsPage_==10){
+      const auto& d=draft_.daily;constexpr const char* fuelNames[]={"レギュラー","ハイオク","軽油","灯油"};
+      constexpr const char* prefectures[]={"北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県","埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県","岐阜県","静岡県","愛知県","三重県","滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県","鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県","佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県"};
+      auto prefectureName=[&](const char code[3]){if(!code[0])return std::string("未指定");const int i=(code[0]-'0')*10+(code[1]-'0')-1;return i>=0&&i<47?std::string(prefectures[i]):std::string("未指定");};
+      c.text(80,180,30,std::string("鉄道 全国表示　")+(d.showNationwide?"ON":"OFF"),ink);
+      c.text(80,260,29,std::string("鉄道地域 ")+(d.transitAutoRegion?"自動":"固定")+"　"+prefectureName(d.transitFixedRegion),ink);
+      c.rect(760,232,130,48,d.transitAutoRegion?rgb(0x315b4f):rgb(0x24384a));c.text(825,264,23,"自動",d.transitAutoRegion?accent:ink,false,true);
+      c.rect(920,232,110,48,rgb(0x24384a));c.text(975,264,23,"地域 −",ink,false,true);c.rect(1040,232,110,48,rgb(0x24384a));c.text(1095,264,23,"地域 ＋",ink,false,true);
+      c.text(80,340,29,std::string("燃料地域 ")+(d.fuelAutoPrefecture?"自動":"固定")+"　"+prefectureName(d.fuelFixedPrefecture),ink);
+      c.rect(760,312,130,48,d.fuelAutoPrefecture?rgb(0x315b4f):rgb(0x24384a));c.text(825,344,23,"自動",d.fuelAutoPrefecture?accent:ink,false,true);
+      c.rect(920,312,110,48,rgb(0x24384a));c.text(975,344,23,"地域 −",ink,false,true);c.rect(1040,312,110,48,rgb(0x24384a));c.text(1095,344,23,"地域 ＋",ink,false,true);
+      c.text(80,420,30,std::string("燃料品目　")+fuelNames[d.fuelProduct],ink);
+      c.text(80,500,30,"生活物価の全国統計　提供状況を確認中",ink);
+      c.text(80,580,30,std::string("暑さ指数　")+(d.wbgtEnabled?"ON":"OFF"),ink);
+      c.text(80,650,22,"自動／地域−／地域＋ボタンで切替。お気に入りは鉄道画面から追加。",sub);
     }
     const int footer = platform_.display().height() - 34;
     if(settingsPage_==8){
@@ -2778,7 +2958,7 @@ class App {
     if (y >= platform_.display().height() - 90) {
       if (x < 230) {
         if (settingsStore_.save(draft_)) {
-          settings_ = draft_;
+          xSemaphoreTake(lock_,portMAX_DELAY);settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;xSemaphoreGive(lock_);++dailyQueryRevision_;
           controller_.apply(settings_);
           refreshSceneSettings();
           settingsOpen_ = false;
@@ -2787,7 +2967,7 @@ class App {
       } else if (x < 500) {
         settingsOpen_ = false;
       } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 9;
+        settingsPage_ = (settingsPage_ + 1) % 12;
       return;
     }
     if (settingsPage_ == 7) {
@@ -2836,10 +3016,20 @@ class App {
       }
       return;
     }
+    if(settingsPage_==9){auto& s=draft_.smartRotation;if(y>=470&&y<535&&x>=80&&x<600){s.outdoorForecastThreshold=s.outdoorForecastThreshold>=31?25:s.outdoorForecastThreshold==25?28:31;return;}if(y<150||y>=384||x<80||x>=1200)return;const int index=((y-150)/78)*2+(x<640?0:1);switch(index){case 0:s.transitDisruption=!s.transitDisruption;break;case 1:s.nationwideRailDisruption=!s.nationwideRailDisruption;break;case 2:s.fuelUpdated=!s.fuelUpdated;break;case 3:s.livingPriceUpdated=!s.livingPriceUpdated;break;case 4:s.outdoorExtreme=!s.outdoorExtreme;break;case 5:s.outdoorForecast=!s.outdoorForecast;break;}return;}
+    if(settingsPage_==10){auto& d=draft_.daily;if(y<145)return;
+      auto changeCode=[&](char code[3],bool& automatic,int delta){int value=code[0]&&code[1]?((code[0]-'0')*10+code[1]-'0'):1;value+=delta;if(value<1)value=47;if(value>47)value=1;snprintf(code,3,"%02d",value);automatic=false;};
+      if(y<225)d.showNationwide=!d.showNationwide;
+      else if(y<305){if(x>=760&&x<900)d.transitAutoRegion=!d.transitAutoRegion;else if(x>=920&&x<1030)changeCode(d.transitFixedRegion,d.transitAutoRegion,-1);else if(x>=1040&&x<1150)changeCode(d.transitFixedRegion,d.transitAutoRegion,1);}
+      else if(y<385){if(x>=760&&x<900)d.fuelAutoPrefecture=!d.fuelAutoPrefecture;else if(x>=920&&x<1030)changeCode(d.fuelFixedPrefecture,d.fuelAutoPrefecture,-1);else if(x>=1040&&x<1150)changeCode(d.fuelFixedPrefecture,d.fuelAutoPrefecture,1);}
+      else if(y<465)d.fuelProduct=(d.fuelProduct+1)%4;
+      else if(y<545)editNotice_="全国生活物価データは未提供です";
+      else if(y<625)d.wbgtEnabled=!d.wbgtEnabled;
+      return;}
     if (settingsPage_ == 0) {
-      const int rowHeight = std::min<int>(64, (platform_.display().height() - 160) / int(draft_.rotation.size()));
+      const int rowHeight = std::min<int>(64, (platform_.display().height() - 160) / 10);
       const int i = (y - 70) / rowHeight;
-      if (y < 70 || i >= int(draft_.rotation.size())) return;
+      if (y < 70 || i >= 10) return;
       auto& row = draft_.rotation[i];
       if (x < 530) {
         row.enabled = !row.enabled;
@@ -2852,6 +3042,7 @@ class App {
       }
       return;
     }
+    if(settingsPage_==11){const int rowHeight=std::min<int>(64,(platform_.display().height()-160)/10);const int local=(y-70)/rowHeight;if(y<70||local>=10)return;const int i=local+10;auto& row=draft_.rotation[i];if(x<530){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}else if(x>=700&&x<950)row.seconds=std::clamp<int>(row.seconds+(x<820?-5:5),10,600);else if(x>=950){int j=i+(x<1090?-1:1);if(j>=10&&j<20)std::swap(row,draft_.rotation[j]);}return;}
     if (settingsPage_ == 2) {
       if (y < 220)
         draft_.renderQuality =
@@ -3331,6 +3522,10 @@ class App {
       case SceneId::Earth:
       case SceneId::AirQuality:
       case SceneId::SpaceWeather:
+      case SceneId::Transit:
+      case SceneId::FuelPrices:
+      case SceneId::CostOfLiving:
+      case SceneId::OutdoorConditions:
         numeric(monitorRevision);
         numeric(monitorBucket);
         break;
@@ -3423,6 +3618,7 @@ class App {
     resetDiagnostics_.begin(platform_.serial());
     platform_.setBrightness(13);
     settings_ = settingsStore_.load();
+    dailyFuelUi_.product=settings_.daily.fuelProduct;
     controller_.apply(settings_);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 1);
 #ifdef PIXOVUE_FIXTURE
@@ -3665,6 +3861,42 @@ class App {
       } else if (!settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
                  !(disasterBanner_ && touch.y >= platform_.display().height() - 45) &&
+                 (controller_.scene()==SceneId::Transit||controller_.scene()==SceneId::FuelPrices||
+                  controller_.scene()==SceneId::CostOfLiving||controller_.scene()==SceneId::OutdoorConditions)){
+        const SceneId scene=controller_.scene();bool handled=false;
+        if(scene==SceneId::Transit){
+          std::shared_ptr<const dailydata::Railway> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=railwayPublished_;xSemaphoreGive(lock_);
+          static const dailydata::Railway empty{};const int oldView=dailyRailUi_.view,oldPage=dailyRailUi_.page;
+          xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchRailway(snapshot?*snapshot:empty,dailyRailUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          if(handled){
+            if(oldView!=dailyRailUi_.view&&dailyRailUi_.view==1)dailyRailUi_.page=0;
+            if(dailyRailUi_.view==1&&(dailyRailUi_.page!=oldPage||oldView!=1)){dailyRailServerPage_=static_cast<uint32_t>(dailyRailUi_.page);++dailyQueryRevision_;}
+            if(dailyRailUi_.favoriteToggle){dailyRailUi_.favoriteToggle=false;DailyMonitorSettings before{};xSemaphoreTake(lock_,portMAX_DELAY);before=settings_.daily;auto& d=settings_.daily;
+              const dailydata::RailRoute* route=nullptr;if(dailyRailUi_.view==1&&snapshot&&dailyRailUi_.selected>=0&&dailyRailUi_.selected<snapshot->region.routeCount)route=&snapshot->region.routes[dailyRailUi_.selected];
+              else if(dailyRailUi_.view==2&&snapshot&&dailyRailUi_.selected>=0&&dailyRailUi_.selected<snapshot->favoriteRouteCount)route=&snapshot->favoriteRoutes[dailyRailUi_.selected];
+              if(route){size_t found=d.favoriteRouteCount;for(size_t i=0;i<d.favoriteRouteCount;++i)if(!strcmp(d.favoriteRouteIds[i],route->canonicalRouteId)){found=i;break;}
+                if(found<d.favoriteRouteCount){for(size_t i=found+1;i<d.favoriteRouteCount;++i)strlcpy(d.favoriteRouteIds[i-1],d.favoriteRouteIds[i],sizeof(d.favoriteRouteIds[0]));d.favoriteRouteIds[--d.favoriteRouteCount][0]=0;}
+                else if(d.favoriteRouteCount<8)strlcpy(d.favoriteRouteIds[d.favoriteRouteCount++],route->canonicalRouteId,sizeof(d.favoriteRouteIds[0]));}
+              xSemaphoreGive(lock_);if(route){if(persistDailySettings(before))++dailyQueryRevision_;else editNotice_="お気に入りを保存できません";}
+            }
+          }
+        }else if(scene==SceneId::FuelPrices){
+          std::shared_ptr<const dailydata::FuelPrices> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;xSemaphoreGive(lock_);
+          xSemaphoreTake(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=daily_render::touchFuel(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);xSemaphoreGive(lock_);
+          if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);xSemaphoreGive(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
+        }else if(scene==SceneId::CostOfLiving){
+          std::shared_ptr<const dailydata::CostOfLiving> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+          static const dailydata::CostOfLiving empty{};xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          if(handled&&snapshot&&dailyCostUi_.view!=0){const auto* rows=dailyCostUi_.view==2?snapshot->cpiSeries:snapshot->cards;const size_t count=dailyCostUi_.view==2?snapshot->cpiSeriesCount:snapshot->cardCount;
+            if(dailyCostUi_.selected>=0&&size_t(dailyCostUi_.selected)<count){const char* selected=rows[dailyCostUi_.selected].seriesId;DailyMonitorSettings beforeSettings{};bool changed=false;
+              xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;changed=strcmp(settings_.daily.costSeriesId,selected)!=0;if(changed)strlcpy(settings_.daily.costSeriesId,selected,sizeof(settings_.daily.costSeriesId));xSemaphoreGive(lock_);
+              if(changed&&persistDailySettings(beforeSettings))++dailyQueryRevision_;}}
+        }else{xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchOutdoor(dailyOutdoorUi_,touch.x,touch.y);xSemaphoreGive(lock_);}
+        if(handled)controller_.holdCurrent(now);
+        dirty_=true;
+      } else if (!settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
+                 touchTravel_ < 24 && now - downAt_ < 800 &&
+                 !(disasterBanner_ && touch.y >= platform_.display().height() - 45) &&
                  (controller_.scene() == SceneId::Earth || controller_.scene() == SceneId::AirQuality ||
                   controller_.scene() == SceneId::SpaceWeather)) {
         bool handled = false;
@@ -3900,6 +4132,27 @@ class App {
           lastSolarBucket_=epoch/300;
           renderedView_=sceneName(scene);
           if(disasterBanner_)drawDisasterBanner(canvas);
+          if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
+#ifdef PIXOVUE_FIXTURE
+          canvas.text(80,display.height()-84,22,"開発用の合成データ",rgb(0x9a8890));
+#endif
+        }
+        else if(scene==SceneId::Transit||scene==SceneId::FuelPrices||scene==SceneId::CostOfLiving||scene==SceneId::OutdoorConditions){
+          std::shared_ptr<const dailydata::Railway> rail;std::shared_ptr<const dailydata::FuelPrices> fuel;
+          std::shared_ptr<const dailydata::CostOfLiving> living;std::shared_ptr<const dailydata::OutdoorConditions> outdoor;
+          xSemaphoreTake(lock_,portMAX_DELAY);rail=railwayPublished_;fuel=fuelPricesPublished_;living=costOfLivingPublished_;outdoor=outdoorPublished_;
+          if(scene==SceneId::Transit&&!settings_.daily.showNationwide&&dailyRailUi_.view==0){dailyRailUi_.view=1;dailyRailUi_.page=0;dailyRailUi_.selected=-1;dailyRailServerPage_=0;++dailyQueryRevision_;}
+          if(scene==SceneId::Transit&&dailyRailUi_.view==1&&rail&&rail->region.pageCount){
+            if(dailyRailUi_.page>=static_cast<int>(rail->region.pageCount)){dailyRailUi_.page=static_cast<int>(rail->region.pageCount-1);dailyRailServerPage_=static_cast<uint32_t>(dailyRailUi_.page);++dailyQueryRevision_;}
+            else if(rail->region.page==dailyRailServerPage_.load()&&dailyRailUi_.page!=static_cast<int>(rail->region.page)){dailyRailUi_.page=static_cast<int>(rail->region.page);}
+          }
+          xSemaphoreGive(lock_);
+          const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
+          if(scene==SceneId::Transit){static const dailydata::Railway empty{};daily_render::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark);}
+          else if(scene==SceneId::FuelPrices){static const dailydata::FuelPrices empty{};daily_render::fuelPrices(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark);}
+          else if(scene==SceneId::CostOfLiving){static const dailydata::CostOfLiving empty{};daily_render::cost(canvas,living?*living:empty,dailyCostUi_,epoch,dark);}
+          else {static const dailydata::OutdoorConditions empty{};daily_render::outdoor(canvas,outdoor?*outdoor:empty,dailyOutdoorUi_,epoch,dark);}
+          renderedView_=sceneName(scene);if(disasterBanner_)drawDisasterBanner(canvas);
           if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
 #ifdef PIXOVUE_FIXTURE
           canvas.text(80,display.height()-84,22,"開発用の合成データ",rgb(0x9a8890));
