@@ -692,6 +692,21 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     }
     case SceneId::Night:
       break;
+    case SceneId::Earth:
+      c.fill(nightTheme ? dark : rgb(0x102531));
+      c.text(m, 108, 42, "Earth Monitor", foreground);
+      c.text(m, height / 2, 34, "地球観測データを読み込み中", secondary);
+      break;
+    case SceneId::AirQuality:
+      c.fill(nightTheme ? dark : rgb(0x17302d));
+      c.text(m, 108, 42, "Air Quality", foreground);
+      c.text(m, height / 2, 34, "大気質予報を読み込み中", secondary);
+      break;
+    case SceneId::SpaceWeather:
+      c.fill(nightTheme ? dark : rgb(0x211d37));
+      c.text(m, 108, 42, "Space Weather", foreground);
+      c.text(m, height / 2, 34, "宇宙天気データを読み込み中", secondary);
+      break;
   }
 }
 inline Data fixtureData() {

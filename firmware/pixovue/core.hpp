@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -17,8 +18,9 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13 };
-inline constexpr size_t kRotationCount = 13;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16 };
+inline constexpr size_t kSceneCount = 17;
+inline constexpr size_t kRotationCount = kSceneCount - 1;
 enum class Theme { Auto, Light, Dark };
 enum class Motion { Off, Gentle };
 enum class Gesture { None, Next, Previous, TogglePause, OpenSettings };
@@ -27,6 +29,40 @@ struct RotationEntry {
   SceneId id;
   bool enabled;
   uint16_t seconds;
+};
+struct SmartRotationConfig {
+  bool enabled = false;
+  bool quietAtNight = true, showReason = true;
+  uint8_t maxPriorityConsecutive = 2;
+  uint16_t maxStarvationSec = 600;
+  uint16_t minSwitchIntervalSec = 30;
+  uint16_t cooldownSec = 300;
+  bool precipitation = true, journey = true, marketSession = true, infraAnomaly = true;
+  bool airQuality = true, spaceWeather = true, earthEvent = false;
+};
+struct SmartRotationInput {
+  std::array<uint8_t, kSceneCount> priority{};
+  std::array<uint32_t, kSceneCount> evidence{};
+  bool suppressed = false;
+};
+// A time tag can contribute only once. CAMS global's native model interval is
+// three hours, even when hourly interpolated values are returned.
+struct AqiPriority {
+  int64_t lastBucket = -1;
+  uint8_t high = 0, low = 0;
+  bool active = false;
+  bool update(int64_t validAt, float aqi) {
+    if (validAt <= 0 || !std::isfinite(aqi) || aqi < 0 || aqi > 500) return active;
+    const int64_t bucket = validAt / 10800;
+    if (bucket <= lastBucket) return active;
+    if (lastBucket >= 0 && bucket != lastBucket + 1) {high = low = 0;active = false;}
+    lastBucket = bucket;
+    high = aqi >= 101 ? std::min<uint8_t>(2, high + 1) : 0;
+    low = aqi <= 90 ? std::min<uint8_t>(2, low + 1) : 0;
+    if (high == 2) active = true;
+    if (low == 2) active = false;
+    return active;
+  }
 };
 struct ChimeConfig {
   bool enabled = false;
@@ -97,7 +133,11 @@ struct Settings {
                                          {SceneId::Cost, true, 30},
                                          {SceneId::Infra, true, 30},
                                          {SceneId::InfraWorld, true, 30},
-                                         {SceneId::InternetHealth, false, 30}}};
+                                         {SceneId::InternetHealth, false, 30},
+                                         {SceneId::Earth, false, 30},
+                                         {SceneId::AirQuality, false, 30},
+                                         {SceneId::SpaceWeather, false, 30}}};
+  SmartRotationConfig smartRotation{};
   bool nightEnabled = true;
   uint16_t nightFromMinute = 1380;
   uint16_t nightUntilMinute = 420;
@@ -121,7 +161,11 @@ inline bool valid(const Settings& s) {
       s.disaster.forecastNight > 100 || s.disaster.tsunamiWarningDay > 100 || s.disaster.tsunamiWarningNight > 100 ||
       s.disaster.tsunamiAdvisoryDay > 100 || s.disaster.tsunamiAdvisoryNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
     return false;
-  std::array<bool, 14> seen{};
+  if (s.smartRotation.maxPriorityConsecutive < 1 || s.smartRotation.maxPriorityConsecutive > 5 ||
+      s.smartRotation.maxStarvationSec < 60 || s.smartRotation.maxStarvationSec > 3600 ||
+      s.smartRotation.minSwitchIntervalSec < 10 || s.smartRotation.minSwitchIntervalSec > 600 ||
+      s.smartRotation.cooldownSec < 30 || s.smartRotation.cooldownSec > 3600) return false;
+  std::array<bool, kSceneCount> seen{};
   for (const auto& e : s.rotation) {
     const auto id = static_cast<unsigned>(e.id);
     if (id >= seen.size() || e.id == SceneId::Night || seen[id] || e.seconds < 10 || e.seconds > 600) return false;
@@ -165,6 +209,15 @@ class Controller {
   bool paused() const { return paused_; }
   bool night() const { return night_; }
   bool scheduledNight() const { return scheduledNight_; }
+  uint8_t smartPriority() const { return smartPriority_; }
+  uint32_t smartEvidence() const { return smartEvidence_; }
+  uint32_t lastShownAt(SceneId id) const {return lastShownAt_[static_cast<size_t>(id)];}
+  uint32_t smartStarvationSec(const bool* available = nullptr) const {
+    uint32_t cycle = 0;
+    for (const auto& entry : settings_.rotation) if (entry.enabled && allowed(entry.id, available))
+      cycle += std::max<uint16_t>(entry.seconds,settings_.smartRotation.minSwitchIntervalSec);
+    return std::max<uint32_t>(settings_.smartRotation.maxStarvationSec,cycle);
+  }
   bool chimeDue() const { return chimeDue_; }
   bool ready() const { return trusted_; }
   size_t infraPage() const { return infraPage_; }
@@ -183,7 +236,8 @@ class Controller {
     return true;
   }
   void tick(uint32_t now, uint16_t minute, bool trustedTime, bool chimeCapable,
-            const bool* available = nullptr, int64_t epochMinute = -1) {
+            const bool* available = nullptr, int64_t epochMinute = -1,
+            const SmartRotationInput* smartInput = nullptr) {
     lastNow_ = now;
     chimeDue_ = false;
     const bool wasTrusted = trusted_;
@@ -203,6 +257,10 @@ class Controller {
       return;
     }
     if (!wasTrusted || wasNight != night_) reset(now);
+    if (!smartHistoryReady_) {
+      lastShownAt_.fill(now);
+      smartHistoryReady_ = true;
+    }
     // Require a natural one-minute boundary and monotonic elapsed time. Never play on first sync.
     const int64_t clock = epochMinute >= 0 ? epochMinute : minute;
     if (previousEpoch_ != clock) {
@@ -228,13 +286,23 @@ class Controller {
     if (manual_) {
       if (now - started_ < uint32_t(settings_.resumeAfterSec) * 1000u) return;
       manual_ = false;
+      smartPriority_ = 0; smartEvidence_ = 0;
       advance(1, available);
       started_ = now;
       return;
     }
     if (now - started_ >= uint32_t(duration()) * 1000u) {
-      if(scene_==SceneId::Infra&&infraPage_+1<infraPages_)++infraPage_;
-      else advance(1, available);
+      const bool smartActive = settings_.smartRotation.enabled && smartInput && !smartInput->suppressed &&
+                               !night_ && !(scheduledNight_ && settings_.smartRotation.quietAtNight);
+      if (smartActive && now - started_ < uint32_t(settings_.smartRotation.minSwitchIntervalSec) * 1000u) return;
+      if (smartActive) advanceSmart(now, available, *smartInput);
+      else if(scene_==SceneId::Infra&&infraPage_+1<infraPages_)++infraPage_;
+      else {
+        smartPriority_ = 0; smartEvidence_ = 0;
+        if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
+        advance(1, available);
+        if (smartHistoryReady_) lastShownAt_[static_cast<size_t>(scene_)] = now;
+      }
       started_ = now;
     }
   }
@@ -243,6 +311,7 @@ class Controller {
   void holdCurrent(uint32_t now) {
     if(night_||!trusted_)return;
     manual_=true;
+    smartPriority_ = 0; smartEvidence_ = 0;
     started_=now;
   }
   void returnToClock(uint32_t now, bool wasPaused) {
@@ -252,6 +321,7 @@ class Controller {
     manual_ = false;
     awake_ = false;
     paused_ = wasPaused;
+    smartPriority_ = 0; smartEvidence_ = 0;
   }
   bool beginDayOverride(uint32_t now) {
     if (!trusted_ || !night_) return false;
@@ -287,10 +357,23 @@ class Controller {
   uint32_t dayOverrideAt_ = 0;
   int64_t previousEpoch_ = -1, lastChime_ = -1;
   bool trusted_ = false, paused_ = false, manual_ = false, night_ = false, scheduledNight_ = false, chimeDue_ = false, awake_ = false, dayOverride_ = false;
+  std::array<uint32_t, kSceneCount> lastShownAt_{};
+  std::array<uint32_t, kSceneCount> lastPriorityAt_{};
+  std::array<uint32_t, kSceneCount> lastPriorityEvidence_{};
+  uint8_t priorityStreak_ = 0;
+  uint8_t smartPriority_ = 0;
+  uint32_t smartEvidence_ = 0;
+  bool smartHistoryReady_ = false;
   void reset(uint32_t now) {
     scene_ = SceneId::Clock;
     infraPage_=0;
     started_ = now;
+    lastShownAt_.fill(now);
+    lastPriorityAt_.fill(0);
+    lastPriorityEvidence_.fill(0);
+    priorityStreak_ = 0;
+    smartPriority_ = 0; smartEvidence_ = 0;
+    smartHistoryReady_ = false;
     paused_ = false;
     manual_ = false;
     awake_ = false;
@@ -307,14 +390,83 @@ class Controller {
       if (e.id == id) return e.enabled;
     return false;
   }
+  void advanceSmart(uint32_t now, const bool* availability, const SmartRotationInput& input) {
+    const auto current = static_cast<size_t>(scene_);
+    if (current < kSceneCount) lastShownAt_[current] = now;
+    infraPage_ = 0;
+    size_t chosen = settings_.rotation.size();
+    bool starvationForced = false;
+    uint32_t oldestAge = 0;
+    const uint32_t starvationMs = smartStarvationSec(availability) * 1000u;
+    for (size_t i = 0; i < settings_.rotation.size(); ++i) {
+      const auto& entry = settings_.rotation[i];
+      const auto id = static_cast<size_t>(entry.id);
+      if (!entry.enabled || !allowed(entry.id, availability) || entry.id == scene_) continue;
+      const uint32_t age = now - lastShownAt_[id];
+      if (age >= starvationMs &&
+          (chosen == settings_.rotation.size() || age > oldestAge)) {
+        chosen = i;
+        oldestAge = age;
+        starvationForced = true;
+      }
+    }
+    if (chosen == settings_.rotation.size()) {
+      chosen = settings_.rotation.size();
+      uint8_t bestPriority = 0;
+      uint32_t bestAge = 0;
+      if (priorityStreak_ < settings_.smartRotation.maxPriorityConsecutive) {
+        for (size_t i = 0; i < settings_.rotation.size(); ++i) {
+          const auto& entry = settings_.rotation[i];
+          const auto id = static_cast<size_t>(entry.id);
+          if (!entry.enabled || !allowed(entry.id, availability) || entry.id == scene_) continue;
+          const uint8_t priority = input.priority[id];
+          if (!priority || !input.evidence[id]) continue;
+          if (lastPriorityAt_[id] &&
+              (input.evidence[id] == lastPriorityEvidence_[id] ||
+               now - lastPriorityAt_[id] < uint32_t(settings_.smartRotation.cooldownSec) * 1000u)) continue;
+          const uint32_t age = now - lastShownAt_[id];
+          if (chosen == settings_.rotation.size() || priority > bestPriority || (priority == bestPriority && age > bestAge)) {
+            chosen = i;
+            bestPriority = priority;
+            bestAge = age;
+          }
+        }
+      }
+    }
+    if (chosen == settings_.rotation.size()) {
+      advance(1, availability);
+      priorityStreak_ = 0;
+      smartPriority_ = 0; smartEvidence_ = 0;
+      return;
+    }
+    const auto id = static_cast<size_t>(settings_.rotation[chosen].id);
+    if (!starvationForced && input.priority[id]) {
+      ++priorityStreak_;
+      lastPriorityAt_[id] = now;
+      lastPriorityEvidence_[id] = input.evidence[id];
+      smartPriority_ = input.priority[id]; smartEvidence_ = input.evidence[id];
+    } else {
+      priorityStreak_ = 0;
+      smartPriority_ = 0; smartEvidence_ = 0;
+    }
+    scene_ = settings_.rotation[chosen].id;
+    lastShownAt_[id] = now;
+  }
   static bool allowed(SceneId id, const bool* availability) {
     return !availability || availability[static_cast<unsigned>(id)];
   }
   void step(int direction, uint32_t now, const bool* availability) {
     if (night_ || !trusted_) return;
+    if (!smartHistoryReady_) {
+      lastShownAt_.fill(now);
+      smartHistoryReady_ = true;
+    }
+    lastShownAt_[static_cast<size_t>(scene_)] = now;
     advance(direction, availability);
+    lastShownAt_[static_cast<size_t>(scene_)] = now;
     started_ = now;
     manual_ = true;
+    smartPriority_ = 0; smartEvidence_ = 0;
   }
   void advance(int direction, const bool* availability) {
     infraPage_=0;

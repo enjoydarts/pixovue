@@ -72,8 +72,41 @@
       "id": "internet_health",
       "enabled": false,
       "seconds": 30
+    },
+    {
+      "id": "earth",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "air_quality",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "space_weather",
+      "enabled": false,
+      "seconds": 30
     }
   ],
+  "smartRotation": {
+    "enabled": false,
+    "nightPolicy": "quiet",
+    "showReason": true,
+    "maxPriorityConsecutive": 2,
+    "maxStarvationSec": 600,
+    "minSwitchIntervalSec": 30,
+    "cooldownSec": 300,
+    "rules": {
+      "precipitation": true,
+      "journey": true,
+      "marketSession": true,
+      "infraAnomaly": true,
+      "airQuality": true,
+      "spaceWeather": true,
+      "earthEvent": false
+    }
+  },
   "night": {
     "enabled": true,
     "from": "23:00",

@@ -7,12 +7,15 @@ export default defineConfig(({mode})=>{
   if(live&&(!databaseId||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(databaseId)||databaseId===fixtureDb))throw new Error('A dedicated live database ID is required');
   const providers=new Set((process.env.PIXOVUE_PROVIDERS??'').split(','));
   const enabled=(id:string)=>live&&providers.has(id);
+  const airQualityEnabled=enabled('air-quality')&&process.env.AIR_QUALITY_NONCOMMERCIAL_CONFIRMED==='true';
+  const satelliteEnabled=enabled('satellite')&&process.env.SATELLITE_USAGE_CONFIRMED==='true';
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
-  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'));
+  const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
-  const needsLocation=enabled('weather')||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
+  const needsLocation=enabled('weather')||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
   const geologkitNeeded=enabled('journey')||(needsLocation&&locationSource==='geologkit');
   const vistinkNeeded=enabled('indoor')||(needsLocation&&locationSource==='vistink');
   return {worker:{
@@ -33,6 +36,13 @@ export default defineConfig(({mode})=>{
       PIXOVUE_TYPHOONS_ENABLED:bindings.text(String(enabled('typhoons'))),
       PIXOVUE_JMA_LOCATION_MODE:bindings.text(process.env.PIXOVUE_JMA_LOCATION_MODE??'current'),
       PIXOVUE_LOCATION_SOURCE:bindings.text(locationSource),
+      PIXOVUE_EARTH_ENABLED:bindings.text(String(enabled('earth'))),
+      PIXOVUE_AIR_QUALITY_ENABLED:bindings.text(String(airQualityEnabled)),
+      AIR_QUALITY_NONCOMMERCIAL_CONFIRMED:bindings.text(String(airQualityEnabled)),
+      PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
+      PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
+      SATELLITE_USAGE_CONFIRMED:bindings.text(String(satelliteEnabled)),
+      EARTH_IMAGES:satelliteEnabled&&process.env.PIXOVUE_EARTH_R2_BUCKET?bindings.r2({name:process.env.PIXOVUE_EARTH_R2_BUCKET}):undefined,
       PIXOVUE_DISASTER_LOCATION_CONSENT:bindings.text(process.env.PIXOVUE_DISASTER_LOCATION_CONSENT??'false'),
       PIXOVUE_JMA_FIXED_OFFICE_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_OFFICE_CODE??''),
       PIXOVUE_JMA_FIXED_AREA_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_AREA_CODE??''),

@@ -40,6 +40,13 @@ inline void navigation(Canvas& c, int selectedTab) {
   c.text(1124,758,30,"閉じる ×",rgb(0xf1f5f9),false,true);
 }
 
+inline void actionButton(Canvas& c, int x, int y, int w, int h, std::string_view label,
+                         Color accent, Color panel, int font = 24) {
+  c.rect(x, y, w, h, panel);
+  c.rect(x, y, 5, h, accent);
+  c.text(x + w / 2, y + h / 2 + font / 3, font, label, accent, false, true);
+}
+
 inline void renderEewDetail(Canvas& c, int height, const EewNotice& e, bool connected,
                           bool majorTsunami, const std::string& reportedAt) {
   c.fill(rgb(0x231318));c.rect(0,0,12,height,rgb(0xf07768));
@@ -94,7 +101,7 @@ inline void renderWeatherAlert(Canvas& c, int height, const ambient::WeatherAler
     c.text(62,y+10,31,item.name,ink);
     c.text(1210,y+10,23,item.issuedAt?formatTimestamp(item.issuedAt):"発表時刻未確認",sub,true);
   }
-  if(a.count>4){const size_t pages=(a.count-1+2)/3;c.text(1205,666,28,std::to_string(page+1)+" / "+std::to_string(pages)+"　次へ ›",ink,true);}
+  if(a.count>4){const size_t pages=(a.count-1+2)/3;actionButton(c,1060,635,180,44,std::to_string(page+1)+" / "+std::to_string(pages)+"　次へ",ink,rgb(0x354354),22);}
   c.text(60,695,22,"補助表示　気象庁の公式防災情報を確認してください",sub);
   c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"区域地図",ink,false,true);
   navigation(c, 0);
@@ -116,7 +123,7 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   c.text(807,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(807,332,24,"予想される最大の波の高さ",sub);c.text(807,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
   c.text(807,432,23,"観測情報 / 観測地点",sub);c.text(807,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
   c.text(807,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
-  c.text(807,567,24,"全国の発表情報　一覧 ›",accent);
+  actionButton(c,795,545,445,48,"全国の発表情報一覧",accent,rgb(0x263546),23);
   c.text(807,605,23,"大津波警報",rgb(0xd394ff));c.text(1220,605,23,std::to_string(counts[3])+" 区",ink,true);
   c.text(807,635,23,"津波警報",rgb(0xf16b6d));c.text(1220,635,23,std::to_string(counts[2])+" 区",ink,true);
   c.text(807,665,23,"津波注意報",rgb(0xffda66));c.text(1220,665,23,std::to_string(counts[1])+" 区",ink,true);

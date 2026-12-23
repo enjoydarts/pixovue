@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import { makeEnvelope, SourceError, unavailable, type Envelope } from '../src/types.ts';
 import { readScene } from '../src/cache.ts';
+import { pruneScopedScenes, readScopedScene } from '../src/scoped-cache.ts';
 type SqlInputValue = null | number | bigint | string | NodeJS.ArrayBufferView;
 
 function d1() {
@@ -15,6 +17,12 @@ function d1() {
     lease_until INTEGER NOT NULL DEFAULT 0,
     lease_token TEXT
   )`);
+  sqlite.exec(`CREATE TABLE scene_scoped_cache (
+    scene TEXT NOT NULL, scope_key TEXT NOT NULL, json TEXT,
+    expires_at INTEGER NOT NULL DEFAULT 0, lease_until INTEGER NOT NULL DEFAULT 0,
+    lease_token TEXT, last_access INTEGER NOT NULL, PRIMARY KEY(scene,scope_key)
+  ); CREATE INDEX idx_scene_scoped_cache_last_access ON scene_scoped_cache(last_access);
+  CREATE TABLE scoped_fetch_state(source TEXT PRIMARY KEY,scope_key TEXT NOT NULL,last_attempt INTEGER NOT NULL);`);
   const db = {
     prepare(sql: string) {
       return {
@@ -42,6 +50,15 @@ const instant = (seconds: number) => new Date(baseTime.getTime() + seconds * 100
 const ok = (now: Date, value: string, ttl = 10): Envelope<unknown> =>
   makeEnvelope(source, now.toISOString(), now, ttl, { value });
 
+test('scoped cache migration creates a last-access index and one-row provider movement budget',()=>{
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec(readFileSync(new URL('../migrations/0017_scene_scoped_cache.sql',import.meta.url),'utf8'));
+ const index=sqlite.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_scene_scoped_cache_last_access'").get() as {name:string}|undefined;
+ assert.equal(index?.name,'idx_scene_scoped_cache_last_access');
+ sqlite.prepare('INSERT INTO scoped_fetch_state(source,scope_key,last_attempt) VALUES(?,?,?)').run('air','cell-a',1);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM scoped_fetch_state').get()?.n,1);
+});
+
 test('reuses a fresh cache entry without invoking the loader again', async () => {
   const { db } = d1();
   let calls = 0;
@@ -50,6 +67,32 @@ test('reuses a fresh cache entry without invoking the loader again', async () =>
   assert.equal(calls, 1);
   assert.deepEqual(second, first);
   assert.equal(second.payload && (second.payload as { value: string }).value, 'first');
+});
+
+test('scoped cache separates cells, throttles new-cell fetches, and prunes by indexed last access', async () => {
+  const {db,sqlite}=d1();
+  let calls=0;
+  const first=await readScopedScene(db,'air_quality','cell-a','open-meteo-air-quality',baseTime,
+    async()=>{calls++;return ok(baseTime,'a',3600)},
+    {maxStaleSeconds:10800,minimumNewScopeIntervalSeconds:900,scopeFamily:'air-quality'});
+  const hit=await readScopedScene(db,'air_quality','cell-a','open-meteo-air-quality',instant(5),
+    async()=>{calls++;return ok(instant(5),'wrong')},
+    {maxStaleSeconds:10800,minimumNewScopeIntervalSeconds:900,scopeFamily:'air-quality'});
+  const throttled=await readScopedScene(db,'air_quality','cell-b','open-meteo-air-quality',instant(30),
+    async()=>{calls++;return ok(instant(30),'b')},
+    {maxStaleSeconds:10800,minimumNewScopeIntervalSeconds:900,scopeFamily:'air-quality'});
+  assert.equal(first.payload && (first.payload as {value:string}).value,'a');
+  assert.deepEqual(hit,first);
+  assert.equal(throttled.status,'unavailable');
+  assert.equal(calls,1);
+  const second=await readScopedScene(db,'air_quality','cell-b','open-meteo-air-quality',instant(901),
+    async()=>{calls++;return ok(instant(901),'b')},
+    {maxStaleSeconds:10800,minimumNewScopeIntervalSeconds:900,scopeFamily:'air-quality'});
+  assert.equal(second.payload && (second.payload as {value:string}).value,'b');
+  assert.equal(calls,2);
+  sqlite.prepare('UPDATE scene_scoped_cache SET last_access=?1 WHERE scope_key=?2').run(instant(-8*86400).getTime()/1000,'cell-a');
+  assert.equal(await pruneScopedScenes(db,baseTime,10),1);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM scene_scoped_cache').get()?.n,1);
 });
 
 test('refreshes expired data, serves stale on unavailable source, then stops serving it after stale limit', async () => {

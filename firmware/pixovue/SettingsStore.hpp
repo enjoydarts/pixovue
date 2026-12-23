@@ -9,12 +9,13 @@
 namespace pixovue {
 inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
-                                "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health"};
+                                "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health",
+                                "earth", "air_quality", "space_weather"};
   const auto i = static_cast<unsigned>(id);
-  return i < 14 ? names[i] : "unknown";
+  return i < kSceneCount ? names[i] : "unknown";
 }
 inline bool parseScene(const char* value, SceneId& id) {
-  for (unsigned i = 0; value && i < 14; ++i)
+  for (unsigned i = 0; value && i < kSceneCount; ++i)
     if (!strcmp(value, sceneName(static_cast<SceneId>(i)))) {
       id = static_cast<SceneId>(i);
       return true;
@@ -61,13 +62,40 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["brightnessPct"] = s.brightnessPct;
   d["transitionMs"] = s.transitionMs;
   d["resumeAfterSec"] = s.resumeAfterSec;
+  auto smart = d["smartRotation"].to<JsonObject>();
+  smart["enabled"] = s.smartRotation.enabled;
+  smart["nightPolicy"] = s.smartRotation.quietAtNight ? "quiet" : "normal";
+  smart["showReason"] = s.smartRotation.showReason;
+  smart["maxPriorityConsecutive"] = s.smartRotation.maxPriorityConsecutive;
+  smart["maxStarvationSec"] = s.smartRotation.maxStarvationSec;
+  smart["minSwitchIntervalSec"] = s.smartRotation.minSwitchIntervalSec;
+  smart["cooldownSec"] = s.smartRotation.cooldownSec;
+  auto rules = smart["rules"].to<JsonObject>();
+  rules["precipitation"] = s.smartRotation.precipitation;
+  rules["journey"] = s.smartRotation.journey;
+  rules["marketSession"] = s.smartRotation.marketSession;
+  rules["infraAnomaly"] = s.smartRotation.infraAnomaly;
+  rules["airQuality"] = s.smartRotation.airQuality;
+  rules["spaceWeather"] = s.smartRotation.spaceWeather;
+  rules["earthEvent"] = s.smartRotation.earthEvent;
   auto entries = d["rotation"].to<JsonArray>();
   for (const auto& entry : s.rotation) {
+    if (static_cast<unsigned>(entry.id) >= 14) continue;
     auto row = entries.add<JsonObject>();
     row["id"] = sceneName(entry.id);
     row["enabled"] = entry.enabled;
     row["seconds"] = entry.seconds;
   }
+  auto extensions = d["rotationExtensions"].to<JsonArray>();
+  for (const auto& entry : s.rotation) {
+    if (static_cast<unsigned>(entry.id) < 14) continue;
+    auto row = extensions.add<JsonObject>();
+    row["id"] = sceneName(entry.id);
+    row["enabled"] = entry.enabled;
+    row["seconds"] = entry.seconds;
+  }
+  auto order = d["rotationOrder"].to<JsonArray>();
+  for (const auto& entry : s.rotation) order.add(sceneName(entry.id));
   auto n = d["night"].to<JsonObject>();
   n["enabled"] = s.nightEnabled;
   n["from"] = minuteText(s.nightFromMinute);
@@ -105,7 +133,7 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   p["allowHeadlines"] = s.allowHeadlines;
 }
 inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
-  if (!bytes || !length || length > 2048) return false;
+  if (!bytes || !length || length > 4096) return false;
   JsonDocument d;
   if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
   Settings s;
@@ -152,7 +180,9 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   const size_t entryCount=entries.size();
   const bool legacyRotation = entryCount == 10 || entryCount == 11;
   const bool old12Rotation = entryCount == 12;
-  if (!legacyRotation && !old12Rotation && entryCount != s.rotation.size()) return false;
+  const bool old13Rotation = entryCount == 13;
+  const bool fullRotation = entryCount == s.rotation.size();
+  if (!legacyRotation && !old12Rotation && !old13Rotation && !fullRotation) return false;
   size_t i = 0;
   for (auto row : entries) {
     auto& e = s.rotation[i++];
@@ -165,11 +195,74 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     s.rotation[10] = {SceneId::Infra, true, 30};
     s.rotation[11] = {SceneId::InfraWorld, true, 30};
   }
-  if(legacyRotation||old12Rotation){
+  if(legacyRotation||old12Rotation||old13Rotation){
     // Normalize the pre-InternetHealth rotations first, then append the new
     // opt-in scene without changing any existing ID, enabled flag or duration.
     if(entryCount==10) s.rotation[9] = {SceneId::Cost, true, 30};
-    s.rotation[12] = {SceneId::InternetHealth, false, 30};
+    if (entryCount <= 12) s.rotation[12] = {SceneId::InternetHealth, false, 30};
+    s.rotation[13] = {SceneId::Earth, false, 30};
+    s.rotation[14] = {SceneId::AirQuality, false, 30};
+    s.rotation[15] = {SceneId::SpaceWeather, false, 30};
+  }
+  JsonArrayConst extensions = d["rotationExtensions"].as<JsonArrayConst>();
+  if (!extensions.isNull()) {
+    if (extensions.size() != 3) return false;
+    size_t index = 13;
+    for (JsonVariantConst row : extensions) {
+      if (!row.is<JsonObjectConst>() || !parseScene(row["id"] | "", s.rotation[index].id) ||
+          !row["enabled"].is<bool>() || !row["seconds"].is<uint16_t>()) return false;
+      s.rotation[index].enabled = row["enabled"].as<bool>();
+      s.rotation[index].seconds = row["seconds"].as<uint16_t>();
+      ++index;
+    }
+  }
+  JsonArrayConst order = d["rotationOrder"].as<JsonArrayConst>();
+  if (!order.isNull()) {
+    if (order.size() != kRotationCount) return false;
+    std::array<RotationEntry, kRotationCount> ordered{};
+    std::array<bool, kSceneCount> seen{};
+    size_t index = 0;
+    for (JsonVariantConst item : order) {
+      SceneId id{};
+      if (!parseScene(item | "", id)) return false;
+      const auto numericId = static_cast<size_t>(id);
+      if (numericId >= seen.size() || id == SceneId::Night || seen[numericId]) return false;
+      seen[numericId] = true;
+      const auto existing = std::find_if(s.rotation.begin(), s.rotation.end(), [id](const RotationEntry& entry) {
+        return entry.id == id;
+      });
+      if (existing == s.rotation.end()) return false;
+      ordered[index++] = *existing;
+    }
+    s.rotation = ordered;
+  }
+  auto smart = d["smartRotation"];
+  if (!smart.isNull()) {
+    if (!smart.is<JsonObjectConst>()) return false;
+    auto& value = s.smartRotation;
+    const char* nightPolicy = smart["nightPolicy"] | "";
+    auto rules = smart["rules"];
+    if (!smart["enabled"].is<bool>() || !smart["maxPriorityConsecutive"].is<uint8_t>() ||
+        !smart["maxStarvationSec"].is<uint16_t>() || !smart["minSwitchIntervalSec"].is<uint16_t>() ||
+        !smart["cooldownSec"].is<uint16_t>() || !smart["showReason"].is<bool>() ||
+        (strcmp(nightPolicy, "quiet") && strcmp(nightPolicy, "normal")) || !rules.is<JsonObjectConst>() ||
+        !rules["precipitation"].is<bool>() || !rules["journey"].is<bool>() ||
+        !rules["marketSession"].is<bool>() || !rules["infraAnomaly"].is<bool>() ||
+        !rules["airQuality"].is<bool>() || !rules["spaceWeather"].is<bool>() || !rules["earthEvent"].is<bool>()) return false;
+    value.enabled = smart["enabled"].as<bool>();
+    value.quietAtNight = !strcmp(nightPolicy, "quiet");
+    value.showReason = smart["showReason"].as<bool>();
+    value.maxPriorityConsecutive = smart["maxPriorityConsecutive"].as<uint8_t>();
+    value.maxStarvationSec = smart["maxStarvationSec"].as<uint16_t>();
+    value.minSwitchIntervalSec = smart["minSwitchIntervalSec"].as<uint16_t>();
+    value.cooldownSec = smart["cooldownSec"].as<uint16_t>();
+    value.precipitation = rules["precipitation"].as<bool>();
+    value.journey = rules["journey"].as<bool>();
+    value.marketSession = rules["marketSession"].as<bool>();
+    value.infraAnomaly = rules["infraAnomaly"].as<bool>();
+    value.airQuality = rules["airQuality"].as<bool>();
+    value.spaceWeather = rules["spaceWeather"].as<bool>();
+    value.earthEvent = rules["earthEvent"].as<bool>();
   }
   auto n = d["night"];
   auto c = d["chime"];
@@ -217,8 +310,8 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
 class SettingsStore {
   static bool read(Preferences& p, const char* key, Settings& s) {
     const size_t size = p.getBytesLength(key);
-    if (!size || size > 2048) return false;
-    char bytes[2049]{};
+    if (!size || size > 4096) return false;
+    char bytes[4097]{};
     return p.getBytes(key, bytes, size) == size && decodeSettings(bytes, size, s);
   }
 
@@ -238,7 +331,7 @@ class SettingsStore {
     if (!valid(s)) return false;
     JsonDocument d;
     encodeSettings(s, d);
-    char bytes[2049]{};
+    char bytes[4097]{};
     const auto length = serializeJson(d, bytes, sizeof bytes);
     if (!length || length >= sizeof bytes - 1) return false;
     Preferences p;

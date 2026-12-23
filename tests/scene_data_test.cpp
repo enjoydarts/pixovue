@@ -1,0 +1,66 @@
+#include <cassert>
+#include <cstring>
+#include <string>
+
+#include "SceneData.hpp"
+
+using namespace pixovue;
+int main() {
+  constexpr int64_t now = 1798005600;
+  const std::string earthJson = R"({
+    "source":"nasa-eonet","status":"partial","observedAt":"2026-12-23T05:00:00Z",
+    "fetchedAt":"2026-12-23T05:30:00Z","expiresAt":"2026-12-23T06:00:00Z",
+    "payload":{"version":1,"status":"partial","total":600,"truncated":true,
+      "category_counts":[{"category":"wildfires","count":580}],
+      "events":[{"id":"eonet-1","title":"Training event","category":"wildfires",
+        "observed_at":"2026-12-23T04:00:00Z","url":"https://eonet.gsfc.nasa.gov/eonet/events/1",
+        "latitude":35.5,"longitude":139.6}],
+      "satellite":{"status":"fresh","observed_at":"2026-12-23T05:20:00Z",
+        "fetched_at":"2026-12-23T05:25:00Z","expires_at":"2026-12-23T06:00:00Z",
+        "asset_id":"asset-1","layer_id":"layer-1","attribution":"NASA GIBS"}}})";
+  JsonDocument earthDoc;
+  assert(!deserializeJson(earthDoc, earthJson));
+  scenedata::Earth earth;
+  assert(scenedata::decodeEarth(earthDoc.as<JsonObjectConst>(), now, earth));
+  assert(earth.meta.available && earth.meta.partial && earth.count == 1 && earth.total == 600 && earth.truncated);
+  assert(earth.events[0].latitudeValid && earth.events[0].latitude > 35 && earth.categoryCount == 1);
+  assert(earth.satellite.available && earth.satellite.layerId[0] && earth.satellite.observedAt < earth.satellite.fetchedAt);
+
+  const std::string airJson = R"({
+    "source":"open-meteo-air-quality","status":"ok","observedAt":null,
+    "fetchedAt":"2026-12-23T05:20:00Z","expiresAt":"2026-12-23T06:00:00Z",
+    "payload":{"version":1,"status":"partial","location":{"label":"Tokyo"},"model":"cams_global",
+      "aqi_us":null,"aqi_category":null,"issued_at":null,"valid_at":"2026-12-23T07:00:00Z",
+      "pollutants":{"pm2_5":null,"pm10":null,"ozone":null,"nitrogen_dioxide":null,"sulphur_dioxide":null,"carbon_monoxide":null},
+      "hourly":[{"time":"2026-12-23T07:00:00Z","aqi_us":91,"pm2_5":24.2,"pm10":null}]}})";
+  JsonDocument airDoc;
+  assert(!deserializeJson(airDoc, airJson));
+  scenedata::AirQuality air;
+  assert(scenedata::decodeAirQuality(airDoc.as<JsonObjectConst>(), now, air));
+  assert(!air.aqiValid && air.count == 1 && air.hourly[0].aqiValid && air.hourly[0].pm25Valid);
+  assert(air.model[0] && air.location[0] && air.validAt > now);
+
+  const std::string spaceJson = R"({
+    "source":"noaa-swpc","status":"ok","observedAt":"2026-12-23T05:00:00Z",
+    "fetchedAt":"2026-12-23T05:20:00Z","expiresAt":"2026-12-23T06:00:00Z",
+    "payload":{"version":1,"status":"partial",
+      "kp":{"status":"fresh","observed_at":"2026-12-23T05:00:00Z","value":5,"kind":"estimated",
+        "history":[{"time":"2026-12-23T04:00:00Z","value":4,"kind":"observed"}],
+        "forecast":[{"time":"2026-12-23T08:00:00Z","value":6,"kind":"forecast"}]},
+      "xray":{"flux_w_m2":0.00002,"class":"M2","observed_at":"2026-12-23T05:00:00Z","history":[]},
+      "solar_wind":{"speed_km_s":500,"observed_at":"2026-12-23T05:00:00Z"},
+      "magnetic_field":{"bt_nt":8,"bz_nt":-4,"observed_at":"2026-12-23T05:00:00Z"},
+      "aurora":{"status":"fresh","model_at":"2026-12-23T05:00:00Z","grid":{"rows":2,"columns":2,
+        "south":50,"north":90,"west":-180,"east":180,"row_order":"north_to_south","values":[0,10,70,100]}}}})";
+  JsonDocument spaceDoc;
+  assert(!deserializeJson(spaceDoc, spaceJson));
+  scenedata::SpaceWeather space;
+  assert(scenedata::decodeSpaceWeather(spaceDoc.as<JsonObjectConst>(), now, space));
+  assert(space.kp.valid && space.kp.kind == scenedata::KpKind::Estimated && space.forecastCount == 1);
+  assert(space.solarWindValid && space.magneticBzValid && space.auroraValid && space.aurora[0] == 0 && space.aurora[3] == 100);
+
+  auto invalid = earthDoc;
+  invalid["payload"]["events"][0]["latitude"] = 91;
+  assert(!scenedata::decodeEarth(invalid.as<JsonObjectConst>(), now, earth));
+  return 0;
+}

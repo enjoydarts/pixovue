@@ -30,6 +30,16 @@ The training label is part of each rendered disaster screenshot; all alarm data 
 
 Run `make preview-internet-health` to render the synthetic fixtures in RGB888 and RGB565 into `build/internet-health-preview/`. Use `world-synthetic-rgb888.svg` to recreate the world scene screenshot at 1280 × 800. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
 
+### Earth, outdoor air quality and space weather
+
+| Earth natural events | Outdoor air quality |
+| --- | --- |
+| ![Synthetic Earth natural events](screenshots/earth-events.png) | ![Synthetic outdoor AQI and forecasts](screenshots/air-quality.png) |
+| **Earth day and night** | **Space weather** |
+| ![Calculated day and night boundary](screenshots/earth-day-night.png) | ![Synthetic space weather observations](screenshots/space-weather.png) |
+
+![Synthetic OVATION aurora model](screenshots/space-aurora.png)
+
 ## Regenerate
 
 Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.
@@ -64,6 +74,24 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror \
   $(pkg-config --cflags libpng) tools/infra-preview.cpp \
   $(pkg-config --libs libpng) -o build/host/infra-preview
 build/host/infra-preview build/readme-fixture docs/screenshots --readme
+```
+
+Generate the additional scenes from the synthetic API fixtures and render their day and dark themes in RGB888 and RGB565. The preview also includes unavailable and partial-data states.
+
+```sh
+mkdir -p build/new-scene-fixtures build/new-scene-preview
+node --input-type=module - <<'JS'
+import { fixture } from './server/src/fixture.ts';
+import { writeFileSync } from 'node:fs';
+const now = new Date('2026-12-23T06:00:00Z');
+for (const scene of ['earth', 'air_quality', 'space_weather']) {
+  writeFileSync(`build/new-scene-fixtures/${scene}.json`, JSON.stringify(fixture(scene, now)));
+}
+JS
+build/host/infra-preview build/new-scene-fixtures build/new-scene-preview --earth-air-space
+for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
+  cp "build/new-scene-preview/${scene}-dark-rgb888.png" "docs/screenshots/${scene}.png"
+done
 ```
 
 No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for the map and brand assets.

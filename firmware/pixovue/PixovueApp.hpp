@@ -37,6 +37,8 @@
 #include "OtaUpdate.hpp"
 #include "DisplayCanvas.hpp"
 #include "SettingsStore.hpp"
+#include "SceneData.hpp"
+#include "SceneRender.hpp"
 #include "StatusOverlay.hpp"
 #include "TrafficRestrictions.hpp"
 #include "Weather.hpp"
@@ -197,6 +199,23 @@ class App {
   std::shared_ptr<const infra::Detail> infraDetailPublished_{};
   std::shared_ptr<const internet_health::WorldSnapshot> internetHealthPublished_{};
   std::shared_ptr<const internet_health::WorldDetail> internetHealthDetail_{};
+  std::shared_ptr<const scenedata::Earth> earthPublished_{};
+  std::shared_ptr<const scenedata::AirQuality> airQualityPublished_{};
+  std::shared_ptr<const scenedata::SpaceWeather> spaceWeatherPublished_{};
+  scenerender::EarthUi earthUi_{};
+  scenerender::AirUi airUi_{};
+  scenerender::SpaceUi spaceUi_{};
+  std::shared_ptr<const uint8_t> earthImage_{};
+  size_t earthImageSize_ = 0;
+  char earthImageId_[65]{};
+  uint32_t monitorSceneRevision_=0;
+  AqiPriority smartAqi_{};
+  char smartAqiLocation_[97]{};
+  std::array<uint32_t,128> smartEarthSeen_{};
+  size_t smartEarthCursor_=0;
+  int64_t smartEarthSnapshot_=0, smartEarthEventAt_=0;
+  uint32_t smartEarthEvidence_=0, smartEvaluatedAt_=0;
+  SmartRotationInput smartCachedInput_{};
   std::atomic<uint32_t> internetHealthDetailRetryAt_{0};
   uint8_t internetHealthDetailFailures_=0;
   char internetHealthCountry_[3]="JP";
@@ -274,10 +293,11 @@ class App {
   bool clockTapPaused_ = false;
   uint32_t downAt_ = 0, editAt_ = 0, lastFrame_ = 0, lastRevision_ = 0, serialAt_ = 0;
   uint32_t transitionAt_ = 0;
+  int64_t lastSolarBucket_ = -1;
   bool transitionActive_ = false;
   int downX_ = 0, downY_ = 0, lastBrightness_ = -1, marketIndex_ = -1, settingsPage_ = 0, lastMinute_ = -1;
   SceneId lastScene_ = SceneId::Night;
-  bool available_[14]{};
+  bool available_[kSceneCount]{};
   char serialLine_[2049]{};
   size_t serialSize_ = 0;
   bool overflow_ = false;
@@ -880,6 +900,71 @@ class App {
     heap_caps_free(storage);
     return decoded;
   }
+  template <typename T>
+  bool decodeScene(const uint8_t* body, size_t length, std::shared_ptr<const T> App::* field,
+                   uint32_t generation, uint32_t bit) {
+    auto value = disasterStorage<T>();
+    const time_t now = time(nullptr);
+    if (!value || now <= 0 || !scenedata::decode(body, length, static_cast<int64_t>(now), *value)) return false;
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    const auto& prior = this->*field;
+    const bool preserveGoodData = !value->meta.available && prior && prior->meta.available;
+    if (!preserveGoodData && ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
+        (!prior || value->meta.fetchedAt >= prior->meta.fetchedAt)) {
+      this->*field = value;
+      ++monitorSceneRevision_;
+      ++shared_.revision;
+    }
+    xSemaphoreGive(lock_);
+    return true;
+  }
+  uint32_t refreshEarthImage(const AmbientEndpoint& endpoint, uint32_t generation,
+                             const std::shared_ptr<const scenedata::Earth>& snapshot, uint32_t& failures) {
+    if (!snapshot || !snapshot->satellite.available || !snapshot->satellite.assetId[0]) {
+      failures = 0;
+      return 60000;
+    }
+    const char* id = snapshot->satellite.assetId;
+    for (size_t i = 0; i < 64; ++i)
+      if (!((id[i] >= '0' && id[i] <= '9') || (id[i] >= 'a' && id[i] <= 'f'))) return 300000;
+    if (std::strlen(id) != 64) return 300000;
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    const bool cached = earthImage_ && !std::strcmp(earthImageId_, id);
+    xSemaphoreGive(lock_);
+    if (cached) {
+      failures = 0;
+      return 300000;
+    }
+    constexpr size_t capacity = miruba::transport::maxJourneyMapBytes;
+    auto* png = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!png) return 60000;
+    char path[112]{};
+    snprintf(path, sizeof(path), "/v1/pixovue/earth/assets/%s.png", id);
+    auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, capacity, 18000,
+                                miruba::transport::ContentMode::JourneyMapPng);
+    if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
+    const bool decoded = result.status == 200 && result.error == miruba::FetchError::None &&
+                         miruba::transport::validJourneyMapPng(png, result.length);
+    if (decoded) {
+      std::shared_ptr<const uint8_t> image(png, [](const uint8_t* buffer) {
+        heap_caps_free(const_cast<uint8_t*>(buffer));
+      });
+      xSemaphoreTake(lock_, portMAX_DELAY);
+      if (ambientGeneration_.load() == generation && earthPublished_ &&
+          !std::strcmp(earthPublished_->satellite.assetId, id)) {
+        earthImage_ = image;
+        earthImageSize_ = result.length;
+        strlcpy(earthImageId_, id, sizeof(earthImageId_));
+        ++monitorSceneRevision_;
+        ++shared_.revision;
+      }
+      xSemaphoreGive(lock_);
+    } else {
+      heap_caps_free(png);
+      if (result.error == miruba::FetchError::None) result.error = miruba::FetchError::Protocol;
+    }
+    return backoff(result, failures, 300000);
+  }
   uint32_t refreshJourneyMap(const AmbientEndpoint& endpoint, uint32_t generation, uint32_t& failures) {
     char id[37]{};
     xSemaphoreTake(lock_, portMAX_DELAY);
@@ -929,14 +1014,21 @@ class App {
                                   1u << static_cast<unsigned>(SceneId::Journey), 1u << static_cast<unsigned>(SceneId::Astronomy),
                                   1u << static_cast<unsigned>(SceneId::Cost),
                                   (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast)),
-                                  1u << static_cast<unsigned>(SceneId::Traffic)};
+                                  1u << static_cast<unsigned>(SceneId::Traffic),
+                                  1u << static_cast<unsigned>(SceneId::Earth),
+                                  1u << static_cast<unsigned>(SceneId::AirQuality),
+                                  1u << static_cast<unsigned>(SceneId::SpaceWeather)};
     constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
                                     "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
-                                    "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby"};
-    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000};
+                                    "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby",
+                                    "/v1/pixovue/scenes/earth", "/v1/pixovue/scenes/air_quality",
+                                    "/v1/pixovue/scenes/space_weather"};
+    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
+                                      1800000, 3600000, 900000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
-    constexpr unsigned trafficIndex = count - 1;
+    constexpr unsigned trafficIndex = 6;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
+    uint32_t earthImageAt = 0, earthImageFailures = 0;
     uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
     uint32_t internetHealthNext=0,internetHealthFailures=0,internetHealthReadySince=0;
     AmbientEndpoint endpoint{};
@@ -950,8 +1042,8 @@ class App {
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
-        notBefore = mapAt = now;
-        mapFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
+        notBefore = mapAt = earthImageAt = now;
+        mapFailures = earthImageFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
         internetHealthNext=now;internetHealthFailures=0;internetHealthReadySince=0;
         internetHealthHttp_=0;internetHealthDecoded_=false;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
@@ -990,6 +1082,9 @@ class App {
               case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
               case 5: ok = publishWeather(body, result.length, generation, bit); break;
               case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval); break;
+              case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); break;
+              case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit); break;
+              case 9: ok = decodeScene(body, result.length, &App::spaceWeatherPublished_, generation, bit); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
@@ -1001,6 +1096,16 @@ class App {
           acquired=true;
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
+        }
+        if ((mask & (1u << static_cast<unsigned>(SceneId::Earth))) && !ambientAuthBlocked_ &&
+            static_cast<int32_t>(millis() - earthImageAt) >= 0) {
+          std::shared_ptr<const scenedata::Earth> earth;
+          xSemaphoreTake(lock_, portMAX_DELAY);
+          earth = earthPublished_;
+          xSemaphoreGive(lock_);
+          acquired = true;
+          const uint32_t delay = refreshEarthImage(endpoint, generation, earth, earthImageFailures);
+          earthImageAt = millis() + delay;
         }
       }
       if(!acquired){
@@ -1746,6 +1851,16 @@ class App {
             ambientAuthBlocked_ ? "auth-error" : ambientEndpoint_.configured() ? "configured" : "unconfigured",
             chimeFailed_ ? "unavailable" : chimeEnabled_ ? "enabled" : "off");
       }
+      else if (!overflow_ && !strcmp(serialLine_, "SMARTSTATUS")) {
+        size_t candidate=0;
+        for(size_t i=0;i<kSceneCount;++i)if(available_[i]&&smartCachedInput_.priority[i]>smartCachedInput_.priority[candidate])candidate=i;
+        platform_.serial().printf("PIXOVUE SMART enabled=%u scene=%s score=%u evidence=%lu suppressed=%u wait_sec=%lu last_shown_ms=%lu candidate=%s candidate_score=%u\n",
+          unsigned(settings_.smartRotation.enabled),sceneName(controller_.scene()),unsigned(controller_.smartPriority()),
+          (unsigned long)controller_.smartEvidence(),unsigned(smartCachedInput_.suppressed),
+          (unsigned long)controller_.smartStarvationSec(available_),
+          (unsigned long)controller_.lastShownAt(controller_.scene()),sceneName(static_cast<SceneId>(candidate)),
+          unsigned(smartCachedInput_.priority[candidate]));
+      }
       else if (!overflow_ && !strcmp(serialLine_, "RESETSTATUS")) {
         resetDiagnostics_.print(platform_.serial());
       }
@@ -1963,6 +2078,9 @@ class App {
     std::fill(std::begin(available_), std::end(available_), false);
     available_[0] = true;
     available_[static_cast<unsigned>(SceneId::InternetHealth)] = enabled(SceneId::InternetHealth);
+    available_[static_cast<unsigned>(SceneId::Earth)] = enabled(SceneId::Earth);
+    available_[static_cast<unsigned>(SceneId::AirQuality)] = enabled(SceneId::AirQuality);
+    available_[static_cast<unsigned>(SceneId::SpaceWeather)] = enabled(SceneId::SpaceWeather);
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
     controller_.setInfraPageCount(infraPublished_?(infraPublished_->serviceCount+11)/12:1);
@@ -2010,7 +2128,129 @@ class App {
     }
     if (traffic::findRestriction(shared_.restrictions, shared_.traffic, now)) available_[7] = true;
     if (traffic::displayableNearby(shared_.restrictions, now)) available_[7] = true;
+    available_[static_cast<unsigned>(SceneId::Earth)] |= earthPublished_ && earthPublished_->meta.available &&
+        notExpired(earthPublished_->meta.fetchedAt, now, 86400);
+    available_[static_cast<unsigned>(SceneId::AirQuality)] |= airQualityPublished_ && airQualityPublished_->meta.available &&
+        notExpired(airQualityPublished_->meta.fetchedAt, now, 86400) && airQualityPublished_->count > 0;
+    available_[static_cast<unsigned>(SceneId::SpaceWeather)] |= spaceWeatherPublished_ && spaceWeatherPublished_->meta.available &&
+        notExpired(spaceWeatherPublished_->meta.fetchedAt, now, 86400) &&
+        (spaceWeatherPublished_->kp.valid || spaceWeatherPublished_->xrayValid || spaceWeatherPublished_->solarWindValid ||
+         spaceWeatherPublished_->magneticBtValid || spaceWeatherPublished_->magneticBzValid || spaceWeatherPublished_->auroraValid);
     xSemaphoreGive(lock_);
+  }
+  SmartRotationInput smartRotationInput(time_t now,uint32_t monotonic) {
+    SmartRotationInput input{};
+    const auto& config = settings_.smartRotation;
+    if (!config.enabled) {smartEvaluatedAt_=0;return input;}
+    const bool uiSuppressed = settingsOpen_ || diagnosticOpen_ || otaInstallScreen_.load() || otaBusy_.load() ||
+                       otaAction_.load() != OtaAction::None || wifiUi_.page != miruba::WifiSettings::Page::Closed ||
+                       disasterDetail_ || eewDetail_;
+    if(smartEvaluatedAt_ && monotonic-smartEvaluatedAt_<1000) {
+      input=smartCachedInput_;input.suppressed|=uiSuppressed;return input;
+    }
+    smartEvaluatedAt_=monotonic;
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    input.suppressed = uiSuppressed || seismicInterrupt_;
+    const auto revision = [](const char* text) {
+      uint32_t hash = 2166136261u;
+      for (const unsigned char* at = reinterpret_cast<const unsigned char*>(text); at && *at; ++at)
+        hash = (hash ^ *at) * 16777619u;
+      return hash ? hash : 1u;
+    };
+    const size_t weatherId = static_cast<size_t>(enabled(SceneId::Weather)?SceneId::Weather:SceneId::Forecast);
+    if (config.precipitation && available_[weatherId] && notExpired(shared_.weatherFetchedAt,now,3600)) {
+      unsigned qualifying = 0;
+      uint32_t evidence = 0;
+      for (unsigned i = 0; i < shared_.weather.hourlyCount; ++i) {
+        const auto& hour = shared_.weather.hourly[i];
+        int64_t forecastAt = 0;
+        char utcAssumed[21]{};
+        if(std::strlen(hour.time)!=16)continue;
+        snprintf(utcAssumed,sizeof utcAssumed,"%.16s:00Z",hour.time);
+        if (hour.precipitationPct >= 70 && ambient::isoEpoch(utcAssumed, forecastAt) &&
+            (forecastAt-=9*3600) >= now && forecastAt <= now + 3600) {
+          ++qualifying;
+          evidence ^= revision(hour.time) ^ hour.precipitationPct;
+        }
+      }
+      if (qualifying >= 1) {
+        input.priority[weatherId] = 55;
+        input.evidence[weatherId] = evidence ? evidence : 1;
+      }
+    }
+    int64_t infraLastSuccess = 0;
+    if (infraPublished_ && ambient::isoEpoch(infraPublished_->lastSuccess, infraLastSuccess) &&
+        config.infraAnomaly && infraPublished_->available && notExpired(infraLastSuccess, now, 7200)) {
+      bool anomaly = false;
+      uint32_t evidence = revision(infraPublished_->revision);
+      for (size_t i = 0; i < infraPublished_->eventCount; ++i) {
+        const auto& event = infraPublished_->events[i];
+        if (event.endedAt[0]) continue;
+        int64_t eventUpdated = 0;
+        if (event.updatedAt[0] && (!ambient::isoEpoch(event.updatedAt, eventUpdated) ||
+                                   !notExpired(eventUpdated, now, 86400))) continue;
+        if (!std::strcmp(event.severity, "major_outage") || !std::strcmp(event.severity, "degraded")) {
+          anomaly = true;
+          evidence ^= revision(event.id);
+        }
+      }
+      if (anomaly) {
+        const size_t id = static_cast<size_t>(infraView_ == infra::View::World ? SceneId::InfraWorld : SceneId::Infra);
+        input.priority[id] = 80;
+        input.evidence[id] = evidence ? evidence : 1;
+      }
+    }
+    if(config.airQuality&&airQualityPublished_) {
+      const auto& air=*airQualityPublished_;
+      if(air.location[0]&&std::strcmp(smartAqiLocation_,air.location)) {
+        strlcpy(smartAqiLocation_,air.location,sizeof smartAqiLocation_);smartAqi_={};
+      }
+      if(air.location[0]&&air.meta.available&&!air.meta.stale&&notExpired(air.meta.fetchedAt,now,10800)&&
+         air.aqiValid&&notExpired(air.validAt,now,3599)) {
+        if(smartAqi_.update(air.validAt,air.aqiUs)) {
+          const size_t id=static_cast<size_t>(SceneId::AirQuality);
+          input.priority[id]=50;input.evidence[id]=static_cast<uint32_t>(smartAqi_.lastBucket+1);
+        }
+      }
+    }
+    if(config.earthEvent&&earthPublished_) {
+      const auto& earth=*earthPublished_;
+      if(earth.meta.available&&!earth.meta.stale&&notExpired(earth.meta.fetchedAt,now,7200)) {
+        if(earth.meta.fetchedAt>smartEarthSnapshot_) {
+          for(size_t i=0;i<earth.count;++i) {
+            const auto& event=earth.events[i];if(!event.id[0])continue;
+            const uint32_t id=revision(event.id);
+            if(std::find(smartEarthSeen_.begin(),smartEarthSeen_.end(),id)!=smartEarthSeen_.end())continue;
+            smartEarthSeen_[smartEarthCursor_++%smartEarthSeen_.size()]=id;
+            if(smartEarthSnapshot_&&notExpired(event.observedAt,now,7200)) {
+              smartEarthEvidence_=id;smartEarthEventAt_=event.observedAt;
+            }
+          }
+          smartEarthSnapshot_=earth.meta.fetchedAt;
+        }
+        if(smartEarthEvidence_&&notExpired(smartEarthEventAt_,now,7200)) {
+          const size_t id=static_cast<size_t>(SceneId::Earth);
+          input.priority[id]=20;input.evidence[id]=smartEarthEvidence_;
+        }
+      }
+    }
+    if (config.spaceWeather && spaceWeatherPublished_ && available_[static_cast<size_t>(SceneId::SpaceWeather)]) {
+      const auto& space = *spaceWeatherPublished_;
+      const bool highKp = space.kp.valid && space.kp.kind != scenedata::KpKind::Forecast &&
+                          notExpired(space.kp.time, now, space.kp.kind == scenedata::KpKind::Observed ? 14400 : 5400) &&
+                          space.kp.value >= 5;
+      const bool flare = space.xrayValid && notExpired(space.xrayAt, now, 3600) && space.xrayFlux >= 1e-5;
+      if (highKp || flare) {
+        const size_t id = static_cast<size_t>(SceneId::SpaceWeather);
+        input.priority[id] = 45;
+        input.evidence[id] = static_cast<uint32_t>(highKp ? space.kp.time : space.xrayAt) ^
+                             static_cast<uint32_t>((highKp ? space.kp.value : space.xrayFlux) * 1000000);
+        if (!input.evidence[id]) input.evidence[id] = 1;
+      }
+    }
+    xSemaphoreGive(lock_);
+    smartCachedInput_=input;
+    return input;
   }
   Data snapshot(time_t now) {
     Data d;
@@ -2320,7 +2560,7 @@ class App {
            settingsPage_ == 0 ? 60 : 100, 28,
            settingsPage_ == 0   ? "表示順と時間"
            : settingsPage_ == 1 ? "表示・夜間・連携"
-                                : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : "ファームウェア更新",
+           : settingsPage_ == 2 ? "描画品質" : settingsPage_ == 3 ? "チャイム" : settingsPage_==4 ? "防災情報" : settingsPage_==5 ? "緊急地震速報の音" : settingsPage_==6 ? "津波の音" : settingsPage_==7 ? "ファームウェア更新" : "スマートローテーション",
            sub, true);
     if (settingsPage_ == 0) {
       const int rowHeight = std::min<int>(64, (c.height() - 160) / int(draft_.rotation.size()));
@@ -2482,6 +2722,20 @@ class App {
         c.rect(660, 400, 220, 62, rgb(0x414957)); c.text(692, 443, 28, "キャンセル", ink);
       }
     }
+    else if (settingsPage_ == 8) {
+      const auto& smart = draft_.smartRotation;
+      c.text(80, 174, 34, std::string("スマート切替　") + (smart.enabled ? "有効" : "無効"), smart.enabled ? accent : sub);
+      c.text(80, 238, 28, std::string("夜間の通常表示復帰中は優先抑制　") + (smart.quietAtNight ? "ON" : "OFF"), ink);
+      c.text(80, 296, 28, std::string("切替理由を表示　") + (smart.showReason ? "有効" : "無効"), ink);
+      c.text(80, 366, 26, std::string("降水予報　") + (smart.precipitation ? "有効" : "無効") + "　(60分以内に降水確率70%以上)", ink);
+      c.text(80, 416, 26, std::string("通信障害　") + (smart.infraAnomaly ? "有効" : "無効") + "　(稼働中の重大障害)", ink);
+      c.text(80, 466, 26, std::string("大気質　") + (smart.airQuality ? "有効" : "無効") + "　(独立した更新値の確認後)", ink);
+      c.text(80, 516, 26, std::string("宇宙天気　") + (smart.spaceWeather ? "有効" : "無効") + "　(Kp 5以上 / 強いX線)", ink);
+      c.text(80, 566, 26, std::string("自然現象新着　")+(smart.earthEvent?"有効":"無効")+"　(新規ID・2時間以内)",ink);
+      c.text(80, 597, 20, "市場・移動は判定材料不足のため自動優先しません", sub);
+      c.text(80, 630, 24, std::string("連続優先上限 ") + std::to_string(smart.maxPriorityConsecutive) + "　待ち判定 "+std::to_string(smart.maxStarvationSec)+"秒", sub);
+      c.text(80, 664, 20, "設定と利用可能画面による実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+"秒",sub);
+    }
     const int footer = platform_.display().height() - 34;
     c.text(80, footer, 32, "保存", accent);
     c.text(325, footer, 32, "破棄", ink);
@@ -2504,7 +2758,7 @@ class App {
       } else if (x < 500) {
         settingsOpen_ = false;
       } else if (x < 930)
-        settingsPage_ = (settingsPage_ + 1) % 8;
+        settingsPage_ = (settingsPage_ + 1) % 9;
       return;
     }
     if (settingsPage_ == 7) {
@@ -2531,6 +2785,21 @@ class App {
           if (offerValid) otaConfirmOpen_ = true;
         }
         else if (x >= 810 && otaPreviousVersion_[0]) otaRollbackConfirmOpen_ = true;
+      }
+      return;
+    }
+    if (settingsPage_ == 8) {
+      if (y < 220) draft_.smartRotation.enabled = !draft_.smartRotation.enabled;
+      else if (y < 275) draft_.smartRotation.quietAtNight = !draft_.smartRotation.quietAtNight;
+      else if (y < 330) draft_.smartRotation.showReason = !draft_.smartRotation.showReason;
+      else if (y < 400) draft_.smartRotation.precipitation = !draft_.smartRotation.precipitation;
+      else if (y < 450) draft_.smartRotation.infraAnomaly = !draft_.smartRotation.infraAnomaly;
+      else if (y < 500) draft_.smartRotation.airQuality = !draft_.smartRotation.airQuality;
+      else if (y < 550) draft_.smartRotation.spaceWeather = !draft_.smartRotation.spaceWeather;
+      else if (y < 580) draft_.smartRotation.earthEvent = !draft_.smartRotation.earthEvent;
+      else if (y >= 600 && y < 670) {
+        if (x < 600) draft_.smartRotation.maxPriorityConsecutive = draft_.smartRotation.maxPriorityConsecutive % 4 + 1;
+        else draft_.smartRotation.maxStarvationSec = draft_.smartRotation.maxStarvationSec >= 1800 ? 300 : draft_.smartRotation.maxStarvationSec + 300;
       }
       return;
     }
@@ -2718,9 +2987,9 @@ class App {
   void drawHistoryList(DisplayCanvas& c){
     auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
     c.text(42,90,42,"地震情報",ink);
-    if(historyNew_)c.text(1230,90,26,"新着あり　更新 ›",accent,true);
+    if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x263546),25);
     const auto page=shownHistoryPage_;
-    if(page&&page->count){const auto& e=page->entries[0];c.rect(30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);intensityBadge(c,960,172,e.intensity,23);c.text(1220,180,28,"地図を見る ›",accent,true);}
+    if(page&&page->count){const auto& e=page->entries[0];c.rect(30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x263546),25);}
     constexpr int days[]={1,7,30};constexpr const char* labels[]={"24時間","7日間","30日間"};
     for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0x55cfc2):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
     c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
@@ -2728,11 +2997,11 @@ class App {
     c.text(52,342,23,"最大震度",sub);c.text(225,342,23,"発生時刻",sub);c.text(460,342,23,"震央地名",sub);c.text(885,342,23,"規模",sub);c.text(1050,342,23,"当地の観測",sub);
     if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
     else{
-      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.rect(30,y,1220,54,i%2==0?panel:rgb(0x132333));intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);c.text(460,y+36,29,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);c.text(1050,y+36,23,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",sub);c.text(1225,y+36,22,"›",accent,true);}
+      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.rect(30,y,1220,54,i%2==0?panel:rgb(0x132333));intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);c.text(460,y+36,29,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);c.text(1050,y+36,23,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x263546),19);}
       if(!page->count)c.text(60,410,32,strcmp(page->coverage,"complete")?"収集済み範囲に該当データなし":"対象期間の地震なし",sub);
       c.text(45,690,20,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
-      if(historyOffset_>0||historyCursorIndex_>0)c.text(900,690,27,"‹ 前へ",accent,true);
-      if(size_t(historyOffset_+5)<page->count||page->nextCursor[0])c.text(1220,690,27,"次へ ›",accent,true);
+      if(historyOffset_>0||historyCursorIndex_>0)disaster_render::actionButton(c,824,660,168,48,"前へ",accent,rgb(0x263546),25);
+      if(size_t(historyOffset_+5)<page->count||page->nextCursor[0])disaster_render::actionButton(c,1004,660,236,48,"次へ",accent,rgb(0x263546),25);
     }
     disasterNavigation(c);
   }
@@ -2758,7 +3027,7 @@ class App {
     c.text(807,320,26,displayedRegion_.lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
     c.line({805,396},{1225,396},rgb(0x33495a),1);
     c.text(807,435,24,"津波に関する情報",sub);c.text(807,482,35,displayedLiveTsunami_&&displayedLiveTsunami_->major?"発表情報あり":"確認中",ink);
-    c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)c.text(1220,541,20,"次へ ›",accent,true);
+    c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)disaster_render::actionButton(c,1100,520,140,40,"次へ",accent,rgb(0x263546),22);
     if(matching){for(size_t i=0;i<2&&quakeObservationOffset_+i<detail->count;++i){const auto& obs=detail->observations[quakeObservationOffset_+i];int y=580+int(i)*37;c.text(807,y,23,obs.name,sub);c.text(1222,y,23,std::string("震度 ")+obs.intensity,ink,true);}}
     else c.text(807,580,23,"観測値取得中",sub);
     const char* controls[]={"自動",displayedRegion_.lastKnown?"最終測位":displayedRegion_.fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;c.rect(x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
@@ -2795,7 +3064,7 @@ class App {
       }
       if(!page->count)c.text(50,260,32,strcmp(page->coverage,"complete")?"収集済み範囲に発表なし":"対象期間に発表なし",sub);
       c.text(45,659,21,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
-      if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])c.text(950,700,26,"次へ ›",accent,true);
+      if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])disaster_render::actionButton(c,805,667,250,45,"次へ",accent,rgb(0x263546),25);
     }else c.text(50,260,32,historyBusy_?"取得中":historyFailed_?"履歴取得に失敗":"履歴未取得",sub);
     c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
   }
@@ -2824,11 +3093,11 @@ class App {
       if(active++<tsunamiAreaOffset_||shown>=5)continue;
       int y=150+int(shown++)*96;c.rect(30,y,1220,87,rgb(0x172a3b));
       c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
-      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);c.text(1220,y+72,22,"地図 ›",accent,true);
+      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x263546),22);
     }
     if(!active)c.text(50,260,32,"発表区は未確認です",sub);
-    if(tsunamiAreaOffset_>0)c.text(260,696,26,"‹ 前へ",accent,true);
-    if(tsunamiAreaOffset_+5<active)c.text(950,696,26,"次へ ›",accent,true);
+    if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x263546),25);
+    if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x263546),25);
     c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
   }
   void drawDisasterOther(DisplayCanvas& c){
@@ -2853,7 +3122,7 @@ class App {
           c.text(70,y+30,23,p.center,ink);
           c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
         }
-        if(data->count>1){c.text(1190,642,28,"次の台風 ›",ink,true);}
+        if(data->count>1){disaster_render::actionButton(c,1040,620,200,44,"次の台風",ink,rgb(0x354354),24);}
         c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
       }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
       else c.text(70,300,36,"台風情報未取得",sub);
@@ -2871,7 +3140,7 @@ class App {
           c.text(70,y+64,23,t.local?"監視地域の関連沿岸":"全国発表・当地との対応未判定",sub);
         }
         if(total==0)c.text(70,280,34,"現在の警報を確認できません",sub);
-        if(total>4)c.text(1200,680,27,std::to_string(disasterPage_+1)+" / "+std::to_string((total+3)/4)+"　次へ ›",ink,true);
+        if(total>4)disaster_render::actionButton(c,1010,652,230,48,std::to_string(disasterPage_+1)+" / "+std::to_string((total+3)/4)+"　次へ",ink,rgb(0x354354),24);
       }else if(data&&data->tsunamiRegionResolved){
         for(size_t i=0;i<std::min<size_t>(data->tsunamiCount,4);++i){const auto& t=data->tsunami[i];int y=245+int(i)*106;
           c.text(70,y,30,std::string(t.name)+"　"+(t.cancel?"取消":t.kind),ink);
@@ -2886,7 +3155,7 @@ class App {
   int themePhase(int minute) const {
     return minute < 360 || minute >= 1200 ? 3 : minute < 600 ? 0 : minute < 1020 ? 1 : 2;
   }
-  uint64_t fingerprint(SceneId scene, const Data& d) const {
+  uint64_t fingerprint(SceneId scene, const Data& d, uint32_t monitorRevision, int64_t monitorBucket) const {
     uint64_t h = 1469598103934665603ULL;
     auto byte = [&](uint8_t v) { h = (h ^ v) * 1099511628211ULL; };
     auto str = [&](const std::string& t) {
@@ -3025,6 +3294,12 @@ class App {
       case SceneId::InfraWorld:
       case SceneId::InternetHealth:
         str(d.trafficObserved);
+        break;
+      case SceneId::Earth:
+      case SceneId::AirQuality:
+      case SceneId::SpaceWeather:
+        numeric(monitorRevision);
+        numeric(monitorBucket);
         break;
     }
     return h;
@@ -3198,7 +3473,9 @@ class App {
     localtime_r(&epoch, &t);
     int minute = t.tm_hour * 60 + t.tm_min;
     availability(epoch);
-    controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60);
+    const SmartRotationInput smartInput = smartRotationInput(epoch,now);
+    controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
+                     settings_.smartRotation.enabled ? &smartInput : nullptr);
     if (otaBootVerificationPending_ && !otaBootVerified_) {
       if (otaBootStableTicks_ < UINT16_MAX) ++otaBootStableTicks_;
       if (static_cast<int32_t>(now - otaBootVerifyAt_) >= 0 && otaBootStableTicks_ >= 30) {
@@ -3352,6 +3629,18 @@ class App {
           }
           xSemaphoreGive(lock_);
         }
+      } else if (!settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
+                 touchTravel_ < 24 && now - downAt_ < 800 &&
+                 !(disasterBanner_ && touch.y >= platform_.display().height() - 45) &&
+                 (controller_.scene() == SceneId::Earth || controller_.scene() == SceneId::AirQuality ||
+                  controller_.scene() == SceneId::SpaceWeather)) {
+        bool handled = false;
+        if (controller_.scene() == SceneId::Earth) { static const scenedata::Earth empty{}; xSemaphoreTake(lock_,portMAX_DELAY);auto earth=earthPublished_;xSemaphoreGive(lock_);handled=scenerender::touchEarth(earth?*earth:empty,earthUi_,touch.x,touch.y); }
+        else if (controller_.scene() == SceneId::AirQuality) handled = scenerender::touchAir(airUi_, touch.x, touch.y);
+        else handled = scenerender::touchSpace(spaceUi_, touch.x, touch.y);
+        if (handled) controller_.holdCurrent(now);
+        else if (releaseGesture == Gesture::TogglePause) controller_.togglePause(now);
+        dirty_ = true;
       } else if(const auto control=internet_health::mapControlAt(touch.x,touch.y);
                 !settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&controller_.scene()==SceneId::InternetHealth&&
                 touchTravel_<24&&now-downAt_<800&&
@@ -3376,7 +3665,7 @@ class App {
           if(historyMap_){
             if(touch.y>=660&&touch.x<490){if(touch.x<180)quakeViewportReady_=false;else if(touch.x<334){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
             else if(touch.y>=660&&touch.x>=1000)historyMap_=false;
-            else if(touch.y>=520&&touch.y<660&&touch.x>=784&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
+            else if(touch.y>=520&&touch.y<560&&touch.x>=1100&&touch.x<1240&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
           }else if(touch.y<110&&touch.x>=900&&historyNew_){historyNew_=false;resetHistoryFilter();}
           else if(touch.y>=241&&touch.y<=307){
             if(touch.x<465){int i=std::clamp((touch.x-30)/145,0,2);constexpr int days[]={1,7,30};historyDays_=days[i];}
@@ -3484,9 +3773,10 @@ class App {
     }
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
-    uint32_t revision;
+    uint32_t revision, monitorRevision;
     xSemaphoreTake(lock_, portMAX_DELAY);
     revision = shared_.revision + internetHealthRevision_;
+    monitorRevision=monitorSceneRevision_;
     xSemaphoreGive(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
         trusted_ && settings_.motion == Motion::Gentle && settings_.transitionMs) {
@@ -3514,11 +3804,13 @@ class App {
     }
     const bool timed = scene == SceneId::Clock || scene == SceneId::Night;
     const bool phaseChanged = themePhase(minute) != lastPhase_;
+    const bool monitorScene = scene==SceneId::Earth||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
+    const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
-                         revision != lastRevision_ || lastTrusted_ != trusted_;
+                         revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue;
     if (request) {
       auto data = snapshot(epoch);
-      const auto key = fingerprint(scene, data);
+      const auto key = fingerprint(scene, data, monitorRevision, epoch/300);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
@@ -3539,7 +3831,7 @@ class App {
                            renderResources_.patchH);
           recordFrame(start, now);
         }
-      } else if (!unchanged || (timed && minute != lastMinute_)) {
+      } else if (!unchanged || (timed && minute != lastMinute_) || earthSolarDue) {
         renderResources_.invalidateClock();
         auto& display = platform_.display();
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
@@ -3564,6 +3856,22 @@ class App {
           renderedView_=sceneName(scene);
           if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
         }
+        else if(scene==SceneId::Earth||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather){
+          std::shared_ptr<const scenedata::Earth> earth;std::shared_ptr<const scenedata::AirQuality> air;std::shared_ptr<const scenedata::SpaceWeather> space;
+          std::shared_ptr<const uint8_t> image;size_t imageSize=0;char imageId[65]{};
+          xSemaphoreTake(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));xSemaphoreGive(lock_);
+          const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
+          if(scene==SceneId::Earth){static const scenedata::Earth empty{};const bool matching=image&&earth&&earth->satellite.assetId[0]&&!std::strcmp(earth->satellite.assetId,imageId);scenerender::earth(canvas,earth?*earth:empty,earthUi_,epoch,dark,matching?image.get():nullptr,matching?imageSize:0);}
+          else if(scene==SceneId::AirQuality){static const scenedata::AirQuality empty{};scenerender::air(canvas,air?*air:empty,airUi_,epoch,dark);}
+          else {static const scenedata::SpaceWeather empty{};scenerender::space(canvas,space?*space:empty,spaceUi_,epoch,dark);}
+          lastSolarBucket_=epoch/300;
+          renderedView_=sceneName(scene);
+          if(disasterBanner_)drawDisasterBanner(canvas);
+          if(controller_.paused()&&!controller_.night())canvas.text(statusOverlayRect(canvas.width(),canvas.height()).x-16,36,22,"Ⅱ",rgb(0x8693a2),true);
+#ifdef PIXOVUE_FIXTURE
+          canvas.text(80,display.height()-84,22,"開発用の合成データ",rgb(0x9a8890));
+#endif
+        }
         else {
           render(canvas, scene, data, display.width(), display.height());
           renderedView_=sceneName(scene);
@@ -3579,6 +3887,11 @@ class App {
 #ifdef PIXOVUE_FIXTURE
         if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
 #endif
+        if(!ui&&!controller_.night()&&settings_.smartRotation.enabled&&settings_.smartRotation.showReason&&controller_.smartPriority()) {
+          const char* reason=controller_.smartPriority()==80?"通信障害":controller_.smartPriority()==55?"降水予報":
+              controller_.smartPriority()==50?"AQI上昇":controller_.smartPriority()==45?"宇宙天気":"自然現象新着";
+          canvas.rect(690,8,190,38,rgb(0x263546));canvas.text(785,36,20,reason,rgb(0x73e2bf),false,true);
+        }
         canvas.captureStatusBackdrop();
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
         drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());

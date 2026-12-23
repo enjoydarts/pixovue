@@ -94,5 +94,6 @@ test('Atlas uses the shared five-minute schedule without changing DMDATA-only or
   assert.equal(sharedCron(false,false,true),'*/15 * * * *');
   assert.equal(sharedCron(true,false,false),'*/5 * * * *');
   assert.equal(sharedCron(false,true,false),'*/5 * * * *');
+  assert.equal(sharedCron(false,false,false,false,true),'0 0 * * *');
   assert.equal(sharedCron(true,true,true),'*/5 * * * *');
 });

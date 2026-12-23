@@ -6,6 +6,11 @@ import { fetchJourney } from './providers/journey.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchAstronomy } from './providers/astronomy.ts';
 import { fetchWeather } from './providers/weather.ts';
+import { airQualityAt, fetchAirQuality } from './providers/air-quality.ts';
+import { fetchEarth } from './providers/earth.ts';
+import { fetchSpaceWeather } from './providers/space-weather.ts';
+import { refreshSatellite, readSatelliteAsset, type SatelliteEnv } from './providers/satellite.ts';
+import { readAuthorizedLocation } from './providers/location.ts';
 import { fetchTraffic, fetchTrafficLocation, type TrafficEnv } from './providers/traffic.ts';
 import { reserveTraffic, deferTraffic, recordTrafficAuthFailure } from './traffic-budget.ts';
 import { resolveDisasterArea, type DisasterEnv } from './providers/disaster-area.ts';
@@ -16,6 +21,7 @@ import { readSeismicSnapshot, backfillSeismicHistory } from './providers/seismic
 import {historyQuery,listSeismicHistory,seismicHistoryDetail} from './seismic-history.ts';
 import { reserveSocket } from './disaster-auth.ts';
 import { readScene } from './cache.ts';
+import { readScopedScene, pruneScopedScenes } from './scoped-cache.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
 import { requestJson, SourceError, unavailable, makeEnvelope, isoSeconds, type Envelope } from './types.ts';
@@ -32,7 +38,7 @@ import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from '
 import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
 import {ingestAtlasStream} from './internet-health/stream-ingest.ts';
 
-export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] &
+export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
   Parameters<typeof fetchJourney>[0] & Parameters<typeof fetchAstronomy>[0] & Parameters<typeof fetchWeather>[0] & GeoLogKitAuthEnv & TrafficEnv & DisasterEnv & DmdataEnv & {
     DB?: D1Database;
@@ -43,6 +49,12 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     GEOLOGKIT_ENABLED?: string;
     PIXOVUE_JMA_ALERTS_ENABLED?: string;
     PIXOVUE_TYPHOONS_ENABLED?: string;
+    PIXOVUE_EARTH_ENABLED?: string;
+    PIXOVUE_AIR_QUALITY_ENABLED?: string;
+    AIR_QUALITY_NONCOMMERCIAL_CONFIRMED?: string;
+    PIXOVUE_SPACE_WEATHER_ENABLED?: string;
+    PIXOVUE_SATELLITE_ENABLED?: string;
+    EARTH_IMAGES?: import('@cloudflare/workers-types').R2Bucket;
     DMDATA_ENABLED?: string;
     DMDATA_DEVICE_TOKEN_HASHES?: string;
     DMDATA_CONTRACT_CONFIRMED?: string;
@@ -50,9 +62,9 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     ATLAS_STREAM_INGEST_TOKEN_HASH?: string;
   } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags;
 
-const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather'] as const;
+const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather','earth','air_quality','space_weather'] as const;
 type Scene = typeof scenes[number];
-const sources = { indoor: 'vistink', news: 'sifto', journey: 'geologkit', astronomy: 'astronomy', cost: 'sifto', weather: 'open-meteo' } as const;
+const sources = { indoor: 'vistink', news: 'sifto', journey: 'geologkit', astronomy: 'astronomy', cost: 'sifto', weather: 'open-meteo',earth:'nasa-eonet',air_quality:'open-meteo-air-quality',space_weather:'noaa-swpc' } as const;
 const devicePattern = /^[A-Za-z0-9_-]{43}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 
@@ -196,6 +208,14 @@ function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): 
   return json(data.payload);
 }
 
+async function cachedSceneResponse(request:Request,data:Envelope<unknown>|null):Promise<Response>{
+  if(!data)return json(data);
+  const etag='"'+await hashToken(JSON.stringify(data))+'"';
+  const headers={'ETag':etag,'Cache-Control':'private, no-cache, no-transform','Vary':'Authorization'};
+  if(request.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
+  return json(data,200,headers);
+}
+
 const disasterPaths=new Set(['/v1/pixovue/disaster-area','/v1/pixovue/weather-alerts','/v1/pixovue/typhoons','/v1/pixovue/seismic-snapshot']);
 const socketPath='/v1/pixovue/dmdata/socket';
 const unavailableReason=(source:string,now:Date,reason:string)=>json({...unavailable(source,now),reason});
@@ -301,6 +321,13 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  const earthAsset=/^\/v1\/pixovue\/earth\/assets\/([a-f0-9]{64})\.png$/.exec(url.pathname);
+  if(earthAsset){
+    if(url.search)return json({error:'bad_query'},400);
+    if(env.MODE==='fixture')return json({error:'not_found'},404);
+    const asset=await readSatelliteAsset(env,earthAsset[1]!,now);
+    return asset??json({error:'not_found'},404);
+  }
   if(url.pathname==='/v1/pixovue/internet-health'){
     if(url.search)return json({error:'bad_query'},400);
     if(env.MODE==='fixture')return json(atlasFixture(now));
@@ -369,19 +396,35 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
 
   const legacyWeather = url.pathname === '/v1/weather';
   if (legacyWeather && url.search) return json({ error: 'bad_query' }, 400);
-  const match = /^\/v1\/pixovue\/scenes\/(indoor|news|journey|astronomy|cost|weather)$/.exec(url.pathname);
+  const match = /^\/v1\/pixovue\/scenes\/(indoor|news|journey|astronomy|cost|weather|earth|air_quality|space_weather)$/.exec(url.pathname);
   if ((!match && !legacyWeather) || url.search) return json({ error: 'not_found' }, 404);
   const scene = legacyWeather ? 'weather' : match![1] as Scene;
   if (!scenes.includes(scene)) return json({ error: 'not_found' }, 404);
-  if (env.MODE === 'fixture') return sceneResponse(fixture(scene, now), legacyWeather);
+  if (env.MODE === 'fixture') return scene==='earth'||scene==='air_quality'||scene==='space_weather'
+    ? await cachedSceneResponse(request,fixture(scene,now)) : sceneResponse(fixture(scene, now), legacyWeather);
   if ((scene === 'journey' && env.GEOLOGKIT_ENABLED !== 'true') ||
       (scene === 'news' && !env.SIFTO_NEWS_READ_TOKEN) ||
       (scene === 'cost' && !env.SIFTO_COST_READ_TOKEN) ||
-      ((scene === 'astronomy' || scene === 'weather') && env.PIXOVUE_LOCATION_SOURCE!=='geologkit' && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
+      ((scene === 'astronomy' || scene === 'weather' || scene==='air_quality') && env.PIXOVUE_LOCATION_SOURCE!=='geologkit' && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
     return sceneResponse(unavailable(sources[scene], now), legacyWeather);
   }
+  if(scene==='earth'&&env.PIXOVUE_EARTH_ENABLED!=='true'&&env.PIXOVUE_SATELLITE_ENABLED!=='true')return sceneResponse(unavailable(sources[scene],now),legacyWeather);
+  if(scene==='air_quality'&&(env.PIXOVUE_AIR_QUALITY_ENABLED!=='true'||env.AIR_QUALITY_NONCOMMERCIAL_CONFIRMED!=='true'))return sceneResponse(unavailable(sources[scene],now),legacyWeather);
+  if(scene==='space_weather'&&env.PIXOVUE_SPACE_WEATHER_ENABLED!=='true')return sceneResponse(unavailable(sources[scene],now),legacyWeather);
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
-  const loader = async () => {
+  if(scene==='air_quality'){
+    try{
+      const location=await readAuthorizedLocation(env,now,fetcher,24*3600_000);
+      if(!location)return sceneResponse(unavailable(sources[scene],now),legacyWeather);
+      const latitude=Math.round(location.latitude*10)/10,longitude=Math.round(location.longitude*10)/10;
+      const scope=(await hashToken(`${latitude.toFixed(1)}:${longitude.toFixed(1)}`)).slice(0,32);
+      const data=await readScopedScene(env.DB,'air_quality',scope,sources[scene],now,
+        ()=>fetchAirQuality(env,now,fetcher,{...location,latitude,longitude}),
+        {maxStaleSeconds:24*3600,minimumNewScopeIntervalSeconds:15*60,scopeFamily:'open-meteo-air-quality'});
+      return await cachedSceneResponse(request,airQualityAt(data as Envelope<import('./providers/air-quality.ts').AirQualityPayload>,now));
+    }catch{return sceneResponse(unavailable(sources[scene],now),legacyWeather);}
+  }
+  const loader = async (previous?:Envelope<unknown>) => {
     switch (scene) {
       case 'indoor': return fetchIndoor(env, now, fetcher);
       case 'news': return fetchNews(env, now, fetcher);
@@ -394,11 +437,14 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       }
       case 'astronomy': return fetchAstronomy(env, now, fetcher);
       case 'weather': return fetchWeather(env, now, fetcher);
+      case 'earth': return fetchEarth(env,now,fetcher,previous);
+      case 'space_weather': return fetchSpaceWeather(env.DB!,now,fetcher);
     }
   };
   try {
     const cacheKey=(scene==='weather'||scene==='astronomy')&&env.PIXOVUE_LOCATION_SOURCE==='geologkit'?`${scene}:geologkit`:scene;
     const data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
+    if(scene==='earth'||scene==='space_weather')return await cachedSceneResponse(request,data);
     // An owner turning off location consent must not receive cached route data.
     if (scene === 'journey' && env.GEOLOGKIT_LOCATION_CONSENT !== 'true' && data.payload && typeof data.payload === 'object') {
       const { points: _points, routeStatus: _routeStatus, map: _map, mapStatus: _mapStatus,
@@ -427,5 +473,10 @@ export default {
     if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
     if(atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
       await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
+    const ambientJobs:Promise<unknown>[]=[];
+    if(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true')ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
+    if(env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
+    if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'&&controller.scheduledTime%86400_000===0)ambientJobs.push(pruneScopedScenes(env.DB,now));
+    if(ambientJobs.length)await Promise.allSettled(ambientJobs);
   },
 };

@@ -5,6 +5,7 @@
 #include "SmoothFont.hpp"
 #include "StatusOverlay.hpp"
 #include "DisasterRender.hpp"
+#include "SceneRender.hpp"
 
 #include <png.h>
 #include <algorithm>
@@ -59,6 +60,19 @@ struct Preview final : Canvas, aa::PixelWriter {
     }
     png_image_free(&image);return true;
   }
+  bool mapPng(int x,int y,int w,int h,const uint8_t* bytes,size_t length)override{
+    png_image image{}; image.version=PNG_IMAGE_VERSION;
+    if(!bytes||!length||!png_image_begin_read_from_memory(&image,bytes,length))return false;
+    image.format=PNG_FORMAT_RGB;
+    if(image.width!=512||image.height!=512||w<=0||h<=0){png_image_free(&image);return false;}
+    std::vector<uint8_t> data(PNG_IMAGE_SIZE(image));
+    if(!png_image_finish_read(&image,nullptr,data.data(),0,nullptr)){png_image_free(&image);return false;}
+    for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
+      const size_t i=(size_t(yy)*512/h*512+size_t(xx)*512/w)*3;
+      write(x+xx,y+yy,{data[i],data[i+1],data[i+2]});
+    }
+    png_image_free(&image);return true;
+  }
   bool save(const std::string& path){
     png_image image{};image.version=PNG_IMAGE_VERSION;image.width=W;image.height=H;image.format=PNG_FORMAT_RGB;
     std::vector<uint8_t> data;data.reserve(pixels.size()*3);
@@ -67,6 +81,83 @@ struct Preview final : Canvas, aa::PixelWriter {
   }
 };
 static std::string readFile(const std::string& path){std::ifstream stream(path,std::ios::binary);return {std::istreambuf_iterator<char>(stream),{}};}
+static std::vector<uint8_t> syntheticSatellitePng() {
+  // A mathematical test pattern, never a captured satellite image.
+  std::vector<uint8_t> pixels(512u*512u);
+  for(int y=0;y<512;++y)for(int x=0;x<512;++x) {
+    const double wave=std::sin(x*.024+y*.012)+.5*std::cos(y*.046-x*.019);
+    pixels[size_t(y)*512+x]=uint8_t(std::clamp(135+int(65*wave),0,255));
+  }
+  png_image image{};image.version=PNG_IMAGE_VERSION;image.width=512;image.height=512;image.format=PNG_FORMAT_GRAY;
+  png_alloc_size_t size=0;
+  if(!png_image_write_to_memory(&image,nullptr,&size,0,pixels.data(),0,nullptr))return {};
+  std::vector<uint8_t> png(size);
+  if(!png_image_write_to_memory(&image,png.data(),&size,0,pixels.data(),0,nullptr))return {};
+  png.resize(size);return png;
+}
+static bool earthAirSpaceScreenshots(const std::string& input,const std::string& output) {
+  constexpr int64_t now=1798005600;  // 2026-12-23 06:00 UTC
+  JsonDocument e,a,s;
+  if(deserializeJson(e,readFile(input+"/earth.json"))||
+     deserializeJson(a,readFile(input+"/air_quality.json"))||
+     deserializeJson(s,readFile(input+"/space_weather.json")))return false;
+  scenedata::Earth earth{};scenedata::AirQuality air{};scenedata::SpaceWeather space{};
+  const bool earthDecoded=scenedata::decodeEarth(e.as<JsonObjectConst>(),now,earth);
+  const bool airDecoded=scenedata::decodeAirQuality(a.as<JsonObjectConst>(),now,air);
+  const bool spaceDecoded=scenedata::decodeSpaceWeather(s.as<JsonObjectConst>(),now,space);
+  if(!earthDecoded||!airDecoded||!spaceDecoded) {
+    std::cerr<<"new scene fixture violates firmware contract: earth="<<earthDecoded
+             <<" air="<<airDecoded<<" space="<<spaceDecoded<<'\n';return false;
+  }
+  StatusOverlayState overlay;overlay.showTime=true;overlay.time="15:00";
+  overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
+  const auto png=syntheticSatellitePng();
+  if(png.empty())return false;
+  for(bool low:{false,true})for(bool dark:{false,true}) {
+    const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
+    auto save=[&](Preview& preview,const char* name) {
+      preview.text(850,51,20,"合成データ",dark?rgb(0xffdf96):rgb(0x7e590d),true);
+      drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
+      return preview.save(output+"/"+name+suffix);
+    };
+    for(int view=0;view<3;++view) {
+      Preview preview(low);scenerender::EarthUi ui;ui.view=view;ui.selected=earth.count?0:-1;
+      scenerender::earth(preview,earth,ui,now,dark);
+      constexpr const char* names[]={"earth-events","earth-satellite","earth-day-night"};
+      if(!save(preview,names[view]))return false;
+    }
+    {
+      Preview preview(low);auto withImage=earth;
+      withImage.satellite.available=true;withImage.satellite.observedAt=now-1800;withImage.satellite.fetchedAt=now;
+      withImage.satellite.expiresAt=now+3600;
+      std::strcpy(withImage.satellite.attribution,"開発用合成画像 / TEST PATTERN");
+      scenerender::EarthUi ui;ui.view=1;
+      scenerender::earth(preview,withImage,ui,now,dark,png.data(),png.size());
+      if(!save(preview,"earth-satellite-fixture"))return false;
+    }
+    for(int metric=0;metric<3;++metric) {
+      Preview preview(low);scenerender::AirUi ui;ui.metric=metric;
+      scenerender::air(preview,air,ui,now,dark);
+      constexpr const char* names[]={"air-quality","air-pm25","air-pm10"};
+      if(!save(preview,names[metric]))return false;
+    }
+    for(int view=0;view<2;++view) {
+      Preview preview(low);scenerender::SpaceUi ui;ui.view=view;
+      scenerender::space(preview,space,ui,now,dark);
+      constexpr const char* names[]={"space-weather","space-aurora"};
+      if(!save(preview,names[view]))return false;
+    }
+    // Missing and expired inputs are visibly different from measurements.
+    Preview missing(low);scenerender::air(missing,scenedata::AirQuality{}, {},now,dark);
+    if(!save(missing,"air-unavailable"))return false;
+    Preview expired(low);scenerender::earth(expired,earth,{},now+86401,dark);
+    if(!save(expired,"earth-expired"))return false;
+    Preview partial(low);auto reduced=space;reduced.xrayValid=false;reduced.xrayHistoryCount=0;reduced.auroraValid=false;
+    scenerender::space(partial,reduced,{},now,dark);
+    if(!save(partial,"space-partial"))return false;
+  }
+  return true;
+}
 static std::string fixtureTimestamp(time_t epoch) {
   const time_t jst = epoch + 9 * 3600;
   struct tm local{};
@@ -193,8 +284,9 @@ static bool readmeScreenshots(const std::string& output, const infra::Snapshot& 
   return world.save(output + "/world.png") && disasterScreenshots(output, status);
 }
 int main(int argc,char**argv){
+ if(argc==4&&std::string(argv[3])=="--earth-air-space")return earthAirSpaceScreenshots(argv[1],argv[2])?0:4;
  const bool readme=argc==4&&std::string(argv[3])=="--readme";
- if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme]\n";return 2;}
+ if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme|--earth-air-space]\n";return 2;}
  auto load=[&](const char* name){return readFile(std::string(argv[1])+"/"+name+".json");};
  auto summary=load("summary"),nextSummary=load("summary-page2"),regions=load("regions"),world=load("world"),detail=load("detail");
  infra::Snapshot s{};infra::Detail d{};

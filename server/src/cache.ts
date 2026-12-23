@@ -2,7 +2,11 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { type Envelope, type Availability, unavailable, SourceError } from './types.ts';
 
 type Row = {json: string | null; expires_at: number; lease_until: number};
-const staleLimits: Record<string, number> = { indoor: 3600, news: 3600, journey: 3600, astronomy: 86400, cost: 3600, weather: 10800, 'seismic-snapshot': 86400 };
+const staleLimits: Record<string, number> = {
+  indoor:3600,news:3600,journey:3600,astronomy:86400,cost:3600,weather:10800,'seismic-snapshot':86400,
+  earth:86400,space_weather:12*3600,'space-weather:kp':6*3600,'space-weather:forecast':24*3600,
+  'space-weather:xray':3600,'space-weather:wind':3600,'space-weather:magnetic':3600,'space-weather:aurora':3*3600,
+};
 
 function cached(row: Row | null): Envelope<unknown> | null {
   if (!row?.json) return null;
@@ -10,7 +14,7 @@ function cached(row: Row | null): Envelope<unknown> | null {
 }
 
 export async function readScene(db: D1Database, scene: string, source: string, now: Date,
-                                loader: () => Promise<Envelope<unknown> | null>,
+                                loader: (previous?:Envelope<unknown>) => Promise<Envelope<unknown> | null>,
                                 accepts?: (next:Envelope<unknown>,previous:Envelope<unknown>)=>boolean): Promise<Envelope<unknown>> {
   const time = Math.floor(now.getTime() / 1000);
   const row = await db.prepare('SELECT json, expires_at, lease_until FROM scene_cache WHERE scene=?1')
@@ -22,7 +26,7 @@ export async function readScene(db: D1Database, scene: string, source: string, n
     return payload.date === date && payload.month === date.slice(0, 7);
   })();
   const previousFreshEnough = previous?.payload != null &&
-    time - Date.parse(previous.fetchedAt) / 1000 <= (scene.startsWith('jma-alerts:') ? 900 : scene==='typhoons' ? 1800 : staleLimits[scene.split(':')[0]!] ?? 0) &&
+    time - Date.parse(previous.fetchedAt) / 1000 <= (scene.startsWith('jma-alerts:') ? 900 : scene==='typhoons' ? 1800 : staleLimits[scene] ?? staleLimits[scene.split(':')[0]!] ?? 0) &&
     periodMatches;
   if (row && previous && row.expires_at > time) {
     if (!periodMatches) return unavailable(source, now);
@@ -43,7 +47,7 @@ export async function readScene(db: D1Database, scene: string, source: string, n
   let result: Envelope<unknown>;
   let next = time + 60;
   try {
-    let fetched = await loader();
+    let fetched = await loader(previous??undefined);
     if (fetched && previous?.payload != null && accepts && !accepts(fetched,previous)) fetched = null;
     result = fetched ?? stale();
     if (fetched) {

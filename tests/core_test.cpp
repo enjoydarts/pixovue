@@ -73,6 +73,9 @@ int main() {
   Controller paged;
   bool pageAvailable[14]{};
   assert(!s.rotation[12].enabled&&s.rotation[12].id==SceneId::InternetHealth);
+  assert(!s.rotation[13].enabled&&s.rotation[13].id==SceneId::Earth);
+  assert(!s.rotation[14].enabled&&s.rotation[14].id==SceneId::AirQuality);
+  assert(!s.rotation[15].enabled&&s.rotation[15].id==SceneId::SpaceWeather);
   pageAvailable[static_cast<unsigned>(SceneId::Clock)]=true;
   pageAvailable[static_cast<unsigned>(SceneId::Infra)]=true;
   pageAvailable[static_cast<unsigned>(SceneId::InfraWorld)]=true;
@@ -92,6 +95,42 @@ int main() {
   assert(paged.scene()==SceneId::InfraWorld);
   paged.next(180003,pageAvailable);
   assert(paged.scene()==SceneId::Clock);
+  Settings smartSettings;
+  for (auto& entry : smartSettings.rotation) entry.enabled = false;
+  smartSettings.rotation[0].enabled = true;
+  smartSettings.rotation[1].enabled = true;
+  smartSettings.rotation[13].enabled = true;
+  smartSettings.rotation[13].seconds = 10;
+  smartSettings.allowHeadlines = false;
+  smartSettings.smartRotation.enabled = true;
+  smartSettings.smartRotation.maxStarvationSec = 600;
+  smartSettings.smartRotation.minSwitchIntervalSec = 30;
+  Controller smart(smartSettings);
+  bool smartAvailable[kSceneCount]{};
+  smartAvailable[static_cast<unsigned>(SceneId::Clock)] = true;
+  smartAvailable[static_cast<unsigned>(SceneId::Weather)] = true;
+  smartAvailable[static_cast<unsigned>(SceneId::Earth)] = true;
+  SmartRotationInput smartInput;
+  smartInput.priority[static_cast<unsigned>(SceneId::Earth)] = 80;
+  smartInput.evidence[static_cast<unsigned>(SceneId::Earth)] = 123;
+  smart.tick(0, 600, true, false, smartAvailable, 600, &smartInput);
+  smart.tick(60000, 601, true, false, smartAvailable, 601, &smartInput);
+  assert(smart.scene() == SceneId::Earth);
+  smart.tick(75000, 602, true, false, smartAvailable, 602, &smartInput);
+  assert(smart.scene() == SceneId::Earth); // Minimum switch interval preserves the current scene.
+  smart.tick(90000, 603, true, false, smartAvailable, 603, &smartInput);
+  assert(smart.scene() == SceneId::Clock); // Same source evidence is in cooldown.
+  smartInput.suppressed = true;
+  smart.tick(150000, 604, true, false, smartAvailable, 604, &smartInput);
+  assert(smart.scene() == SceneId::Weather); // Suppression restores the configured rotation order.
+  AqiPriority aqi;
+  assert(!aqi.update(10800,110));
+  assert(!aqi.update(10800,110)); // Re-reading the same model time never counts twice.
+  assert(!aqi.update(14400,112)); // Interpolated hour in the same native model interval.
+  assert(aqi.update(21600,115));
+  assert(aqi.update(32400,90));
+  assert(!aqi.update(43200,89));
+  assert(!aqi.update(64800,150)); // A gap needs two new consecutive model points.
   Controller rollover;
   rollover.tick(UINT32_MAX - 1000, 600, true, false);
   rollover.tick(59000, 600, true, false);

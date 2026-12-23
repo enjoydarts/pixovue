@@ -16,7 +16,7 @@ function req(path: string, token?: string, method = 'GET') {
 
 test('serves fixture scenes only to an allowlisted bearer and does not need upstream credentials', async () => {
   const env = await authenticatedEnv();
-  for (const scene of ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather']) {
+  for (const scene of ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather','earth','air_quality','space_weather']) {
     let called = false;
     const response = await handle(req(`/v1/pixovue/scenes/${scene}`, deviceToken), env, now, (async () => {
       called = true;
@@ -27,8 +27,25 @@ test('serves fixture scenes only to an allowlisted bearer and does not need upst
     assert.equal(body.status, 'ok');
     assert.ok(body.payload);
     if (scene === 'journey') assert.equal(body.payload.date, '2026-12-20');
+    if(scene==='earth')assert.equal((body.payload as {total:number}).total,7);
+    if(scene==='air_quality')assert.equal((body as unknown as {observedAt:string|null}).observedAt,null);
     assert.equal(called, false);
+    if(['earth','air_quality','space_weather'].includes(scene)){
+      const conditional=req(`/v1/pixovue/scenes/${scene}`,deviceToken);
+      conditional.headers.set('If-None-Match',response.headers.get('ETag')!);
+      assert.equal((await handle(conditional,env,now)).status,304);
+    }
   }
+});
+
+test('new live scene providers require independent opt-in and Air requires commercial-use confirmation',async()=>{
+ const env=await authenticatedEnv({MODE:'live'});const noFetch:typeof fetch=async()=>{throw new Error('disabled provider was contacted')};
+ for(const scene of ['earth','air_quality','space_weather']){
+  const response=await handle(req(`/v1/pixovue/scenes/${scene}`,deviceToken),env,now,noFetch);
+  assert.equal(response.status,200);assert.equal((await response.json() as {status:string}).status,'unavailable');
+ }
+ const unconfirmed=await authenticatedEnv({MODE:'live',PIXOVUE_AIR_QUALITY_ENABLED:'true',PIXOVUE_LOCATION_SOURCE:'geologkit'});
+ assert.equal((await (await handle(req('/v1/pixovue/scenes/air_quality',deviceToken),unconfirmed,now,noFetch)).json() as {status:string}).status,'unavailable');
 });
 
 test('weather uses the independent route and legacy payload format, without a Miruba token', async () => {
@@ -68,6 +85,8 @@ test('enforces methods, scene paths and query allowlists', async () => {
   assert.equal((await handle(req('/v1/traffic?profile=commute&extra=1', deviceToken), env, now)).status, 400);
   assert.equal((await handle(req('/v1/traffic?profile=UPPERCASE', deviceToken), env, now)).status, 400);
   assert.equal((await handle(req('/v1/not-allowlisted', deviceToken), env, now)).status, 404);
+  assert.equal((await handle(req('/v1/pixovue/earth/assets/'+ 'a'.repeat(64)+'.png'),env,now)).status,401);
+  assert.equal((await handle(req('/v1/pixovue/earth/assets/'+ 'a'.repeat(64)+'.png',deviceToken),env,now)).status,404);
 });
 
 test('DMDATA socket accepts empty POST streams but rejects nonempty bodies', async()=>{
