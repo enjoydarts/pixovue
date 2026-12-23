@@ -4,6 +4,8 @@ These opt-in monitors extend the normal display rotation. The device receives au
 
 ## Earth Monitor
 
+The natural-event and day/night world maps use the spherical [Equal Earth projection](https://proj.org/en/stable/operations/projections/eqearth.html) to preserve relative areas. Event markers, geographic outlines, grid lines, and the geometric day/night boundary share that projection.
+
 - **Natural events** displays the latest representative locations of open events in [NASA EONET](https://eonet.gsfc.nasa.gov/docs/v3). A curated open event can remain open after conditions have changed. Coverage and category counts describe the returned dataset, and the map indicates when only part of that dataset is shown. Tap a marker, event row or category to explore the returned events.
 - **Satellite** displays a bounded infrared image of the Asia/western Pacific region from NASA GIBS and its observation time. The image is a portion of the Himawari field of view. It is infrared imagery. Image collection is an independent configuration option and the scene also works without an image.
 - **Day and night** calculates geometric illumination at the device using UTC and the approximate solar position. It uses a separate geographic view of the Earth, with Natural Earth outlines. The boundary represents the solar centre at the horizon, using [NOAA's solar position equations](https://www.gml.noaa.gov/grad/solcalc/solareqns.PDF).

@@ -4,6 +4,7 @@
 #include "InfraWorldData.hpp"
 #include "DisasterMap.hpp"
 #include "SolarTerminator.hpp"
+#include "EqualEarthProjection.hpp"
 #include "render.hpp"
 #include <array>
 #include <cmath>
@@ -68,15 +69,29 @@ inline int tabAt(int x,int y,int count) {
   return tabs.contains(x,y) && count>0 ? std::min(count-1,(x-tabs.x)*count/tabs.w) : -1;
 }
 inline Point project(Rect map, double latitude, double longitude) {
-  return {map.x+int(std::lround((std::clamp(longitude,-180.0,180.0)+180)* (map.w-1)/360.0)),
-          map.y+int(std::lround((90-std::clamp(latitude,-90.0,90.0))*(map.h-1)/180.0))};
+  const equalearth::Viewport view(map.w,map.h);
+  const auto row=equalearth::atLatitude(latitude);
+  return {map.x+int(std::lround(view.x(row,longitude))),map.y+int(std::lround(view.y(row)))};
 }
 inline void world(Canvas& c, const Palette& p, Rect map, bool dark) {
-  const uint64_t key = 0x5343454e45574f52ULL ^ uint64_t(dark);
+  const uint64_t key = 0x4551454152544800ULL ^ uint64_t(dark);
   if (c.restoreCachedRegion(key,map.x,map.y,map.w,map.h)) return;
-  c.rect(map.x,map.y,map.w,map.h,p.sea);
+  c.rect(map.x,map.y,map.w,map.h,p.background);
   const disaster_map::Rect clip{map.x,map.y,map.w,map.h};
+  const equalearth::Viewport view(map.w,map.h);
   std::vector<disaster_map::ScreenPoint> points;
+  // The input vertices are quantized geographic coordinates, so all vertices
+  // on the same latitude row can reuse the projection's northing and x scale.
+  struct LandRow {float north,longitudeScale;};
+  static const auto rows=[] {
+    std::array<LandRow,601> values{};
+    for(size_t i=0;i<values.size();++i){const auto row=equalearth::atLatitude(90.0-double(i)*0.3);values[i]={float(row.north),float(row.longitudeScale)};}
+    return values;
+  }();
+  for(int lat=-90;lat<=90;lat+=5){const auto row=equalearth::atLatitude(lat);points.push_back({view.x(row,-180),view.y(row)});}
+  for(int lat=90;lat>=-90;lat-=5){const auto row=equalearth::atLatitude(lat);points.push_back({view.x(row,180),view.y(row)});}
+  points.push_back(points.front());
+  disaster_map::fillPolygon(c,clip,points,p.sea);
   for(int pass=0;pass<2;++pass) for(const auto& path:infra_world::paths) {
     c.renderCheckpoint();
     if(int(path.hole)!=pass) continue;
@@ -84,17 +99,18 @@ inline void world(Canvas& c, const Palette& p, Rect map, bool dark) {
     points.reserve(path.count);
     for(size_t i=0;i<path.count;++i) {
       const auto v=infra_world::vertices[path.offset+i];
-      points.push_back({v.x*map.w/1000.0, v.y*map.h/600.0});
+      const auto& landRow=rows[std::clamp<int>(v.y,0,600)];
+      const equalearth::Row row{0,landRow.north,landRow.longitudeScale};
+      points.push_back({view.x(row,double(v.x)*0.36-180),view.y(row)});
     }
     disaster_map::fillPolygon(c,clip,points,path.hole?p.sea:p.land);
   }
   for(int lon=-120;lon<=120;lon+=60) {
-    const int x=project(map,0,lon).x;
-    c.line({x,map.y},{x,map.y+map.h-1},p.grid,1);
+    Point previous=project(map,-90,lon);
+    for(int lat=-85;lat<=90;lat+=5){const Point at=project(map,lat,lon);c.line(previous,at,p.grid,1);previous=at;}
   }
   for(int lat=-60;lat<=60;lat+=30) {
-    const int y=project(map,lat,0).y;
-    c.line({map.x,y},{map.x+map.w-1,y},p.grid,1);
+    c.line(project(map,lat,-180),project(map,lat,180),p.grid,1);
   }
   c.captureCachedRegion(key,map.x,map.y,map.w,map.h);
 }
@@ -105,22 +121,34 @@ inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
     c.text(532,380,35,"時刻を確認できません",p.ink,false,true);
     return;
   }
-  // Shade runs of night cells across each latitude band, avoiding a full
-  // auxiliary framebuffer, one draw call per contiguous run.
-  constexpr int step=5;
-  for(int y=0;y<solarMap.h;y+=step) {
-    c.renderCheckpoint();
-    const double latitude=90.0-(y+step/2.0)*180.0/solarMap.h;
-    int start=-1;
-    for(int x=0;x<=solarMap.w;x+=step) {
-      const double longitude=-180.0+(x+step/2.0)*360.0/solarMap.w;
-      const bool night=x<solarMap.w && solar::incidence(sun,latitude,longitude)<0;
-      if(night && start<0) start=x;
-      if(!night && start>=0) {
-        c.alphaRect(solarMap.x+start,solarMap.y+y,x-start,std::min(step,solarMap.h-y),rgb(0x071221),150);
-        start=-1;
-      }
+  // Invert each projected screen row, then compute the longitude interval
+  // where the solar centre is above the geometric horizon.
+  const equalearth::Viewport view(solarMap.w,solarMap.h);
+  const double declination=sun.latitude*solar::radians;
+  for(int y=0;y<solarMap.h;++y){
+    if(y%8==0)c.renderCheckpoint();
+    equalearth::Row row;
+    if(!view.rowAt(y,row))continue;
+    const double latitude=row.latitude*solar::radians;
+    const double offset=std::sin(latitude)*std::sin(declination);
+    const double amplitude=std::cos(latitude)*std::cos(declination);
+    const auto shade=[&](double west,double east){
+      if(east<=west)return;
+      const int left=std::max(0,int(std::ceil(view.x(row,west))));
+      const int right=std::min(solarMap.w-1,int(std::floor(view.x(row,east))));
+      if(right>=left)c.alphaRect(solarMap.x+left,solarMap.y+y,right-left+1,1,rgb(0x071221),150);
+    };
+    if(offset-amplitude>=0)continue;
+    if(offset+amplitude<=0){shade(-180,180);continue;}
+    const double daylight=std::acos(std::clamp(-offset/amplitude,-1.0,1.0))/solar::radians;
+    double west=-180;
+    for(int wrap=-1;wrap<=1;++wrap){
+      const double start=std::max(-180.0,sun.longitude-daylight+360*wrap);
+      const double end=std::min(180.0,sun.longitude+daylight+360*wrap);
+      if(end<=start)continue;
+      shade(west,start);west=std::max(west,end);
     }
+    shade(west,180);
   }
   const Point at=project(solarMap,sun.latitude,sun.longitude);
   c.circle(at,11,rgb(0xffe7a0));
@@ -133,7 +161,7 @@ inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
   c.text(1070,355,20,"暗部 夜",p.muted);
   c.text(1050,660,17,"計算時刻",p.muted);
   c.text(1050,683,17,timeText(now,true),p.ink);
-  c.text(32,670,20,"Natural Earth / 太陽中心による昼夜境界の概算",p.muted);
+  c.text(32,670,20,"Natural Earth / Equal Earth / 太陽中心による昼夜境界の概算",p.muted);
 }
 
 inline constexpr const char* earthCategories[]={"全件","山火事","暴風雨","火山","洪水","その他"};

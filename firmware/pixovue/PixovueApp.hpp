@@ -1953,7 +1953,15 @@ class App {
           trafficRoutes += shared_.traffic.routes[i].status == tab5::TrafficRouteStatus::Ok;
         const unsigned news = shared_.news.itemCount;
         const bool indoor = shared_.indoor.temperatureValid || shared_.indoor.humidityValid;
+        const auto earth = earthPublished_;
+        const auto air = airQualityPublished_;
+        const auto space = spaceWeatherPublished_;
         xSemaphoreGive(lock_);
+        platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld\n",
+                                  earth && earth->meta.available, earth ? unsigned(earth->count) : 0u, (long long)(earth ? earth->meta.fetchedAt : 0),
+                                  air && air->meta.available, air ? unsigned(air->count) : 0u, (long long)(air ? air->meta.fetchedAt : 0),
+                                  space && space->meta.available, space && space->kp.valid, space && space->xrayValid,
+                                  space && space->solarWindValid, space && space->auroraValid, (long long)(space ? space->meta.fetchedAt : 0));
         platform_.serial().printf("PIXOVUE SCENES hourly=%u daily=%u markets=%u charts=%u indoor=%d history=%u news=%u traffic_enabled=%d routes=%u\n",
                                   hourly, daily, markets, charts, indoor, history, news, trafficEnabled_.load(), trafficRoutes);
       } else if (!overflow_ && !strcmp(serialLine_, "TRAFFICSTATUS")) {

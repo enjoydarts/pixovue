@@ -25,6 +25,18 @@ class RecordingCanvas final : public Canvas {
 int main() {
   using namespace scenerender;
   constexpr int64_t now=1798005600;
+  const equalearth::Viewport projection(824,412);
+  for(double latitude:{-90.0,-60.0,-23.4,0.0,36.2,60.0,90.0}){
+    const auto projected=equalearth::atLatitude(latitude);
+    const auto inverted=equalearth::atNorthing(projected.north);
+    assert(std::abs(inverted.latitude-latitude)<0.00001);
+    assert(std::abs(inverted.longitudeScale-projected.longitudeScale)<1e-9);
+  }
+  const auto reference=equalearth::atLatitude(47);
+  // PROJ's documented spherical example at 122° E, 47° N.
+  assert(std::abs(reference.longitudeScale*122*equalearth::radians-1.55)<0.01);
+  assert(std::abs(reference.north-0.89)<0.01);
+  assert(projection.x(equalearth::atLatitude(70),180)<projection.x(equalearth::atLatitude(0),180));
   assert(std::strcmp(aqiLabel(50),"良好")==0&&std::strcmp(aqiLabel(51),"中程度")==0);
   assert(std::strcmp(aqiLabel(100),"中程度")==0&&std::strcmp(aqiLabel(101),"敏感な人には注意")==0);
   assert(std::strcmp(aqiLabel(150),"敏感な人には注意")==0&&std::strcmp(aqiLabel(151),"不健康")==0);
