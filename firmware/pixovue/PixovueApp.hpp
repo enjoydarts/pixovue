@@ -3267,7 +3267,9 @@ class App {
           xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
         }else if(touch.y>platform_.display().height()-140){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
-      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&(controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
+      } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&
+                !(touchTravel_<24&&now-downAt_>=800)&&
+                (controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
         controller_.holdCurrent(now);
         if(touchTravel_>50){if(infraView_!=infra::View::Detail&&std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}}
         else if(infraView_==infra::View::World){
