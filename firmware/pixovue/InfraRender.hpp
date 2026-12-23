@@ -75,7 +75,7 @@ inline std::string elapsed(const Event& e){
   if(minutes>=60)return std::to_string(minutes/60)+"時間 "+std::to_string(minutes%60)+"分";
   return std::to_string(minutes)+"分";
 }
-inline constexpr home::Rect awsLink{420,12,96,52},worldLink{526,12,112,52},returnLink{462,12,160,52};
+inline constexpr home::Rect awsLink{420,12,96,52},returnLink{462,12,160,52};
 inline void navButton(Canvas& c,home::Rect rect,const char* label) {
   c.alphaRect(rect.x,rect.y+5,rect.w,rect.h-10,accent,22);
   c.alphaRect(rect.x+8,rect.y+rect.h-4,rect.w-16,2,accent,150);
@@ -89,7 +89,7 @@ inline void shell(Canvas& c,const char* title,const char* quality,const char* at
 }
 inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset=0,const uint8_t* const* cached=nullptr,const size_t* cachedSize=nullptr,bool stale=false) {
   shell(c,"サービス稼働",stale?"stale":s.quality,s.lastSuccess,w,h);
-  navButton(c,awsLink,"AWS");navButton(c,worldLink,"世界地図");
+  navButton(c,awsLink,"AWS");
   if(!s.available||!s.serviceCount){c.text(64,170,36,s.available?"登録サービスなし":"サービス状況を取得できません",ink);return;}
   const Service* important=nullptr;
   for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"major_outage")&&strcmp(s.services[i].observationKind,"fetch_error")&&strcmp(s.services[i].observationKind,"stale")){important=&s.services[i];break;}
@@ -201,7 +201,6 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
   c.circle({worldMapX+328,h-67},7,rgb(0x9d8aef));c.text(worldMapX+342,h-62,18,"公式地域障害",sub);
   c.circle({worldMapX+528,h-67},7,rgb(0x7cbfb9));c.text(worldMapX+542,h-62,18,"終了7日以内",sub);
   paragraph(c,32,h-62,18,340,1,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
-  navButton(c,returnLink,"一覧に戻る");
 }
 inline int worldCardAt(int x,int y) {
   for(int i=0;i<5;++i){const int top=100+i*108;if(x>=32&&x<400&&y>=top&&y<top+100)return i;}

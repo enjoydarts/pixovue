@@ -2025,7 +2025,8 @@ class App {
 #ifdef PIXOVUE_FIXTURE
       else if(!overflow_&&!strncmp(serialLine_,"INFRA ",6)){
         const char* name=serialLine_+6;
-        for(size_t i=0;i<settings_.rotation.size()&&controller_.scene()!=SceneId::Infra;++i)controller_.previous(now,available_);
+        const SceneId target=!strcmp(name,"WORLD")?SceneId::InfraWorld:SceneId::Infra;
+        for(size_t i=0;i<settings_.rotation.size()&&controller_.scene()!=target;++i)controller_.previous(now,available_);
         if(!controller_.paused())controller_.togglePause(now);
         if(!strcmp(name,"LIST"))infraView_=infra::View::Services;
         else if(!strcmp(name,"WORLD"))infraView_=infra::View::World;
@@ -3736,7 +3737,11 @@ class App {
           if(touchScene==SceneId::Infra||touchScene==SceneId::InfraWorld){
             xSemaphoreTake(lock_,portMAX_DELAY);
             infraView_=touchScene==SceneId::Infra?infra::View::Services:infra::View::World;
-            infraOffset_=0;
+            if(touchScene==SceneId::InfraWorld){
+              infraCountry_[0]=0;
+              infraWorldOffset_=0;
+              infraWorldPageAt_=now;
+            }else infraOffset_=0;
             if(touchScene==SceneId::Infra&&infraAutoPage_&&infraPublished_){
               const auto* incident=infra::incidentAt(*infraPublished_,infraAutoPage_-1);
               if(incident&&!strcmp(incident->id,displayedIncidentService_)){
@@ -3762,8 +3767,7 @@ class App {
         homeDetail_.touch(now);
         if(infraView_==infra::View::World){
           const int worldCard=infra::worldCardAt(touch.x,touch.y);
-          if(infra::returnLink.contains(touch.x,touch.y)){infraCountry_[0]=0;infraWorldOffset_=0;infraView_=infra::View::Services;}
-          else if(worldCard>=0){
+          if(worldCard>=0){
             const size_t index=infraWorldOffset_+size_t(worldCard);
             xSemaphoreTake(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
             const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
@@ -3775,7 +3779,29 @@ class App {
           }
           dirty_=true;
         }
-        else if(infraView_==infra::View::Services){if(touch.x>=948&&touch.y>=704&&touch.y<755){xSemaphoreTake(lock_,portMAX_DELAY);size_t count=infraPublished_?infraPublished_->serviceCount:0;xSemaphoreGive(lock_);infraOffset_=infraOffset_+12<count?infraOffset_+12:0;}else if(infra::worldLink.contains(touch.x,touch.y)){infraView_=infra::View::World;infraWorldOffset_=0;infraWorldPageAt_=now;}else if(infra::awsLink.contains(touch.x,touch.y)){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(const int card=infra::serviceCardAt(touch.x,touch.y);card>=0){const size_t i=infraOffset_+size_t(card);xSemaphoreTake(lock_,portMAX_DELAY);if(infraPublished_&&i<infraPublished_->serviceCount){if(!strcmp(infraPublished_->services[i].id,"aws")){infraAwsOffset_=0;infraView_=infra::View::Aws;}else if(infraPublished_->services[i].eventId[0]){openInfraDetailLocked(infraPublished_->services[i].eventId,infra::View::Services);}}xSemaphoreGive(lock_);}dirty_=true;}
+        else if(infraView_==infra::View::Services){
+          if(touch.x>=948&&touch.y>=704&&touch.y<755){
+            xSemaphoreTake(lock_,portMAX_DELAY);
+            const size_t count=infraPublished_?infraPublished_->serviceCount:0;
+            xSemaphoreGive(lock_);
+            infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
+          }else if(infra::awsLink.contains(touch.x,touch.y)){
+            infraAwsOffset_=0;
+            infraView_=infra::View::Aws;
+          }else if(const int card=infra::serviceCardAt(touch.x,touch.y);card>=0){
+            const size_t i=infraOffset_+size_t(card);
+            xSemaphoreTake(lock_,portMAX_DELAY);
+            if(infraPublished_&&i<infraPublished_->serviceCount){
+              const auto& service=infraPublished_->services[i];
+              if(!strcmp(service.id,"aws")){
+                infraAwsOffset_=0;
+                infraView_=infra::View::Aws;
+              }else if(service.eventId[0])openInfraDetailLocked(service.eventId,infra::View::Services);
+            }
+            xSemaphoreGive(lock_);
+          }
+          dirty_=true;
+        }
         else if(infraView_==infra::View::Aws){
           xSemaphoreTake(lock_,portMAX_DELAY);
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
