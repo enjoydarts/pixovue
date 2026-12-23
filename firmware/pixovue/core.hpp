@@ -18,8 +18,8 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20 };
-inline constexpr size_t kSceneCount = 21;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20, Satellite=21, DayNight=22 };
+inline constexpr size_t kSceneCount = 23;
 inline constexpr size_t kRotationCount = kSceneCount - 1;
 namespace settings_navigation {
 inline constexpr int kMenuPage=12;
@@ -33,9 +33,10 @@ constexpr int menuItemAt(int x,int y){
   if(col<0||col>1||x>=56+col*600+568)return -1;
   return row*2+col;
 }
+inline constexpr int kRowsPerPage=(kRotationCount+1)/2;
 constexpr int rotationRowHeight(int height){
   if(height<=200)return 1;
-  const int value=(height-200)/10;
+  const int value=(height-200)/kRowsPerPage;
   if(value<1)return 1;
   return value<60?value:60;
 }
@@ -43,13 +44,14 @@ constexpr int rotationRowAt(int y,int height,bool secondPage){
   const int rowHeight=rotationRowHeight(height);
   if(y<120)return -1;
   const int local=(y-120)/rowHeight;
-  return local<10?(secondPage?10:0)+local:-1;
+  const int index=(secondPage?kRowsPerPage:0)+local;
+  return local<kRowsPerPage&&index<int(kRotationCount)?index:-1;
 }
 enum class RotationAction : uint8_t { None, Toggle, Decrease, Increase, MoveUp, MoveDown };
 struct RotationRect { int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;} };
 constexpr RotationRect rotationActionRect(RotationAction action,int row,int height){
-  if(row<0||row>=20)return {};
-  const int rh=rotationRowHeight(height),local=row%10,y=120+local*rh+std::max(4,(rh-44)/2),h=std::max(24,rh-16);
+  if(row<0||row>=int(kRotationCount))return {};
+  const int rh=rotationRowHeight(height),local=row%kRowsPerPage,y=120+local*rh+std::max(4,(rh-44)/2),h=std::clamp(rh-10,24,44);
   switch(action){
     case RotationAction::Toggle:return {292,y,92,h};
     case RotationAction::Decrease:return {700,y,82,h};
@@ -244,7 +246,9 @@ struct Settings {
                                          {SceneId::Transit, false, 40},
                                          {SceneId::FuelPrices, false, 30},
                                          {SceneId::CostOfLiving, false, 40},
-                                         {SceneId::OutdoorConditions, false, 30}}};
+                                         {SceneId::OutdoorConditions, false, 30},
+                                         {SceneId::Satellite, false, 30},
+                                         {SceneId::DayNight, false, 30}}};
   SmartRotationConfig smartRotation{};
   DailyMonitorSettings daily{};
   bool nightEnabled = true;

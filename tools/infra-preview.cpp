@@ -226,7 +226,8 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
     };
     for(int view=0;view<3;++view) {
       Preview preview(low);scenerender::EarthUi ui;ui.view=view;ui.selected=earth.count?0:-1;
-      scenerender::earth(preview,earth,ui,now,dark);
+      if(view==0)scenerender::earth(preview,earth,ui,now,dark);
+      else scenerender::earthHome(preview,earth,ui,now,dark);
       constexpr const char* names[]={"earth-events","earth-satellite","earth-day-night"};
 #if PIXOVUE_HOME_PREVIEW
       if(view==0){
@@ -238,7 +239,7 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
         continue;
       }
 #endif
-      if(!save(preview,names[view]))return false;
+      if(!save(preview,names[view],view!=0))return false;
     }
     {
       Preview preview(low);auto withImage=earth;
@@ -247,15 +248,15 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
       std::strcpy(withImage.satellite.assetId,"synthetic-image");
       std::strcpy(withImage.satellite.attribution,"開発用合成画像 / TEST PATTERN");
       scenerender::EarthUi ui;ui.view=1;
-      scenerender::earth(preview,withImage,ui,now,dark,png.data(),png.size());
-      if(!save(preview,"earth-satellite-fixture"))return false;
-      Preview awaiting(low);scenerender::earth(awaiting,withImage,ui,now,dark);
-      if(!save(awaiting,"earth-satellite-awaiting"))return false;
+      scenerender::earthHome(preview,withImage,ui,now,dark,png.data(),png.size());
+      if(!save(preview,"earth-satellite-fixture",true))return false;
+      Preview awaiting(low);scenerender::earthHome(awaiting,withImage,ui,now,dark);
+      if(!save(awaiting,"earth-satellite-awaiting",true))return false;
       const uint8_t corrupt[]={0,1,2,3};
-      Preview failed(low);scenerender::earth(failed,withImage,ui,now,dark,corrupt,sizeof(corrupt));
-      if(!save(failed,"earth-satellite-corrupt"))return false;
-      Preview stale(low);scenerender::earth(stale,withImage,ui,now+3601,dark,png.data(),png.size());
-      if(!save(stale,"earth-satellite-expired"))return false;
+      Preview failed(low);scenerender::earthHome(failed,withImage,ui,now,dark,corrupt,sizeof(corrupt));
+      if(!save(failed,"earth-satellite-corrupt",true))return false;
+      Preview stale(low);scenerender::earthHome(stale,withImage,ui,now+3601,dark,png.data(),png.size());
+      if(!save(stale,"earth-satellite-expired",true))return false;
     }
     for(int metric=0;metric<3;++metric) {
       Preview preview(low);scenerender::AirUi ui;ui.metric=metric;

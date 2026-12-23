@@ -23,6 +23,7 @@ int main() {
   invalidRegion.daily.transitFixedRegion[2]='x';
   assert(!valid(invalidRegion));
   assert(defaults.brightnessPct == 55 && defaults.rotation[5].enabled && !defaults.rotation[6].enabled);
+  assert(!defaults.rotation[20].enabled && !defaults.rotation[21].enabled);
   assert(!defaults.disaster.tsunamiWarningSound&&!defaults.disaster.tsunamiAdvisorySound);
   assert(defaults.disaster.tsunamiWarningDay==40&&defaults.disaster.tsunamiWarningNight==25);
   defaults.disaster.tsunamiWarningSound=true;
@@ -44,7 +45,7 @@ int main() {
   assert(!restored.daily.transitAutoRegion&&!restored.daily.fuelAutoPrefecture);
   assert(!strcmp(restored.daily.transitFixedRegion,"13")&&!strcmp(restored.daily.fuelFixedPrefecture,"47"));
   assert(restored.smartRotation.outdoorForecastThreshold==31);
-  assert(restored.rotation.size() == 20 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.rotation.size() == 22 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   assert(restored.rotation[12].id==SceneId::InternetHealth&&!restored.rotation[12].enabled&&restored.rotation[12].seconds==30);
   assert(restored.rotation[13].id==SceneId::Earth&&!restored.rotation[13].enabled);
   assert(restored.rotation[14].id==SceneId::AirQuality&&!restored.rotation[14].enabled);
@@ -53,11 +54,13 @@ int main() {
   assert(restored.rotation[17].id==SceneId::FuelPrices&&!restored.rotation[17].enabled);
   assert(restored.rotation[18].id==SceneId::CostOfLiving&&!restored.rotation[18].enabled);
   assert(restored.rotation[19].id==SceneId::OutdoorConditions&&!restored.rotation[19].enabled);
+  assert(restored.rotation[20].id==SceneId::Satellite&&!restored.rotation[20].enabled);
+  assert(restored.rotation[21].id==SceneId::DayNight&&!restored.rotation[21].enabled);
   assert(encoded["rotation"].as<JsonArrayConst>().size() == 13);
   assert(encoded["rotationExtensions"].as<JsonArrayConst>().size() == 3);
-  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 4);
+  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 6);
   assert(encoded["rotationOrder"].as<JsonArrayConst>().size() == 16);
-  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 20);
+  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 22);
   JsonDocument baseEncoded;encodeLegacySettings(defaults,baseEncoded);std::string baseJson;serializeJson(baseEncoded,baseJson);
   assert(baseJson.size()<=2048&&baseEncoded["rotation"].as<JsonArrayConst>().size()==13);
   assert(baseEncoded["rotationExtensions"].as<JsonArrayConst>().size()==3);
@@ -79,9 +82,26 @@ int main() {
   for(size_t oldCount:{size_t(10),size_t(11),size_t(12)}){
     JsonDocument old;assert(!deserializeJson(old,roundTrip));old.remove("rotationExtensions");old.remove("rotationOrder");old.remove("dailyRotationExtensions");old.remove("dailyRotationOrder");auto oldEntries=old["rotation"].as<JsonArray>();while(oldEntries.size()>oldCount)oldEntries.remove(oldEntries.size()-1);
     std::string oldJson;serializeJson(old,oldJson);Settings converted;assert(decodeSettings(oldJson.data(),oldJson.size(),converted));
-    assert(converted.rotation.size()==20&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
+    assert(converted.rotation.size()==22&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
     assert(converted.rotation[0].id==SceneId::Clock&&converted.rotation[0].enabled&&converted.rotation[0].seconds==60);
     assert(converted.rotation[9].id==SceneId::Cost&&converted.rotation[10].id==SceneId::Infra&&converted.rotation[11].id==SceneId::InfraWorld);
+  }
+  // Old full settings had 20 rotation entries. New Earth views inherit the old Earth enabled state.
+  for (bool earthEnabled : {false, true}) {
+    JsonDocument oldEarthDoc;
+    encodeSettings(defaults, oldEarthDoc);
+    oldEarthDoc["rotationExtensions"][0]["enabled"] = earthEnabled;
+    auto oldDaily = oldEarthDoc["dailyRotationExtensions"].as<JsonArray>();
+    while (oldDaily.size() > 4) oldDaily.remove(oldDaily.size() - 1);
+    auto oldDailyOrder = oldEarthDoc["dailyRotationOrder"].as<JsonArray>();
+    while (oldDailyOrder.size() > 20) oldDailyOrder.remove(oldDailyOrder.size() - 1);
+    std::string oldEarthJson;
+    serializeJson(oldEarthDoc, oldEarthJson);
+    Settings migratedEarth;
+    assert(decodeSettings(oldEarthJson.data(), oldEarthJson.size(), migratedEarth));
+    assert(migratedEarth.rotation[13].enabled == earthEnabled);
+    assert(migratedEarth.rotation[20].id == SceneId::Satellite && migratedEarth.rotation[20].enabled == earthEnabled);
+    assert(migratedEarth.rotation[21].id == SceneId::DayNight && migratedEarth.rotation[21].enabled == earthEnabled);
   }
   assert(restored.smartRotation.enabled == false);
   defaults.smartRotation.enabled = true;

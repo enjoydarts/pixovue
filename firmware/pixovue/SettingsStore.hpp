@@ -13,7 +13,8 @@ namespace pixovue {
 inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
                                 "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health",
-                                "earth", "air_quality", "space_weather", "transit", "fuel_prices", "cost_of_living", "outdoor_conditions"};
+                                "earth", "air_quality", "space_weather", "transit", "fuel_prices", "cost_of_living", "outdoor_conditions",
+                                "satellite", "day_night"};
   const auto i = static_cast<unsigned>(id);
   return i < kSceneCount ? names[i] : "unknown";
 }
@@ -228,8 +229,9 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   const bool old12Rotation = entryCount == 12;
   const bool old13Rotation = entryCount == 13;
   const bool legacy16Rotation = entryCount == 16;
+  const bool oldDailyRotation = entryCount == s.rotation.size() - 2;
   const bool fullRotation = entryCount == s.rotation.size();
-  if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !fullRotation) return false;
+  if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !oldDailyRotation && !fullRotation) return false;
   size_t i = 0;
   for (auto row : entries) {
     auto& e = s.rotation[i++];
@@ -245,6 +247,13 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   if(legacy16Rotation){
     s.rotation[16]={SceneId::Transit,false,40};s.rotation[17]={SceneId::FuelPrices,false,30};
     s.rotation[18]={SceneId::CostOfLiving,false,40};s.rotation[19]={SceneId::OutdoorConditions,false,30};
+  }
+  if (oldDailyRotation) {
+    const auto earth = std::find_if(s.rotation.begin(), s.rotation.begin() + entryCount,
+                                    [](const RotationEntry& entry) { return entry.id == SceneId::Earth; });
+    const bool earthEnabled = earth != s.rotation.begin() + entryCount && earth->enabled;
+    s.rotation[entryCount] = {SceneId::Satellite, earthEnabled, 30};
+    s.rotation[entryCount + 1] = {SceneId::DayNight, earthEnabled, 30};
   }
   if(legacyRotation||old12Rotation||old13Rotation){
     // Normalize the pre-InternetHealth rotations first, then append the new
@@ -269,7 +278,13 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   JsonArrayConst dailyExtensions=d["dailyRotationExtensions"].as<JsonArrayConst>();
   if(!dailyExtensions.isNull()){
-    if(dailyExtensions.size()!=4)return false;
+    if(dailyExtensions.size()!=4 && dailyExtensions.size()!=6)return false;
+    if(dailyExtensions.size()==4){
+      const auto earth=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& entry){return entry.id==SceneId::Earth;});
+      const bool earthEnabled=earth!=s.rotation.end()&&earth->enabled;
+      s.rotation[s.rotation.size()-2]={SceneId::Satellite,earthEnabled,30};
+      s.rotation[s.rotation.size()-1]={SceneId::DayNight,earthEnabled,30};
+    }
     size_t index=16;
     for(JsonVariantConst row:dailyExtensions){
       if(!row.is<JsonObjectConst>()||!parseScene(row["id"]|"",s.rotation[index].id)||
@@ -279,7 +294,7 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   JsonArrayConst order = d["rotationOrder"].as<JsonArrayConst>();
   if (!order.isNull()) {
-    const size_t expected=order.size()==16?16:kRotationCount;
+    const size_t expected=order.size()==16?16:(order.size()==kRotationCount-2?kRotationCount-2:kRotationCount);
     if(order.size()!=expected)return false;
     std::array<RotationEntry, kRotationCount> ordered=s.rotation;
     std::array<bool, kSceneCount> seen{};
@@ -296,15 +311,19 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       if (existing == s.rotation.end()) return false;
       ordered[index++] = *existing;
     }
-    if(index==16){size_t outIndex=16;for(const auto& row:s.rotation)if(static_cast<unsigned>(row.id)>=17)ordered[outIndex++]=row;if(outIndex!=kRotationCount)return false;}
+    if(index==16){size_t outIndex=16;for(const auto& row:s.rotation)if(static_cast<unsigned>(row.id)>=17){if(outIndex>=ordered.size())return false;ordered[outIndex++]=row;}if(outIndex!=kRotationCount)return false;}
     s.rotation = ordered;
   }
   JsonArrayConst dailyOrder=d["dailyRotationOrder"].as<JsonArrayConst>();
   if(!dailyOrder.isNull()){
-    if(dailyOrder.size()!=kRotationCount)return false;
+    if(dailyOrder.size()!=kRotationCount && dailyOrder.size()!=kRotationCount-2)return false;
     std::array<RotationEntry,kRotationCount> ordered{};std::array<bool,kSceneCount> seen{};size_t index=0;
     for(JsonVariantConst item:dailyOrder){SceneId id{};if(!parseScene(item|"",id))return false;const auto numeric=static_cast<size_t>(id);if(numeric>=seen.size()||id==SceneId::Night||seen[numeric])return false;seen[numeric]=true;
       const auto existing=std::find_if(s.rotation.begin(),s.rotation.end(),[id](const RotationEntry& entry){return entry.id==id;});if(existing==s.rotation.end())return false;ordered[index++]=*existing;}
+    if(index==kRotationCount-2){
+      ordered[index++]=s.rotation[s.rotation.size()-2];
+      ordered[index++]=s.rotation[s.rotation.size()-1];
+    }
     s.rotation=ordered;
   }
   auto smart = d["smartRotation"];

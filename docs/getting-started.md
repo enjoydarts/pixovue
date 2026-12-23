@@ -26,7 +26,7 @@ make fw-pixovue-d1001
 | `fw-pixovue-d1001-rgb565` | `build/PixovueD1001Rgb565/` | RGB565 fallback profile. |
 | `fw-pixovue-d1001-fixture` | `build/PixovueD1001Fixture/` | Offline synthetic display and development fixture. |
 
-The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. `main` currently builds source version **2.9.3**. The build validates the version and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. Build the current source locally or download its CI artifacts. OTA packages are published for tagged releases on [GitHub Releases](https://github.com/enjoydarts/pixovue/releases). The manifest's `revision` identifies the supported D1001 board revision. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
+The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. `main` currently builds source version **2.10.0**. The build validates the version and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. Build the current source locally or download its CI artifacts. OTA packages are published for tagged releases on [GitHub Releases](https://github.com/enjoydarts/pixovue/releases). The manifest's `revision` identifies the supported D1001 board revision. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
 
 ## Flash the D1001
 
@@ -108,6 +108,7 @@ These commands write the partition table and audio data only. Do not use whole-c
 - Swipe left or right to select a scene. Automatic rotation resumes after the configured interval (120 seconds by default).
 - Tap a main panel to explore traffic incidents, service and network events, measurement breakdowns, Earth observations, air and space forecasts, rail routes, prices or outdoor trends. Use the upper-left button to close.
 - Weather, weekly forecasts, markets, indoor conditions, news and travel show their information directly. Tap outside drill-down targets to pause or resume rotation. Double-tap the same area to return to the clock while keeping the current pause state.
+- Earth events, satellite imagery and the day/night boundary have separate switches and durations. Upgrading from 2.9.x carries the Earth switch over to both new entries.
 - Service status starts with the overview. Each affected service then gets one page, ordered by major outage, partial outage and degraded performance. The pages share the scene duration with a six-second minimum per page. Tap the overview for the full list or an incident for its report when available.
 - During night mode, a tap can temporarily brighten the screen. Double-tap to show the normal rotating scenes for five minutes, after which the display returns to night mode.
 - Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
@@ -164,6 +165,7 @@ The firmware exposes read-only USB serial diagnostics:
 | --- | --- |
 | `STATUS` | Wi-Fi state, active scene, clock synchronization, memory and frame timing. |
 | `MAPSTATUS` | Journey map download readiness, image size and route point count. |
+| `DAYPREVIEW` | Temporarily leave the night clock for five minutes, as with a double tap. |
 | `INFRASTATUS` | Infrastructure data, HTTP result and available source counts. |
 | `DISASTERSTATUS` | Disaster-data and live early-warning reception status. |
 | `RESETSTATUS` | Uptime, recent reset classification and memory statistics. |

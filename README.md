@@ -5,11 +5,11 @@
 
 **A quiet, always-on dashboard for your desk, powered by an ESP32-P4.**
 
-Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, outdoor air quality, space weather, railway coverage, fuel prices, living costs and outdoor conditions. The display runs natively on the device and connects to an optional self-hosted API for live data.
+Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, satellite imagery, a day/night map, outdoor air quality, space weather, railway coverage, fuel prices, living costs and outdoor conditions. The display runs natively on the device and connects to an optional self-hosted API for live data.
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) on `main` currently reports **2.9.3**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware source:** [`VERSION`](VERSION) on `main` currently reports **2.10.0**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 

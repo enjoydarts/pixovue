@@ -278,7 +278,7 @@ class App {
   uint32_t infraDetailRequest_=0,infraDetailRetryAt_=0;
   uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
   std::atomic<int> infraHttp_{0};
-  std::atomic<unsigned> infraGateWaits_{0};
+  std::atomic<unsigned> infraNoResponse_{0};
   uint32_t infraLastGood_=0,infraNoticeUntil_=0;char infraNotice_[96]{};bool infraBaseline_=false;
   struct LogoCacheEntry {char hash[65]{};std::shared_ptr<const uint8_t> bytes;size_t size=0;uint32_t retryAt=0;};
   static constexpr size_t kInfraLogoCache=infra::kServices;
@@ -1114,7 +1114,7 @@ class App {
                                   1u << static_cast<unsigned>(SceneId::Cost),
                                   (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast)),
                                   1u << static_cast<unsigned>(SceneId::Traffic),
-                                  1u << static_cast<unsigned>(SceneId::Earth),
+                                  (1u << static_cast<unsigned>(SceneId::Earth)) | (1u << static_cast<unsigned>(SceneId::Satellite)),
                                   1u << static_cast<unsigned>(SceneId::AirQuality),
                                   1u << static_cast<unsigned>(SceneId::SpaceWeather),
                                   1u << static_cast<unsigned>(SceneId::Transit),
@@ -1166,6 +1166,11 @@ class App {
       if((mask&healthBit)&&!(previousMask&healthBit)){
         internetHealthNext=now;internetHealthFailures=0;
       }
+      const uint32_t satelliteBit=1u<<static_cast<unsigned>(SceneId::Satellite);
+      if((mask&satelliteBit)&&!(previousMask&satelliteBit)){
+        earthImageAt=next[7]=now;
+        earthImageFailures=0;
+      }
       previousMask = mask;
       bool acquired=infraPollDetail(endpoint,body);
       if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
@@ -1193,7 +1198,7 @@ class App {
               case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
               case 5: ok = publishWeather(body, result.length, generation, bit); break;
               case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval); break;
-              case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); break;
+              case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); if(ok)earthImageAt=millis(); break;
               case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit); break;
               case 9: ok = decodeScene(body, result.length, &App::spaceWeatherPublished_, generation, bit); break;
               case 10: ok = decodeDaily(body,result.length,&App::railwayPublished_,generation,bit,queryRevision); break;
@@ -1216,7 +1221,7 @@ class App {
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
         }
-        if ((mask & (1u << static_cast<unsigned>(SceneId::Earth))) && !ambientAuthBlocked_ &&
+        if ((mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - earthImageAt) >= 0) {
           std::shared_ptr<const scenedata::Earth> earth;
           xSemaphoreTake(lock_, portMAX_DELAY);
@@ -1259,13 +1264,10 @@ class App {
   void publishInfraSnapshot(const std::shared_ptr<infra::Snapshot>& fresh){xSemaphoreTake(lock_,portMAX_DELAY);infraLastGood_=millis();if(infraBaseline_&&infraNotice_[0]==0){for(size_t i=0;i<(infraPublished_?infraPublished_->serviceCount:0)&&!infraNotice_[0];++i)for(size_t j=0;j<fresh->serviceCount;++j)if(!strcmp(infraPublished_->services[i].id,fresh->services[j].id)&&strcmp(infraPublished_->services[i].severity,fresh->services[j].severity)){const bool bad=!strcmp(fresh->services[j].severity,"major_outage")||!strcmp(fresh->services[j].severity,"partial_outage");const bool oldBad=!strcmp(infraPublished_->services[i].severity,"major_outage")||!strcmp(infraPublished_->services[i].severity,"partial_outage");const bool currentKnown=strcmp(fresh->services[j].observationKind,"fetch_error")&&strcmp(fresh->services[j].observationKind,"stale");const bool recovered=oldBad&&!strcmp(fresh->services[j].severity,"operational");if(currentKnown&&(bad||recovered)){snprintf(infraNotice_,sizeof(infraNotice_),"%s: %s",fresh->services[j].name,bad?"障害状態へ変化":"復旧状態へ変化");infraNoticeUntil_=millis()+(bad?20000:8000);}break;}}infraBaseline_=true;const bool changed=!infraPublished_||strcmp(infraPublished_->revision,fresh->revision)||strcmp(infraPublished_->quality,fresh->quality);infraPublished_=fresh;if(changed)++infraRevision_;xSemaphoreGive(lock_);}
   miruba::FetchResult fetchInfraApi(const miruba::DeviceConfig& config,const char* path,esp_http_client_method_t method,
                                      uint8_t* body,size_t capacity,int timeout,miruba::transport::ContentMode contentMode=miruba::transport::ContentMode::Json){
-    // New monitoring requests yield to existing ambient and disaster acquisition.
-    const uint32_t started=millis();
-    while(miruba::transport::activeApiRequests.load()!=0||heap_caps_get_free_size(MALLOC_CAP_INTERNAL)<96*1024){
-      if(millis()-started>8000){++infraGateWaits_;return {};}
-      vTaskDelay(pdMS_TO_TICKS(200));
-    }
+    // Reuse the shared API mutex, OTA guard and EEW priority check. The
+    // response buffer is already in PSRAM, like other ambient requests.
     auto response=fetchApiGated(config,path,method,body,capacity,timeout,contentMode);
+    if(!response.status)++infraNoResponse_;
     infraHttp_=response.status;return response;
   }
   // Selection and request state are protected by lock_. The request counter
@@ -1968,6 +1970,13 @@ class App {
             ambientAuthBlocked_ ? "auth-error" : ambientEndpoint_.configured() ? "configured" : "unconfigured",
             chimeFailed_ ? "unavailable" : chimeEnabled_ ? "enabled" : "off");
       }
+      else if (!overflow_ && !strcmp(serialLine_, "DAYPREVIEW")) {
+        // Same five-minute wake window as a night-clock double tap.
+        const bool awake=!settingsOpen_&&!diagnosticOpen_&&!otaBusy_.load()&&
+          !eewDetail_&&!disasterDetail_&&!disasterBanner_&&controller_.beginDayOverride(millis());
+        if(awake)dirty_=true;
+        platform_.serial().printf("PIXOVUE DAYPREVIEW started=%u\n",unsigned(awake));
+      }
       else if (!overflow_ && !strcmp(serialLine_, "SMARTSTATUS")) {
         size_t candidate=0;
         for(size_t i=0;i<kSceneCount;++i)if(available_[i]&&smartCachedInput_.priority[i]>smartCachedInput_.priority[candidate])candidate=i;
@@ -1996,7 +2005,7 @@ class App {
           if(i>=pageStart&&i<pageStart+12){++pageTargets;pageReady+=ready;}
         }
         for(const auto& entry:infraLogos_)if(entry.bytes)payloadBytes+=entry.size;
-        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d gate_waits=%u mask=%x internal_largest=%lu logos=%u detail_ready=%u detail_failed=%u logo_targets=%u logo_ready=%u page_targets=%u page_ready=%u logo_downloads=%u logo_payload_bytes=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(pageStart/12+1),infraHttp_.load(),infraGateWaits_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})),unsigned(infraDetailReady_),unsigned(infraDetailFailed_),logoTargets,logoReady,pageTargets,pageReady,infraLogoDownloads_,static_cast<unsigned long>(payloadBytes));
+        platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d no_response=%u mask=%x internal_largest=%lu logos=%u detail_ready=%u detail_failed=%u logo_targets=%u logo_ready=%u page_targets=%u page_ready=%u logo_downloads=%u logo_payload_bytes=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(pageStart/12+1),infraHttp_.load(),infraNoResponse_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})),unsigned(infraDetailReady_),unsigned(infraDetailFailed_),logoTargets,logoReady,pageTargets,pageReady,infraLogoDownloads_,static_cast<unsigned long>(payloadBytes));
         xSemaphoreGive(lock_);
       }
       else if (!overflow_ && !strcmp(serialLine_,"HEALTHSTATUS")) {
@@ -2070,7 +2079,11 @@ class App {
         const unsigned news = shared_.news.itemCount;
         const bool indoor = shared_.indoor.temperatureValid || shared_.indoor.humidityValid;
         const auto earth=earthPublished_;const auto air=airQualityPublished_;const auto space=spaceWeatherPublished_;
+        const bool matching=earth&&earthImage_&&earth->satellite.assetId[0]&&!strcmp(earth->satellite.assetId,earthImageId_);
+        const size_t imageBytes=matching?earthImageSize_:0;
         xSemaphoreGive(lock_);
+        platform_.serial().printf("PIXOVUE EARTH satellite=%u day_night=%u image_bytes=%u\n",
+          unsigned(enabled(SceneId::Satellite)),unsigned(enabled(SceneId::DayNight)),unsigned(imageBytes));
         platform_.serial().printf("PIXOVUE SCENES hourly=%u daily=%u markets=%u charts=%u indoor=%d history=%u news=%u traffic_enabled=%d routes=%u\n",
                                   hourly, daily, markets, charts, indoor, history, news, trafficEnabled_.load(), trafficRoutes);
         platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld\n",
@@ -2210,6 +2223,8 @@ class App {
     available_[0] = true;
     available_[static_cast<unsigned>(SceneId::InternetHealth)] = enabled(SceneId::InternetHealth);
     available_[static_cast<unsigned>(SceneId::Earth)] = enabled(SceneId::Earth);
+    available_[static_cast<unsigned>(SceneId::Satellite)] = enabled(SceneId::Satellite);
+    available_[static_cast<unsigned>(SceneId::DayNight)] = enabled(SceneId::DayNight)&&trusted_;
     available_[static_cast<unsigned>(SceneId::AirQuality)] = enabled(SceneId::AirQuality);
     available_[static_cast<unsigned>(SceneId::SpaceWeather)] = enabled(SceneId::SpaceWeather);
     available_[static_cast<unsigned>(SceneId::Transit)] = enabled(SceneId::Transit);
@@ -2831,9 +2846,9 @@ class App {
       if(hit.action==settings_navigation::RotationAction::Toggle){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}
       else if(hit.action==settings_navigation::RotationAction::Decrease)row.seconds=std::max<int>(10,row.seconds-5);
       else if(hit.action==settings_navigation::RotationAction::Increase)row.seconds=std::min<int>(600,row.seconds+5);
-      else {const int target=hit.row+(hit.action==settings_navigation::RotationAction::MoveUp?-1:1);if(target>=0&&target<20){
+      else {const int target=hit.row+(hit.action==settings_navigation::RotationAction::MoveUp?-1:1);if(target>=0&&target<int(kRotationCount)){
         std::swap(row,draft_.rotation[target]);
-        settingsPage_=target<10?0:11;
+        settingsPage_=target<settings_navigation::kRowsPerPage?0:11;
       }}
       return;
     }
@@ -3355,6 +3370,8 @@ class App {
         str(d.trafficObserved);
         break;
       case SceneId::Earth:
+      case SceneId::Satellite:
+      case SceneId::DayNight:
       case SceneId::AirQuality:
       case SceneId::SpaceWeather:
       case SceneId::Transit:
@@ -4015,7 +4032,7 @@ class App {
     }
     const bool timed = scene == SceneId::Clock || scene == SceneId::Night;
     const bool phaseChanged = themePhase(minute) != lastPhase_;
-    const bool monitorScene = scene==SceneId::Earth||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
+    const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
     const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
                          revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue;
@@ -4091,12 +4108,23 @@ class App {
 
           renderedView_=sceneName(scene);
         }
-        else if(scene==SceneId::Earth||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather){
+        else if(scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather){
           std::shared_ptr<const scenedata::Earth> earth;std::shared_ptr<const scenedata::AirQuality> air;std::shared_ptr<const scenedata::SpaceWeather> space;
           std::shared_ptr<const uint8_t> image;size_t imageSize=0;char imageId[65]{};
           xSemaphoreTake(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));xSemaphoreGive(lock_);
           const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
-          if(scene==SceneId::Earth){static const scenedata::Earth empty{};const bool matching=image&&earth&&earth->satellite.assetId[0]&&!std::strcmp(earth->satellite.assetId,imageId);if(homeDetail_.activeFor(scene))scenerender::earth(canvas,earth?*earth:empty,earthUi_,epoch,dark,matching?image.get():nullptr,matching?imageSize:0);else scenerender::earthHome(canvas,earth?*earth:empty,earthUi_,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);}
+          if(scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight){
+            static const scenedata::Earth empty{};
+            const auto& dataEarth=earth?*earth:empty;
+            if(scene==SceneId::Earth&&homeDetail_.activeFor(scene)){
+              scenerender::earth(canvas,dataEarth,earthUi_,epoch,dark);
+            }else{
+              auto view=scene==SceneId::Earth?earthUi_:scenerender::EarthUi{};
+              view.view=scene==SceneId::Satellite?1:scene==SceneId::DayNight?2:0;
+              const bool matching=scene==SceneId::Satellite&&image&&dataEarth.satellite.assetId[0]&&!std::strcmp(dataEarth.satellite.assetId,imageId);
+              scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
+            }
+          }
           else if(scene==SceneId::AirQuality){static const scenedata::AirQuality empty{};if(homeDetail_.activeFor(scene))scenerender::air(canvas,air?*air:empty,airUi_,epoch,dark);else scenerender::airHome(canvas,air?*air:empty,airUi_,epoch,dark,disasterBanner_);}
           else {static const scenedata::SpaceWeather empty{};if(homeDetail_.activeFor(scene))scenerender::space(canvas,space?*space:empty,spaceUi_,epoch,dark);else scenerender::spaceHome(canvas,space?*space:empty,spaceUi_,epoch,dark,disasterBanner_);}
           lastSolarBucket_=epoch/300;

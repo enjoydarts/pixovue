@@ -16,5 +16,6 @@ for scene in transit transit-favorites transit-coverage fuel-prices fuel-compari
   cp "$src/daily/$scene-light-rgb888.png" "$dest/$scene.png"
 done
 cp "$src/daily/transit-local-light-rgb888.png" "$dest/transit-regional.png"
+cp "$src/earth/earth-satellite-fixture-light-rgb888.png" "$dest/earth-satellite.png"
 cp "$src/daily/cost-cpi-light-rgb888.png" "$dest/cpi.png"
 cp "$src/audit-health/internet-health-ipv4-rgb888.png" "$dest/internet-health.png"

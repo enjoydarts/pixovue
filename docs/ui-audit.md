@@ -19,7 +19,7 @@ These outcomes describe software and host-preview evidence. They do not claim ph
 
 ## Scene and screenshot inventory
 
-Pixovue has 21 normal scenes. The 28 checked-in gallery images include scene examples, detail/subview examples, and four disaster overlays; they are not one image per scene. “Code review” means the screen’s renderer and controls were inspected in source, without claiming an individually inspected screenshot for that state.
+Pixovue has 23 normal scenes. The 29 checked-in gallery images include scene examples, detail/subview examples, and four disaster overlays; they are not one image per scene. “Code review” means the screen’s renderer and controls were inspected in source, without claiming an individually inspected screenshot for that state.
 
 | Scene | Public screenshot(s) | Main controls or subviews | Data source or basis |
 | --- | --- | --- | --- |
@@ -37,7 +37,9 @@ Pixovue has 21 normal scenes. The 28 checked-in gallery images include scene exa
 | Infra | `services.png`, `service-incident.png` | Service overview and affected services | Official provider status sources; optional authorized/passive sources |
 | InfraWorld | `world.png` | Global report map, official events and Radar observations | Official status sources and Cloudflare Radar |
 | Internet Health | `internet-health.png` | IPv4/IPv6, country selection, Root A/F/K | RIPE Atlas aggregate observations; the gallery uses synthetic data |
-| Earth | `earth-events.png`, `earth-day-night.png` | Natural events and day/night views; satellite imagery is an optional view | NASA EONET, NASA GIBS when configured, local solar calculation |
+| Earth | `earth-events.png` | Natural events and individual observations | NASA EONET |
+| Satellite | `earth-satellite.png` | Infrared image and observation time | NASA GIBS when configured, synthetic pattern in the gallery |
+| Day and night | `earth-day-night.png` | Solar position and illuminated areas | Local calculation and Natural Earth outlines |
 | Air Quality | `air-quality.png` | AQI, PM2.5 and PM10 forecast views | Open-Meteo and CAMS model data |
 | Space Weather | `space-weather.png`, `space-aurora.png` | Space-weather products and aurora model | NOAA Space Weather Prediction Center |
 | Transit | `transit.png`, `transit-coverage.png`, `transit-regional.png`, `transit-favorites.png` | Nationwide coverage, regional list and saved favorites | MLIT railway registry; eligible operator reports when configured |
@@ -48,7 +50,7 @@ Pixovue has 21 normal scenes. The 28 checked-in gallery images include scene exa
 ### Detail views and data gaps
 
 - Weather, weekly forecasts, markets, indoor conditions, news and travel have no separate detail screen. The 11 remaining detail entries reserve a 128 × 68 px close button at the top left. Their titles begin at x 184. The time, Wi-Fi and battery remain on the right.
-- The Earth overview projects events and the day/night boundary into a 736 × 368 px map. The satellite image retains a square aspect ratio.
+- The Earth and day/night scenes use separate 736 × 368 px maps. The satellite image retains a square aspect ratio.
 - Indoor charts connect consecutive samples with solid segments and separated samples with dashes. No intermediate readings are generated. The sparse test uses six observations over 24 bins.
 - Traffic uses measured line widths and available height. A delay or restriction graphic reserves its own column. Without that graphic the description can use the full width.
 - Emergency overlays keep urgency colors, attribution and separate stop/acknowledge actions. The intensity map has a dedicated synthetic preview in both color modes.
@@ -62,14 +64,14 @@ Pixovue has 21 normal scenes. The 28 checked-in gallery images include scene exa
 | Tsunami warning | `tsunami-warning.png` | Coastal forecast areas and expected heights; DMDATA.JP/JMA data |
 | Typhoon map | `typhoon-map.png` | Track and forecast positions; JMA data |
 
-These overlays are independent of the 21 normal scenes. Disaster information is supplementary and does not replace official JMA or local-authority instructions. Training screenshot values and times are fictional.
+These overlays are independent of the 23 normal scenes. Disaster information is supplementary and does not replace official JMA or local-authority instructions. Training screenshot values and times are fictional.
 
 ### Settings and auxiliary UI
 
 | Page | Controls and verification scope |
 | --- | --- |
 | 12 | Menu, twelve destinations, previous and next order, gesture help |
-| 0, 11 | Two lists of ten scenes, enable switch, availability, duration, movement across pages |
+| 0, 11 | Two lists of eleven scenes, enable switch, availability, duration, movement across pages |
 | 1 | Display, brightness, scheduled night, Wi-Fi, integration and reset |
 | 2 | Quality mode, dithering, output and diagnostic entry |
 | 8, 9 | Smart rotation mode, limits, rule priority and WBGT threshold |
@@ -83,11 +85,11 @@ All 13 settings pages were rendered using synthetic state and the shared firmwar
 
 ## Evidence and limits
 
-- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 304 updated render traces produced zero findings under the same text checks. The 305 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
-- The 332 entries include 326 matched views, four new price-list renders and two incident images. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
+- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 304 updated render traces produced zero findings under the same text checks. The 281 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
+- The 333 entries include 326 matched views, four new price-list renders, two incident images and one satellite test pattern. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
 - Ambient home renders and detail renders were reviewed as separate display modes.
 - The four disaster gallery images were visually inspected as synthetic training examples.
-- The 28 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.
+- The 29 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.
 - The host preview uses the firmware renderer, bundled fonts and synthetic fixtures at 1280 × 800. RGB888 and RGB565 output are available. A host image is not a measurement of the physical panel.
 - Host traces cannot verify touch response, physical panel contrast, real-world legibility, timing or live provider availability.
 - Repository sources and fixtures contain no production credentials or private provider responses. Availability and freshness of live providers depend on deployment configuration.
@@ -119,4 +121,4 @@ To compare local design references, pass a directory as the second argument. It 
 SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mjs build/ui-audit /path/to/local-mocks
 ```
 
-`sh tools/ui-gallery.sh` copies only the 28 explicitly listed synthetic images from the latest `build/ui-audit/after/` folders into `docs/screenshots/`. It does not copy private references or comparison images.
+`sh tools/ui-gallery.sh` copies only the 29 explicitly listed synthetic images from the latest `build/ui-audit/after/` folders into `docs/screenshots/`. It does not copy private references or comparison images.

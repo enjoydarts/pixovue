@@ -34,7 +34,6 @@ using controls::button;
 using controls::tabBar;
 using controls::tabAt;
 inline constexpr Rect earthMap{32, 142, 824, 412};
-inline constexpr Rect solarMap{32, 135, 1000, 500};
 inline std::string timeText(int64_t epoch, bool utc = false) {
   if (epoch <= 0) return "未確認";
   const time_t at = static_cast<time_t>(epoch + (utc ? 0 : 9*3600));
@@ -96,13 +95,9 @@ inline void world(Canvas& c, const Palette& p, Rect map, bool dark, bool ambient
   }
   c.captureCachedRegion(key,map.x,map.y,map.w,map.h);
 }
-inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
-  world(c,p,solarMap,dark);
+inline void solarOverlay(Canvas& c,Rect solarMap,int64_t now) {
   const auto sun=solar::subsolar(now);
-  if (!sun.valid) {
-    c.text(532,380,35,"時刻を確認できません",p.ink,false,true);
-    return;
-  }
+  if(!sun.valid)return;
   // Invert each projected screen row, then compute the longitude interval
   // where the solar centre is above the geometric horizon.
   const equalearth::Viewport view(solarMap.w,solarMap.h);
@@ -131,23 +126,15 @@ inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
       shade(west,start);west=std::max(west,end);
     }
     shade(west,180);
+    for(int sign:{-1,1}){
+      const double lon=std::remainder(sun.longitude+sign*daylight,360.0);
+      const int x=std::clamp(int(std::lround(view.x(row,lon))),0,solarMap.w-2);
+      c.rect(solarMap.x+x,solarMap.y+y,2,1,home::caution);
+    }
   }
   const Point at=project(solarMap,sun.latitude,sun.longitude);
   c.circle(at,11,rgb(0xffe7a0));
   c.circle(at,5,rgb(0xef9648));
-  c.rect(1050,142,2,484,p.grid);
-  c.text(1070,175,28,"太陽直下点",p.ink);
-  c.text(1070,236,22,"緯度",p.muted);
-  c.text(1070,284,38,number(sun.latitude,1)+"°",p.ink);
-  c.text(1070,340,22,"経度",p.muted);
-  c.text(1070,388,38,number(sun.longitude,1)+"°",p.ink);
-  c.circle({1080,444},8,rgb(0xffe7a0));
-  c.circle({1080,482},8,p.land);
-  c.text(1104,452,23,"明部 昼",p.muted);
-  c.text(1104,490,23,"暗部 夜",p.muted);
-  c.text(1070,555,21,"計算時刻",p.muted);
-  home::label(c,1070,590,185,timeText(now,true),21,p.ink);
-  c.text(32,670,20,"Natural Earth / Equal Earth / 太陽中心による昼夜境界の概算",p.muted);
 }
 
 inline constexpr const char* earthCategories[]={"全件","山火事","暴風雨","火山","洪水","その他"};
@@ -269,34 +256,11 @@ inline const char* satelliteImageLabel(SatelliteImageState state){
     default:return "衛星画像未取得";
   }
 }
-inline void satellite(Canvas& c,const Palette& p,const scenedata::Satellite& sat,int64_t now,const uint8_t* image,size_t bytes) {
-  c.rect(656,148,2,510,p.grid);
-  const bool imageAvailable=image&&bytes;
-  const bool imageDisplayed=satelliteMetadataValid(sat,now)&&imageAvailable&&c.mapPng(86,146,512,512,image,bytes);
-  const auto state=satelliteImageState(sat,now,imageAvailable,imageDisplayed);
-  if(state!=SatelliteImageState::Current&&state!=SatelliteImageState::Past) {
-    c.rect(86,146,512,512,p.sea);
-    c.text(342,390,30,satelliteImageLabel(state),p.ink,false,true);
-    c.text(342,432,19,"自然現象・昼夜境界は表示できます",p.muted,false,true);
-  }
-
-  c.text(710,176,24,"静止気象衛星",p.ink);
-  c.text(710,240,48,"ひまわり / 赤外",p.ink);
-  c.text(710,289,25,"アジア・西太平洋  /  部分域",p.muted);
-  c.text(710,369,23,"観測時刻",p.muted);
-  c.text(710,429,48,timeText(sat.observedAt),p.ink);
-  c.text(710,476,28,satelliteImageLabel(state),state==SatelliteImageState::Current?p.accent:p.muted);
-  c.text(710,540,23,"赤外輝度画像 / 可視カラーではありません",p.muted);
-  paragraph(c,710,592,22,500,3,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT",p.muted);
-}
 inline void earth(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0) {
   const auto p=palette(dark);
-  heading(c,p,"地球観測 / EARTH MONITOR","自然現象・静止衛星・太陽による昼夜境界",home::Tone::Green);
-  if(ui.view==1) satellite(c,p,s.satellite,now,image,bytes);
-  else if(ui.view==2) dayNight(c,p,now,dark);
-  else earthEvents(c,p,s,ui,now,dark);
-  constexpr const char* labels[]={"自然現象","衛星画像","昼夜境界"};
-  tabBar(c,p,labels,ui.view);
+  (void)image;(void)bytes;
+  heading(c,p,"地球観測 / EARTH MONITOR","自然現象・NASA EONET",home::Tone::Green);
+  earthEvents(c,p,s,ui,now,dark);
 }
 inline int earthHomeCategoryAt(const scenedata::Earth& data,int column){
   if(column<0||column>=3||!data.meta.available)return -1;
@@ -309,28 +273,49 @@ inline int earthHomeCategoryAt(const scenedata::Earth& data,int column){
 inline constexpr Rect earthHomeMap{480,110,736,368};
 inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0,bool notificationVisible=false){
   home::background(c,home::Tone::Green,dark);const bool available=earthDataVisible(s,now);
-  home::header(c,"地球観測","自然現象・衛星画像・昼夜境界");
-  const auto area=ui.view==1?Rect{798,108,376,376}:earthHomeMap;
+  if(ui.view==1){
+    home::header(c,"衛星画像","ひまわり / 赤外輝度画像");
+    const auto& sat=s.satellite;
+    const bool ok=image&&bytes&&satelliteMetadataValid(sat,now)&&c.mapPng(704,142,512,512,image,bytes);
+    const auto state=satelliteImageState(sat,now,image&&bytes,ok);
+    if(!ok){
+      c.circle({960,390},160,rgb(0x233e49));
+      c.circle({960,390},149,rgb(0x122d39));
+      c.text(960,406,42,"--",home::muted,false,true);
+    }
+    home::label(c,64,262,580,"ひまわり",76,home::ink);
+    home::label(c,64,344,580,"アジア・西太平洋",36,home::muted);
+    home::label(c,64,438,580,satelliteImageLabel(state),32,ok?home::normal:home::muted);
+    c.alphaRect(64,505,568,2,home::muted,55);
+    home::label(c,64,579,560,ok?"観測時刻":"観測時刻 未確認",26);
+    home::label(c,64,653,560,ok?timeText(sat.observedAt):"--",49,home::ink);
+    home::footer(c,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT",notificationVisible);
+    return;
+  }
+  const auto area=earthHomeMap;
   auto colors=palette(dark);
   colors.sea=rgb(dark?0x10262f:0x15323c);
   colors.land=rgb(dark?0x436761:0x59857d);
   colors.grid=rgb(dark?0x253e44:0x2c4b52);
-  if(ui.view!=1)world(c,colors,area,dark,true);
-  if(ui.view==1){const bool ok=image&&bytes&&satelliteMetadataValid(s.satellite,now)&&c.mapPng(area.x,area.y,area.w,area.h,image,bytes);
-    home::label(c,64,280,620,"衛星画像",64,home::ink);
-    if(ok)home::label(c,64,366,620,timeText(s.satellite.observedAt),32);
-    home::label(c,64,434,620,std::string("衛星画像 / ")+satelliteImageLabel(satelliteImageState(s.satellite,now,image&&bytes,ok)),23,ok?home::normal:home::muted);
-  }else if(ui.view==2){
-    home::label(c,64,280,384,"昼夜境界",64,home::ink);
-    home::label(c,64,366,384,timeText(now),32);
-    home::label(c,64,434,384,"昼夜境界 / 太陽位置から計算",24,home::muted);
+  world(c,colors,area,dark,true);
+  if(ui.view==2){
+    home::header(c,"昼夜境界","太陽位置から算出");
+    solarOverlay(c,area,now);
     const auto sun=solar::subsolar(now);
-    if(sun.valid){const equalearth::Viewport view(area.w,area.h);const double declination=sun.latitude*solar::radians;
-      for(int sign:{-1,1}){Point previous{};bool prior=false;for(int lat=-88;lat<=88;lat+=2){const double latitude=lat*solar::radians,den=std::cos(latitude)*std::cos(declination);if(std::abs(den)<1e-6){prior=false;continue;}const double q=-std::sin(latitude)*std::sin(declination)/den;if(std::abs(q)>1){prior=false;continue;}const double hour=std::acos(std::clamp(q,-1.0,1.0))/solar::radians;const double longitude=std::clamp(sun.longitude+sign*hour,-180.0,180.0);const auto row=equalearth::atLatitude(lat);Point at{area.x+int(std::lround(view.x(row,longitude))),area.y+int(std::lround(view.y(row)))};if(prior)c.line(previous,at,home::caution,2);previous=at;prior=true;}}
-      c.circle(project(area,sun.latitude,sun.longitude),6,rgb(0xffe7a0));
-    }
+    home::label(c,64,238,380,"太陽直下点",37,home::muted);
+    home::label(c,64,326,380,sun.valid?number(sun.latitude,1)+"°":"--",66,home::ink);
+    home::label(c,64,418,380,sun.valid?number(sun.longitude,1)+"°":"--",66,home::ink);
+    c.text(340,325,26,"緯度",home::muted);
+    c.text(340,417,26,"経度",home::muted);
+    home::divider(c);
+    home::column(c,0,3,"昼夜境界","明部 昼","暗部 夜");
+    home::column(c,1,3,"計算時刻",timeText(now));
+    home::column(c,2,3,"世界時",timeText(now,true));
+    home::footer(c,"Natural Earth / Equal Earth / 太陽中心による昼夜境界の概算",notificationVisible);
+    return;
   }
-  else{
+  home::header(c,"地球観測","自然現象 / NASA EONET");
+  {
     int index=ui.selected;
     if(index<0 || index>=s.count || !earthMatch(s.events[index],ui.category)) {
       index=-1;
@@ -356,11 +341,9 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
     else if(category){for(size_t i=0;i<s.count;++i)if(eventCategory(s.events[i].category)==category)++count;}
     home::column(c,col,3,earthCategories[category],std::to_string(count),"公開事象",home::ink);
   }
-  if(ui.view==1 && s.satellite.attribution[0])home::footer(c,s.satellite.attribution,notificationVisible);
-  else home::footer(c,std::string("NASA EONET / ")+(available?"取得 "+timeText(s.meta.fetchedAt):"自然現象データ未取得"),notificationVisible);
+  home::footer(c,std::string("NASA EONET / ")+(available?"取得 "+timeText(s.meta.fetchedAt):"自然現象データ未取得"),notificationVisible);
 }
 inline bool touchEarth(const scenedata::Earth& s,EarthUi& ui,int x,int y) {
-  if(const int tab=tabAt(x,y,3);tab>=0) {ui.view=tab;return true;}
   if(ui.view!=0) return false;
   if(const int category=rowButtonAt({32,567,816,48},x,y,6);category>=0) {
     ui.category=category;ui.page=0;ui.selected=-1;return true;

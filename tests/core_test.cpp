@@ -46,13 +46,20 @@ int main() {
   assert(settings_navigation::adjacent(7,1)==7&&settings_navigation::adjacent(12,-1)==settings_navigation::kMenuPage);
   assert(settings_navigation::menuItemAt(56,145)==0&&settings_navigation::menuItemAt(656,145)==1);
   assert(settings_navigation::menuItemAt(624,145)==-1&&settings_navigation::menuItemAt(56,217)==-1);
-  assert(settings_navigation::rotationRowHeight(800)==60);
-  assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(719,800,true)==19);
+  assert(settings_navigation::rotationRowHeight(800)==54);
+  assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(713,800,true)==21);
   assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(720,800,true)==-1);
+  for(int index=0;index<int(kRotationCount);++index){
+    using namespace settings_navigation;
+    const auto r=rotationActionRect(RotationAction::Toggle,index,800);
+    assert(r.h>=44&&r.y+r.h<=720);
+    assert(rotationActionAt(r.x,r.y,800,index>=kRowsPerPage).row==index);
+  }
+  assert(!home::hasDetail(SceneId::Satellite)&&!home::hasDetail(SceneId::DayNight));
   const auto minus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Decrease,0,800);
   const auto plus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Increase,0,800);
-  const auto up=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveUp,10,800);
-  const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,10,800);
+  const auto up=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveUp,11,800);
+  const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,11,800);
   assert(settings_navigation::rotationActionAt(minus.x+1,minus.y+1,800,false).action==settings_navigation::RotationAction::Decrease);
   assert(settings_navigation::rotationActionAt(plus.x+1,plus.y+1,800,false).action==settings_navigation::RotationAction::Increase);
   assert(settings_navigation::rotationActionAt(up.x+1,up.y+1,800,true).action==settings_navigation::RotationAction::MoveUp);

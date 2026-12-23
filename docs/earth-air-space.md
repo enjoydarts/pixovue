@@ -1,6 +1,8 @@
 # Earth, Air Quality and Space Weather
 
-These opt-in monitors extend the normal display rotation. The device receives authenticated, normalized snapshots from the Pixovue API. New scenes and Smart Rotation are disabled in the default device configuration, including when older saved settings are migrated.
+Earth observations, satellite imagery and the day/night boundary are separate rotation entries. Each has independent timing, order and visibility. On upgrade from 2.9.x, both new entries inherit the Earth setting and start at 30 seconds. New installations leave them disabled.
+
+Natural events and satellite imagery share a metadata request. Image downloads run only when the satellite scene is enabled. The day/night view runs locally using the synchronized clock.
 
 ## Earth Monitor
 

@@ -311,7 +311,7 @@ inline void background(Canvas& c,Tone tone,bool dark=false,int width=1280,int he
 inline Tone sceneTone(SceneId scene) {
   switch(scene) {
     case SceneId::Clock:case SceneId::Weather:case SceneId::Forecast:case SceneId::OutdoorConditions:return Tone::Sky;
-    case SceneId::Indoor:case SceneId::Earth:case SceneId::Transit:return Tone::Green;
+    case SceneId::Indoor:case SceneId::Satellite:case SceneId::DayNight:case SceneId::Earth:case SceneId::Transit:return Tone::Green;
     case SceneId::Markets:case SceneId::Cost:case SceneId::CostOfLiving:case SceneId::FuelPrices:return Tone::Finance;
     default:return Tone::Blue;
   }
@@ -745,9 +745,11 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     }
     case SceneId::Night:
       break;
+    case SceneId::Satellite:
+    case SceneId::DayNight:
     case SceneId::Earth:
       detailBackground(c,width,height,s,nightTheme);
-      c.text(184,64,36,"地球観測",foreground);
+      c.text(184,64,36,s==SceneId::Satellite?"衛星画像":s==SceneId::DayNight?"昼夜境界":"地球観測",foreground);
       c.text(184,86,20,"データを読み込み中",secondary);
       break;
     case SceneId::AirQuality:

@@ -40,7 +40,9 @@ The gallery uses the native home renderer with synthetic world and country data.
 | **Earth day and night** | **Space weather** |
 | ![Calculated day and night boundary](screenshots/earth-day-night.png) | ![Synthetic space weather observations](screenshots/space-weather.png) |
 
-![Synthetic OVATION aurora model](screenshots/space-aurora.png)
+| Satellite image (synthetic test pattern) | Aurora forecast |
+| --- | --- |
+| ![Synthetic satellite test pattern](screenshots/earth-satellite.png) | ![Synthetic OVATION aurora model](screenshots/space-aurora.png) |
 
 ### Daily life monitors
 
@@ -67,6 +69,6 @@ sh tools/ui-audit.sh after
 sh tools/ui-gallery.sh
 ```
 
-The second command refreshes only the 28 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
+The second command refreshes only the 29 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
 
 No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for map and brand assets.

@@ -91,11 +91,12 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
     const auto sub=muted;
     const auto enabledText=[](bool enabled){return enabled?"ON":"OFF";};
     const auto settingsSceneLabel=[](SceneId id)->const char*{
-      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境"};
+      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界"};
+      static_assert(std::size(labels)==kSceneCount);
       const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
     };
     const auto drawRotationRow=[&](int index){
-      const auto e=draft_.rotation[index];const int row=index%10,rowHeight=settings_navigation::rotationRowHeight(800),y=120+row*rowHeight;
+      const auto e=draft_.rotation[index];const int row=index%settings_navigation::kRowsPerPage,rowHeight=settings_navigation::rotationRowHeight(800),y=120+row*rowHeight;
       c.text(80,y+40,27,settingsSceneLabel(e.id),ink);
       const auto toggle=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Toggle,index,800);
       panel(c,toggle.x,toggle.y,toggle.w,toggle.h,e.enabled?settings_style::selected:surface);
@@ -110,14 +111,14 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       c.text(minus.x+minus.w/2,minus.y+minus.h/2+10,26,"−",ink,false,true);
       c.text(plus.x+plus.w/2,plus.y+plus.h/2+10,26,"＋",ink,false,true);
       c.text(up.x+up.w/2,up.y+up.h/2+10,24,"↑",index==0?rgb(0x9ab2c5):sub,false,true);
-      c.text(down.x+down.w/2,down.y+down.h/2+10,24,"↓",index==19?rgb(0x9ab2c5):sub,false,true);
+      c.text(down.x+down.w/2,down.y+down.h/2+10,24,"↓",index==int(kRotationCount)-1?rgb(0x9ab2c5):sub,false,true);
     };
     if(settingsPage_==12){
       menu(c);
     } else if (settingsPage_ == 0) {
-      for(int i=0;i<10;++i)drawRotationRow(i);
+      for(int i=0;i<settings_navigation::kRowsPerPage;++i)drawRotationRow(i);
     } else if(settingsPage_==11){
-      for(int i=10;i<20;++i)drawRotationRow(i);
+      for(int i=settings_navigation::kRowsPerPage;i<int(kRotationCount);++i)drawRotationRow(i);
     } else if (settingsPage_ == 1) {
 
       row(c,180,"明るさ",std::to_string(draft_.brightnessPct)+"%",80,260);
