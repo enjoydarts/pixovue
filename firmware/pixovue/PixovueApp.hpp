@@ -254,6 +254,7 @@ class App {
   bool otaBootVerificationPending_ = false, otaBootVerified_ = false, otaRollbackReady_ = false;
   std::atomic<bool> trusted_{false};
   std::atomic<bool> night_{true};
+  std::atomic<bool> nightSchedule_{true};
   std::atomic<bool> trafficEnabled_{false};
   std::atomic<int> trafficIncidentsHttp_{0};
   std::atomic<uint32_t> generation_{1};
@@ -512,7 +513,7 @@ class App {
       }
       uint8_t volume=0;
       if(xQueueReceive(app.chimeQueue_,&volume,pdMS_TO_TICKS(20))!=pdTRUE)continue;
-      if(!app.chimeEnabled_||!app.trusted_||app.night_||!volume)continue;
+      if(!app.chimeEnabled_||!app.trusted_||app.nightSchedule_||!volume)continue;
       if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return pending.empty();}))app.chimeFailed_=true;
     }
   }
@@ -1253,7 +1254,7 @@ class App {
     if(allowInterrupt&&newMajor&&ledger->major){
       tsunamiMuted_=false;seismicInterrupt_=true;seismicTab_=3;
       const auto& d=disasterAudio_;
-      uint8_t volume=soundSeverity>=2&&d.tsunamiWarningSound?(night_?d.tsunamiWarningNight:d.tsunamiWarningDay):soundSeverity==1&&d.tsunamiAdvisorySound?(night_?d.tsunamiAdvisoryNight:d.tsunamiAdvisoryDay):0;
+      uint8_t volume=soundSeverity>=2&&d.tsunamiWarningSound?(nightSchedule_?d.tsunamiWarningNight:d.tsunamiWarningDay):soundSeverity==1&&d.tsunamiAdvisorySound?(nightSchedule_?d.tsunamiAdvisoryNight:d.tsunamiAdvisoryDay):0;
       if(volume&&alarmQueue_){AudioCommand command{volume,soundSeverity>=2?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000};strlcpy(command.event,soundEvent,sizeof(command.event));xQueueSend(alarmQueue_,&command,0);}
     }
   }
@@ -1317,7 +1318,7 @@ class App {
     auto& update=parsed.update;update.receivedMs=received;update.trusted=app.trusted_;
     xSemaphoreTake(app.lock_,portMAX_DELAY);
     if(app.eewEnabled_ && generation==app.ambientGeneration_){
-      auto prefs=app.eewPrefs_;prefs.night=app.night_;
+      auto prefs=app.eewPrefs_;prefs.night=app.nightSchedule_;
       const auto decision=app.eewState_.apply(update,millis(),now,prefs);
       if(decision.accepted){
         const bool warning=update.kind==eew::Kind::Warning;
@@ -3219,6 +3220,7 @@ class App {
     }
 #endif
     night_ = controller_.night();
+    nightSchedule_ = controller_.scheduledNight();
     if (controller_.chimeDue() && !chimeFailed_ && chimeQueue_) {
       const uint8_t volume = settings_.chime.volumePct;
       xQueueOverwrite(chimeQueue_, &volume);
@@ -3269,8 +3271,9 @@ class App {
       if (touchCancelled_) { clockTapCandidate_ = false; return; }
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
-      const bool clockShortcutScene = touchScene != SceneId::Clock && touchScene != SceneId::Night;
+      const bool clockShortcutScene = touchScene != SceneId::Clock;
       const bool shortStationaryTap = touchTravel_ < 24 && now - downAt_ < 800;
+      const Gesture releaseGesture = controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_);
       if (!shortStationaryTap) {
         clockTapCandidate_ = false;
       } else if (clockShortcutScene && !settingsOpen_ && !diagnosticOpen_ &&
@@ -3284,7 +3287,8 @@ class App {
             std::abs(touch.y - clockTapY_) <= kClockDoubleTapDistance;
         if (secondTap) {
           clockTapCandidate_ = false;
-          controller_.returnToClock(now, clockTapPaused_);
+          if (touchScene == SceneId::Night) controller_.beginDayOverride(now);
+          else controller_.returnToClock(now, clockTapPaused_);
           dirty_ = true;
           return;
         }
@@ -3304,10 +3308,10 @@ class App {
         dirty_=true;
       } else if(!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&
                 !(touchTravel_<24&&now-downAt_>=800)&&
-                (controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)){
+                (controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)&&
+                touchTravel_<=50&&releaseGesture!=Gesture::Next&&releaseGesture!=Gesture::Previous){
         controller_.holdCurrent(now);
-        if(touchTravel_>50){if(infraView_!=infra::View::Detail&&std::abs(touch.x-downX_)>50&&std::abs(touch.x-downX_)>std::abs(touch.y-downY_)){infraView_=touch.x<downX_?infra::View::World:infra::View::Services;infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}}
-        else if(infraView_==infra::View::World){
+        if(infraView_==infra::View::World){
           if(touch.x>=880&&touch.y>=100&&touch.y<640){
             const size_t index=infraWorldOffset_+(touch.y-100)/108;
             xSemaphoreTake(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
@@ -3426,7 +3430,7 @@ class App {
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else {
-        switch (controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_)) {
+        switch (releaseGesture) {
           case Gesture::Next:
             controller_.next(now, available_);
             break;

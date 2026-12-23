@@ -164,6 +164,7 @@ class Controller {
   SceneId scene() const { return scene_; }
   bool paused() const { return paused_; }
   bool night() const { return night_; }
+  bool scheduledNight() const { return scheduledNight_; }
   bool chimeDue() const { return chimeDue_; }
   bool ready() const { return trusted_; }
   size_t infraPage() const { return infraPage_; }
@@ -188,7 +189,13 @@ class Controller {
     const bool wasTrusted = trusted_;
     trusted_ = trustedTime;
     const bool wasNight = night_;
-    night_ = trusted_ && isNight(settings_, minute);
+    const bool wasScheduledNight = scheduledNight_;
+    const bool scheduledNight = trusted_ && isNight(settings_, minute);
+    scheduledNight_ = scheduledNight;
+    if (dayOverride_ &&
+        (!trusted_ || !scheduledNight || now - dayOverrideAt_ >= kDayOverrideDurationMs))
+      dayOverride_ = false;
+    night_ = scheduledNight && !dayOverride_;
     if (awake_ && now - wakeAt_ >= 30000u) awake_ = false;
     if (!trusted_) {
       reset(now);
@@ -201,7 +208,7 @@ class Controller {
     if (previousEpoch_ != clock) {
       const bool continuous = previousEpoch_ >= 0 && clock == previousEpoch_ + 1 &&
                               now - previousChange_ >= 50000u && now - previousChange_ <= 65000u;
-      if (continuous && !night_ && !wasNight && chimeCapable && settings_.chime.enabled && minute % 60 == 0 &&
+      if (continuous && !scheduledNight_ && !wasScheduledNight && chimeCapable && settings_.chime.enabled && minute % 60 == 0 &&
           inWindow(minute, settings_.chime.fromMinute, settings_.chime.untilMinute) && clock > lastChime_) {
         chimeDue_ = true;
         lastChime_ = clock;
@@ -246,6 +253,15 @@ class Controller {
     awake_ = false;
     paused_ = wasPaused;
   }
+  bool beginDayOverride(uint32_t now) {
+    if (!trusted_ || !night_) return false;
+    dayOverride_ = true;
+    dayOverrideAt_ = now;
+    night_ = false;
+    returnToClock(now, false);
+    return true;
+  }
+  bool dayOverride() const { return dayOverride_; }
   void togglePause(uint32_t now) {
     if (night_) {
       awake_ = true;
@@ -267,8 +283,10 @@ class Controller {
   SceneId scene_ = SceneId::Clock;
   size_t infraPage_=0,infraPages_=1;
   uint32_t started_ = 0, lastNow_ = 0, wakeAt_ = 0, previousChange_ = 0;
+  static constexpr uint32_t kDayOverrideDurationMs = 5u * 60u * 1000u;
+  uint32_t dayOverrideAt_ = 0;
   int64_t previousEpoch_ = -1, lastChime_ = -1;
-  bool trusted_ = false, paused_ = false, manual_ = false, night_ = false, chimeDue_ = false, awake_ = false;
+  bool trusted_ = false, paused_ = false, manual_ = false, night_ = false, scheduledNight_ = false, chimeDue_ = false, awake_ = false, dayOverride_ = false;
   void reset(uint32_t now) {
     scene_ = SceneId::Clock;
     infraPage_=0;
@@ -276,6 +294,7 @@ class Controller {
     paused_ = false;
     manual_ = false;
     awake_ = false;
+    dayOverride_ = false;
   }
   size_t index() const {
     for (size_t i = 0; i < settings_.rotation.size(); ++i)

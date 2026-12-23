@@ -85,7 +85,7 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 
 ### Configure the device
 
-Swipe horizontally to change scenes, tap to pause or resume, and press and hold for 800 ms to open settings. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
+Swipe horizontally to change scenes, tap to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
 
 `examples/defaults.json` shows the public settings format. It contains no credentials. Scenes, durations, brightness, night hours, rendering quality, and privacy preferences can be adjusted on the device.
 

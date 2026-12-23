@@ -104,7 +104,9 @@ These commands write the partition table and audio data only. Do not use whole-c
 ## Navigate and configure
 
 - Swipe left or right to select a scene. Automatic rotation resumes after the configured interval (120 seconds by default).
-- Tap to pause or resume rotation. During night mode, tapping can temporarily brighten the screen.
+- Tap to pause or resume rotation. Double-tap the same area to return to the clock while keeping the current pause state.
+- During night mode, a tap can temporarily brighten the screen. Double-tap to show the normal rotating scenes for five minutes, after which the display returns to night mode.
+- Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
 - Hold for approximately 800 milliseconds to open Settings. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.
 - For the public settings format, see [`examples/defaults.json`](../examples/defaults.json).
 
