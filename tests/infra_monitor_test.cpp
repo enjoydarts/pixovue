@@ -23,10 +23,10 @@ int main(){
   assert(awsCardAt(624,150)==-1&&awsCardAt(640,150)==1);
   assert(awsCardAt(32,284)==-1&&awsCardAt(32,296)==2);
   assert(awsCardAt(1231,683)==5&&awsCardAt(1232,200)==-1);
-  assert(worldCardAt(880,100)==0&&worldCardAt(1247,199)==0);
-  assert(worldCardAt(1248,150)==-1&&worldCardAt(879,150)==-1);
-  assert(worldCardAt(900,200)==-1&&worldCardAt(900,208)==1);
-  assert(worldCardAt(900,532)==4&&worldCardAt(900,640)==-1);
+  assert(worldCardAt(32,100)==0&&worldCardAt(399,199)==0);
+  assert(worldCardAt(400,150)==-1&&worldCardAt(31,150)==-1);
+  assert(worldCardAt(52,200)==-1&&worldCardAt(52,208)==1);
+  assert(worldCardAt(52,532)==4&&worldCardAt(52,640)==-1);
   const char summary[]="{\"payload\":{\"version\":1,\"revision\":42,\"asOf\":\"2026-12-21T00:00:00Z\",\"quality\":\"fresh\",\"services\":[{\"id\":\"aws\",\"name\":\"AWS\",\"severity\":\"major_outage\",\"quality\":\"fresh\",\"scope\":\"global\",\"lastSuccess\":\"2026-12-21T00:00:00Z\",\"eventId\":\"e1\",\"logoHash\":\"abc\"}],\"nextCursor\":\"\"}}";
   Snapshot s{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),s));assert(s.available&&s.serviceCount==1&&!strcmp(s.revision,"42")&&!strcmp(s.services[0].name,"AWS"));
   struct LogoEntry { char hash[65]{}; };

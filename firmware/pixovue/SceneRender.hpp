@@ -33,7 +33,7 @@ using controls::fitText;
 using controls::button;
 using controls::tabBar;
 using controls::tabAt;
-inline constexpr Rect earthMap{32, 142, 824, 412};
+inline constexpr Rect earthMap{416, 138, 832, 416};
 inline std::string timeText(int64_t epoch, bool utc = false) {
   if (epoch <= 0) return "未確認";
   const time_t at = static_cast<time_t>(epoch + (utc ? 0 : 9*3600));
@@ -170,7 +170,8 @@ inline bool earthDataVisible(const scenedata::Earth& s,int64_t now) {
   return s.meta.available && s.meta.fetchedAt>0 && now>=s.meta.fetchedAt && now-s.meta.fetchedAt<=86400;
 }
 inline constexpr int eventRows=3;
-inline constexpr Rect eventList{880,196,368,240},nextEvents{1090,128,158,56};
+inline constexpr Rect categoryRow{416,570,832,48};
+inline constexpr Rect eventList{48,202,326,210},nextEvents{48,148,158,44};
 inline int firstEvent(int page,int count){
   return std::clamp(page,0,std::max(0,count-1)/eventRows)*eventRows;
 }
@@ -194,32 +195,33 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
     }
     if(!duplicate || ui.selected==int(i)) eventMarker(c,at,eventCategory(e.category),ui.selected==int(i),p);
   }
-  if(!available) c.text(444,360,32,"自然現象データ未取得",p.ink,false,true);
+  if(!available) c.text(832,360,32,"自然現象データ未取得",p.ink,false,true);
   const int first=firstEvent(ui.page,matches);
   int selected=matches?matching[first]:-1;
   for(int i=first;i<std::min(first+eventRows,matches);++i)
     if(matching[i]==ui.selected)selected=ui.selected;
-  c.rect(866,128,2,548,p.grid);
-  c.text(890,166,25,std::to_string(matches?first+1:0)+"-"+std::to_string(std::min(first+eventRows,matches))+" / "+std::to_string(matches),p.muted);
+  c.rect(394,130,2,548,p.grid);
+  c.text(224,181,18,std::to_string(matches?first+1:0)+"-"+std::to_string(std::min(first+eventRows,matches))+" / "+std::to_string(matches),p.muted);
   if(matches>eventRows)button(c,p,nextEvents,"次へ",false);
   for(int row=0;row<eventRows&&first+row<matches;++row){
     const int y=eventList.y+row*eventList.h/eventRows,index=matching[first+row];
     const auto& item=s.events[index];
     const bool active=index==selected;
-    if(active)c.alphaRect(eventList.x,y,eventList.w,76,p.accent,32);
-    eventMarker(c,{905,y+37},eventCategory(item.category),active,p);
-    home::label(c,932,y+32,304,earthCategories[eventCategory(item.category)],25,active?p.accent:p.ink);
-    home::label(c,932,y+62,304,timeText(item.observedAt),21,active?p.ink:p.muted);
+    if(active)c.alphaRect(eventList.x,y,eventList.w,70,p.accent,32);
+    eventMarker(c,{64,y+34},eventCategory(item.category),active,p);
+    home::label(c,90,y+29,270,earthCategories[eventCategory(item.category)],21,active?p.accent:p.ink);
+    home::label(c,90,y+56,270,timeText(item.observedAt),18,active?p.ink:p.muted);
   }
-  if(matches==0)c.text(890,240,25,available?"該当イベントなし":"データなし",p.muted);
+  if(matches==0)c.text(48,248,22,available?"該当イベントなし":"データなし",p.muted);
   if(selected>=0){
     const auto& item=s.events[selected];
-    c.rect(890,455,350,2,p.grid);
-    paragraph(c,890,503,29,350,3,item.title,p.ink);
+    c.rect(48,444,326,2,p.grid);
+    c.text(48,478,19,"選択中の事象",p.accent);
+    paragraph(c,48,524,25,326,3,item.title,p.ink);
     if(item.latitudeValid&&item.longitudeValid){
       eventMarker(c,project(earthMap,item.latitude,item.longitude),eventCategory(item.category),true,p);
-      c.text(890,636,21,"代表地点",p.muted);
-      c.text(890,674,28,number(item.latitude,2)+"°, "+number(item.longitude,2)+"°",p.ink);
+      c.text(48,634,19,"代表地点",p.muted);
+      c.text(48,662,23,number(item.latitude,2)+"°, "+number(item.longitude,2)+"°",p.ink);
     }
   }
   std::array<unsigned,6> counts{};
@@ -229,13 +231,13 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
     counts[0]=s.total;
   }
   for(int i=0;i<6;++i) {
-    const Rect b=rowButton({32,567,816,48},i,6);
+    const Rect b=rowButton(categoryRow,i,6);
     const std::string label=std::string(earthCategories[i])+" "+std::to_string(counts[i]);
     button(c,p,b,label.c_str(),i==ui.category);
   }
-  c.text(32,648,18,"EONET上の公開事象 / 全世界の災害を網羅するものではありません",p.muted);
+  c.text(416,642,18,"EONET上の公開事象 / 全世界の災害を網羅するものではありません",p.muted);
   const std::string freshness=available?(now-s.meta.fetchedAt>7200||s.meta.stale?"過去の取得":"取得済"):"未取得";
-  c.text(32,685,18,"NASA EONET / "+freshness+" "+timeText(s.meta.fetchedAt)+(s.truncated?" / 部分データ":""),p.accent);
+  c.text(416,678,18,"NASA EONET / "+freshness+" "+timeText(s.meta.fetchedAt)+(s.truncated?" / 部分データ":""),p.accent);
 }
 enum class SatelliteImageState {Unavailable,Loading,DisplayFailed,Current,Past};
 inline bool satelliteMetadataValid(const scenedata::Satellite& sat,int64_t now){
@@ -345,7 +347,7 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
 }
 inline bool touchEarth(const scenedata::Earth& s,EarthUi& ui,int x,int y) {
   if(ui.view!=0) return false;
-  if(const int category=rowButtonAt({32,567,816,48},x,y,6);category>=0) {
+  if(const int category=rowButtonAt(categoryRow,x,y,6);category>=0) {
     ui.category=category;ui.page=0;ui.selected=-1;return true;
   }
   std::array<int,scenedata::kEarthEvents> matches{};
@@ -392,6 +394,7 @@ inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,
   int64_t start=0,end=0;
   for(size_t i=0;i<count;++i) if(values[i].time>0) {if(!start||values[i].time<start)start=values[i].time;end=std::max(end,values[i].time);}
   const int x0=area.x+(logarithmic?100:70),x1=area.x+area.w-22,y0=area.y+18,y1=area.y+area.h-44;
+  if(!start||end<=start) {c.text(area.x+area.w/2,area.y+area.h/2,22,"系列データなし",p.ink,false,true);return;}
   const int ticks=!logarithmic&&minimum==0&&maximum==9?3:4;
   for(int i=0;i<=ticks;++i) {
     const float value=minimum+(maximum-minimum)*i/float(ticks);
@@ -399,7 +402,6 @@ inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,
     c.line({x0,y},{x1,y},p.grid,1);
     c.text(x0-9,y+7,20,logarithmic?"10^"+number(value,1):number(value),p.muted,true);
   }
-  if(!start||end<=start) {c.text(area.x+area.w/2,area.y+area.h/2,22,"系列データなし",p.muted,false,true);return;}
   auto xAt=[&](int64_t time){return x0+int(double(time-start)*(x1-x0)/(end-start));};
   if(now>=start&&now<=end) {
     const int x=xAt(now);
@@ -507,29 +509,28 @@ inline std::string observedText(int64_t now,int64_t at,int64_t stale) {
 inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);
   const bool xray=s.xrayValid&&within(now,s.xrayAt,43200);
-  c.rect(640,132,2,523,p.grid);
-  c.text(48,168,32,"Kp 過去48時間・予報",p.ink);
-  c.text(48,250,64,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?home::caution:p.accent);
-  c.text(608,213,25,kp?kpKind(s.kp.kind):"未取得",p.ink,true);
-  c.text(608,250,22,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted,true);
+  c.rect(390,132,2,523,p.grid);
+  c.text(48,168,25,"Kp 過去48時間・予報",p.ink);
+  c.text(48,258,64,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?home::caution:p.accent);
+  c.text(48,308,21,kp?kpKind(s.kp.kind):"未取得",p.ink);
+  c.text(48,345,18,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
   std::array<ChartPoint,2*scenedata::kSpaceSeries> kpSeries{};
   size_t count=0;
   for(size_t i=0;i<s.historyCount;++i) if(s.history[i].time>=now-172800&&s.history[i].time<=now)
     kpSeries[count++]={s.history[i].time,s.history[i].value,s.history[i].valid,false};
   for(size_t i=0;i<s.forecastCount;++i) if(s.forecast[i].time>now)
     kpSeries[count++]={s.forecast[i].time,s.forecast[i].value,s.forecast[i].valid,true};
-  chart(c,p,{32,280,598,318},kpSeries.data(),count,now,0,9,p.accent);
-  c.text(674,168,32,"GOES X線 / 0.1-0.8 nm",p.ink);
-  home::label(c,674,250,275,xray?s.xrayClass:"--",60,home::caution);
-  c.text(1226,213,25,xray?"相当クラス":"未取得",p.ink,true);
-  c.text(1226,250,22,observedText(now,s.xrayAt,3600),p.muted,true);
+  chart(c,p,{414,148,824,224},kpSeries.data(),count,now,0,9,p.accent);
+  c.text(48,438,25,"GOES X線 / 0.1-0.8 nm",p.ink);
+  home::label(c,48,530,320,xray?s.xrayClass:"--",54,home::caution);
+  c.text(48,570,xray?21:20,xray?"相当クラス":"未取得",p.ink);
+  c.text(48,606,18,observedText(now,s.xrayAt,3600),p.muted);
   std::array<ChartPoint,24> xrays{};
   size_t xcount=0;
   for(size_t i=0;i<s.xrayHistoryCount;++i) if(within(now,s.xrayHistory[i].time,43200))
     xrays[xcount++]={s.xrayHistory[i].time,s.xrayHistory[i].flux,s.xrayHistory[i].valid,false};
-  chart(c,p,{654,280,594,318},xrays.data(),xcount,now,-9,-3,home::caution,true);
-  c.text(674,642,23,"W/m2 / 発表フレアとは区別",p.muted);
-  c.text(48,642,23,"実線 観測・推定 / 点線 予報",p.muted);
+  chart(c,p,{414,414,824,224},xrays.data(),xcount,now,-9,-3,home::caution,true);
+  c.text(414,670,19,"Kp 実線 観測・推定 / 点線 予報　　X線 W/m2 / 発表フレアとは区別",p.muted);
 }
 inline Point polarPoint(Point centre,int radius,bool north,double lat,double lon) {
   const double fraction=std::clamp((90-(north?lat:-lat))/45.0,0.0,1.0);
@@ -570,14 +571,25 @@ inline void polar(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,Po
   }
 }
 inline void aurora(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
-  c.text(340,126,25,"北極",p.ink,false,true);
-  c.text(940,126,25,"南極",p.ink,false,true);
-  polar(c,p,s,{340,374},226,true,now);
-  polar(c,p,s,{940,374},226,false,now);
-  if(!s.auroraValid||!within(now,s.auroraAt,43200)) c.text(640,374,27,"予測データなし",p.ink,false,true);
-  for(int i=0;i<4;++i) {const int x=400+i*125;c.rect(x,625,32,18,auroraColor(i==0?1:i*25));c.text(x+40,642,18,i==0?"1-24":i==1?"25-49":i==2?"50-74":"75-100",p.muted);}
-  c.text(32,680,18,"OVATION オーロラ予測 / % / モデル時刻 "+observedText(now,s.auroraAt,5400),p.muted);
-  c.text(1248,680,18,"地上での可視性を保証しません",p.muted,true);
+  int maximum=-1;
+  if(s.auroraValid&&within(now,s.auroraAt,43200)){
+    for(size_t i=0;i<size_t(s.auroraRows)*s.auroraColumns;++i){
+      const int value=s.aurora[i];
+      if(value<=100)maximum=std::max(maximum,value); // 255 denotes a missing cell.
+    }
+  }
+  c.rect(390,132,2,523,p.grid);
+  c.text(48,168,27,"OVATION 予測確率",p.ink);
+  c.text(48,270,66,maximum>=0?std::to_string(maximum)+"%":"--",maximum>=50?home::normal:p.accent);
+  c.text(48,320,20,maximum>=0?"モデル格子の最大値":"予測データなし",p.ink);
+  c.text(48,366,18,"モデル時刻",p.muted);
+  c.text(48,400,19,observedText(now,s.auroraAt,5400),p.muted);
+  c.text(48,468,18,"地上での可視性を保証しません",p.muted);
+  c.text(620,166,25,"北極",p.ink,false,true);
+  c.text(1050,166,25,"南極",p.ink,false,true);
+  polar(c,p,s,{620,376},165,true,now);
+  polar(c,p,s,{1050,376},165,false,now);
+  for(int i=0;i<4;++i) {const int x=550+i*145;c.rect(x,585,32,18,auroraColor(i==0?1:i*25));c.text(x+40,602,18,i==0?"1-24":i==1?"25-49":i==2?"50-74":"75-100",p.muted);}
 }
 inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark) {
   const auto p=palette(dark);

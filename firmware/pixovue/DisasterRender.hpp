@@ -13,6 +13,8 @@
 
 namespace pixovue::disaster_render {
 
+inline constexpr disaster_map::Rect seismicMap{514,194,736,465},weatherMap{514,135,736,525};
+
 struct EewNotice {
   char event[41]{}, hypocenter[121]{}, intensity[16]{};
   eew::Kind kind = eew::Kind::Warning;
@@ -78,19 +80,19 @@ inline void renderQuakeMap(Canvas& c,const history::Entry& e,const history::Deta
     home::label(c,53,156,411,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",36,ink);
     c.text(785,150,26,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),ink,true);
     c.text(1224,150,24,timestamp,sub,true);
-    const disaster_map::Rect map{30,194,736,465};disaster_map::renderBase(c,viewport,map);
+    constexpr auto map=seismicMap;disaster_map::renderBase(c,viewport,map);
     disaster_map::renderPoints(c,viewport,points,map.x,map.y,map.w,map.h);
     if(e.coordinates)disaster_map::renderMarker(c,viewport,map,epicenter,true);
     if(local)disaster_map::renderMarker(c,viewport,map,*local,false);
-    c.alphaRect(784,194,2,465,sub,60);c.text(807,236,27,"全国最大震度",sub);disaster_render::intensityBadge(c,1171,256,e.intensity,28);
-    home::label(c,807,320,414,lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",26,sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
-    c.line({805,396},{1225,396},rgb(0x33495a),1);
-    c.text(807,435,24,"津波に関する情報",sub);c.text(807,482,35,majorTsunami?"発表情報あり":"確認中",ink);
-    c.text(807,541,25,"観測地域・観測点",accent);if(detail&&detail->count>2)disaster_render::actionButton(c,1100,520,140,40,"次へ",accent,rgb(0x263546),22);
-    if(detail){for(size_t i=0;i<2&&offset+i<detail->count;++i){const auto& obs=detail->observations[offset+i];int y=597+int(i)*40;home::label(c,807,y,290,obs.name,23,sub);c.text(1222,y,23,std::string("震度 ")+obs.intensity,ink,true);}}
-    else c.text(807,597,23,"観測値取得中",sub);
-    const char* controls[]={"自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;home::surface(c,x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
-    home::surface(c,1000,667,250,43,panel);c.text(1125,697,27,"一覧に戻る",ink,false,true);navigation(c,2);
+    c.alphaRect(490,194,2,465,sub,60);c.text(52,225,27,"全国最大震度",sub);disaster_render::intensityBadge(c,412,245,e.intensity,28);
+    home::label(c,52,302,410,lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",26,sub);c.text(52,354,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
+    c.line({50,380},{464,380},rgb(0x33495a),1);
+    c.text(52,420,24,"津波に関する情報",sub);c.text(52,463,35,majorTsunami?"発表情報あり":"確認中",ink);
+    c.text(52,512,25,"観測地域・観測点",accent);if(detail&&detail->count>2)disaster_render::actionButton(c,325,490,145,40,"次へ",accent,rgb(0x263546),22);
+    if(detail){for(size_t i=0;i<2&&offset+i<detail->count;++i){const auto& obs=detail->observations[offset+i];int y=562+int(i)*40;home::label(c,52,y,280,obs.name,22,sub);c.text(464,y,22,std::string("震度 ")+obs.intensity,ink,true);}}
+    else c.text(52,562,23,"観測値取得中",sub);
+    const char* controls[]={"自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=514+i*153;home::surface(c,x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(1220,696,19,"青丸＝地域代表点　×＝震央",sub,true);
+    home::surface(c,30,667,250,43,panel);c.text(155,697,27,"一覧に戻る",ink,false,true);navigation(c,2);
   }
 
 inline void renderEewDetail(Canvas& c, int height, const EewNotice& e, bool connected,
@@ -160,17 +162,17 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   c.text(42,87,38,"津波情報",ink);if(selected)c.text(1220,87,20,std::string("発表 ")+historyTime(selected->reportedAt),sub,true);c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
   paragraph(c,50,156,34,evacuate?700:1150,1,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
   if(evacuate)c.text(1225,152,27,"海岸や川から離れ、高い所へ避難",rgb(0xffc1b2),true);
-  const disaster_map::Rect map{30,194,736,465};
+  constexpr auto map=seismicMap;
   disaster_map::renderBase(c, viewport, map, coasts);
   if(local)disaster_map::renderMarker(c, viewport, map, *local, false);
-  c.rect(784,194,466,465,panel);c.text(807,233,24,"第1波到達予想 / 予報区",sub);
-  c.text(807,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(807,332,24,"予想される最大の波の高さ",sub);c.text(807,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
-  c.text(807,432,23,"観測情報 / 観測地点",sub);c.text(807,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
-  c.text(807,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
+  c.rect(30,194,466,465,panel);c.text(53,233,24,"第1波到達予想 / 予報区",sub);
+  c.text(53,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(53,332,24,"予想される最大の波の高さ",sub);c.text(53,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
+  c.text(53,432,23,"観測情報 / 観測地点",sub);c.text(53,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
+  c.text(53,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
   actionButton(c,kTsunamiAreasButton.x,kTsunamiAreasButton.y,kTsunamiAreasButton.w,kTsunamiAreasButton.h,"全国の発表情報一覧",accent,rgb(0x263546),23);
-  c.text(807,645,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
+  c.text(53,635,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
   actionButton(c,kTsunamiNationalButton.x,kTsunamiNationalButton.y,kTsunamiNationalButton.w,kTsunamiNationalButton.h,"全国",accent,panel,25);
-  c.text(206,696,23,"紫 大津波　赤 警報　黄 注意報",sub);c.text(735,696,18,connected?"受信中":"更新停止",sub,true);
+  c.text(686,696,22,"紫 大津波　赤 警報　黄 注意報",ink);c.text(1220,696,18,connected?"受信中":"更新停止",sub,true);
   actionButton(c,kTsunamiMuteButton.x,kTsunamiMuteButton.y,kTsunamiMuteButton.w,kTsunamiMuteButton.h,"消音",ink,panel,22);
   actionButton(c,kTsunamiAcknowledgeButton.x,kTsunamiAcknowledgeButton.y,kTsunamiAcknowledgeButton.w,kTsunamiAcknowledgeButton.h,"既読",ink,panel,22);
   actionButton(c,kTsunamiHistoryButton.x,kTsunamiHistoryButton.y,kTsunamiHistoryButton.w,kTsunamiHistoryButton.h,"発表履歴",ink,panel,22);navigation(c, 3);
@@ -182,16 +184,16 @@ inline void renderTyphoonMap(Canvas& c, const ambient::TyphoonStorm& storm, Hist
   std::vector<disaster_map::GeoPoint> points;
   for(size_t i=0;i<storm.count;++i)if(storm.points[i].coordinates)points.push_back({storm.points[i].latitude,storm.points[i].longitude});
   disaster_map::Viewport viewport;if(!points.empty())viewport.bounds=disaster_map::boundsOf(points,4.);
-  disaster_map::Rect map{30,135,736,525};disaster_map::renderBase(c,viewport,map);
+  constexpr auto map=weatherMap;disaster_map::renderBase(c,viewport,map);
   for(size_t i=0;i<storm.count;++i){const auto& p=storm.points[i];if(!p.coordinates)continue;disaster_map::GeoPoint center{p.latitude,p.longitude};
     disaster_map::renderRadius(c,viewport,map,center,p.radius,rgb(0x8ad9ff),2);
     disaster_map::renderRadius(c,viewport,map,center,p.stormRadius,rgb(0xf07768),3);
     disaster_map::renderRadius(c,viewport,map,center,p.warningRadius,rgb(0xf3be67),2);
     disaster_map::renderMarker(c,viewport,map,center,i==0);
   }
-  paragraph(c,800,185,30,440,1,std::string(storm.number)+"　"+storm.name,ink);paragraph(c,800,225,24,440,1,storm.classification,sub);
-  for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];c.text(800,276+int(i)*62,22,std::string(p.label)+"　"+historyTime(p.at),sub);c.text(800,302+int(i)*62,23,p.center,ink);}
-  c.text(42,695,20,"水色 予報円　赤 暴風域　黄 暴風警戒域",sub);
+  paragraph(c,50,185,30,430,1,std::string(storm.number)+"　"+storm.name,ink);paragraph(c,50,225,24,430,1,storm.classification,sub);
+  for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];c.text(50,276+int(i)*62,22,std::string(p.label)+"　"+historyTime(p.at),sub);paragraph(c,50,302+int(i)*62,23,430,1,p.center,ink);}
+  c.text(514,695,20,"水色 予報円　赤 暴風域　黄 暴風警戒域",sub);
   actionButton(c,1010,675,230,35,"台風本文",ink,rgb(0x263b4c),24);navigation(c, 1);
 }
 

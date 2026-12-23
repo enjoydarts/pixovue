@@ -21,11 +21,11 @@ int main() {
   assert(home::detailRegionAt(SceneId::Clock,640,300)==-1);
   assert(home::detailRegionAt(SceneId::Traffic,40,300)==-1);
   using disaster_render::TsunamiMapAction;
-  assert(disaster_render::tsunamiMapActionAt(850,565)==TsunamiMapAction::ShowAreas);
-  assert(disaster_render::tsunamiMapActionAt(857,695)==TsunamiMapAction::Mute);
-  assert(disaster_render::tsunamiMapActionAt(1007,695)==TsunamiMapAction::Acknowledge);
-  assert(disaster_render::tsunamiMapActionAt(1167,695)==TsunamiMapAction::ShowHistory);
-  assert(disaster_render::tsunamiMapActionAt(100,690)==TsunamiMapAction::NationalView);
+  assert(disaster_render::tsunamiMapActionAt(250,565)==TsunamiMapAction::ShowAreas);
+  assert(disaster_render::tsunamiMapActionAt(100,695)==TsunamiMapAction::Mute);
+  assert(disaster_render::tsunamiMapActionAt(245,695)==TsunamiMapAction::Acknowledge);
+  assert(disaster_render::tsunamiMapActionAt(395,695)==TsunamiMapAction::ShowHistory);
+  assert(disaster_render::tsunamiMapActionAt(580,690)==TsunamiMapAction::NationalView);
   assert(disaster_render::tsunamiMapActionAt(850,665)==TsunamiMapAction::None);
   assert(disaster_render::tsunamiMapActionAt(850,670)==TsunamiMapAction::None);
   assert(disaster_render::tsunamiMapActionAt(850,678)==TsunamiMapAction::None);

@@ -1973,7 +1973,10 @@ class App {
       else if (!overflow_ && !strcmp(serialLine_, "DAYPREVIEW")) {
         // Same five-minute wake window as a night-clock double tap.
         const bool awake=!settingsOpen_&&!diagnosticOpen_&&!otaBusy_.load()&&
-          !eewDetail_&&!disasterDetail_&&!disasterBanner_&&controller_.beginDayOverride(millis());
+          wifiUi_.page==miruba::WifiSettings::Page::Closed&&!eewDetail_&&!disasterDetail_&&
+          !displayedAlerts_.count&&!recentQuakeBanner_&&!localQuakeBanner_&&
+          !(displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)&&
+          controller_.beginDayOverride(millis());
         if(awake)dirty_=true;
         platform_.serial().printf("PIXOVUE DAYPREVIEW started=%u\n",unsigned(awake));
       }
@@ -3147,14 +3150,15 @@ class App {
     home::sectionTitle(c,"気象警報　区域地図");
     disaster_map::GeoPoint local;disaster_map::Viewport viewport;
     const bool known=mapRepresentative(local);if(known)viewport.bounds=disaster_map::centered(local,100,1.58);
-    disaster_map::Rect map{30,135,736,525};
+    constexpr auto map=disaster_render::weatherMap;
+    c.alphaRect(495,135,2,525,sub,60);
     const auto& a=displayedAlerts_;int severity=a.count?a.alerts[0].severity:0;
     uint32_t code=known&&disasterFresh_&&severity?strtoul(displayedRegion_.weatherCode,nullptr,10):0;
     disaster_map::renderBase(c,viewport,map,{},code,severity>=3?3:severity);
     if(known)disaster_map::renderMarker(c,viewport,map,local,false);
-    c.text(800,180,27,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",ink);
-    for(size_t i=0;i<std::min<size_t>(a.count,5);++i)c.text(800,240+int(i)*67,28,a.alerts[i].name,disaster_map::coastColor(a.alerts[i].severity));
-    c.text(800,615,24,disasterFresh_?"区域単位の発表情報":"最新状況未確認",sub);
+    home::label(c,50,180,424,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",31,ink);
+    for(size_t i=0;i<std::min<size_t>(a.count,5);++i)home::label(c,50,252+int(i)*67,424,a.alerts[i].name,28,disaster_map::coastColor(a.alerts[i].severity));
+    c.text(50,615,24,disasterFresh_?"区域単位の発表情報":"最新状況未確認",sub);
     home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
   }
   void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
@@ -3611,7 +3615,9 @@ class App {
       homeDetail_.close();controller_.restartSceneTimer(now);dirty_=true;
     }
     const bool mapOpen=disasterDetail_&&((disasterTab_==2&&historyMap_)||(disasterTab_==3&&disasterPage_==0))&&!eewDetail_;
-    if(mapOpen&&touch.pressed&&touch.x<765&&touch.y>=190&&touch.y<650){
+    constexpr auto mapArea=disaster_render::seismicMap;
+    if(mapOpen&&touch.pressed&&touch.x>=mapArea.x&&touch.x<mapArea.x+mapArea.w&&
+       touch.y>=mapArea.y&&touch.y<mapArea.y+mapArea.h){
       auto& viewport=disasterTab_==3?tsunamiViewport_:quakeViewport_;
       if(touch.count>=2&&touch.x2>=0){float distance=std::hypot(float(touch.x-touch.x2),float(touch.y-touch.y2));if(pinchDistance_>8&&distance>8){disaster_map::zoom(viewport,distance/pinchDistance_);dirty_=true;}pinchDistance_=distance;mapGesture_=true;}
       else if(touch.count==1&&mapGesture_&&pinchDistance_==0){disaster_map::pan(viewport,touch.x-mapTouchX_,touch.y-mapTouchY_);dirty_=true;}
@@ -3764,7 +3770,7 @@ class App {
             if(index<count)openInfraDetailLocked(rows[index].event->id,infra::View::World);
             xSemaphoreGive(lock_);
           }else if(touch.y<platform_.display().height()-100){
-            const char* code=infra_world::countryAt(touch.x,touch.y,32,96,824,platform_.display().height()-192);
+            const char* code=infra_world::countryAt(touch.x,touch.y,infra::worldMapX,96,824,platform_.display().height()-192);
             if(code){if(!strcmp(infraCountry_,code))infraCountry_[0]=0;else strlcpy(infraCountry_,code,sizeof(infraCountry_));infraWorldOffset_=0;infraWorldPageAt_=now;}
           }
           dirty_=true;
@@ -3867,9 +3873,9 @@ class App {
         if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.x<1240&&touch.y>=675&&touch.y<710){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
           if(historyMap_){
-            if(touch.y>=660&&touch.x<490){if(touch.x<180)quakeViewportReady_=false;else if(touch.x<334){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
-            else if(touch.y>=660&&touch.x>=1000)historyMap_=false;
-            else if(touch.y>=520&&touch.y<560&&touch.x>=1100&&touch.x<1240&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
+            if(touch.y>=660&&touch.x>=514&&touch.x<973){if(touch.x<667)quakeViewportReady_=false;else if(touch.x<820){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
+            else if(touch.y>=660&&touch.x>=30&&touch.x<280)historyMap_=false;
+            else if(touch.y>=490&&touch.y<530&&touch.x>=325&&touch.x<470&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
           }else if(touch.y<110&&touch.x>=900&&historyNew_){historyNew_=false;resetHistoryFilter();}
           else if(touch.y>=241&&touch.y<=307){
             if(touch.x<465){int i=std::clamp((touch.x-30)/145,0,2);constexpr int days[]={1,7,30};historyDays_=days[i];}

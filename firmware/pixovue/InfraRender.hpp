@@ -170,9 +170,11 @@ inline const char* worldEventState(const Event& event){
   if(event.endedAt[0]||!strcmp(event.phase,"resolved"))return "復旧";
   return phaseLabel(event.phase);
 }
+inline constexpr int worldMapX=424;
 inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* country="",bool stale=false,size_t offset=0) {
   shell(c,"世界の通信障害",stale?"stale":s.worldQuality,s.worldLastSuccess,w,h);
-  infra_world::renderWorldMap(c,s,32,96,824,h-192);
+  infra_world::renderWorldMap(c,s,worldMapX,96,824,h-192);
+  c.rect(411,96,2,h-192,rgb(0x415269));
   WorldRow rows[infra::kEvents]{};const size_t count=worldRows(s,country,rows,infra::kEvents);
   const size_t shown=std::min<size_t>(5,count>offset?count-offset:0);
   for(size_t i=0;i<shown;++i){
@@ -180,29 +182,29 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
     const bool anomaly=!strcmp(e.kind,"anomaly"),provider=!strcmp(e.kind,"provider");
     const int y=100+int(i)*108;
     const Color marker=e.endedAt[0]?rgb(0x7cbfb9):provider?rgb(0x9d8aef):anomaly?rgb(0xf0d35e):severityColor(e.severity);
-    c.circle({903,y+23},9,marker);
-    c.text(921,y+29,20,provider?"公式地域障害":anomaly?(e.relatedReport?"Radar関連異常":"Radar通信異常"):"Radar障害",ink);
-    paragraph(c,896,y+57,18,336,1,e.title,ink);
+    c.circle({55,y+23},9,marker);
+    c.text(73,y+29,20,provider?"公式地域障害":anomaly?(e.relatedReport?"Radar関連異常":"Radar通信異常"):"Radar障害",ink);
+    paragraph(c,48,y+57,18,336,1,e.title,ink);
     std::string state=worldEventState(e);
     if(anomaly&&e.endedAt[0]&&!strcmp(e.verification,"UNVERIFIED"))state+="・未検証";
     std::string countries;for(size_t k=0;k<e.countryCount&&k<3;++k){if(k)countries+="/";countries+=e.countries[k];}
     const std::string when=timestamp(e.endedAt[0]?e.endedAt:e.updatedAt);
-    paragraph(c,896,y+83,15,336,1,countries+"　"+state+"　"+when,sub);
+    paragraph(c,48,y+83,15,336,1,countries+"　"+state+"　"+when,sub);
   }
   const size_t active=std::count_if(rows,rows+count,[](const WorldRow& row){return !row.event->endedAt[0];});
-  if(!count)c.text(896,172,20,country&&*country?"選択地域の公表なし":!strcmp(s.worldQuality,"fresh")?"対象の進行中・過去7日公表なし": "Radar情報を取得できていません",sub);
+  if(!count)c.text(48,172,20,country&&*country?"選択地域の公表なし":!strcmp(s.worldQuality,"fresh")?"対象の進行中・過去7日公表なし": "Radar情報を取得できていません",sub);
   const std::string countLabel="進行中公表 "+std::to_string(active)+"　終了7日 "+std::to_string(count-active);
-  paragraph(c,880,690,17,300,1,countLabel,accent);
-  if(count>5)c.text(w-32,690,18,std::to_string(offset/5+1)+" / "+std::to_string((count+4)/5),accent,true);
-  c.circle({44,h-67},7,rgb(0xc74e55));c.text(58,h-62,18,"通信障害",sub);
-  c.circle({202,h-67},7,rgb(0xf0d06a));c.text(216,h-62,18,"通信異常",sub);
-  c.circle({360,h-67},7,rgb(0x9d8aef));c.text(374,h-62,18,"公式地域障害",sub);
-  c.circle({560,h-67},7,rgb(0x7cbfb9));c.text(574,h-62,18,"終了7日以内",sub);
-  paragraph(c,880,h-62,18,340,1,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
+  paragraph(c,32,690,17,300,1,countLabel,accent);
+  if(count>5)c.text(400,690,18,std::to_string(offset/5+1)+" / "+std::to_string((count+4)/5),accent,true);
+  c.circle({worldMapX+12,h-67},7,rgb(0xc74e55));c.text(worldMapX+26,h-62,18,"通信障害",sub);
+  c.circle({worldMapX+170,h-67},7,rgb(0xf0d06a));c.text(worldMapX+184,h-62,18,"通信異常",sub);
+  c.circle({worldMapX+328,h-67},7,rgb(0x9d8aef));c.text(worldMapX+342,h-62,18,"公式地域障害",sub);
+  c.circle({worldMapX+528,h-67},7,rgb(0x7cbfb9));c.text(worldMapX+542,h-62,18,"終了7日以内",sub);
+  paragraph(c,32,h-62,18,340,1,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
   navButton(c,returnLink,"一覧に戻る");
 }
 inline int worldCardAt(int x,int y) {
-  for(int i=0;i<5;++i){const int top=100+i*108;if(x>=880&&x<1248&&y>=top&&y<top+100)return i;}
+  for(int i=0;i<5;++i){const int top=100+i*108;if(x>=32&&x<400&&y>=top&&y<top+100)return i;}
   return -1;
 }
 inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {

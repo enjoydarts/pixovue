@@ -27,6 +27,8 @@ test-pixovue:
 	build/host/eew-state
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/disaster_map_test.cpp -o build/host/disaster-map
 	build/host/disaster-map
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/disaster_detail_layout_test.cpp -o build/host/disaster-detail-layout
+	build/host/disaster-detail-layout
 	build/host/render
 	build/host/status-overlay
 	build/host/framebuffer-region

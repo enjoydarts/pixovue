@@ -4,11 +4,11 @@ namespace pixovue::disaster_render {
 
 enum class TsunamiMapAction { None, ShowAreas, Mute, Acknowledge, ShowHistory, NationalView };
 struct UiRect { int x; int y; int w; int h; };
-inline constexpr UiRect kTsunamiAreasButton{795,545,445,48};
-inline constexpr UiRect kTsunamiMuteButton{785,679,145,31};
-inline constexpr UiRect kTsunamiAcknowledgeButton{935,679,145,31};
-inline constexpr UiRect kTsunamiHistoryButton{1085,679,165,31};
-inline constexpr UiRect kTsunamiNationalButton{30,667,150,43};
+inline constexpr UiRect kTsunamiAreasButton{30,545,445,48};
+inline constexpr UiRect kTsunamiMuteButton{30,679,140,31};
+inline constexpr UiRect kTsunamiAcknowledgeButton{175,679,140,31};
+inline constexpr UiRect kTsunamiHistoryButton{320,679,155,31};
+inline constexpr UiRect kTsunamiNationalButton{514,667,150,43};
 inline constexpr UiRect kTsunamiHistoryNextButton{805,667,250,45};
 inline constexpr UiRect kTsunamiReturnMapButton{1085,679,165,31};
 inline constexpr UiRect kTsunamiAreasPreviousButton{40,666,220,46};

@@ -8,11 +8,13 @@
 using namespace pixovue::internet_health;
 struct RenderCanvas : pixovue::Canvas {
   std::vector<std::string> labels;
+  struct TextAt { int x; int y; std::string value; };
+  std::vector<TextAt> textPositions;
   void fill(pixovue::Color) override {}
   void rect(int,int,int,int,pixovue::Color) override {}
   void line(pixovue::Point,pixovue::Point,pixovue::Color,int) override {}
   void circle(pixovue::Point,int,pixovue::Color) override {}
-  void text(int,int,int,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);}
+  void text(int x,int y,int,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);textPositions.push_back({x,y,std::string(label)});}
 };
 int main(){
   std::ifstream input("tests/fixtures/internet-health/synthetic.json");const std::string json((std::istreambuf_iterator<char>(input)),{});assert(!json.empty());
@@ -29,14 +31,14 @@ int main(){
   bad=json;const auto extra=bad.find("\"status\":\"partial\"");bad.insert(extra,"\"unexpected\":1,");assert(!decode(reinterpret_cast<const uint8_t*>(bad.data()),bad.size(),1797919800,invalid));
   const std::string unavailable="{\"source\":\"ripe-atlas\",\"observedAt\":null,\"fetchedAt\":\"2026-12-22T06:10:00Z\",\"expiresAt\":\"2026-12-22T06:11:00Z\",\"status\":\"unavailable\",\"payload\":null}";Snapshot empty;assert(decode(reinterpret_cast<const uint8_t*>(unavailable.data()),unavailable.size(),1797919800,empty)&&empty.unavailable);
   assert(!strcmp(kTargetCountries[0],"JP")&&targetCountry("KR")&&targetCountry("TW")&&targetCountry("SG")&&targetCountry("AU")&&targetCountry("US"));assert(!targetCountry("DE")&&!targetCountry("GB")&&!targetCountry("BR"));
-  assert(mapControlAt(892,56).family&&mapControlAt(1007,95).family);
-  assert(!mapControlAt(891,56).family&&!mapControlAt(1008,56).family&&!mapControlAt(892,96).family);
-  assert(mapControlAt(1016,56).root==0&&mapControlAt(1083,95).root==0);
-  assert(mapControlAt(1084,56).root==-1&&mapControlAt(1088,56).root==1&&mapControlAt(1155,95).root==1);
-  assert(mapControlAt(1156,56).root==-1&&mapControlAt(1160,56).root==2&&mapControlAt(1227,95).root==2);
-  assert(mapControlAt(1228,56).root==-1&&mapControlAt(1016,96).root==-1);
-  assert(kMapRect.x==32&&kMapRect.y==104&&kMapRect.w==824&&kMapRect.h==476);
-  assert(kMapRect.y+kMapRect.h==580&&596<620&&620<660);
+  assert(mapControlAt(kAfControl.x,kAfControl.y).family&&mapControlAt(kAfControl.x+kAfControl.w-1,kAfControl.y+kAfControl.h-1).family);
+  assert(!mapControlAt(kAfControl.x-1,kAfControl.y).family&&!mapControlAt(kAfControl.x+kAfControl.w,kAfControl.y).family&&!mapControlAt(kAfControl.x,kAfControl.y+kAfControl.h).family);
+  assert(mapControlAt(kRootControls[0].x,kRootControls[0].y).root==0&&mapControlAt(kRootControls[0].x+kRootControls[0].w-1,kRootControls[0].y+kRootControls[0].h-1).root==0);
+  assert(mapControlAt(kRootControls[0].x+kRootControls[0].w,kRootControls[0].y).root==-1&&mapControlAt(kRootControls[1].x,kRootControls[1].y).root==1&&mapControlAt(kRootControls[1].x+kRootControls[1].w-1,kRootControls[1].y+kRootControls[1].h-1).root==1);
+  assert(mapControlAt(kRootControls[1].x+kRootControls[1].w,kRootControls[1].y).root==-1&&mapControlAt(kRootControls[2].x,kRootControls[2].y).root==2&&mapControlAt(kRootControls[2].x+kRootControls[2].w-1,kRootControls[2].y+kRootControls[2].h-1).root==2);
+  assert(mapControlAt(kRootControls[2].x+kRootControls[2].w,kRootControls[2].y).root==-1&&mapControlAt(kRootControls[0].x,kRootControls[0].y+kRootControls[0].h).root==-1);
+  assert(kMapRect.x>=416&&kMapRect.y>=100&&kMapRect.w>=800&&kMapRect.h>=450);
+  assert(kMapRect.x+kMapRect.w<=1248&&kMapRect.y+kMapRect.h<=620);
   assert(homeRootActionAt(200,600,0)==-1&&homeRootActionAt(496,600,0)==-1);
   assert(homeRootActionAt(784,600,0)==1&&homeRootActionAt(1072,600,0)==2);
   assert(homeRootActionAt(784,600,1)==0&&homeRootActionAt(1072,600,2)==1);
@@ -45,13 +47,18 @@ int main(){
   for(const auto* label:{"部分取得","観測上の変動","過去の観測"})
     assert(std::find(rendered.labels.begin(),rendered.labels.end(),label)!=rendered.labels.end());
   assert(mapMarker(empty,"JP",false,false)==MapMarker::Unobserved);assert(mapMarker(s,"JP",true,false)==MapMarker::Partial);assert(mapMarker(s,"JP",false,false)==MapMarker::BaselineWarming);assert(mapMarker(stale,"JP",false,true)==MapMarker::Stale);
-  assert(!strcmp(markerCountryAt(empty,32+856*824/1000,104+178*476/600,false,32,104,824,476),"KR"));assert(!strcmp(markerCountryAt(empty,32+836*824/1000,104+221*476/600,true,32,104,824,476),"TW"));assert(!strcmp(markerCountryAt(empty,32+788*824/1000,104+296*476/600,false,32,104,824,476),"SG"));assert(!markerCountryAt(empty,10,10,false,32,104,824,476));
+  assert(!strcmp(markerCountryAt(empty,kMapRect.x+856*kMapRect.w/1000,kMapRect.y+178*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"KR"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+836*kMapRect.w/1000,kMapRect.y+221*kMapRect.h/600,true,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"TW"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+788*kMapRect.w/1000,kMapRect.y+296*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"SG"));assert(!markerCountryAt(empty,10,10,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h));
   WorldSummaryFamily recentCoverage;recentCoverage.supported=true;recentCoverage.quality=Quality::Partial;recentCoverage.windowEnd=1797919200;recentCoverage.reporting=20;assert(recentCoverageOnly(&recentCoverage,1797919800));recentCoverage.reporting=0;assert(!recentCoverageOnly(&recentCoverage,1797919800));recentCoverage.reporting=20;assert(!recentCoverageOnly(&recentCoverage,1797921001));recentCoverage.quality=Quality::Fresh;recentCoverage.state=State::Unknown;recentCoverage.baselineReady=false;assert(recentCoverageOnly(&recentCoverage,1797919800));recentCoverage.state=State::WithinBaseline;recentCoverage.baselineReady=true;assert(!recentCoverageOnly(&recentCoverage,1797919800));
   WorldSnapshot coverageWorld;coverageWorld.count=4;coverageWorld.countries[0].v4={Quality::Partial,State::Unknown,Reason::LowCoverage,false,true,1797919200,3};coverageWorld.countries[1].v4={Quality::Partial,State::Unknown,Reason::LowCoverage,false,true,1797919200,0};coverageWorld.countries[2].v4={Quality::Stale,State::Unknown,Reason::Stale,false,true,1797917000,4};coverageWorld.countries[3].v6={Quality::Partial,State::Unknown,Reason::LowCoverage,false,true,1797919200,2};assert(recentReportingCountries(coverageWorld,false,1797919800)==1);assert(recentReportingCountries(coverageWorld,true,1797919800)==1);
-  std::string world="{\"schemaVersion\":2,\"synthetic\":true,\"sourceLabel\":\"RIPE Atlas (RIPE NCC) — SYNTHETIC\",\"sourceUrl\":\"https://atlas.ripe.net/\",\"fetchedAt\":1797919800,\"countries\":[";for(int i=0;i<250;++i){if(i)world+=',';const char a=char('A'+i/26),b=char('A'+i%26);world+="[\""+std::string(1,a)+b+"\",[0,0,3,false,0,0],null]";}world+="]}";WorldSnapshot all;assert(decodeWorldSummary(reinterpret_cast<const uint8_t*>(world.data()),world.size(),all));assert(all.count==250&&find(all,"JP")&&find(all,"AA")&&find(all,"JJ"));assert(!strcmp(mapCountryAt(all,32+310*824/1000,104+240*476/600),"BQ"));
+  std::string world="{\"schemaVersion\":2,\"synthetic\":true,\"sourceLabel\":\"RIPE Atlas (RIPE NCC) — SYNTHETIC\",\"sourceUrl\":\"https://atlas.ripe.net/\",\"fetchedAt\":1797919800,\"countries\":[";for(int i=0;i<250;++i){if(i)world+=',';const char a=char('A'+i/26),b=char('A'+i%26);world+="[\""+std::string(1,a)+b+"\",[0,0,3,false,0,0],null]";}world+="]}";WorldSnapshot all;assert(decodeWorldSummary(reinterpret_cast<const uint8_t*>(world.data()),world.size(),all));assert(all.count==250&&find(all,"JP")&&find(all,"AA")&&find(all,"JJ"));assert(!strcmp(mapCountryAt(all,kMapRect.x+310*kMapRect.w/1000,kMapRect.y+240*kMapRect.h/600),"BQ"));
   std::string overWorld=world;const auto closeCountries=overWorld.rfind("]}");assert(closeCountries!=std::string::npos);overWorld.insert(closeCountries,",[\"ZZ\",null,null]");WorldSnapshot rejectWorld;assert(!decodeWorldSummary(reinterpret_cast<const uint8_t*>(overWorld.data()),overWorld.size(),rejectWorld));
   std::string wrongProductionCount=world;const auto syntheticFlag=wrongProductionCount.find("\"synthetic\":true");wrongProductionCount.replace(syntheticFlag,16,"\"synthetic\":false");const auto syntheticLabel=wrongProductionCount.find(" — SYNTHETIC");wrongProductionCount.erase(syntheticLabel,12);WorldSnapshot rejectCount;assert(!decodeWorldSummary(reinterpret_cast<const uint8_t*>(wrongProductionCount.data()),wrongProductionCount.size(),rejectCount));
   const std::string detail="{\"schemaVersion\":2,\"synthetic\":true,\"sourceLabel\":\"RIPE Atlas (RIPE NCC) — SYNTHETIC\",\"sourceUrl\":\"https://atlas.ripe.net/\",\"cc\":\"JP\",\"v4\":{\"windowEnd\":1797919200,\"fetchedAt\":1797919800,\"asOf\":null,\"region\":{\"q\":0,\"s\":0,\"r\":3,\"b\":false,\"roots\":[],\"lastKnownState\":null,\"lastKnownAt\":null}},\"v6\":null}";WorldDetail selected;assert(decodeWorldDetail(reinterpret_cast<const uint8_t*>(detail.data()),detail.size(),1797919800,selected));assert(!strcmp(selected.code,"JP")&&selected.v4.supported&&!selected.v6.supported&&!selected.v4.hasAsOf);
+  WorldSnapshot layoutWorld{};layoutWorld.count=1;layoutWorld.unavailable=false;layoutWorld.fetchedAt=1797919800;std::strcpy(layoutWorld.countries[0].code,"JP");layoutWorld.countries[0].v4={Quality::Fresh,State::WithinBaseline,Reason::None,true,true,1797919200,3};
+  WorldDetail layoutDetail{};std::strcpy(layoutDetail.code,"JP");layoutDetail.v4.supported=true;layoutDetail.v4.windowEnd=1797919200;layoutDetail.v4.region.quality=Quality::Fresh;layoutDetail.v4.region.state=State::WithinBaseline;layoutDetail.v4.region.roots[0].hasP50=true;layoutDetail.v4.region.roots[0].p50=42;
+  RenderCanvas layoutCanvas;renderWorld(layoutCanvas,layoutWorld,&layoutDetail,"JP",false,0,true,1797919800);
+  const auto mainValue=std::find_if(layoutCanvas.textPositions.begin(),layoutCanvas.textPositions.end(),[](const auto& item){return item.value=="42 ms";});
+  assert(mainValue!=layoutCanvas.textPositions.end()&&mainValue->x<kMapRect.x);
   RenderCanvas home;assert(renderHome(home,all,&selected,"JP",false,0,true,1797919800));
   assert(std::any_of(home.labels.begin(),home.labels.end(),[](const std::string& v){return v.find("合成データ")!=std::string::npos;}));
   assert(std::none_of(home.labels.begin(),home.labels.end(),[](const std::string& v){return v.find("—")!=std::string::npos||v.find("·")!=std::string::npos;}));

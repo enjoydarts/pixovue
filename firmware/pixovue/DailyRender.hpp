@@ -85,11 +85,11 @@ inline void sourceLine(Canvas& c,const Palette& p,const dailydata::SourceMeta& m
   paragraph(c,32,y,17,width,1,text,p.muted);
 }
 inline void railMap(Canvas& c,const Palette& p,const dailydata::Railway& s) {
-  const disaster_map::Rect map{32,130,480,500};
+  const disaster_map::Rect map{768,130,480,500};
   disaster_map::Viewport viewport;viewport.bounds={20,122,46,154};
   disaster_map::renderBase(c,viewport,map);
-  c.alphaRect(512,130,210,500,rgb(0x08121d),67);
-  c.text(524,151,16,"地域 / 取得済・路線数",p.muted);
+  c.alphaRect(558,130,210,500,rgb(0x08121d),67);
+  c.text(570,151,16,"地域 / 取得済・路線数",p.muted);
   struct Region {const char* name;int from,to;double lat,lon;};
   constexpr Region regions[]={{"北海道",1,1,43.2,142.5},{"東北",2,7,39.8,140.4},{"関東",8,14,36.0,139.3},
     {"中部",15,23,36.1,137.0},{"近畿",24,30,35.1,135.1},{"中国",31,35,34.9,132.8},
@@ -108,9 +108,9 @@ inline void railMap(Canvas& c,const Palette& p,const dailydata::Railway& s) {
     c.circle(pos,10,marker);
     c.text(pos.x,pos.y+4,14,std::to_string(index+1),rgb(0x10222e),false,true);
     const int y=177+index*49;
-    c.circle({531,y+1},10,marker);c.text(531,y+5,14,std::to_string(index+1),rgb(0x10222e),false,true);
-    c.text(551,y+7,20,region.name,p.ink);
-    c.text(551,y+27,17,(liveKnown?std::to_string(live):"--")+std::string(" / ")+(known?std::to_string(routes):"--"),p.muted);
+    c.circle({577,y+1},10,marker);c.text(577,y+5,14,std::to_string(index+1),rgb(0x10222e),false,true);
+    c.text(597,y+7,20,region.name,p.ink);
+    c.text(597,y+27,17,(liveKnown?std::to_string(live):"--")+std::string(" / ")+(known?std::to_string(routes):"--"),p.muted);
     ++index;
   }
   c.text(map.x+12,map.y+map.h-10,16,"JMA/GSI 地図 / N02 路線マスター",p.muted);
@@ -120,19 +120,20 @@ inline void railway(Canvas& c,const dailydata::Railway& s,const RailUi& ui,int64
   heading(c,p,"全国鉄道 / RAILWAY MONITOR","公式運行発表・現在地域・お気に入り路線",home::Tone::Green);
   freshness(c,p,s.meta,now);
   if(ui.view==0){
-    if(s.staticRegistry.available)c.text(32,119,19,"路線マスター "+std::to_string(s.staticRegistry.routeCount)+"路線 / "+s.staticRegistry.baseDate,p.muted);
+    if(s.staticRegistry.available)c.text(558,119,19,"路線マスター "+std::to_string(s.staticRegistry.routeCount)+"路線 / "+s.staticRegistry.baseDate,p.muted);
     railMap(c,p,s);
-    c.text(746,121,26,"全国の受信報告",p.ink);
-    c.alphaRect(746,130,502,500,rgb(0x08121d),67);
+    c.rect(545,130,2,500,p.grid);
+    c.text(32,121,26,"全国の受信報告",p.ink);
+    c.alphaRect(32,130,502,500,rgb(0x08121d),67);
     const int first=std::clamp(ui.page,0,std::max(0,(int(s.nationwideCount)-1)/5))*5;
     for(int i=0;i<5&&first+i<s.nationwideCount;++i){const auto& e=s.nationwide[first+i];const int y=155+i*89;
-      c.rect(762,y,5,70,railColor(e.kind));
-      c.text(778,y+23,20,railKind(e.kind),railColor(e.kind));
-      c.text(1230,y+23,16,e.issuedAtValid?timeText(e.issuedAt):"時刻未確認",p.muted,true);
-      paragraph(c,778,y+48,24,445,1,e.routeName,p.ink);
-      paragraph(c,778,y+71,18,445,1,e.section[0]?e.section:e.summary,p.muted);
+      c.rect(48,y,5,70,railColor(e.kind));
+      c.text(64,y+23,20,railKind(e.kind),railColor(e.kind));
+      c.text(516,y+23,16,e.issuedAtValid?timeText(e.issuedAt):"時刻未確認",p.muted,true);
+      paragraph(c,64,y+48,24,445,1,e.routeName,p.ink);
+      paragraph(c,64,y+71,18,445,1,e.section[0]?e.section:e.summary,p.muted);
     }
-    if(!s.nationwideCount){c.text(770,210,28,"全国運行情報",p.ink);c.text(770,252,25,statusText(s.nationwideMeta.status),p.muted);c.text(770,290,19,"未掲載路線の運行状態は未確認",p.muted);}
+    if(!s.nationwideCount){c.text(56,210,28,"全国運行情報",p.ink);c.text(56,252,25,statusText(s.nationwideMeta.status),p.muted);c.text(56,290,19,"未掲載路線の運行状態は未確認",p.muted);}
     c.text(32,653,18,"地域の取得済・路線数は都道府県別の延べ数",p.muted);
     sourceLine(c,p,s.nationwideMeta,689,720);
     pagination(c,p,ui.page,(s.nationwideCount+4)/5);
@@ -222,26 +223,30 @@ inline const dailydata::FuelProduct* fuelProduct(const dailydata::FuelProduct* v
   for(size_t i=0;i<count;++i)if(static_cast<int>(values[i].product)==id)return values+i;
   return nullptr;
 }
+inline constexpr Rect fuelProductsRow{80,110,1120,48},fuelPeriodRow{780,186,420,40};
 inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& s,const FuelUi& ui,int64_t now,bool dark){
   const auto p=scenerender::palette(dark);heading(c,p,"燃料価格 / FUEL PRICES","資源エネルギー庁 給油所小売価格調査 / 週次平均",home::Tone::Finance);
   freshness(c,p,s.meta,now);
   const auto* current=fuelProduct(s.products,s.productCount,ui.product);const auto* national=fuelProduct(s.national,s.nationalCount,ui.product);
   if(ui.view==0){
-    c.text(80,132,25,s.prefectureLabel[0]?s.prefectureLabel:"対象都道府県未確認",p.ink);
-    c.text(80,169,19,std::string(fuelLabel(ui.product))+"  "+fuelValue(current)+" "+(current&&current->unit[0]?current->unit:"単位未確認"),p.muted);
-    c.text(680,132,19,"同じ調査週の全国平均",p.muted);
-    c.text(680,169,25,fuelValue(national)+(national&&national->unit[0]?std::string(" ")+national->unit:""),p.ink);
+    c.rect(490,186,2,464,p.grid);
+    c.text(80,220,25,s.prefectureLabel[0]?s.prefectureLabel:"対象都道府県未確認",p.ink);
+    c.text(80,265,22,fuelLabel(ui.product),p.muted);
+    c.text(80,338,62,fuelValue(current),p.ink);
+    c.text(80,375,22,current&&current->unit[0]?current->unit:"単位未確認",p.muted);
+    c.text(80,482,19,"同じ調査週の全国平均",p.muted);
+    c.text(80,525,30,fuelValue(national)+(national&&national->unit[0]?std::string(" ")+national->unit:""),p.ink);
     if(current&&national&&current->valueValid&&national->valueValid&&!std::strcmp(current->unit,national->unit)&&
-       s.prefectureMeta.periodEndValid&&s.nationalMeta.periodEndValid&&s.prefectureMeta.periodEnd==s.nationalMeta.periodEnd){const double diff=current->value-national->value;c.text(680,197,19,"全国平均との差 "+std::string(diff>=0?"+":"")+number(diff,1)+" "+current->unit,p.accent);}
-    c.text(80,197,18,"調査 "+dateText(s.prefectureMeta.periodEnd)+" / 公表 "+dateText(s.prefectureMeta.issuedAt),p.muted);
+       s.prefectureMeta.periodEndValid&&s.nationalMeta.periodEndValid&&s.prefectureMeta.periodEnd==s.nationalMeta.periodEnd){const double diff=current->value-national->value;c.text(80,565,19,"全国平均との差 "+std::string(diff>=0?"+":"")+number(diff,1)+" "+current->unit,p.accent);}
+    c.text(80,627,18,"調査 "+dateText(s.prefectureMeta.periodEnd)+" / 公表 "+dateText(s.prefectureMeta.issuedAt),p.muted);
     if(current&&current->valueValid&&s.historyCount>=2&&int(s.comparisonProduct)==ui.product){const auto& prior=s.history[s.historyCount-2];const auto& last=s.history[s.historyCount-1];
-      if(prior.valueValid&&last.valueValid&&last.periodEnd==s.prefectureMeta.periodEnd&&last.periodEnd-prior.periodEnd==7*86400&&prior.value>0){const double delta=last.value-prior.value;c.text(80,224,19,"前週差 "+std::string(delta>=0?"+":"")+number(delta,1)+" "+current->unit+"  /  "+number(delta*100/prior.value,1)+"%",p.accent);}}
-    constexpr int windows[]={13,26,52};const Rect periods{780,210,420,40};for(int i=0;i<3;++i){const auto label=std::to_string(windows[i])+"週";button(c,p,scenerender::rowButton(periods,i,3,8),label.c_str(),ui.period==i);}
-    for(int i=0;i<4;++i){const auto* product=fuelProduct(s.products,s.productCount,i);const auto label=std::string(fuelLabel(i))+" "+fuelValue(product);button(c,p,scenerender::rowButton({80,260,1120,48},i,4,8),label.c_str(),ui.product==i);}
-    c.text(80,336,24,"週次価格推移",p.ink);
+      if(prior.valueValid&&last.valueValid&&last.periodEnd==s.prefectureMeta.periodEnd&&last.periodEnd-prior.periodEnd==7*86400&&prior.value>0){const double delta=last.value-prior.value;c.text(80,418,19,"前週差 "+std::string(delta>=0?"+":"")+number(delta,1)+" "+current->unit+"  /  "+number(delta*100/prior.value,1)+"%",p.accent);}}
+    constexpr int windows[]={13,26,52};for(int i=0;i<3;++i){const auto label=std::to_string(windows[i])+"週";button(c,p,scenerender::rowButton(fuelPeriodRow,i,3,8),label.c_str(),ui.period==i);}
+    for(int i=0;i<4;++i){const auto* product=fuelProduct(s.products,s.productCount,i);const auto label=std::string(fuelLabel(i))+" "+fuelValue(product);button(c,p,scenerender::rowButton(fuelProductsRow,i,4,8),label.c_str(),ui.product==i);}
+    c.text(518,216,24,"週次価格推移",p.ink);
     std::array<PriceSample,dailydata::kFuelHistory> points{};size_t count=0;
     if(int(s.comparisonProduct)==ui.product){const int first=std::max(0,int(s.historyCount)-windows[std::clamp(ui.period,0,2)]);for(int i=first;i<s.historyCount;++i){const auto& row=s.history[i];points[count++]={row.periodEnd,row.value,row.valueValid};}}
-    priceChart(c,p,{80,347,1120,303},points.data(),count,8,current?current->unit:"");
+    priceChart(c,p,{510,250,710,400},points.data(),count,8,current?current->unit:"");
   }else{
     const char* unit=current&&current->unit[0]?current->unit:national&&national->unit[0]?national->unit:"単位未確認";
     c.text(32,124,24,std::string(fuelLabel(ui.product))+" / 都道府県比較 / "+unit,p.ink);
@@ -415,8 +420,8 @@ inline void costHome(Canvas& c,const dailydata::CostOfLiving& d,const CostUi& ui
 }
 inline bool touchFuel(FuelUi& ui,int x,int y,int comparisonCount=47){
   if(const int tab=scenerender::tabAt(x,y,2);tab>=0){ui.view=tab;ui.page=0;return true;}
-  if(ui.view==0){const int product=scenerender::rowButtonAt({80,260,1120,48},x,y,4,8);if(product>=0){ui.product=product;return true;}}
-  if(ui.view==0){const int period=scenerender::rowButtonAt({780,210,420,40},x,y,3,8);if(period>=0){ui.period=period;return true;}}
+  if(ui.view==0){const int product=scenerender::rowButtonAt(fuelProductsRow,x,y,4,8);if(product>=0){ui.product=product;return true;}}
+  if(ui.view==0){const int period=scenerender::rowButtonAt(fuelPeriodRow,x,y,3,8);if(period>=0){ui.period=period;return true;}}
   if(ui.view==1){const int product=scenerender::rowButtonAt({650,99,598,44},x,y,4,8);if(product>=0){ui.product=product;ui.page=0;return true;}}
   return ui.view==1&&pageTouch(ui.page,x,y,(comparisonCount+11)/12);
 }
@@ -490,7 +495,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
     for(int i=0;i<count;++i)button(c,p,scenerender::rowButton(seriesRow,i,count),cpi?cpiTabLabel(items[i]):items[i].itemLabel,i==selected);
     if(chosen){
       const bool yoy=cpi&&ui.cpiMetric==1;
-      const auto fittedTitle=scenerender::fitText(chosen->itemLabel,550,36,22,20);
+      const auto fittedTitle=scenerender::fitText(chosen->itemLabel,420,36,22,20);
       c.text(80,220,fittedTitle.size,fittedTitle.value,p.ink);
       if(cpi){button(c,p,scenerender::rowButton({80,249,264,42},0,2,8),"指数",!yoy);button(c,p,scenerender::rowButton({80,249,264,42},1,2,8),"前年比",yoy);}
       const double currentValue=yoy?chosen->yearOverYearPct:chosen->value;
@@ -500,14 +505,14 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
       const int valueY=cpi?367:316;
       c.text(80,valueY,fittedValue.size,fittedValue.value,p.ink);
       const int valueWidth=aa::SmoothFont::measureScaled(fittedValue.value,fittedValue.size,aa::SmoothFont::kUiSize).advance;
-      c.text(88+valueWidth,valueY,23,yoy?"%":chosen->unit,p.muted);
-      c.rect(620,202,2,174,p.grid);
-      home::label(c,650,270,570,std::string("調査地域  ")+chosen->geographyLabel,25,p.ink);
+      home::label(c,88+valueWidth,valueY,424-valueWidth,yoy?"%":chosen->unit,23,p.muted);
+      c.rect(524,186,2,464,p.grid);
+      home::label(c,80,445,425,std::string("調査地域  ")+chosen->geographyLabel,25,p.ink);
 
-      home::label(c,650,320,570,"調査時点  "+dateText(chosen->periodEnd)+" / "+frequencyLabel(chosen->frequency),24,p.ink);
+      home::label(c,80,502,425,"調査時点  "+dateText(chosen->periodEnd)+" / "+frequencyLabel(chosen->frequency),24,p.ink);
       std::string method=chosen->surveyMethod;
       if(chosen->baseYearValid)method+=" / "+std::to_string(chosen->baseYear)+" 年基準";
-      paragraph(c,650,370,19,585,1,method,p.muted);
+      paragraph(c,80,558,19,425,3,method,p.muted);
       const auto* raw=cpi?s.cpiHistory:s.selectedSeries.points;const int n=cpi?s.cpiHistoryCount:s.selectedSeries.count;
       std::array<PriceSample,dailydata::kSelectedCostHistory> points{};size_t samples=0;
       const bool weekly=chosen->frequency==dailydata::Frequency::Weekly,daily=chosen->frequency==dailydata::Frequency::Daily;
@@ -519,7 +524,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
       const bool matching=cpi?s.cpiSelectedSeriesValid&&!std::strcmp(s.cpiSelectedSeriesId,chosen->seriesId):s.selectedSeries.definitionValid&&!std::strcmp(s.selectedSeries.definition.seriesId,chosen->seriesId);
       if(matching)for(int i=0;i<n;++i){const bool valid=yoy?raw[i].yearOverYearValid:raw[i].valueValid;points[samples++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,valid};}
       size_t first=samples>size_t(window)?samples-window:0;
-      priceChart(c,p,Rect{80,400,1120,250},points.data()+first,samples-first,daily?1:weekly?8:32,yoy?"%":chosen->unit);
+      priceChart(c,p,Rect{540,250,680,400},points.data()+first,samples-first,daily?1:weekly?8:32,yoy?"%":chosen->unit);
     }else c.text(80,275,32,cpi?"CPI未取得":"価格系列未取得",p.muted);
   }
   if(ui.view==2){
@@ -556,28 +561,34 @@ inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& s,const Outdoo
   const auto p=scenerender::palette(dark);heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風",home::Tone::Sky);
   freshness(c,p,s.meta,now);
   const auto& current=s.weather.current;
-  c.text(48,156,22,"外気温",p.muted);c.text(48,234,76,amount(current.temperatureC,s.weather.currentValid&&current.temperatureValid)+"°",p.ink);
-  c.text(48,279,27,"体感  "+amount(current.apparentTemperatureC,current.apparentTemperatureValid)+"°",p.ink);
+  const auto& wbgt=s.wbgtObserved;const bool valid=wbgt.valueValid&&wbgt.meta.observedAtValid&&scenerender::within(now,wbgt.meta.observedAt,21600);
+  const auto apparent=amount(current.apparentTemperatureC,current.apparentTemperatureValid)+"°";
+  const auto uv=amount(current.uvIndex,current.uvIndexValid);
+  const auto heat=amount(wbgt.value,valid);
+  const bool showUv=ui.metric==1,showHeat=ui.metric==2;
+  c.text(48,156,22,showUv?"紫外線  /  UV":showHeat?"暑さ指数  /  WBGT":"体感温度",p.muted);
+  c.text(48,234,76,showUv?uv:showHeat?heat:apparent,showHeat&&valid?wbgtColor(wbgt.value):p.ink);
+  c.text(48,279,23,"外気温  "+amount(current.temperatureC,s.weather.currentValid&&current.temperatureValid)+"°",p.ink);
   c.text(48,316,21,"湿度  "+amount(current.humidityPct,current.humidityValid,0)+"%",p.muted);
   c.text(48,350,21,"風速  "+amount(current.windKmh,current.windValid)+" km/h",p.muted);
   c.text(48,380,19,"突風 "+amount(current.windGustKmh,current.windGustValid)+" km/h / 降水 "+amount(current.precipitationPct,current.precipitationValid,0)+"%",p.muted);
-  const auto& wbgt=s.wbgtObserved;const bool valid=wbgt.valueValid&&wbgt.meta.observedAtValid&&scenerender::within(now,wbgt.meta.observedAt,21600);
-  c.text(460,156,22,"暑さ指数  /  WBGT",p.muted);
-  c.text(460,234,76,amount(wbgt.value,valid),valid?wbgtColor(wbgt.value):p.muted);
-  c.text(460,279,27,valid?(now-wbgt.meta.observedAt>7200?"旧情報":wbgtLabel(wbgt.value)):statusText(s.wbgtMeta.status),p.ink);
-  paragraph(c,460,316,21,350,1,wbgt.location[0]?wbgt.location:"地点未確認",p.muted);
-  if(valid)c.text(460,350,18,timeText(wbgt.meta.observedAt)+" / 距離 "+amount(wbgt.distanceKm,wbgt.distanceValid)+" km",p.muted);
-  c.text(866,156,25,"紫外線  /  UV",p.ink);c.text(866,196,22,"現在値",p.ink);c.text(866,277,72,amount(current.uvIndex,current.uvIndexValid),p.ink);
+  c.rect(440,126,2,510,p.grid);
+  c.text(48,438,21,showHeat?"体感温度":"暑さ指数  /  WBGT",p.muted);
+  c.text(48,492,44,showHeat?apparent:heat,!showHeat&&valid?wbgtColor(wbgt.value):p.muted);
+  c.text(410,showHeat?156:492,20,valid?(now-wbgt.meta.observedAt>7200?"旧情報":wbgtLabel(wbgt.value)):statusText(s.wbgtMeta.status),p.ink,true);
+  paragraph(c,48,534,20,360,1,wbgt.location[0]?wbgt.location:"地点未確認",p.muted);
+  if(valid)c.text(48,574,18,timeText(wbgt.meta.observedAt)+" / 距離 "+amount(wbgt.distanceKm,wbgt.distanceValid)+" km",p.muted);
+  c.text(48,628,20,showUv?"体感 "+apparent:"UV  "+uv,p.ink);
   const time_t jst=static_cast<time_t>(now+9*3600);struct tm local{};char today[11]{};
   if(gmtime_r(&jst,&local))strftime(today,sizeof today,"%Y-%m-%d",&local);
   const dailydata::OutdoorWeather::DailyUv* uvMax=nullptr;
   for(size_t i=0;i<s.weather.dailyUvMaxCount;++i)if(!std::strcmp(s.weather.dailyUvMax[i].date,today)){uvMax=&s.weather.dailyUvMax[i];break;}
-  c.text(866,334,22,"今日の最大予報 "+(uvMax?amount(uvMax->uvIndexMax,uvMax->uvIndexMaxValid):"--"),p.ink);
-  constexpr const char* chartLabels[]={"体感温度","紫外線 / UV","WBGT予報"};c.text(32,428,26,chartLabels[std::clamp(ui.metric,0,2)],p.ink);
+  c.text(190,628,18,"UV 今日の最大予報 "+(uvMax?amount(uvMax->uvIndexMax,uvMax->uvIndexMaxValid):"--"),p.ink);
+  constexpr const char* chartLabels[]={"体感温度","紫外線 / UV","WBGT予報"};c.text(478,155,26,chartLabels[std::clamp(ui.metric,0,2)],p.ink);
   std::array<scenerender::ChartPoint,24> points{};size_t count=0;float lo=0,hi=ui.metric==1?10:40;
   if(ui.metric==2){for(size_t i=0;i<s.wbgtForecastCount;++i){const auto& item=s.wbgtForecast[i];points[count++]={item.time,float(item.value),item.valueValid,true};}}
   else for(size_t i=0;i<s.weather.hourCount;++i){const auto& item=s.weather.hourly[i];const auto value=ui.metric==0?item.apparentTemperatureC:item.uvIndex;const bool present=ui.metric==0?item.apparentTemperatureValid:item.uvIndexValid;points[count++]={item.time,float(value),present,item.time>now};if(present){lo=std::min(lo,float(value));hi=std::max(hi,float(value));}}
-  chart(c,p,{32,441,1216,211},points.data(),count,now,lo,hi,p.accent);
+  chart(c,p,{470,182,774,454},points.data(),count,now,lo,hi,p.accent);
   if(s.alert.status==dailydata::Status::Fresh&&s.alert.validUntilValid&&s.alert.validUntil>=now)
     paragraph(c,32,673,18,1200,1,std::string(s.alert.level)+" / "+s.alert.area,p.accent);
   else paragraph(c,32,673,18,1200,1,"環境省 WBGT / Open-Meteo モデル / 公式警戒情報 "+std::string(statusText(s.alert.status)),p.muted);
