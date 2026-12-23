@@ -13,11 +13,11 @@ The native display is 1280 × 800. A rotating scene first answers one question a
 | Comparison | x 64–1215, rule at y 505 | Two to four columns with subtle 2 px vertical separators between them, or one chart |
 | Attribution | x 64, final baseline 757 or 739 | Provider, reference time or limitations, with space for a banner |
 
-Use [HomeLayout.hpp](../firmware/pixovue/HomeLayout.hpp) for hit testing. Right and bottom edges are exclusive. The primary region begins at y 145. Interactive columns reserve an 8 px trailing gap. The close control uses a separate slot in the detail header. Restore the captured status backdrop before a partial redraw. The time patch must enclose all old and new digits and exclude the status area.
+Use [HomeLayout.hpp](../firmware/pixovue/HomeLayout.hpp) for hit testing. Right and bottom edges are exclusive. The primary region begins at y 145. Interactive columns reserve an 8 px trailing gap. Detail headers reserve x 32–159 and y 16–83 for the close button. Titles start at x 184. Disaster overlays retain dedicated controls for acknowledgement, mute and navigation. Restore the captured status backdrop before a partial redraw. The time patch must enclose all old and new digits and exclude the status area.
 
 ## Type, contrast and data
 
-[HomeRender.hpp](../firmware/pixovue/HomeRender.hpp) contains the four ambient palettes, text colors, measured value and unit layout, and footer. Measure the sign, decimal point and unit together before scaling. Use [UiText.hpp](../firmware/pixovue/UiText.hpp) for UTF-8 fitting and wrapping. Keep each timestamp and source with its reading.
+[render.hpp](../firmware/pixovue/render.hpp) defines the shared palettes, text colors and backgrounds for ambient and detail views. [HomeRender.hpp](../firmware/pixovue/HomeRender.hpp) supplies measured values, units, button surfaces, section headings and footers. Measure the sign, decimal point and unit together before scaling. Use [UiText.hpp](../firmware/pixovue/UiText.hpp) for UTF-8 fitting and wrapping. Keep each timestamp and source with its reading.
 
 Target a contrast ratio of 4.5 for body text and 3 for large readings in both color depths. Check the brightest pixels behind the glyphs. Include a textual state with color. Disaster severity, market direction and index colors retain their domain meanings. Never treat a missing observation as zero or an unavailable feed as healthy.
 

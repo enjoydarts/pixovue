@@ -1,17 +1,18 @@
 #pragma once
+#include "HomeRender.hpp"
 #include "render.hpp"
 
 namespace pixovue::controls {
 struct Palette {
   Color background, panel, ink, muted, accent, grid, sea, land;
+  bool dark = false;
 };
 inline Palette palette(bool dark) {
-  // The established Ambient/Indoor/Infrastructure scenes retain a subdued
-  // navy surface during daytime, including the automatic/light theme.
-  if (dark) return {rgb(0x101923), rgb(0x182835), rgb(0xeaf5fe), rgb(0xb1c3d2),
-                    rgb(0x73e2bf), rgb(0x354959), rgb(0x132a3d), rgb(0x345265)};
-  return {rgb(0x152a39), rgb(0x203949), rgb(0xe4edf5), rgb(0xb1c3d2),
-          rgb(0x73e2bf), rgb(0x344b5c), rgb(0x142d3e), rgb(0x3b5b6a)};
+  // Detail pages share the home screen's navy visual system in both themes.
+  if (dark) return {rgb(0x101923), rgb(0x14212d), home::ink, home::muted,
+                    home::normal, rgb(0x293b49), rgb(0x132a3d), rgb(0x345265),true};
+  return {rgb(0x111f30), rgb(0x17293a), home::ink, home::muted,
+          home::normal, rgb(0x293f50), rgb(0x142d3e), rgb(0x3b5b6a),false};
 }
 struct Rect {
   int x, y, w, h;
@@ -32,17 +33,20 @@ inline int rowButtonAt(Rect row,int x,int y,int count,int gap=6) {
   return -1;
 }
 
-inline void heading(Canvas& c, const Palette& p, const char* title, const char* subtitle) {
-  c.fill(p.background);
-  c.text(32, 51, 36, title, p.ink);
-  c.text(32, 86, 20, subtitle, p.muted);
+inline void heading(Canvas& c, const Palette& p, const char* title, const char* subtitle, home::Tone tone=home::Tone::Blue) {
+  home::background(c,tone,p.dark);
+  // The close control owns x=32..160, y=16..84 on every detail screen.
+  std::string_view localTitle(title);
+  if(const auto slash=localTitle.find(" / ");slash!=std::string_view::npos)localTitle=localTitle.substr(0,slash);
+  home::label(c,184,54,410,localTitle,34,p.ink);
+  home::label(c,184,86,930,subtitle,20,p.muted);
 }
 using FittedText = uitext::FittedText;
 using uitext::utf8ScalarLength;
 using uitext::conservativeTextAdvance;
 using uitext::fitText;
 inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool selected) {
-  c.rect(b.x, b.y, b.w, b.h, selected ? p.accent : p.grid);
+  home::surface(c,b.x,b.y,b.w,b.h,selected?p.accent:rgb(0x263c52));
   const auto fitted=fitText(label,b.w);
   c.text(b.x+b.w/2, b.y+b.h/2+fitted.size/3, fitted.size, fitted.value, selected ? rgb(0x10252b) : p.ink, false, true);
 }

@@ -19,7 +19,10 @@ struct Sample : Canvas {
   void clockBackdrop() override { ++captures; }
   void fill(Color) override {}
   void rect(int,int,int,int,Color) override {}
-  void line(Point,Point,Color,int) override {}
+  int dashed=0,solid=0;
+  void line(Point a,Point b,Color,int w) override {
+    if(a.y>=550&&b.y>=550){dashed+=w==4;solid+=w==5;}
+  }
   void circle(Point,int r,Color) override { if(r==7)++markers; }
   void text(int x,int,int size,std::string_view value,Color,bool,bool) override {
     textRuns.emplace_back(value);
@@ -90,7 +93,24 @@ int main() {
     int end=metric(c,value,"円/18L");
     assert(end<=edge+590 && c.lastEnd==end);
   }
+  assert(closeRegion.x==32&&closeRegion.y>=12&&closeRegion.h>=64);
+  assert(!closeRegion.contains(930,30));
   auto data=fixtureData();
+  Sample traffic;
+  auto incident=data;
+  incident.trafficRoads.push_back({"合成道路A",0,0,0,0,true,false,8,0});
+  incident.traffic="通行止め 上り\n柏インターチェンジ → 三郷ジャンクション\n事故により合流地点付近で車線規制中です。\n渋滞 2.4 km　遅延 8分";
+  assert(renderHome(traffic,SceneId::Traffic,incident));
+  assert(std::find(traffic.textRuns.begin(),traffic.textRuns.end(),"渋滞 2.4 km　遅延 8分")!=traffic.textRuns.end());
+  Sample indoor;
+  data.indoorSeries.fill(NAN);
+  data.indoorSeriesCount=24;
+  for(int i=3;i<24;i+=4)data.indoorSeries[i]=20.f+i*.1f;
+  assert(renderHome(indoor,SceneId::Indoor,data));
+  assert(indoor.dashed>5&&indoor.solid==0);
+  assert(std::find(indoor.textRuns.begin(),indoor.textRuns.end(),"破線は未観測区間")!=indoor.textRuns.end());
+  data.indoorSeries[4]=20.5f;
+  assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.solid==1);
   assert(renderHome(c,SceneId::Clock,data));
   assert(c.captures==1);
   c.textRuns.clear();

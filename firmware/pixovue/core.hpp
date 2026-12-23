@@ -325,6 +325,8 @@ class Controller {
   bool paused() const { return paused_; }
   bool night() const { return night_; }
   bool scheduledNight() const { return scheduledNight_; }
+  bool smartNightBlocked() const { return night_ || (scheduledNight_ && settings_.smartRotation.quietAtNight); }
+  bool manual() const { return manual_; }
   uint8_t smartPriority() const { return smartPriority_; }
   uint32_t smartEvidence() const { return smartEvidence_; }
   SmartReason smartReason() const { return smartPriority_?smartReason_:SmartReason::Unknown; }
@@ -411,7 +413,7 @@ class Controller {
     }
     if (now - started_ >= uint32_t(duration()) * 1000u) {
       const bool smartActive = settings_.smartRotation.enabled && smartInput && !smartInput->suppressed &&
-                               !night_ && !(scheduledNight_ && settings_.smartRotation.quietAtNight);
+                               !smartNightBlocked();
       if (smartActive && now - started_ < uint32_t(settings_.smartRotation.minSwitchIntervalSec) * 1000u) return;
       if (smartActive) advanceSmart(now, available, *smartInput);
       else if(scene_==SceneId::Infra&&infraPage_+1<infraPages_)++infraPage_;

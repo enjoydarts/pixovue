@@ -10,7 +10,7 @@
 
 namespace pixovue::infra {
 enum class View:uint8_t {Services,World,Aws,Detail};
-inline const Color background=rgb(0x101923),panel=rgb(0x182835),ink=rgb(0xeaf1f5),sub=rgb(0xb6c5d0),accent=rgb(0x73d9c7);
+inline const Color background=rgb(0x0e1929),ink=home::ink,sub=home::muted,accent=home::normal;
 inline Color severityColor(const char* s) {
   return !strcmp(s,"major_outage")?rgb(0xe74c4c):!strcmp(s,"partial_outage")?rgb(0xf29d49):
          !strcmp(s,"degraded")?rgb(0xf0d35e):!strcmp(s,"operational")?rgb(0x55b989):rgb(0x788899);
@@ -75,16 +75,17 @@ inline std::string elapsed(const Event& e){
   if(minutes>=60)return std::to_string(minutes/60)+"時間 "+std::to_string(minutes%60)+"分";
   return std::to_string(minutes)+"分";
 }
-inline constexpr home::Rect awsLink{406,12,100,52},worldLink{516,12,114,52},returnLink{424,12,160,52};
+inline constexpr home::Rect awsLink{420,12,96,52},worldLink{526,12,112,52},returnLink{462,12,160,52};
 inline void navButton(Canvas& c,home::Rect rect,const char* label) {
-  c.rect(rect.x,rect.y,rect.w,rect.h,rgb(0x284355));
-  c.text(rect.x+rect.w/2,rect.y+35,21,label,ink,false,true);
+  c.alphaRect(rect.x,rect.y+5,rect.w,rect.h-10,accent,22);
+  c.alphaRect(rect.x+8,rect.y+rect.h-4,rect.w-16,2,accent,150);
+  c.text(rect.x+rect.w/2,rect.y+35,20,label,ink,false,true);
 }
 inline void shell(Canvas& c,const char* title,const char* quality,const char* at,int w,int h) {
-  c.fill(background);c.text(32,41,30,title,ink);
-  c.line({32,80},{w-32,80},rgb(0x34495b),1);
-  c.line({32,h-96},{w-32,h-96},rgb(0x34495b),1);
-  home::label(c,32,74,360,std::string(qualityLabel(quality))+"　最終確認 "+timestamp(at),18,sub);
+  home::background(c,home::Tone::Blue);
+  home::label(c,184,60,254,title,34,ink);
+  home::label(c,184,88,w-216,std::string(qualityLabel(quality))+"　最終確認 "+timestamp(at),18,sub);
+  c.alphaRect(32,h-96,w-64,1,sub,38);
 }
 inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset=0,const uint8_t* const* cached=nullptr,const size_t* cachedSize=nullptr,bool stale=false) {
   shell(c,"サービス稼働",stale?"stale":s.quality,s.lastSuccess,w,h);
@@ -94,19 +95,19 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
   for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"major_outage")&&strcmp(s.services[i].observationKind,"fetch_error")&&strcmp(s.services[i].observationKind,"stale")){important=&s.services[i];break;}
   for(size_t i=0;i<12&&offset+i<s.serviceCount;++i){
     const auto& q=s.services[offset+i];const int col=int(i%4),row=int(i/4),x=32+col*308,y=96+row*200;
-    c.rect(x,y,292,188,panel);
     bool drawn=false;
     const uint8_t* logo=cached&&cachedSize?cached[i]:nullptr;const size_t size=cached&&cachedSize?cachedSize[i]:0;
-    if(logo&&size){c.rect(x+12,y+12,64,64,rgb(0x263645));drawn=c.logoPng(x+16,y+16,56,logo,size);}
+    if(logo&&size){drawn=c.logoPng(x+16,y+16,56,logo,size);}
     if(!drawn){if(const auto* brand=logos::find(q.id)){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+16,y+16,56,brand->png,brand->size);}}
-    if(!drawn){c.rect(x+12,y+12,64,64,rgb(0x2d4352));const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+53,20,label,ink,false,true);}
+    if(!drawn){c.circle({x+44,y+42},30,home::info);const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+49,20,label,background,false,true);}
     paragraph(c,x+88,y+36,24,192,2,q.name[0]?q.name:q.id,ink);
     c.circle({x+23,y+103},8,serviceColor(q));c.text(x+42,y+111,q.observationKind[0]?21:26,serviceLabel(q),ink);
     const char* displayScope=q.observationScope[0]?q.observationScope:q.scope[0]?q.scope:"対象範囲未確認";
     paragraph(c,x+16,y+143,19,260,1,displayScope,sub);
     std::string footer=stale?"更新停止":std::string(qualityLabel(q.quality))+" "+timestamp(q.observationAt[0]?q.observationAt:q.lastSuccess);
     if(!stale&&q.passiveStatus[0]&&strcmp(q.observationKind,"passive"))footer=std::string(!strcmp(q.passiveStatus,"responding")?"API実績あり":"実測異常")+" "+timestamp(q.passiveAt);
-    c.text(x+16,y+174,18,footer,ink);
+    c.text(x+16,y+174,18,footer,stale||!strcmp(q.quality,"stale")?home::caution:ink);
+    if(i<11&&offset+i+1<s.serviceCount)c.alphaRect(x+8,y+188,276,1,sub,32);
   }
   if(important)paragraph(c,32,h-62,20,500,1,std::string(important->name)+"　重大障害",rgb(0xee9294));
   if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
@@ -128,13 +129,13 @@ inline size_t nextAwsPage(size_t offset,size_t count) {
 inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,size_t offset=0) {
   if(offset>=s.regionCount)offset=0;
   const Region* first=s.regionCount?&s.regions[0]:nullptr;
-  shell(c,offset?"AWS　その他リージョン":"AWS　リージョン",stale?"stale":first?first->quality:s.quality,first?first->lastSuccess:s.lastSuccess,w,h);
+  shell(c,"AWS　リージョン",stale?"stale":first?first->quality:s.quality,first?first->lastSuccess:s.lastSuccess,w,h);
   if(!s.available||!s.regionCount){c.text(64,170,30,"AWS の地域状況を取得できません",ink);return;}
   const size_t count=std::min<size_t>(6,s.regionCount-offset);
   for(size_t i=0;i<count;++i){
     const auto& r=s.regions[offset+i];const int col=int(i%2),row=int(i/2),x=32+col*608,y=96+row*200;
-    c.rect(x,y,592,188,panel);c.circle({x+30,y+35},12,severityColor(r.severity));
-    paragraph(c,x+54,y+44,30,510,1,r.name,ink);c.text(x+54,y+75,20,r.id,sub);
+    c.circle({x+30,y+35},12,severityColor(r.severity));
+    paragraph(c,x+54,y+44,30,510,1,r.name,ink);c.text(x+54,y+75,20,r.id,ink);
     paragraph(c,x+20,y+123,27,548,1,awsRegionLabel(r),ink);
     paragraph(c,x+20,y+163,19,395,1,std::to_string(r.affected)+" 影響サービス　取得対象 "+std::to_string(r.covered),sub);
     c.text(x+570,y+163,19,stale?"更新停止":qualityLabel(r.quality),sub,true);
@@ -170,14 +171,14 @@ inline const char* worldEventState(const Event& event){
   return phaseLabel(event.phase);
 }
 inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* country="",bool stale=false,size_t offset=0) {
-  shell(c,"世界の通信・地域障害",stale?"stale":s.worldQuality,s.worldLastSuccess,w,h);
+  shell(c,"世界の通信障害",stale?"stale":s.worldQuality,s.worldLastSuccess,w,h);
   infra_world::renderWorldMap(c,s,32,96,824,h-192);
   WorldRow rows[infra::kEvents]{};const size_t count=worldRows(s,country,rows,infra::kEvents);
   const size_t shown=std::min<size_t>(5,count>offset?count-offset:0);
   for(size_t i=0;i<shown;++i){
     const auto& e=*rows[offset+i].event;
     const bool anomaly=!strcmp(e.kind,"anomaly"),provider=!strcmp(e.kind,"provider");
-    const int y=100+int(i)*108;c.rect(880,y,368,100,panel);
+    const int y=100+int(i)*108;
     const Color marker=e.endedAt[0]?rgb(0x7cbfb9):provider?rgb(0x9d8aef):anomaly?rgb(0xf0d35e):severityColor(e.severity);
     c.circle({903,y+23},9,marker);
     c.text(921,y+29,20,provider?"公式地域障害":anomaly?(e.relatedReport?"Radar関連異常":"Radar通信異常"):"Radar障害",ink);
@@ -205,7 +206,9 @@ inline int worldCardAt(int x,int y) {
   return -1;
 }
 inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {
-  c.fill(background);c.text(32,54,38,"障害の詳細",ink);c.line({32,80},{w-32,80},rgb(0x34495b),1);c.line({32,h-96},{w-32,h-96},rgb(0x34495b),1);
+  (void)h;
+  home::background(c,home::Tone::Blue);home::label(c,184,64,w-216,"障害の詳細",34,ink);
+  home::label(c,184,88,w-216,failed?"接続を確認して再取得します":"公式発表の内容を取得しています",20,sub);
   c.text(52,180,34,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",ink);
   c.text(52,240,24,failed?"接続を確認して再取得します":"公式発表の内容を取得しています",sub);
   navButton(c,returnLink,"戻る");
@@ -215,8 +218,7 @@ inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,b
 }
 inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   shell(c,"障害の詳細","fresh",d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt,w,h);
-  c.rect(32,96,576,h-192,panel);c.rect(624,96,w-656,h-192,panel);
-  c.circle({58,126},10,severityColor(d.event.severity));paragraph(c,80,134,30,500,2,d.event.title,ink);
+  c.circle({185,137},9,severityColor(d.event.severity));paragraph(c,207,145,28,w-260,2,d.event.title,ink);
   c.text(52,218,28,severityLabel(d.event.severity),mix(severityColor(d.event.severity),ink,.35f));
   c.text(52,255,21,phaseLabel(d.event.phase),sub);
   c.text(52,320,22,"経過時間",sub);c.text(52,374,48,elapsed(d.event),ink);
@@ -230,7 +232,7 @@ inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   std::string services;for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
   paragraph(c,52,613,23,536,2,services.empty()?"対象未確認":services,ink);
   if(d.event.sourceUrl[0])paragraph(c,52,674,16,536,1,d.event.sourceUrl,sub);
-  c.text(648,141,30,"更新履歴",ink);
+  c.text(648,141,30,"更新履歴",accent);
   for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
     const int y=186+int(i)*166;c.text(648,y,21,timestamp(d.updates[i].at),accent);
     paragraph(c,648,y+36,20,w-696-48,4,d.updates[i].text,ink);

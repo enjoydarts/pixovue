@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "BoardIcons.hpp"
+#include "HomeRender.hpp"
 #include "generated/Layout.hpp"
 
 namespace miruba {
@@ -118,11 +119,13 @@ class WifiSettings {
     return {};
   }
 
-  void draw(lgfx::LGFXBase& display) const {
+  void draw(lgfx::LGFXBase& display,pixovue::Canvas& canvas) const {
     if (page == Page::Closed) return;
-    display.fillScreen(Background);
+    pixovue::home::background(canvas,pixovue::home::Tone::Blue);
+    canvas.rect(32,30,5,34,pixovue::home::normal);
+    canvas.text(56,62,34,page==Page::List?"Wi-Fi ネットワーク":page==Page::Password?"Wi-Fi パスワード":"Wi-Fi 接続中",pixovue::home::ink);
     display.setTextDatum(lgfx::textdatum_t::top_left);
-    display.setTextColor(White, Background);
+    display.setTextColor(White);
     display.setFont(&fonts::lgfxJapanGothic_32);
     if (page == Page::List) {
       drawList(display);
@@ -132,9 +135,8 @@ class WifiSettings {
       drawPassword(display);
       return;
     }
-    display.drawString("Wi-Fi 接続中", 32, 30);
     display.setFont(&fonts::lgfxJapanGothic_20);
-    display.setTextColor(Muted, Background);
+    display.setTextColor(Muted);
     char label[80];
     snprintf(label, sizeof(label), "%s への接続を確認しています", networks[selected].ssid);
     display.drawString(label, 32, 140);
@@ -143,7 +145,7 @@ class WifiSettings {
 
  private:
   static constexpr uint16_t Background = 0x1105;
-  static constexpr uint16_t Panel = 0x19A8;
+  static constexpr uint16_t Panel = 0x21EA;
   static constexpr uint16_t White = 0xFFDE;
   static constexpr uint16_t Muted = 0xB619;
   static constexpr uint16_t Green = 0xAF18;
@@ -194,9 +196,9 @@ class WifiSettings {
 
   static void drawButton(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
                          BoardIcon icon = BoardIcon::None) {
-    display.drawRoundRect(rect.x, rect.y, rect.w, rect.h, 9, Muted);
+    display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 9, Panel);
     display.setFont(&fonts::lgfxJapanGothic_20);
-    display.setTextColor(White, Background);
+    display.setTextColor(White);
     display.setTextDatum(lgfx::textdatum_t::middle_center);
     if (icon != BoardIcon::None)
       drawBoardIcon(display, icon, rect.x + 14, rect.y + rect.h / 2 - 10, White);
@@ -207,7 +209,7 @@ class WifiSettings {
   static void drawKey(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
                       bool enabled = true, BoardIcon icon = BoardIcon::None) {
     display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 8, enabled ? Panel : Background);
-    display.drawRoundRect(rect.x, rect.y, rect.w, rect.h, 8, enabled ? Muted : Disabled);
+
     display.setFont(&fonts::lgfxJapanGothic_20);
     display.setTextColor(enabled ? White : Disabled, enabled ? Panel : Background);
     display.setTextDatum(lgfx::textdatum_t::middle_center);
@@ -218,9 +220,8 @@ class WifiSettings {
   }
 
   void drawList(lgfx::LGFXBase& display) const {
-    display.drawString("Wi-Fi ネットワーク", 32, 30);
     display.setFont(&fonts::lgfxJapanGothic_20);
-    display.setTextColor(Muted, Background);
+    display.setTextColor(Muted);
     if (scanning) display.drawString("近くのネットワークを検索中", 32, 92);
     else if (notice) display.drawString(notice, 32, 92);
     else if (count == 0) display.drawString("見つかったネットワークはありません", 32, 92);
@@ -259,7 +260,7 @@ class WifiSettings {
       snprintf(range, sizeof(range), "%u - %u / %u", firstVisible_ + 1,
                std::min(count, firstVisible_ + visibleNetworks()), count);
       display.setTextDatum(lgfx::textdatum_t::middle_center);
-      display.setTextColor(Muted, Background);
+      display.setTextColor(Muted);
       display.setFont(&fonts::lgfxJapanGothic_20);
       display.drawString(range, 640, screen_.footer(Back).y + 32);
       display.setTextDatum(lgfx::textdatum_t::top_left);
@@ -271,7 +272,6 @@ class WifiSettings {
   }
 
   void drawPassword(lgfx::LGFXBase& display) const {
-    display.drawString("Wi-Fi パスワード", 32, 30);
     display.setFont(&fonts::lgfxJapanGothic_20);
     display.drawString(networks[selected].ssid, 32, 86);
     display.fillRoundRect(PasswordBox.x, PasswordBox.y, PasswordBox.w, PasswordBox.h, 10, Panel);
@@ -282,7 +282,7 @@ class WifiSettings {
     std::memset(masked, '*', visible);
     display.drawString(masked, PasswordBox.x + 18, PasswordBox.y + 17);
 
-    display.setTextColor(Muted, Background);
+    display.setTextColor(Muted);
     display.setFont(&fonts::lgfxJapanGothic_16);
     display.drawString(notice ? notice : "ASCII 文字を入力してください", 32, 210);
     if (keyboardReady_) display.drawString("A164: 入力 / Backspace: 削除 / Enter: 接続 / Esc: 戻る", 650, 210);

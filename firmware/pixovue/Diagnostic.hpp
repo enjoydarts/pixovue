@@ -1,5 +1,5 @@
 #pragma once
-#include "render.hpp"
+#include "HomeRender.hpp"
 
 namespace pixovue {
 struct DiagnosticInfo {
@@ -12,9 +12,10 @@ struct DiagnosticInfo {
   bool dithering = true;
 };
 inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
-  const auto black = rgb(0x101418), white = rgb(0xeaf5fe), muted = rgb(0xb8cbd9), accent = rgb(0x73e2bf);
+  const auto black = rgb(0x101418), white = home::ink, muted = home::muted, accent = home::normal;
   c.fill(black);
-  c.text(40, 58, 36, "描画品質診断", white);
+  c.rect(32,25,5,34,accent);
+  c.text(56, 58, 36, "描画品質診断", white);
   c.text(312, 56, 24, std::to_string(page + 1) + " / 3", accent);
   c.text(width - 40, 58, 23, "タップで次へ　長押しで閉じる", muted, true);
   auto band = [&](int x, int y, int w, int h, Color a, Color b, GradientOptions o) {

@@ -187,6 +187,17 @@ int main() {
   smartInput.priority[static_cast<unsigned>(SceneId::Earth)] = 80;
   smartInput.evidence[static_cast<unsigned>(SceneId::Earth)] = 123;
   smartInput.reason[static_cast<unsigned>(SceneId::Earth)] = SmartReason::EarthEvent;
+  for(bool quiet:{true,false}){
+    auto nightSettings=smartSettings;
+    nightSettings.smartRotation.quietAtNight=quiet;
+    Controller nightSmart(nightSettings);
+    nightSmart.tick(0,1439,true,false,smartAvailable,1439,&smartInput);
+    assert(nightSmart.smartNightBlocked());
+    assert(nightSmart.beginDayOverride(1000));
+    assert(nightSmart.smartNightBlocked()==quiet);
+    nightSmart.tick(61000,0,true,false,smartAvailable,1440,&smartInput);
+    assert(nightSmart.scene()==(quiet?SceneId::Weather:SceneId::Earth));
+  }
   smart.tick(0, 600, true, false, smartAvailable, 600, &smartInput);
   smart.tick(60000, 601, true, false, smartAvailable, 601, &smartInput);
   assert(smart.scene() == SceneId::Earth);
@@ -266,8 +277,10 @@ int main() {
   Controller nightOverride;
   nightOverride.tick(0, 1439, true, false);
   assert(nightOverride.night() && nightOverride.scheduledNight());
+  assert(nightOverride.smartNightBlocked());
   assert(nightOverride.beginDayOverride(1000));
   assert(!nightOverride.night() && nightOverride.scheduledNight() && nightOverride.dayOverride() && nightOverride.brightness() == 55);
+  assert(nightOverride.smartNightBlocked());
   nightOverride.tick(61000, 0, true, false);
   assert(!nightOverride.night() && nightOverride.scene() == SceneId::Weather);
   nightOverride.tick(300999, 4, true, false);

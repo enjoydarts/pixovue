@@ -4,34 +4,28 @@
 #include "render.hpp"
 
 namespace pixovue::home {
-enum class Tone { Sky, Green, Finance, Blue };
-inline constexpr Color ink{251,250,246}, muted{182,195,204}, normal{168,226,196},
-                       caution{255,212,158}, issue{255,184,155}, info{165,218,254};
-
-inline void background(Canvas& c,Tone tone,bool dark=false) {
-  struct ThemeColors { unsigned top,mid,bottom,light; };
-  constexpr ThemeColors colors[]={
-    {0x1b354d,0x182d42,0x101e2e,0xa7b9c3},
-    {0x192c30,0x172829,0x0f1e22,0x528e79},
-    {0x282936,0x202332,0x131924,0x986950},
-    {0x182941,0x122239,0x0e1929,0x4379b6}
-  };
-  const auto& theme=colors[static_cast<int>(tone)];
-  const auto base=[dark](unsigned color){return colorF(mix(rgb(color),rgb(0x04080e),dark?.38f:0.f));};
-  GradientOptions options;
-  options.glowColor=rgb(theme.light);
-  options.glowStrength=dark?.14f:.34f;
-  c.gradientRect(0,0,1280,800,{{0,base(theme.top)},{.53f,base(theme.mid)},{1,base(theme.bottom)}},options);
-}
 inline void label(Canvas& c,int x,int y,int width,std::string_view value,int size=28,Color color=muted) {
   auto fitted=uitext::fitText(value,width,size,std::min(18,size),0);
   c.text(x,y,fitted.size,fitted.value,color);
 }
+inline void surface(Canvas& c,int x,int y,int w,int h,Color fill,int radius=8) {
+  const int r=std::min({radius,w/2,h/2});
+  if(r<1){c.rect(x,y,w,h,fill);return;}
+  c.rect(x+r,y,w-2*r,h,fill);
+  c.rect(x,y+r,w,h-2*r,fill);
+  for(int cx:{x+r,x+w-r-1})for(int cy:{y+r,y+h-r-1})c.circle({cx,cy},r,fill);
+}
+inline void sectionTitle(Canvas& c,std::string_view title) {
+  c.rect(32,52,5,35,normal);
+  label(c,56,86,820,title,38,ink);
+}
 inline void drawClose(Canvas& c) {
   const auto r=closeRegion;
-  c.rect(r.x,r.y,r.w,r.h,rgb(0x263546));
-  c.rect(r.x,r.y,r.w,1,rgb(0x526575));
-  c.text(r.x+r.w/2,r.y+r.h/2+9,21,"閉じる",ink,false,true);
+  const int mid=r.y+r.h/2;
+  surface(c,r.x,r.y,r.w,r.h,rgb(0x304b60),12);
+  c.line({r.x+30,mid-10},{r.x+20,mid},ink,3);
+  c.line({r.x+20,mid},{r.x+30,mid+10},ink,3);
+  c.text(r.x+79,mid+9,22,"閉じる",ink,false,true);
 }
 inline void header(Canvas& c,std::string_view title,std::string_view subtitle) {
   label(c,edge,87,750,title,36,ink);

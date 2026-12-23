@@ -73,12 +73,21 @@ const entries = [
   'classic/services', 'classic/world', 'earth/earth-events-light-rgb888',
   'earth/space-weather-light-rgb888', 'daily/cost-of-living-light-rgb888', 'daily/outdoor-conditions-light-rgb888',
 ];
+const details = [
+  ...['weather','forecast','markets','indoor','news','journey','traffic'].map(name => 'audit-classic/'+name+'-detail-light-rgb888'),
+  'infra/services-rgb888','infra/world-rgb888','audit-health/internet-health-detail-ipv4-rgb888',
+  ...['earth-events','air-quality','space-weather'].map(name => 'earth/'+name+'-detail-light-rgb888'),
+  ...['transit','fuel-prices','cost-of-living','outdoor-conditions'].map(name => 'daily/'+name+'-detail-light-rgb888'),
+];
+const alerts = ['weather-alert','earthquake-warning','tsunami-warning','typhoon-map'].map(name => 'gallery/'+name);
 const sheets = [['home', 2, 8, 640], ['all-scenes', 3, 21, 480]];
+if (existsSync(path.join(root,'after',details[0]+'.png'))) sheets.push(['details',3,17,480]);
+if (existsSync(path.join(root,'after',alerts[0]+'.png'))) sheets.push(['alerts',2,4,640]);
 if (existsSync(path.join(root, 'settings', '12.png'))) sheets.push(['settings', 3, 13, 480]);
 for (const [filename, columns, count, width] of sheets) {
   const sources = filename === 'settings'
     ? [12,0,11,1,2,8,9,10,3,4,5,6,7].map(page => path.join(root,'settings',page+'.png'))
-    : entries.slice(0,count).map(entry => path.join(root,'after',entry+'.png'));
+    : (filename === 'details' ? details : filename === 'alerts' ? alerts : entries.slice(0,count)).map(entry => path.join(root,'after',entry+'.png'));
   const gap = 12;
   const height = width * 5 / 8;
   const items = await Promise.all(sources.map(async (entry, i) => ({

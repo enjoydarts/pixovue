@@ -55,10 +55,10 @@ inline Point project(Rect map, double latitude, double longitude) {
   const auto row=equalearth::atLatitude(latitude);
   return {map.x+int(std::lround(view.x(row,longitude))),map.y+int(std::lround(view.y(row)))};
 }
-inline void world(Canvas& c, const Palette& p, Rect map, bool dark) {
-  const uint64_t key = 0x4551454152544800ULL ^ uint64_t(dark);
+inline void world(Canvas& c, const Palette& p, Rect map, bool dark, bool ambient=false) {
+  const uint64_t key = 0x4551454152544800ULL ^ uint64_t(dark) ^ (uint64_t(ambient)<<1);
   if (c.restoreCachedRegion(key,map.x,map.y,map.w,map.h)) return;
-  c.rect(map.x,map.y,map.w,map.h,p.background);
+  if(!ambient)c.rect(map.x,map.y,map.w,map.h,p.background);
   const disaster_map::Rect clip{map.x,map.y,map.w,map.h};
   const equalearth::Viewport view(map.w,map.h);
   std::vector<disaster_map::ScreenPoint> points;
@@ -135,7 +135,7 @@ inline void dayNight(Canvas& c,const Palette& p,int64_t now,bool dark) {
   const Point at=project(solarMap,sun.latitude,sun.longitude);
   c.circle(at,11,rgb(0xffe7a0));
   c.circle(at,5,rgb(0xef9648));
-  c.rect(1052,135,196,500,p.panel);
+  c.alphaRect(1052,135,196,500,rgb(0x08121d),48);
   c.text(1070,178,25,"太陽直下点",p.ink);
   c.text(1070,221,23,number(sun.latitude,1)+"° 緯度",p.ink);
   c.text(1070,257,23,number(sun.longitude,1)+"° 経度",p.ink);
@@ -199,7 +199,7 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
     if(!duplicate || ui.selected==int(i)) eventMarker(c,at,eventCategory(e.category),ui.selected==int(i),p);
   }
   if(!available) c.text(444,360,32,"自然現象データ未取得",p.ink,false,true);
-  c.rect(880,142,368,412,p.panel);
+  c.alphaRect(880,142,368,412,rgb(0x08121d),48);
   c.text(900,176,26,"最新の自然現象",p.ink);
   const int first=std::min(std::max(0,ui.page)*4,std::max(0,(matches-1)/4*4));
   for(int row=0;row<4&&first+row<matches;++row) {
@@ -227,7 +227,7 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
   c.text(32,648,18,"EONET上の公開事象 / 全世界の災害を網羅するものではありません",p.muted);
   if(available&&ui.selected>=0&&ui.selected<s.count) {
     const auto& item=s.events[ui.selected];
-    c.rect(880,567,368,100,p.panel);
+    c.alphaRect(880,567,368,100,rgb(0x08121d),48);
     paragraph(c,895,594,20,340,1,item.title,p.ink);
     c.text(895,624,17,"事象観測 "+timeText(item.observedAt),p.muted);
     if(item.latitudeValid&&item.longitudeValid) c.text(895,653,16,number(item.latitude,1)+"°, "+number(item.longitude,1)+"° / 代表地点",p.muted);
@@ -255,7 +255,7 @@ inline const char* satelliteImageLabel(SatelliteImageState state){
   }
 }
 inline void satellite(Canvas& c,const Palette& p,const scenedata::Satellite& sat,int64_t now,const uint8_t* image,size_t bytes) {
-  c.rect(32,128,620,565,p.panel);
+  c.alphaRect(32,128,620,565,rgb(0x08121d),48);
   const bool imageAvailable=image&&bytes;
   const bool imageDisplayed=satelliteMetadataValid(sat,now)&&imageAvailable&&c.mapPng(86,146,512,512,image,bytes);
   const auto state=satelliteImageState(sat,now,imageAvailable,imageDisplayed);
@@ -264,7 +264,7 @@ inline void satellite(Canvas& c,const Palette& p,const scenedata::Satellite& sat
     c.text(342,390,30,satelliteImageLabel(state),p.ink,false,true);
     c.text(342,432,19,"自然現象・昼夜境界は表示できます",p.muted,false,true);
   }
-  c.rect(680,128,568,565,p.panel);
+  c.alphaRect(680,128,568,565,rgb(0x08121d),48);
   c.text(710,176,29,"静止気象衛星",p.ink);
   c.text(710,222,38,"ひまわり / 赤外",p.ink);
   c.text(710,265,22,"アジア・西太平洋  /  部分域",p.muted);
@@ -276,7 +276,7 @@ inline void satellite(Canvas& c,const Palette& p,const scenedata::Satellite& sat
 }
 inline void earth(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0) {
   const auto p=palette(dark);
-  heading(c,p,"地球観測 / EARTH MONITOR","自然現象・静止衛星・太陽による昼夜境界");
+  heading(c,p,"地球観測 / EARTH MONITOR","自然現象・静止衛星・太陽による昼夜境界",home::Tone::Green);
   if(ui.view==1) satellite(c,p,s.satellite,now,image,bytes);
   else if(ui.view==2) dayNight(c,p,now,dark);
   else earthEvents(c,p,s,ui,now,dark);
@@ -291,19 +291,24 @@ inline int earthHomeCategoryAt(const scenedata::Earth& data,int column){
   counts[0]=data.total;int n=0;for(int category=0;category<6;++category)if(counts[category]){if(n++==column)return category;}
   return -1;
 }
+inline constexpr Rect earthHomeMap{480,110,736,368};
 inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0,bool notificationVisible=false){
   home::background(c,home::Tone::Green,dark);const bool available=earthDataVisible(s,now);
   home::header(c,"地球観測","自然現象・衛星画像・昼夜境界");
-  const auto area=Rect{736,185,472,210};
-  if(ui.view!=1)world(c,palette(dark),area,dark);
+  const auto area=ui.view==1?Rect{798,108,376,376}:earthHomeMap;
+  auto colors=palette(dark);
+  colors.sea=rgb(dark?0x10262f:0x15323c);
+  colors.land=rgb(dark?0x436761:0x59857d);
+  colors.grid=rgb(dark?0x253e44:0x2c4b52);
+  if(ui.view!=1)world(c,colors,area,dark,true);
   if(ui.view==1){const bool ok=image&&bytes&&satelliteMetadataValid(s.satellite,now)&&c.mapPng(area.x,area.y,area.w,area.h,image,bytes);
     home::label(c,64,280,620,"衛星画像",64,home::ink);
     if(ok)home::label(c,64,366,620,timeText(s.satellite.observedAt),32);
     home::label(c,64,434,620,std::string("衛星画像 / ")+satelliteImageLabel(satelliteImageState(s.satellite,now,image&&bytes,ok)),23,ok?home::normal:home::muted);
   }else if(ui.view==2){
-    home::label(c,64,280,620,"昼夜境界",64,home::ink);
-    home::label(c,64,366,620,timeText(now),32);
-    home::label(c,64,434,620,"昼夜境界 / 太陽位置から計算",24,home::muted);
+    home::label(c,64,280,384,"昼夜境界",64,home::ink);
+    home::label(c,64,366,384,timeText(now),32);
+    home::label(c,64,434,384,"昼夜境界 / 太陽位置から計算",24,home::muted);
     const auto sun=solar::subsolar(now);
     if(sun.valid){const equalearth::Viewport view(area.w,area.h);const double declination=sun.latitude*solar::radians;
       for(int sign:{-1,1}){Point previous{};bool prior=false;for(int lat=-88;lat<=88;lat+=2){const double latitude=lat*solar::radians,den=std::cos(latitude)*std::cos(declination);if(std::abs(den)<1e-6){prior=false;continue;}const double q=-std::sin(latitude)*std::sin(declination)/den;if(std::abs(q)>1){prior=false;continue;}const double hour=std::acos(std::clamp(q,-1.0,1.0))/solar::radians;const double longitude=std::clamp(sun.longitude+sign*hour,-180.0,180.0);const auto row=equalearth::atLatitude(lat);Point at{area.x+int(std::lround(view.x(row,longitude))),area.y+int(std::lround(view.y(row)))};if(prior)c.line(previous,at,home::caution,2);previous=at;prior=true;}}
@@ -311,18 +316,25 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
     }
   }
   else{
-    if(available)for(size_t i=0;i<s.count;++i){const auto& e=s.events[i];if(!earthMatch(e,ui.category)||!e.latitudeValid||!e.longitudeValid)continue;eventMarker(c,project(area,e.latitude,e.longitude),eventCategory(e.category),ui.selected==int(i),palette(dark));}
     int index=ui.selected;
     if(index<0 || index>=s.count || !earthMatch(s.events[index],ui.category)) {
       index=-1;
       for(int i=0;i<s.count;++i)if(earthMatch(s.events[i],ui.category)){index=i;break;}
     }
     if(available && index>=0) {
+      // Paint the selected marker last so nearby incidents cannot hide it.
+      for(int pass=0;pass<2;++pass)for(int i=0;i<s.count;++i){
+        const auto& e=s.events[i];
+        if((i==index)!=(pass==1)||!earthMatch(e,ui.category)||!e.latitudeValid||!e.longitudeValid)continue;
+        const auto at=project(area,e.latitude,e.longitude);
+        c.circle(at,i==index?16:11,colors.sea);
+        eventMarker(c,at,eventCategory(e.category),i==index,colors);
+      }
       const auto& event=s.events[index];
-      paragraph(c,64,235,48,622,2,event.title,home::ink);
-      home::label(c,64,390,620,earthCategories[eventCategory(event.category)],36,home::caution);
-      home::label(c,64,446,620,timeText(event.observedAt),25);
-    } else home::label(c,64,320,620,available?"該当する事象なし":"自然現象データ未取得",40);
+      paragraph(c,64,218,38,384,3,event.title,home::ink);
+      home::label(c,64,390,384,earthCategories[eventCategory(event.category)],36,home::caution);
+      home::label(c,64,446,384,timeText(event.observedAt),25);
+    } else home::label(c,64,320,384,available?"該当する事象なし":"自然現象データ未取得",40);
   }
   home::divider(c);for(int col=0;col<3;++col){const int category=available?earthHomeCategoryAt(s,col):-1;if(category<0)continue;unsigned count=category==0?s.total:0;
     if(category&&s.categoryCount){for(size_t i=0;i<s.categoryCount;++i)if(eventCategory(s.categories[i].category)==category)count+=s.categories[i].count;}
@@ -374,7 +386,7 @@ inline Color aqiColor(float value) {
 struct ChartPoint { int64_t time=0; float value=0; bool valid=false; bool forecast=false; };
 inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,size_t count,int64_t now,
                   float minimum,float maximum,Color color,bool logarithmic=false) {
-  c.rect(area.x,area.y,area.w,area.h,p.panel);
+  c.alphaRect(area.x,area.y,area.w,area.h,rgb(0x08121d),48);
   if(maximum<=minimum) maximum=minimum+1;
   int64_t start=0,end=0;
   for(size_t i=0;i<count;++i) if(values[i].time>0) {if(!start||values[i].time<start)start=values[i].time;end=std::max(end,values[i].time);}
@@ -416,7 +428,7 @@ inline void air(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t
   heading(c,p,"屋外大気質 / AIR QUALITY","Open-Meteo / CAMS global / モデル予報グリッド（約45 km）");
   const bool available=s.meta.available&&s.meta.fetchedAt>0&&now>=s.meta.fetchedAt&&now-s.meta.fetchedAt<=86400;
   const bool current=available&&s.validAt>0&&now>=s.validAt&&now-s.validAt<3600;
-  c.rect(32,118,360,542,p.panel);
+  c.alphaRect(32,118,360,542,rgb(0x08121d),48);
   paragraph(c,54,157,26,320,1,s.location[0]?s.location:"地域未確認",p.ink);
   c.text(54,198,21,"現在のUS AQI",p.muted);
   c.text(54,302,100,current&&s.aqiValid?number(s.aqiUs):"--",p.ink);
@@ -488,7 +500,7 @@ inline std::string observedText(int64_t now,int64_t at,int64_t stale) {
   return timeText(at)+(within(now,at,stale)?"":" / 古い / 未確認");
 }
 inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
-  c.rect(32,120,320,208,p.panel);
+  c.alphaRect(32,120,320,208,rgb(0x08121d),48);
   c.text(53,154,23,"Planetary Kp",p.ink);
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);
   c.text(53,245,82,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?rgb(0xe7a45d):p.ink);
@@ -502,12 +514,12 @@ inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeath
   for(size_t i=0;i<s.forecastCount;++i) if(s.forecast[i].time>now)
     kpSeries[count++]={s.forecast[i].time,s.forecast[i].value,s.forecast[i].valid,true};
   chart(c,p,{32,382,628,270},kpSeries.data(),count,now,0,9,p.accent);
-  c.rect(372,120,288,208,p.panel);
+  c.alphaRect(372,120,288,208,rgb(0x08121d),48);
   c.text(392,155,23,"太陽風速度",p.muted);
   c.text(392,214,44,s.solarWindValid&&within(now,s.solarWindAt,43200)?number(s.solarWindSpeed):"--",p.ink);
   c.text(392,248,20,"km/s",p.muted);
   c.text(392,282,18,observedText(now,s.solarWindAt,3600),p.muted);
-  c.rect(680,120,568,208,p.panel);
+  c.alphaRect(680,120,568,208,rgb(0x08121d),48);
   c.text(700,155,23,"磁場 / Bt / Bz",p.muted);
   c.text(700,220,42,s.magneticBtValid&&within(now,s.magneticAt,43200)?number(s.magneticBt,1)+" nT":"--",p.ink);
   c.text(980,220,32,s.magneticBzValid&&within(now,s.magneticAt,43200)?number(s.magneticBz,1)+" nT":"Bz --",p.ink);

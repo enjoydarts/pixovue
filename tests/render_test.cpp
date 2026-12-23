@@ -70,16 +70,16 @@ int main() {
   c.h = 800;
   render(c, SceneId::Weather, fixture, 1280, 800);
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 78 && call.value == "非常に長い自治体名を使用した合成データの監視地域" && call.px < 42;
+    return call.y == 64 && call.value == "非常に長い自治体名を使用した合成データの監視地域" && call.px <= 36;
   }));
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 126 && call.value.find("現在の天気") == 0;
+    return call.y == 86 && call.value.find("現在の天気") == 0;
   }));
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 126 && call.value.find("13:10 観測") != std::string::npos;
+    return call.y == 86 && call.value.find("13:10 観測") != std::string::npos;
   }));
   assert(std::none_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 78 && call.value.find("13:10 観測") != std::string::npos;
+    return call.y == 64 && call.value.find("13:10 観測") != std::string::npos;
   }));
   std::array<float, 24> sparseIndoor;
   sparseIndoor.fill(NAN);
@@ -155,12 +155,13 @@ int main() {
                     "詳細　事故による複数車線規制、現場確認中\n"
                     "遅延 123分　影響 45.6 km\n"
                     "2026/12/23 23:59 確認";
-  const auto assertTrafficTextVisible = [&](int width, int height, int px, int textWidth, int textX) {
+  const auto assertTrafficTextVisible = [&](int width, int height, int px, int textX) {
     c.w = width;
     c.h = height;
     c.texts.clear();
     render(c, SceneId::Traffic, fixture, width, height);
-    const auto lines = wrap(fixture.traffic, textWidth * 2 / px, 64);
+    const int actualTextWidth=width==800?width-2*80-36:width-2*80-150;
+    const auto lines = uitext::wrapPixels(fixture.traffic,actualTextWidth,px,64);
     assert(!lines.empty());
     for (const auto& line : lines) {
       assert(!line.empty() && (line.size() < 3 || line.substr(line.size() - 3) != "…"));
@@ -173,9 +174,9 @@ int main() {
     });
     assert(last != c.texts.end() && last->y + px <= height - 52);
   };
-  assertTrafficTextVisible(1280, 800, 17, 1280 - 160 - 175, 80 + 150);
-  assertTrafficTextVisible(1280, 720, 17, 1280 - 160 - 175, 80 + 150);
-  assertTrafficTextVisible(800, 480, 12, 800 - 160 - 36, 80 + 18);
+  assertTrafficTextVisible(1280, 800, 17, 80 + 150);
+  assertTrafficTextVisible(1280, 720, 17, 80 + 150);
+  assertTrafficTextVisible(800, 480, 12, 80 + 18);
   const std::string maxBoundPlace(32, 'x');
   const std::string maxBoundJapanese = [] {
     std::string value;
@@ -184,9 +185,9 @@ int main() {
   }();
   fixture.traffic = "渋滞　常磐道 " + maxBoundPlace + "\n" + maxBoundJapanese + " → " + maxBoundJapanese +
                     "\n遅延 99分　影響 45.6 km\n12/23 23:59 確認";
-  assertTrafficTextVisible(1280, 800, 17, 1280 - 160 - 175, 80 + 150);
-  assertTrafficTextVisible(1280, 720, 17, 1280 - 160 - 175, 80 + 150);
-  assertTrafficTextVisible(800, 480, 12, 800 - 160 - 36, 80 + 18);
+  assertTrafficTextVisible(1280, 800, 17, 80 + 150);
+  assertTrafficTextVisible(1280, 720, 17, 80 + 150);
+  assertTrafficTextVisible(800, 480, 12, 80 + 18);
   c.w = 1280;
   c.h = 800;
   c.texts.clear();
@@ -241,13 +242,13 @@ int main() {
   fixture.journeyPath.clear();
   const int linesBeforeEmpty = c.lineCalls;
   render(c, SceneId::Journey, fixture, 1280, 800);
-  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeEmpty);
+  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeEmpty + 1); // The divider remains when no route exists.
   fixture.journeyMap.reset();
   c.mapAvailable = false;
   const int linesBeforeFallback = c.lineCalls;
   c.h = 720;
   render(c, SceneId::Journey, fixture, 1280, 720);
-  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeFallback);
+  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeFallback + 1);
   c.w = 800;
   c.h = 480;
   render(c, SceneId::Cost, fixture, 800, 480);

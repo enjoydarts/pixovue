@@ -9,10 +9,7 @@ using home::muted;
 inline constexpr Color accent{165,229,205}, surface{38,60,82}, selected{36,80,78};
 
 inline void panel(Canvas& c,int x,int y,int w,int h,Color color) {
-  constexpr int r=8;
-  c.rect(x+r,y,w-2*r,h,color);
-  c.rect(x,y+r,w,h-2*r,color);
-  for(int cx:{x+r,x+w-r-1})for(int cy:{y+r,y+h-r-1})c.circle({cx,cy},r,color);
+  home::surface(c,x,y,w,h,color);
 }
 
 inline int pageNumber(int page) {
@@ -87,6 +84,7 @@ struct State {
   int bits=24;
   const char* api="未接続";
   const char* status="";
+  bool scheduledNight=false;
 };
 
 inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const bool* available_,State state) {
@@ -244,6 +242,8 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       c.text(640,470,23,"市場・移動は判定材料不足",sub);
       c.text(80,632,24,"実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+" 秒",sub);
       c.text(80,668,23,"保存すると切替方式を適用します",sub);
+      if(smart.enabled&&state.scheduledNight&&smart.quietAtNight)
+        home::label(c,640,650,550,"夜間は優先表示を停止",24,home::caution);
     } else if(settingsPage_==9){
       const auto& smart=draft_.smartRotation;const bool values[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
       const char* labels[]={"移動の運行障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};

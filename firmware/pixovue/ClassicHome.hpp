@@ -79,8 +79,7 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
   if(int(s)>int(SceneId::Night))return false;
   const bool night=d.daylightKnown?!d.daylight:d.minuteOfDay<360||d.minuteOfDay>=1200;
   const bool dark=d.theme==Theme::Dark||(d.theme==Theme::Auto&&night);
-  const Tone tone=s==SceneId::Indoor?Tone::Green:s==SceneId::Markets||s==SceneId::Cost?Tone::Finance:
-                  s==SceneId::Clock||s==SceneId::Weather||s==SceneId::Forecast?Tone::Sky:Tone::Blue;
+  const Tone tone=sceneTone(s);
   background(c,tone,dark);
   switch(s) {
     case SceneId::Clock:
@@ -143,7 +142,12 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       divider(c);
       label(c,64,601,260,"室温の推移",30,ink);
       label(c,64,656,260,d.indoorSeriesCount?"過去6時間":"履歴なし",26);
-      graph(c,d.indoorSeries,d.indoorSeriesCount,326,550,882,126,normal);
+      if(graph(c,d.indoorSeries,d.indoorSeriesCount,326,550,882,110,normal,true))
+        label(c,64,697,252,"破線は未観測区間",21);
+      if(d.indoorSeriesCount>=2){
+        c.text(326,699,20,"6時間前",muted);
+        c.text(1208,699,20,"現在",muted,true);
+      }
       footer(c,"室内センサー",notificationVisible);
       break;
     case SceneId::News:
@@ -177,8 +181,23 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
     case SceneId::Traffic: {
       header(c,d.trafficArea.empty()?"交通情報":d.trafficArea,d.trafficObserved);
       const auto* road=d.trafficRoads.empty()?nullptr:&d.trafficRoads.front();
-      if(road)label(c,64,253,680,road->name,61,ink);
-      paragraph(c,64,road?350:255,40,680,road?2:3,d.traffic.empty()?d.trafficWait:d.traffic,ink);
+      const bool visual=(road&&road->delayValid)||(d.trafficRestrictionCountValid&&d.trafficRestrictions);
+      const int width=visual?680:contentWidth;
+      if(road)label(c,64,227,width,road->name,56,ink);
+      const auto& text=d.traffic.empty()?d.trafficWait:d.traffic;
+      const int first=road?294:218;
+      // Preserve the provider's section breaks. Use every available line before truncating.
+      for(int size:{40,36,32,28,24}){
+        const int step=size+10,limit=1+(473-first)/step;
+        const auto lines=uitext::wrapPixels(text,width,size,limit+1);
+        if(int(lines.size())>limit&&size>24)continue;
+        int y=first;
+        for(const auto& line:uitext::wrapPixels(text,width,size,limit)){
+          c.text(64,y,size,line,ink);
+          y+=step;
+        }
+        break;
+      }
       if(road && road->delayValid) {
         metric(c,std::to_string(road->delayMinutes),"分",791,346,420,146);
         label(c,795,435,390,"遅延",32);

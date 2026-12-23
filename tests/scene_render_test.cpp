@@ -19,10 +19,16 @@ class RecordingCanvas final : public Canvas {
   std::vector<std::array<int,4>> rectangles;
   bool mapPngSucceeds=false;
   int mapPngCalls=0;
+  std::array<int,4> cache{};
+  void captureCachedRegion(uint64_t,int x,int y,int w,int h) override {cache={x,y,w,h};}
   void fill(Color) override {}
   void rect(int x,int y,int w,int h,Color) override {
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=1280&&y+h<=800);
     rectangles.push_back({x,y,w,h});
+  }
+  void alphaRect(int x,int y,int w,int h,Color color,uint8_t) override {rect(x,y,w,h,color);}
+  bool hasButton(int x,int y,int w,int h) const {
+    return hasRect(x+8,y,w-16,h)&&hasRect(x,y+8,w,h-16);
   }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
@@ -91,7 +97,9 @@ int main() {
   earth(earthCanvas,events,eu,now,true);
   assert(earthCanvas.contains("Synthetic wildfire")&&earthCanvas.contains("EONET"));
   RecordingCanvas earthHomeCanvas;earthHome(earthHomeCanvas,events,eu,now,false);
-  assert(earthHomeCanvas.contains("地球観測")&&earthHomeCanvas.contains("公開事象")&&earthHomeCanvas.hasRect(736,185,472,210));
+  assert(earthHomeCanvas.contains("地球観測")&&earthHomeCanvas.contains("公開事象"));
+  assert((earthHomeCanvas.cache==std::array<int,4>{480,110,736,368}));
+  assert(earthHomeMap.w==earthHomeMap.h*2&&earthHomeMap.y+earthHomeMap.h<505);
   RecordingCanvas expired;
   earth(expired,events,eu,now+86401,false);
   assert(expired.contains("自然現象データ未取得")&&!expired.contains("Synthetic wildfire"));
@@ -188,7 +196,7 @@ int main() {
   std::strcpy(noRegion.region.meta.attribution,"合成鉄道情報の出典");
   daily_render::RailUi noRegionUi;noRegionUi.view=1;RecordingCanvas noRegionCanvas;
   daily_render::railway(noRegionCanvas,noRegion,noRegionUi,now,false);
-  assert(noRegionCanvas.hasRect(800,651,140,44)&&noRegionCanvas.hasRect(1108,651,140,44));
+  assert(noRegionCanvas.hasButton(800,651,140,44)&&noRegionCanvas.hasButton(1108,651,140,44));
   assert(noRegionCanvas.hasTextAt("合成鉄道情報の出典",620));
   assert(!noRegionCanvas.hasTextAt("合成鉄道情報の出典",689));
   int paginationPage=1;assert(daily_render::pageTouch(paginationPage,939,670,3)&&paginationPage==0);
@@ -215,7 +223,7 @@ int main() {
   assert(daily_render::fuelHomeProductAt(fuelUi,0)==1&&daily_render::fuelHomeProductAt(fuelUi,1)==0);
   RecordingCanvas fuelHomeCanvas;daily_render::fuelHome(fuelHomeCanvas,*fuel,fuelUi,now,false);
   assert(fuelHomeCanvas.contains("燃料価格")&&fuelHomeCanvas.contains("全国平均")&&fuelHomeCanvas.contains("旧情報"));
-  assert(fuelCanvas.hasRect(780,397,135,40)&&fuelCanvas.hasRect(1066,397,134,40));
+  assert(fuelCanvas.hasButton(780,397,135,40)&&fuelCanvas.hasButton(1066,397,134,40));
   assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
   for(int i=0;i<4;++i){daily_render::FuelUi maxUi;maxUi.product=i;RecordingCanvas maxCanvas;daily_render::fuelPrices(maxCanvas,*fuel,maxUi,now,false);
     const std::string value=i==3?"10000":i==0?"171.0":"500.0";const std::string unit=i==3?"円/18L":"円/L";
@@ -291,8 +299,8 @@ int main() {
   assert(!daily_render::touchCost(*costData,costUi,1248,140));
   costUi.selected=0;
   daily_render::cost(cpiCanvas,*costData,costUi,now,true);
-  assert(cpiCanvas.hasRect(80,249,128,42)&&cpiCanvas.hasRect(216,249,128,42));
-  assert(cpiCanvas.hasRect(780,268,206,42)&&cpiCanvas.hasRect(994,268,206,42));
+  assert(cpiCanvas.hasButton(80,249,128,42)&&cpiCanvas.hasButton(216,249,128,42));
+  assert(cpiCanvas.hasButton(780,268,206,42)&&cpiCanvas.hasButton(994,268,206,42));
   assert(cpiCanvas.hasTextAt("消費者物価指数",334));
   assert(cpiCanvas.contains("111.2")&&cpiCanvas.contains("2025 年基準")&&cpiCanvas.contains("指数"));
   assert(cpiCanvas.contains("e-Stat")&&cpiCanvas.contains("公表 2026/12/23")&&!cpiCanvas.contains("MAFF卸売統計"));

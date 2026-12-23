@@ -1375,7 +1375,7 @@ class App {
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
     xSemaphoreTake(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
     if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
-    xSemaphoreGive(lock_);if(!snap){c.fill(rgb(0x101923));c.text(60,130,28,"稼働情報を待っています",rgb(0xeaf1f5));return;}
+    xSemaphoreGive(lock_);if(!snap){home::background(c,home::Tone::Blue);home::label(c,184,64,650,"稼働情報を待っています",32,home::ink);return;}
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
@@ -1949,12 +1949,12 @@ class App {
       else if (!overflow_ && !strcmp(serialLine_, "SMARTSTATUS")) {
         size_t candidate=0;
         for(size_t i=0;i<kSceneCount;++i)if(available_[i]&&smartCachedInput_.priority[i]>smartCachedInput_.priority[candidate])candidate=i;
-        platform_.serial().printf("PIXOVUE SMART enabled=%u scene=%s score=%u evidence=%lu suppressed=%u wait_sec=%lu last_shown_ms=%lu candidate=%s candidate_score=%u\n",
+        platform_.serial().printf("PIXOVUE SMART enabled=%u scene=%s score=%u evidence=%lu suppressed=%u wait_sec=%lu last_shown_ms=%lu candidate=%s candidate_score=%u night_blocked=%u manual=%u paused=%u detail=%u\n",
           unsigned(settings_.smartRotation.enabled),sceneName(controller_.scene()),unsigned(controller_.smartPriority()),
           (unsigned long)controller_.smartEvidence(),unsigned(smartCachedInput_.suppressed),
           (unsigned long)controller_.smartStarvationSec(available_),
           (unsigned long)controller_.lastShownAt(controller_.scene()),sceneName(static_cast<SceneId>(candidate)),
-          unsigned(smartCachedInput_.priority[candidate]));
+          unsigned(smartCachedInput_.priority[candidate]),unsigned(controller_.smartNightBlocked()),unsigned(controller_.manual()),unsigned(controller_.paused()),unsigned(homeDetail_.active));
       }
       else if (!overflow_ && !strcmp(serialLine_, "RESETSTATUS")) {
         resetDiagnostics_.print(platform_.serial());
@@ -2704,14 +2704,14 @@ class App {
     const bool stageChanged = progress.stage != otaScreenStage_;
     if (!first && !stageChanged && (now - otaScreenAt_ < 1500 || percent == otaScreenPercent_)) return;
 
-    const auto bg = rgb(0x101b32), ink = rgb(0xf2f5f8), sub = rgb(0x9fb6cc), accent = rgb(0x73e2bf);
+    const auto bg = rgb(0x14253a), ink = home::ink, sub = home::muted, accent = home::normal;
     DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering,
                          controller_.scene(), false);
     if (first) {
       renderResources_.invalidateClock();
       renderResources_.invalidateStatus();
       deviceStatusDrawn_ = false;
-      canvas.fill(bg);
+      home::background(canvas,home::Tone::Blue);
       canvas.text(640, 178, 56, "ファームウェアを更新中", ink, false, true);
       canvas.text(640, 244, 36, std::string("Pixovue v") + offer.version, sub, false, true);
       canvas.text(640, 715, 32, "電源を切らずにお待ちください", ink, false, true);
@@ -2722,7 +2722,7 @@ class App {
     if (percent) canvas.rect(160, 418, 960 * percent / 100, 32, accent);
     canvas.text(640, 520, 48, std::to_string(percent) + "%", ink, false, true);
     if (progress.stage == ota::Stage::Downloading) {
-      canvas.rect(450, 572, 380, 68, rgb(0x394955));
+      home::surface(canvas,450,572,380,68,rgb(0x304b60));
       canvas.text(640, 620, 30, "更新を中止", ink, false, true);
     }
     if (first) platform_.update();
@@ -2761,7 +2761,7 @@ class App {
       xSemaphoreGive(lock_);
       settings_style::content(c,settingsPage_,draft_,available_,{
         chimeFailed_,bool(customWarningSamples_.load()),bool(eewEnabled_),bool(eewConnected_),
-        int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str()});
+        int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight()});
     }
     settings_style::footer(c,settingsPage_,editNotice_);
   }
@@ -3029,26 +3029,25 @@ class App {
   }
   void drawDisasterDetail(DisplayCanvas& c) {
     if(disasterTab_==0&&weatherMap_){drawWeatherMap(c);return;}
-    if(disasterTab_!=0){gradient(c,c.width(),c.height(),rgb(0x1b222e),rgb(0x101923));drawDisasterOther(c);return;}
+    if(disasterTab_!=0){home::background(c,home::Tone::Blue,true);drawDisasterOther(c);return;}
     disaster_render::renderWeatherAlert(c, c.height(), displayedAlerts_, disasterFresh_, disasterPage_, marketTimestamp);
   }
   std::string historyTime(const char* value) const {int64_t epoch=0;return value&&*value&&eew::detail::epoch(value,epoch)?marketTimestamp(epoch):"時刻未確認";}
-  void intensityBadge(DisplayCanvas& c,int x,int y,const char* value,int radius=22){int rank=eew::intensityRank(value);c.circle({x,y},radius,rank<0?rgb(0x526575):disaster_map::intensityColor(rank));const int size=rank>=5?19:28;c.text(x,y+size/2,size,rank<0?"?":disaster_map::intensityLabel(rank),rgb(0x10222e),false,true);}
   bool mapRepresentative(disaster_map::GeoPoint& p) const {int64_t until=0;return displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,until)&&time(nullptr)<until&&disaster_map::representative(displayedRegion_.weatherCode,0,p);}
   void drawHistoryList(DisplayCanvas& c){
-    auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
-    c.text(42,90,42,"地震情報",ink);
+    auto ink=home::ink,sub=home::muted,accent=home::normal,panel=rgb(0x172a3b);
+    home::sectionTitle(c,"地震情報");
     if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x263546),25);
     const auto page=shownHistoryPage_;
-    if(page&&page->count){const auto& e=page->entries[0];c.rect(30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x263546),25);}
+    if(page&&page->count){const auto& e=page->entries[0];home::surface(c,30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x263546),25);}
     constexpr int days[]={1,7,30};constexpr const char* labels[]={"24時間","7日間","30日間"};
-    for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0x55cfc2):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
-    c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
-    c.rect(967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
+    for(int i=0;i<3;++i){int x=30+i*145;home::surface(c,x,248,136,52,historyDays_==days[i]?home::normal:panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
+    home::surface(c,800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
+    home::surface(c,967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
     c.text(52,342,23,"最大震度",sub);c.text(225,342,23,"発生時刻",sub);c.text(460,342,23,"震央地名",sub);c.text(885,342,23,"規模",sub);c.text(1050,342,23,"当地の観測",sub);
     if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
     else{
-      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.rect(30,y,1220,54,i%2==0?panel:rgb(0x132333));intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);c.text(460,y+36,29,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);c.text(1050,y+36,23,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x263546),19);}
+      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.alphaRect(32,y,1216,1,sub,62);disaster_render::intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);home::label(c,460,y+36,395,e.hypocenter[0]?e.hypocenter:"震央未確認",28,ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);home::label(c,1044,y+36,116,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x263546),19);}
       if(!page->count)c.text(60,410,32,strcmp(page->coverage,"complete")?"収集済み範囲に該当データなし":"対象期間の地震なし",sub);
       c.text(45,690,20,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
       if(historyOffset_>0||historyCursorIndex_>0)disaster_render::actionButton(c,824,660,168,48,"前へ",accent,rgb(0x263546),25);
@@ -3057,32 +3056,18 @@ class App {
     disasterNavigation(c);
   }
   void drawQuakeMap(DisplayCanvas& c){
-    auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
     const auto detail=shownHistoryDetail_;const bool matching=detail&&!strcmp(detail->event.id,selectedHistory_.id);
     const auto& e=matching?detail->event:selectedHistory_;
-    c.text(42,87,38,"地震情報　震度地図",ink);c.rect(30,107,1220,74,panel);
-    c.text(53,156,36,(e.canceled||(displayedLiveQuake_&&displayedLiveQuake_->canceled&&!strcmp(e.id,displayedLiveQuake_->quake.id)))?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",ink);
-    c.text(785,150,26,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),ink,true);
-    c.text(1224,150,24,historyTime(e.occurred[0]?e.occurred:e.reported),sub,true);
     std::vector<disaster_map::MapPoint> points;std::vector<disaster_map::GeoPoint> nearby;
     if(matching)for(size_t i=0;i<detail->count;++i){const auto& o=detail->observations[i];disaster_map::GeoPoint p;
       const bool located=!strcmp(o.unit,"region")?disaster_map::representative(o.code,2,p):!strcmp(o.unit,"municipality")?disaster_map::municipalityRepresentative(o.code,p):false;
       if(located){int rank=eew::intensityRank(o.intensity);if(rank>=0){points.push_back({p,rank,1,disaster_map::intensityColor(rank)});nearby.push_back(p);}}}
     disaster_map::GeoPoint local,epicenter{e.latitude,e.longitude};const bool localValid=mapRepresentative(local);
     if(!quakeViewportReady_){disaster_map::automatic(quakeViewport_,localValid?&local:nullptr,e.coordinates?&epicenter:nullptr,nearby,736./465.);quakeViewportReady_=true;}
-    const disaster_map::Rect map{30,194,736,465};disaster_map::renderBase(c,quakeViewport_,map);
-    disaster_map::renderPoints(c,quakeViewport_,points,map.x,map.y,map.w,map.h);
-    if(e.coordinates)disaster_map::renderMarker(c,quakeViewport_,map,epicenter,true);
-    if(localValid)disaster_map::renderMarker(c,quakeViewport_,map,local,false);
-    c.rect(784,194,466,465,panel);c.text(807,236,27,"全国最大震度",sub);intensityBadge(c,1171,256,e.intensity,28);
-    c.text(807,320,26,displayedRegion_.lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",sub);c.text(807,373,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
-    c.line({805,396},{1225,396},rgb(0x33495a),1);
-    c.text(807,435,24,"津波に関する情報",sub);c.text(807,482,35,displayedLiveTsunami_&&displayedLiveTsunami_->major?"発表情報あり":"確認中",ink);
-    c.text(807,541,25,"観測地域・観測点",accent);if(matching&&detail->count>2)disaster_render::actionButton(c,1100,520,140,40,"次へ",accent,rgb(0x263546),22);
-    if(matching){for(size_t i=0;i<2&&quakeObservationOffset_+i<detail->count;++i){const auto& obs=detail->observations[quakeObservationOffset_+i];int y=580+int(i)*37;c.text(807,y,23,obs.name,sub);c.text(1222,y,23,std::string("震度 ")+obs.intensity,ink,true);}}
-    else c.text(807,580,23,"観測値取得中",sub);
-    const char* controls[]={"自動",displayedRegion_.lastKnown?"最終測位":displayedRegion_.fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=30+i*153;c.rect(x,667,145,43,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(750,696,19,"青丸＝地域代表点　×＝震央",sub,true);
-    c.rect(1000,667,250,43,panel);c.text(1125,697,27,"一覧に戻る",ink,false,true);disasterNavigation(c);
+    const bool canceled=e.canceled||(displayedLiveQuake_&&displayedLiveQuake_->canceled&&!strcmp(e.id,displayedLiveQuake_->quake.id));
+    disaster_render::renderQuakeMap(c,e,matching?detail.get():nullptr,quakeViewport_,points,
+        localValid?&local:nullptr,quakeObservationOffset_,displayedRegion_.lastKnown,displayedRegion_.fixed,
+        canceled,displayedLiveTsunami_&&displayedLiveTsunami_->major,historyTime(e.occurred[0]?e.occurred:e.reported));
   }
   void drawTsunamiMap(DisplayCanvas& c){
     auto ledger=displayedLiveTsunami_;std::vector<disaster_map::Coast> coasts;const ambient::Tsunami* selected=nullptr;unsigned counts[4]{};
@@ -3100,14 +3085,14 @@ class App {
         [this](const char* value){return historyTime(value);});
   }
   void drawTsunamiHistory(DisplayCanvas& c){
-    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce);
-    c.text(42,90,42,"津波情報　発表履歴",ink);
+    const auto ink=home::ink,sub=home::muted,accent=home::normal;
+    home::sectionTitle(c,"津波情報　発表履歴");
     c.text(42,140,24,"直近30日間　全国の発表・観測",sub);
     auto page=shownTsunamiHistory_;
     if(page&&page->meta.available){
       for(size_t i=0;i<5&&tsunamiHistoryOffset_+i<page->count;++i){
         const auto& e=page->entries[tsunamiHistoryOffset_+i];const int y=180+int(i)*90;
-        c.rect(30,y,1220,80,rgb(0x172a3b));
+        c.alphaRect(32,y,1216,1,sub,62);
         c.text(50,y+35,28,historyTime(e.reported),ink);
         c.text(470,y+35,30,e.canceled?"発表取消":!strcmp(e.type,"VTSE41")?(e.kind[0]?e.kind:"津波予報更新"):"観測更新",accent);
         c.text(1220,y+35,24,std::to_string(e.areas)+" 予報区",sub,true);
@@ -3117,11 +3102,11 @@ class App {
       c.text(45,659,21,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
       if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])disaster_render::actionButton(c,805,667,250,45,"次へ",accent,rgb(0x263546),25);
     }else c.text(50,260,32,historyBusy_?"取得中":historyFailed_?"履歴取得に失敗":"履歴未取得",sub);
-    c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
+    home::surface(c,1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
   }
   void drawWeatherMap(DisplayCanvas& c){
-    c.fill(rgb(0x101a28));const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9);
-    c.text(42,90,42,"気象警報　区域地図",ink);
+    home::background(c,home::Tone::Blue,true);const auto ink=home::ink,sub=home::muted;
+    home::sectionTitle(c,"気象警報　区域地図");
     disaster_map::GeoPoint local;disaster_map::Viewport viewport;
     const bool known=mapRepresentative(local);if(known)viewport.bounds=disaster_map::centered(local,100,1.58);
     disaster_map::Rect map{30,135,736,525};
@@ -3132,34 +3117,34 @@ class App {
     c.text(800,180,27,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",ink);
     for(size_t i=0;i<std::min<size_t>(a.count,5);++i)c.text(800,240+int(i)*67,28,a.alerts[i].name,disaster_map::coastColor(a.alerts[i].severity));
     c.text(800,615,24,disasterFresh_?"区域単位の発表情報":"最新状況未確認",sub);
-    c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
+    home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
   }
   void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
     disaster_render::renderTyphoonMap(c, storm, [this](const char* value){return historyTime(value);});
   }
   void drawTsunamiAreas(DisplayCanvas& c){
-    const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce);c.text(42,90,42,"津波情報　全国の発表区",ink);
+    const auto ink=home::ink,sub=home::muted,accent=home::normal;home::sectionTitle(c,"津波情報　全国の発表区");
     auto ledger=displayedLiveTsunami_;unsigned active=0,shown=0;
     if(ledger)for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;
       if(active++<tsunamiAreaOffset_||shown>=5)continue;
-      int y=150+int(shown++)*96;c.rect(30,y,1220,87,rgb(0x172a3b));
+      int y=150+int(shown++)*96;c.alphaRect(32,y,1216,1,sub,62);
       c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
       c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x263546),22);
     }
     if(!active)c.text(50,260,32,"発表区は未確認です",sub);
     if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x263546),25);
     if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x263546),25);
-    c.rect(1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
+    home::surface(c,1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
   }
   void drawDisasterOther(DisplayCanvas& c){
-    const auto ink=rgb(0xe9f0f7), sub=rgb(0x9eb3c5), accent=rgb(0xe3bc7c);
+    const auto ink=home::ink, sub=home::muted, accent=home::caution;
     const int64_t now=time(nullptr);
     if(disasterTab_==2){if(historyMap_)drawQuakeMap(c);else drawHistoryList(c);return;}
     if(disasterTab_==3&&disasterPage_==0){drawTsunamiMap(c);return;}
     if(disasterTab_==3&&disasterPage_==1){drawTsunamiHistory(c);return;}
     if(disasterTab_==3&&disasterPage_==2){drawTsunamiAreas(c);return;}
     if(disasterTab_==1){
-      c.text(70,100,48,"気象庁　台風情報",ink);
+      home::sectionTitle(c,"気象庁　台風情報");
       const auto& data=displayedTyphoons_;
       const bool fresh=data&&data->meta.available&&!data->meta.stale&&trusted_&&now<=data->meta.expiresAt;
       if(!fresh)c.text(70,175,32,"最新状況未確認",accent);
@@ -3174,11 +3159,11 @@ class App {
           c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
         }
         if(data->count>1){disaster_render::actionButton(c,1040,620,200,44,"次の台風",ink,rgb(0x354354),24);}
-        c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
+        home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
       }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
       else c.text(70,300,36,"台風情報未取得",sub);
     }else{
-      c.text(70,100,48,"津波情報　DMDATA.JP",ink);
+      home::sectionTitle(c,"津波情報　DMDATA.JP");
       const auto& data=displayedSeismic_;
       c.text(70,166,32,"津波現況は未確認　公式情報を確認してください",accent);
       if(displayedLiveTsunami_&&displayedLiveTsunami_->valid){const auto& ledger=*displayedLiveTsunami_;
@@ -4029,7 +4014,7 @@ class App {
                                        : 2);
         if (eewDetail_) { drawEewDetail(canvas); renderedView_="eew"; }
         else if (wifiUi_.page != miruba::WifiSettings::Page::Closed)
-          wifiUi_.draw(display);
+          wifiUi_.draw(display,canvas);
         else if (settingsOpen_)
           drawSettings(canvas);
         else if (disasterDetail_) { drawDisasterDetail(canvas); renderedView_="disaster"; }

@@ -43,6 +43,10 @@ struct Preview final : Canvas, aa::PixelWriter {
   };
   bool tracing=std::getenv("PIXOVUE_UI_TRACE")!=nullptr;
   bool measuring=false;
+  // Measure against the background before this glyph run. Antialiasing can
+  // write a pixel repeatedly, including along the same glyph boundary.
+  std::vector<unsigned> measured;
+  unsigned run=0;
   bool textOutside=false;
   Color textInk{};
   double worstContrast=std::numeric_limits<double>::infinity();
@@ -83,8 +87,12 @@ struct Preview final : Canvas, aa::PixelWriter {
     if(x<0||x>=W||y<0||y>=H){if(measuring)textOutside=true;return;}
     if(measuring){
       leftBound=std::min(leftBound,x);topBound=std::min(topBound,y);rightBound=std::max(rightBound,x);bottomBound=std::max(bottomBound,y);
-      const double bg=luminance(read(x,y)),fg=luminance(quantize({textInk.r,textInk.g,textInk.b}));
-      worstContrast=std::min(worstContrast,(std::max(bg,fg)+.05)/(std::min(bg,fg)+.05));
+      auto& pixelRun=measured[size_t(y)*W+x];
+      if(pixelRun!=run){
+        pixelRun=run;
+        const double bg=luminance(read(x,y)),fg=luminance(quantize({textInk.r,textInk.g,textInk.b}));
+        worstContrast=std::min(worstContrast,(std::max(bg,fg)+.05)/(std::min(bg,fg)+.05));
+      }
     }
     p=quantize(p);
     pixels[size_t(y)*W+x]=p;
@@ -113,7 +121,10 @@ struct Preview final : Canvas, aa::PixelWriter {
     if(px>=100&&metric.advance>span){px=std::max(12,px*span/std::max(1,metric.advance));metric=aa::SmoothFont::measureScaled(text,px,source);}
     while(metric.advance>span&&!text.empty()){size_t cut=text.size()-1;while(cut&&(static_cast<unsigned char>(text[cut])&0xc0)==0x80)--cut;text.resize(cut);metric=aa::SmoothFont::measureScaled(text,px,source);}
     const int left=right?x-metric.advance:center?x-metric.advance/2:x;
-    if(tracing){measuring=true;textOutside=false;textInk=c;worstContrast=std::numeric_limits<double>::infinity();leftBound=W;topBound=H;rightBound=-1;bottomBound=-1;}
+    if(tracing){
+      if(measured.empty())measured.resize(W*H);
+      ++run;
+      measuring=true;textOutside=false;textInk=c;worstContrast=std::numeric_limits<double>::infinity();leftBound=W;topBound=H;rightBound=-1;bottomBound=-1;}
     aa::SmoothFont::drawScaled(*this,left,px>=100?y:y-std::max(2,px/9),text,px,source,{c.r,c.g,c.b});
     if(tracing){
       measuring=false;
@@ -632,11 +643,15 @@ static bool auditClassicScreenshots(const std::string& output) {
     stress.summary="";stress.publisher="長い合成ニュース配信元・Synthetic News Publisher";
     if(!save(SceneId::News,"news-long-missing-summary",stress))return false;
     stress.trafficRoads[0].name="合成自動車専用道路・非常に長い名称のインターチェンジ区間";
+    stress.traffic="通行止め　合成道路A 上り\n柏インターチェンジ → 三郷ジャンクション\n事故により合流地点付近で車線規制中です。\n渋滞 2.4 km　遅延 8分";
     stress.trusted=false;stress.paused=true;
     if(!save(SceneId::Traffic,"traffic-long-unsynced",stress))return false;
     stress.journeyMap.reset();stress.journeyMapSize=0;stress.journeyRouteStatus="insufficient";stress.journeyDistanceKm=0;
     if(!save(SceneId::Journey,"journey-missing-map",stress))return false;
     stress=sample;stress.marketValue=999999.99;stress.marketChangePct=0;stress.marketAbsoluteChangeValid=false;
+    stress.indoorSeries.fill(NAN);
+    stress.indoorSeriesCount=24;
+    for(int i=3;i<24;i+=4)stress.indoorSeries[i]=20.f+float(i/4)*.3f;
     stress.indoorValid=false;stress.astroValid=false;stress.todayUsd=.000001;
     if(!save(SceneId::Markets,"markets-large",stress)||!save(SceneId::Indoor,"indoor-partial",stress)||
        !save(SceneId::Astronomy,"astronomy-unavailable",stress)||!save(SceneId::Cost,"api-cost-small",stress))return false;
@@ -677,6 +692,34 @@ static bool auditHealthScreenshots(const std::string& input,const std::string& o
 }
 int main(int argc,char**argv){
 #if PIXOVUE_HOME_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--quake"){
+   auto data=std::make_unique<history::Detail>();
+   auto& e=data->event;
+   std::strcpy(e.hypocenter,"合成震央（訓練）");
+   std::strcpy(e.intensity,"4");std::strcpy(e.localIntensity,"3");
+   e.latitude=35.7;e.longitude=141.4;e.coordinates=true;e.magnitude=5.2f;e.depth=40;
+   const disaster_map::GeoPoint local{35.7,139.7};
+   const std::vector<disaster_map::MapPoint> points={
+     {{35.6,140.5},4,1,disaster_map::intensityColor(4)},
+     {{36.4,139.7},3,1,disaster_map::intensityColor(3)},
+     {{35.2,139.2},2,1,disaster_map::intensityColor(2)}};
+   data->count=3;
+   for(int i=0;i<3;++i){
+     std::strcpy(data->observations[i].name,i==0?"合成観測点A":"合成観測点B");
+     std::strcpy(data->observations[i].intensity,i==0?"4":"3");
+   }
+   disaster_map::Viewport viewport;
+   viewport.bounds={33,135,39,146};
+   for(bool low:{false,true}){
+     Preview c(low);
+     home::background(c,home::Tone::Blue,true);
+     disaster_render::renderQuakeMap(c,e,data.get(),viewport,points,&local,0,false,true,false,false,"12/20 13:41");
+     StatusOverlayState status;status.showTime=true;status.time="13:41";status.wifiConnected=true;status.batteryPercent=86;
+     trainingOverlay(c,status);
+     if(!c.save(std::string(argv[2])+(low?"/quake-rgb565.png":"/quake-rgb888.png")))return 4;
+   }
+   return 0;
+ }
  if(argc==4&&std::string(argv[3])=="--settings"){
    const Settings settings{};
    bool available[kSceneCount]{};
@@ -718,6 +761,13 @@ int main(int argc,char**argv){
    else if(view==4)infra::renderServices(p,s,1280,800,12);
    else if(view==5){infra::Snapshot empty{};empty.available=true;infra::renderServices(p,empty,1280,800);}
    else {auto unknown=s;for(size_t i=0;i<unknown.serviceCount;++i){strcpy(unknown.services[i].severity,"unknown");strcpy(unknown.services[i].quality,"unavailable");}infra::renderServices(p,unknown,1280,800);}
+#if PIXOVUE_HOME_PREVIEW
+   p.detailNav();
+   StatusOverlayState status;
+   status.detail=true;status.showTime=true;status.time="15:10";
+   status.batteryPercent=86;status.wifiConnected=true;status.wifiBars=4;
+   drawStatusOverlay(p,status,Preview::W,Preview::H);
+#endif
    const char* names[]={"services","world","aws-regions","event-detail","services-page2","services-empty","services-unknown"};
    if(!p.save(std::string(argv[2])+"/"+names[view]+(low?"-rgb565.png":"-rgb888.png")))return 4;
   }

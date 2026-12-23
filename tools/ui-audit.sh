@@ -82,7 +82,9 @@ python3 tools/ui-audit-trace.py "$root/$phase" "$root/$phase-candidates.csv"
 
 if [ "$phase" = after ]; then
   sh tools/ui-gallery.sh --audit
-  mkdir -p "$root/settings"
+  mkdir -p "$root/settings" "$root/quake"
+  "$preview" - "$root/quake" --quake
+  python3 tools/ui-audit-trace.py "$root/quake" "$root/quake-candidates.csv"
   "$preview" - "$root/settings" --settings
   python3 tools/ui-audit-trace.py "$root/settings" "$root/settings-candidates.csv"
 fi

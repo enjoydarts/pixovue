@@ -88,7 +88,7 @@ inline void railMap(Canvas& c,const Palette& p,const dailydata::Railway& s) {
   const disaster_map::Rect map{32,130,480,500};
   disaster_map::Viewport viewport;viewport.bounds={20,122,46,154};
   disaster_map::renderBase(c,viewport,map);
-  c.rect(512,130,210,500,p.panel);
+  c.alphaRect(512,130,210,500,rgb(0x08121d),67);
   c.text(524,151,16,"地域 / 取得済・路線数",p.muted);
   struct Region {const char* name;int from,to;double lat,lon;};
   constexpr Region regions[]={{"北海道",1,1,43.2,142.5},{"東北",2,7,39.8,140.4},{"関東",8,14,36.0,139.3},
@@ -117,13 +117,13 @@ inline void railMap(Canvas& c,const Palette& p,const dailydata::Railway& s) {
 }
 inline void railway(Canvas& c,const dailydata::Railway& s,const RailUi& ui,int64_t now,bool dark) {
   const auto p=scenerender::palette(dark);
-  heading(c,p,"全国鉄道 / RAILWAY MONITOR","公式運行発表・現在地域・お気に入り路線");
+  heading(c,p,"全国鉄道 / RAILWAY MONITOR","公式運行発表・現在地域・お気に入り路線",home::Tone::Green);
   freshness(c,p,s.meta,now);
   if(ui.view==0){
     if(s.staticRegistry.available)c.text(32,119,19,"路線マスター "+std::to_string(s.staticRegistry.routeCount)+"路線 / "+s.staticRegistry.baseDate,p.muted);
     railMap(c,p,s);
     c.text(746,121,26,"全国の受信報告",p.ink);
-    c.rect(746,130,502,500,p.panel);
+    c.alphaRect(746,130,502,500,rgb(0x08121d),67);
     const int first=std::clamp(ui.page,0,std::max(0,(int(s.nationwideCount)-1)/5))*5;
     for(int i=0;i<5&&first+i<s.nationwideCount;++i){const auto& e=s.nationwide[first+i];const int y=155+i*89;
       c.rect(762,y,5,70,railColor(e.kind));
@@ -166,7 +166,7 @@ inline void railway(Canvas& c,const dailydata::Railway& s,const RailUi& ui,int64
     c.text(530,125,18,"路線数 / 対応 / 取得済",p.muted);
     const int first=std::clamp(ui.page,0,std::max(0,(int(s.coverageCount)-1)/12))*12;
     for(int i=0;i<12&&first+i<s.coverageCount;++i){const auto& row=s.coverage[first+i];int x=32+(i/6)*612,y=145+(i%6)*78;
-      c.rect(x,y,598,70,p.panel);
+      c.alphaRect(x,y,598,70,rgb(0x08121d),67);
       c.text(x+18,y+29,24,row.prefectureLabel,p.ink);
       auto cnt=[](unsigned n,bool valid){return valid?std::to_string(n):"--";};
       c.text(x+578,y+29,23,cnt(row.routeCount,row.routeCountValid)+" / "+cnt(row.liveSupported,row.liveSupportedValid)+" / "+cnt(row.liveFresh,row.liveFreshValid),p.ink,true);
@@ -196,7 +196,7 @@ inline bool touchRailway(const dailydata::Railway& s,RailUi& ui,int x,int y){
 
 struct PriceSample {int64_t at=0;double value=0;bool valid=false;};
 inline void priceChart(Canvas& c,const Palette& p,Rect r,const PriceSample* points,size_t n,int maximumGapDays,const char* unit) {
-  c.rect(r.x,r.y,r.w,r.h,p.panel);
+  c.alphaRect(r.x,r.y,r.w,r.h,rgb(0x08121d),67);
   double lo=INFINITY,hi=-INFINITY;int64_t start=0,end=0;
   for(size_t i=0;i<n;++i){if(points[i].at>0){if(!start)start=points[i].at;end=points[i].at;}
     if(points[i].valid&&std::isfinite(points[i].value)){lo=std::min(lo,points[i].value);hi=std::max(hi,points[i].value);}}
@@ -224,7 +224,7 @@ inline const dailydata::FuelProduct* fuelProduct(const dailydata::FuelProduct* v
   return nullptr;
 }
 inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& s,const FuelUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"燃料価格 / FUEL PRICES","資源エネルギー庁 給油所小売価格調査 / 週次平均");
+  const auto p=scenerender::palette(dark);heading(c,p,"燃料価格 / FUEL PRICES","資源エネルギー庁 給油所小売価格調査 / 週次平均",home::Tone::Finance);
   freshness(c,p,s.meta,now);
   const auto* current=fuelProduct(s.products,s.productCount,ui.product);const auto* national=fuelProduct(s.national,s.nationalCount,ui.product);
   if(ui.view==0){
@@ -449,7 +449,7 @@ inline const char* costListStatus(const dailydata::CostOfLiving& data,int64_t no
   return stale?"旧情報あり":"要確認";
 }
 inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"生活物価 / COST OF LIVING","公式統計 / 価格・調査地域・公表時点");
+  const auto p=scenerender::palette(dark);heading(c,p,"生活物価 / COST OF LIVING","公式統計 / 価格・調査地域・公表時点",home::Tone::Finance);
   const int cpiSelected=std::clamp(ui.selected,0,std::max(0,int(s.cpiSeriesCount)-1));
   const int cardSelected=std::clamp(ui.selected,0,std::max(0,int(s.cardCount)-1));
   const dailydata::SourceMeta* activeMeta=nullptr;
@@ -470,7 +470,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
   if(ui.view==0){
     for(size_t i=0;i<s.cardCount;++i){const auto& item=s.cards[i];int x=32+int(i%3)*408,y=125+int(i/3)*257;
       const auto state=effectiveStatus(item.meta,now);
-      c.rect(x,y,400,245,p.panel);c.rect(x,y,6,245,int(i)==cardSelected?p.accent:p.grid);
+      c.alphaRect(x,y,400,245,rgb(0x08121d),67);c.rect(x,y+18,3,209,int(i)==cardSelected?p.accent:p.grid);
       paragraph(c,x+22,y+35,25,360,1,item.itemLabel,p.ink);
       c.text(x+22,y+117,57,amount(item.value,item.valueValid),p.ink);
       c.text(x+22,y+150,21,item.unit,p.muted);
@@ -545,10 +545,10 @@ inline bool touchCost(const dailydata::CostOfLiving& s,CostUi& ui,int x,int y){
 inline const char* wbgtLabel(double value){return value>=31?"危険":value>=28?"厳重警戒":value>=25?"警戒":"注意";}
 inline Color wbgtColor(double value){return rgb(value>=31?0xffa58f:value>=28?0xe7a567:value>=25?0xe2bd67:0x73e2bf);}
 inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& s,const OutdoorUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風");
+  const auto p=scenerender::palette(dark);heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風",home::Tone::Sky);
   freshness(c,p,s.meta,now);
   const auto& current=s.weather.current;
-  c.rect(32,125,400,266,p.panel);c.rect(438,125,400,266,p.panel);c.rect(844,125,404,266,p.panel);
+  c.alphaRect(32,125,400,266,rgb(0x08121d),67);c.alphaRect(438,125,400,266,rgb(0x08121d),67);c.alphaRect(844,125,404,266,rgb(0x08121d),67);
   c.text(54,159,26,"外気温・体感",p.muted);c.text(54,236,62,amount(current.temperatureC,s.weather.currentValid&&current.temperatureValid)+"°",p.ink);
   c.text(54,278,28,"体感 "+amount(current.apparentTemperatureC,current.apparentTemperatureValid)+"°",p.ink);
   c.text(54,320,22,"湿度 "+amount(current.humidityPct,current.humidityValid,0)+"%",p.muted);
