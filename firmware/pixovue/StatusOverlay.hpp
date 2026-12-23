@@ -15,11 +15,13 @@ struct StatusOverlayState {
   std::string time;
   bool showTime = false;
   bool dim = false;
+  bool home = false;
+  bool detail = false;
 
   bool operator==(const StatusOverlayState& other) const {
     return batteryPercent == other.batteryPercent && charging == other.charging &&
            wifiConnected == other.wifiConnected && wifiBars == other.wifiBars && time == other.time &&
-           showTime == other.showTime && dim == other.dim;
+           showTime == other.showTime && dim == other.dim && home == other.home && detail == other.detail;
   }
   bool operator!=(const StatusOverlayState& other) const { return !(*this == other); }
 };
@@ -36,14 +38,56 @@ inline int wifiSignalBars(int rssi) {
   return 1;
 }
 
-inline StatusOverlayRect statusOverlayRect(int width, int height) {
+inline StatusOverlayRect statusOverlayRect(int width, int height, bool home = false) {
+  if (home && width >= 394 && height >= 96) return {width - 394, 40, 330, 56};
   const int w = std::min(370, std::max(0, width));
   const int h = std::min(40, std::max(0, height));
   return {std::max(0, width - w - 12), std::min(8, std::max(0, height - h)), w, h};
 }
 
 inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int width, int height) {
-  const auto box = statusOverlayRect(width, height);
+  if (state.dim && !state.showTime) return;
+  const auto box = statusOverlayRect(width, height, state.home);
+  if ((state.home || state.detail) && box.w >= 330) {
+    const bool large = state.home;
+    const auto fg = rgb(0xf3f5f6), muted = rgb(0x8095a7);
+    const int end = box.x + box.w;
+    const int cy = box.y + box.h / 2;
+    const int baseline = cy + (large ? 12 : 8);
+    if (state.showTime)
+      c.text(end - (large ? 318 : 234), baseline, large ? 34 : 23,
+             state.time.empty() ? "--:--" : state.time, fg);
+    const int wx = end - (large ? 177 : 145);
+    if (state.wifiConnected) {
+      c.circle({wx, cy + 9}, 3, fg);
+      for (int i = 1; i <= 3; ++i) {
+        const int r = i * 7;
+        const Color color = state.wifiBars > i ? fg : muted;
+        Point prev{wx - r, cy + 9 - r / 2};
+        for (int j = -7; j <= 8; ++j) {
+          const Point next{wx + j * r / 8, cy + 9 - r + j * j * r / 128};
+          c.line(prev, next, color, 2);
+          prev = next;
+        }
+      }
+    } else {
+      c.line({wx - 9, cy - 9}, {wx + 9, cy + 9}, fg, 3);
+      c.line({wx - 9, cy + 9}, {wx + 9, cy - 9}, fg, 3);
+    }
+    const int bx = end - (large ? 125 : 106);
+    c.rect(bx, cy - 10, 36, 2, fg);
+    c.rect(bx, cy + 8, 36, 2, fg);
+    c.rect(bx, cy - 8, 2, 16, fg);
+    c.rect(bx + 34, cy - 8, 2, 16, fg);
+    c.rect(bx + 37, cy - 4, 3, 8, fg);
+    const int percent = std::clamp(state.batteryPercent, 0, 100);
+    if (percent > 0) c.rect(bx + 4, cy - 6, std::max(1, 28 * percent / 100), 12,
+                            state.charging ? rgb(0x89dfae) : fg);
+    if (state.charging) c.text(bx - 18, cy + 7, 19, "+", fg);
+    c.text(end, baseline, large ? 28 : 21,
+           state.batteryPercent < 0 ? "--%" : std::to_string(percent) + "%", fg, true);
+    return;
+  }
   if (box.w < 370 || box.h < 32) return;
 
   const Color foreground = state.dim ? rgb(0x8996a1) : rgb(0xc1ced8);

@@ -63,6 +63,24 @@ int main() {
   weatherIcon(c, {200, 200}, 100, 0, true, rgb(0x142433));
   assert(c.shape != sun && weatherVisual(94).kind == WeatherKind::Unknown);
   auto fixture = fixtureData();
+  fixture.location = "非常に長い自治体名を使用した合成データの監視地域";
+  fixture.observedAt = "13:10 観測";
+  c.texts.clear();
+  c.w = 1280;
+  c.h = 800;
+  render(c, SceneId::Weather, fixture, 1280, 800);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.y == 78 && call.value == "非常に長い自治体名を使用した合成データの監視地域" && call.px < 42;
+  }));
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.y == 126 && call.value.find("現在の天気") == 0;
+  }));
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.y == 126 && call.value.find("13:10 観測") != std::string::npos;
+  }));
+  assert(std::none_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.y == 78 && call.value.find("13:10 観測") != std::string::npos;
+  }));
   std::array<float, 24> sparseIndoor;
   sparseIndoor.fill(NAN);
   sparseIndoor[3] = 18.0f;
@@ -94,6 +112,7 @@ int main() {
   fixture.monthCalls = 810;
   fixture.costObserved = "10:00";
   c.texts.clear();
+  c.w = 1280;
   c.h = 800;
   render(c, SceneId::Cost, fixture, 1280, 800);
   bool largeToday = false, largeMonth = false;
@@ -168,6 +187,19 @@ int main() {
   assertTrafficTextVisible(1280, 800, 17, 1280 - 160 - 175, 80 + 150);
   assertTrafficTextVisible(1280, 720, 17, 1280 - 160 - 175, 80 + 150);
   assertTrafficTextVisible(800, 480, 12, 800 - 160 - 36, 80 + 18);
+  c.w = 1280;
+  c.h = 800;
+  c.texts.clear();
+  render(c, SceneId::Traffic, fixture, 1280, 800, true);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "道路別の状況（影響上位）";
+  }));
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "出典: 交通情報" && call.y == 736;
+  }));
+  assert(std::none_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.y >= 745;
+  }));
   fixture.traffic.clear();
   c.texts.clear();
   c.w = 1280;

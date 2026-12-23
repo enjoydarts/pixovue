@@ -28,13 +28,7 @@ The training label is part of each rendered disaster screenshot; all alarm data 
 
 ![Synthetic Internet Health](screenshots/internet-health.png)
 
-Run `make preview-internet-health` to render the synthetic fixtures in RGB888 and RGB565 into `build/internet-health-preview/`. Convert `world-synthetic-rgb888.svg` to the gallery PNG with Sharp. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
-
-```sh
-mkdir -p build/screenshot-tools
-npm install --prefix build/screenshot-tools --no-save sharp@0.35.5
-node -e "require('./build/screenshot-tools/node_modules/sharp')('build/internet-health-preview/world-synthetic-rgb888.svg').png().toFile('docs/screenshots/internet-health.png')"
-```
+The gallery uses the native home renderer with synthetic world and country data. The separate `make preview-internet-health` command generates SVG diagnostics using approximate host fonts. The world map remains available in the detail view.
 
 ### Earth, outdoor air quality and space weather
 
@@ -64,83 +58,13 @@ node -e "require('./build/screenshot-tools/node_modules/sharp')('build/internet-
 
 Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.
 
-Generate the synthetic infrastructure JSON envelopes from the same public fixture API implementation:
+From the repository root, run the following commands with a Node version that supports the project's TypeScript fixtures.
 
 ```sh
-mkdir -p build/readme-fixture build/host/generated docs/screenshots
-cp firmware/shared/*.hpp build/host/generated/
-node --input-type=module - <<'JS'
-import { infraFixture } from './server/src/infra.ts';
-import { writeFileSync } from 'node:fs';
-const now = new Date('2026-12-20T04:41:00Z');
-for (const [name, path] of [
-  ['summary', 'summary'], ['regions', 'regions?service=aws'],
-  ['world', 'world'], ['detail', 'events/demo-tokyo'],
-]) {
-  const url = new URL(`https://example.invalid/v1/pixovue/infra/${path}`);
-  const fixture = infraFixture(url.pathname, url, now);
-  if (!fixture) throw new Error(`Missing fixture: ${name}`);
-  writeFileSync(`build/readme-fixture/${name}.json`, JSON.stringify(fixture));
-}
-JS
+sh tools/ui-audit.sh after
+sh tools/ui-gallery.sh
 ```
 
-Compile and render the gallery:
+The second command refreshes only the 27 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
 
-```sh
-c++ -std=c++17 -O2 -Wall -Wextra -Werror \
-  -Ifirmware/pixovue -Ibuild/host \
-  -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src \
-  $(pkg-config --cflags libpng) tools/infra-preview.cpp \
-  $(pkg-config --libs libpng) -o build/host/infra-preview
-build/host/infra-preview build/readme-fixture docs/screenshots --readme
-```
-
-Generate the additional scenes from the synthetic API fixtures and render their day and dark themes in RGB888 and RGB565. The preview also includes unavailable and partial-data states.
-
-```sh
-mkdir -p build/new-scene-fixtures build/new-scene-preview
-node --input-type=module - <<'JS'
-import { fixture } from './server/src/fixture.ts';
-import { writeFileSync } from 'node:fs';
-const now = new Date('2026-12-23T06:00:00Z');
-for (const scene of ['earth', 'air_quality', 'space_weather']) {
-  writeFileSync(`build/new-scene-fixtures/${scene}.json`, JSON.stringify(fixture(scene, now)));
-}
-JS
-build/host/infra-preview build/new-scene-fixtures build/new-scene-preview --earth-air-space
-for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
-  cp "build/new-scene-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
-done
-```
-
-Generate synthetic daily life scenes with the same API contract. All provider observations, prices and rail reports are fictional. The host renders day and dark themes at both color depths, including unsupported and expired data.
-
-```sh
-mkdir -p build/daily-life-fixtures build/daily-life-preview
-node --input-type=module - <<'JS'
-import { dailyLifeFixture } from './server/src/providers/daily-life-fixtures.ts';
-import { writeFileSync } from 'node:fs';
-const now = new Date('2026-12-23T06:00:00Z');
-for (const scene of ['transit', 'fuel_prices', 'cost_of_living', 'outdoor_conditions']) {
-  writeFileSync(`build/daily-life-fixtures/${scene}.json`, JSON.stringify(dailyLifeFixture(scene, now)));
-}
-JS
-build/host/infra-preview build/daily-life-fixtures build/daily-life-preview --daily-life
-for scene in transit fuel-prices cost-of-living outdoor-conditions; do
-  cp "build/daily-life-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
-done
-for entry in \
-  cpi:cost-cpi \
-  cost-history:cost-history \
-  fuel-comparison:fuel-comparison \
-  transit-regional:transit-local \
-  transit-coverage:transit-coverage \
-  transit-favorites:transit-favorites; do
-  name=${entry%%:*}
-  scene=${entry#*:}
-  cp "build/daily-life-preview/${scene}-light-rgb888.png" "docs/screenshots/${name}.png"
-done
-```
-
-No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for the map and brand assets.
+No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for map and brand assets.

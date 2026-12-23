@@ -40,6 +40,14 @@ int main() {
   Mock canvas;
   const auto rect = statusOverlayRect(1280, 800);
   assert(rect.x == 898 && rect.y == 8 && rect.w == 370 && rect.h == 40);
+  const HeaderUiRect smartReason=kSmartReasonRect;
+  const HeaderUiRect pauseMark{rect.x-38,rect.y,22,rect.h};
+  const HeaderUiRect fixtureLabel{70,13,500,25};
+  const HeaderUiRect status{rect.x,rect.y,rect.w,rect.h};
+  assert(!headerRectsOverlap(smartReason,pauseMark));
+  assert(!headerRectsOverlap(smartReason,status));
+  assert(!headerRectsOverlap(smartReason,fixtureLabel));
+  assert(!headerRectsOverlap(pauseMark,status));
 
   StatusOverlayState unknown;
   unknown.showTime = true;
@@ -79,8 +87,11 @@ int main() {
   canvas.texts.clear();
   drawStatusOverlay(canvas, noMiniClock, canvas.width, canvas.height);
   assert(canvas.texts.size() == 2);
-  noMiniClock.dim = true;  // Night uses the same layout with a dim palette.
+  noMiniClock.dim = true;  // Dedicated night mode leaves only the dim clock.
   assert(noMiniClock != unknown);
+  const int beforeNight = canvas.calls;
+  drawStatusOverlay(canvas, noMiniClock, canvas.width, canvas.height);
+  assert(canvas.calls == beforeNight);
 
   for (const auto& dims : {std::pair<int, int>{1280, 800}, {1280, 720}, {800, 480}}) {
     const auto box = statusOverlayRect(dims.first, dims.second);

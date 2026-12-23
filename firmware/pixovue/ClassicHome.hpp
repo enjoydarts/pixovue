@@ -1,0 +1,243 @@
+#pragma once
+#include "HomeRender.hpp"
+
+namespace pixovue {
+inline void drawHomeTime(Canvas& c,const Data& d) {
+  home::metric(c,d.time,{},64,395,770,232);
+}
+
+// Draw the two silhouettes by scanline so their shading remains continuous
+// across the overlapping circles. Other precipitation uses the WMO renderer.
+inline void skyIcon(Canvas& c,Point p,int r,int code,bool night,Color bg) {
+  using K=WeatherKind;
+  const auto kind=weatherVisual(code).kind;
+  if(night || (kind!=K::Clear && kind!=K::MostlyClear && kind!=K::PartlyCloudy && code!=3)){
+    if(kind!=K::Unknown)weatherIcon(c,p,r,code,night,bg);
+    return;
+  }
+  if(code!=3) {
+    const bool clear=kind==K::Clear;
+    const int radius=clear?r*3/4:r*61/100;
+    const int x=p.x+(clear?0:r*42/100),y=p.y-(clear?0:r*36/100);
+    for(int i=-radius;i<=radius;++i) {
+      const int w=int(std::sqrt(radius*radius-i*i));
+      c.rect(x-w,y+i,2*w+1,1,mix(rgb(0xffeca3),rgb(0xff9e40),float(i+radius)/(radius*2)));
+    }
+    if(clear)return;
+  }
+  const int cy=p.y+(code==3?0:r/4);
+  for(int i=-r;i<=r/2;++i) {
+    int left=r*2,rightEdge=-r*2;
+    auto disk=[&](int offset,int dy,int radius) {
+      const int y=i-dy*r/100,rad=r*radius/100;
+      if(std::abs(y)>rad)return;
+      const int w=int(std::sqrt(rad*rad-y*y));
+      left=std::min(left,offset*r/100-w);
+      rightEdge=std::max(rightEdge,offset*r/100+w);
+    };
+    disk(-77,0,50);disk(-20,-32,68);disk(41,6,44);
+    if(rightEdge>=left)c.rect(p.x+left,cy+i,rightEdge-left+1,1,
+        mix(rgb(0xf9ffff),rgb(0x98b2cb),float(i+r)/(r*1.5f)));
+  }
+}
+
+inline void hourStrip(Canvas& c,const Data& d) {
+  using namespace home;
+  divider(c);
+  for(size_t i=0;i<d.hours.size();++i) {
+    const auto& h=d.hours[i];
+    columnSeparator(c,i,4);
+    const int x=columnRect(i,4).x;
+    label(c,x,574,165,h.valid?h.label:"--",28);
+    if(h.valid && h.weatherCode>=0)
+      skyIcon(c,{x+197,572},32,h.weatherCode,false,rgb(0x17283a));
+    label(c,x,658,120,h.valid?number(h.temp)+"°":"--",56,ink);
+    label(c,x+124,654,134,h.valid?"降水 "+number(h.rainPct)+"%":"予報なし",23,info);
+  }
+}
+
+inline void humidityDial(Canvas& c,const Data& d) {
+  using namespace home;
+  const bool valid=d.humidityValid && d.humidity>=0 && d.humidity<=100;
+  const auto arc=[](int i) {
+    const double angle=(140+i*2.6)*.01745329252;
+    return Point{954+int(160*std::cos(angle)),295+int(160*std::sin(angle))};
+  };
+  for(int i=1;i<=100;++i)
+    {
+      const auto p=arc(i);
+      c.line(p,{954+(p.x-954)*9/10,295+(p.y-295)*9/10},
+             valid && i<=std::round(d.humidity)?normal:rgb(0x44635f),5);
+    }
+  c.text(954,264,28,"湿度",muted,false,true);
+  c.text(954,356,82,valid?number(d.humidity)+"%":"--",ink,false,true);
+}
+
+inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisible=false) {
+  using namespace home;
+  if(s==SceneId::Night) {render(c,s,d);return true;}
+  if(int(s)>int(SceneId::Night))return false;
+  const bool night=d.daylightKnown?!d.daylight:d.minuteOfDay<360||d.minuteOfDay>=1200;
+  const bool dark=d.theme==Theme::Dark||(d.theme==Theme::Auto&&night);
+  const Tone tone=s==SceneId::Indoor?Tone::Green:s==SceneId::Markets||s==SceneId::Cost?Tone::Finance:
+                  s==SceneId::Clock||s==SceneId::Weather||s==SceneId::Forecast?Tone::Sky:Tone::Blue;
+  background(c,tone,dark);
+  switch(s) {
+    case SceneId::Clock:
+      header(c,d.date,d.location);
+      if(d.weatherValid) {
+        skyIcon(c,{1000,294},176,d.weatherCode,night,rgb(0x17283a));
+        label(c,68,471,680,d.condition+"　"+number(d.temperature)+"°",38,ink);
+      }
+      if(std::any_of(d.hours.begin(),d.hours.end(),[](auto& h){return h.valid;}))hourStrip(c,d);
+      if(d.weatherValid)footer(c,"Open-Meteo",notificationVisible);
+      c.clockBackdrop();
+      drawHomeTime(c,d);
+      break;
+    case SceneId::Weather:
+      header(c,d.location.empty()?"天気":d.location,"現在の天気　"+d.observedAt);
+      metric(c,d.weatherValid?number(d.temperature):"--","°",64,375,650,226);
+      label(c,68,462,655,d.weatherValid?d.condition:"天気を取得できません",46,ink);
+      if(d.weatherValid)skyIcon(c,{978,298},186,d.weatherCode,night,rgb(0x17283a));
+      hourStrip(c,d);
+      footer(c,"Open-Meteo",notificationVisible);
+      break;
+    case SceneId::Forecast: {
+      const auto& f=d.forecast.front();
+      header(c,d.location+"　週間予報",f.day);
+      metric(c,f.valid?number(f.high):"--","°",64,370,615,216);
+      label(c,68,458,630,f.valid?"最低 "+number(f.low)+"°　"+f.condition:"予報を取得できません",40,ink);
+      if(f.valid)skyIcon(c,{955,292},168,f.weatherCode,false,rgb(0x17283a));
+      divider(c);
+      for(int i=0;i<4;++i) {
+        const auto& next=d.forecast[i+1];
+        column(c,i,4,next.day,next.valid?number(next.high)+"° / "+number(next.low)+"°":"--");
+        if(next.valid)skyIcon(c,{columnRect(i,4).x+200,574},30,next.weatherCode,false,rgb(0x17283a));
+      }
+      footer(c,"Open-Meteo",notificationVisible);
+      break;
+    }
+    case SceneId::Markets: {
+      header(c,d.marketName,d.marketObserved+"　"+d.marketStatus);
+      metric(c,d.marketValid?number(d.marketValue,2):"--",{},64,360,605,182);
+      const auto move=!d.marketChangeValid?muted:d.marketChangePct>=0?normal:issue;
+      label(c,68,456,605,d.marketChangeValid?
+            (d.marketAbsoluteChangeValid?number(d.change,2,true)+"　":"")+number(d.marketChangePct,2,true)+"%":"前日比未取得",44,move);
+      const auto n=std::min(d.series.size(),d.seriesCount);
+      graph(c,d.series,n,716,185,485,218,move);
+      divider(c);
+      const auto end=d.series.begin()+n;
+      const bool complete=n>=2 && std::all_of(d.series.begin(),end,[](float v){return std::isfinite(v);});
+      const auto range=std::minmax_element(d.series.begin(),end);
+      column(c,0,3,"前日終値",d.marketValid&&d.marketAbsoluteChangeValid?number(d.marketValue-d.change,2):"--");
+      column(c,1,3,"期間高値",complete?number(*range.second,2):"--");
+      column(c,2,3,"期間安値",complete?number(*range.first,2):"--");
+      footer(c,n?"直近 "+std::to_string(n)+" 営業日":"系列データなし",notificationVisible);
+      break;
+    }
+    case SceneId::Indoor:
+      header(c,"室内環境",d.indoorObserved);
+      metric(c,d.indoorValid?number(d.indoorTemperature,1):"--","°",64,376,640,216);
+      label(c,68,459,620,d.indoorValid?"室温":"室温未取得",42,ink);
+      humidityDial(c,d);
+      divider(c);
+      label(c,64,601,260,"室温の推移",30,ink);
+      label(c,64,656,260,d.indoorSeriesCount?"過去6時間":"履歴なし",26);
+      graph(c,d.indoorSeries,d.indoorSeriesCount,326,550,882,126,normal);
+      footer(c,"室内センサー",notificationVisible);
+      break;
+    case SceneId::News:
+      header(c,d.publisher.empty()?"Sifto":d.publisher,"ニュース");
+      paragraph(c,64,250,57,1152,3,d.headline.empty()?"記事未取得":d.headline,ink);
+      divider(c);
+      paragraph(c,64,592,31,1152,3,d.summary,muted);
+      footer(c,"Sifto",notificationVisible);
+      break;
+    case SceneId::Journey: {
+      header(c,"今日の移動",d.journey);
+      metric(c,d.journeyDistanceValid?number(d.journeyDistanceKm,1):"--","km");
+      const bool map=d.journeyMap && c.mapPng(762,112,364,364,d.journeyMap.get(),d.journeyMapSize);
+      if(!map)label(c,802,316,380,"地図未取得",36);
+      const auto point=[](Point p){return Point{762+p.x*364/1000,112+p.y*364/1000};};
+      const auto valid=[](Point p){return p.x>=0&&p.y>=0&&p.x<=1000&&p.y<=1000;};
+      if(map && d.journeyRouteStatus!="insufficient")
+        for(size_t i=1;i<d.journeyPath.size();++i) {
+          const auto a=d.journeyPath[i-1],b=d.journeyPath[i];
+          if(valid(a)&&valid(b))c.line(point(a),point(b),rgb(0x2366be),4);
+        }
+      divider(c);
+      column(c,0,2,"更新時刻",d.journeyObserved.empty()?"未確認":d.journeyObserved);
+      column(c,1,2,"移動軌跡",d.journeyRouteStatus=="insufficient"?"プライバシー保護のため省略":
+             d.journeyPath.size()<2?"未取得":map?"表示中":"地図未取得");
+      if(!d.journey.empty())label(c,64,notificationVisible?713:731,1100,
+        "出典：「位置参照情報ダウンロードサービス」（国土交通省）を加工して作成",20);
+      footer(c,"国土地理院の地理院タイルを加工して作成　https://maps.gsi.go.jp/development/siyou.html",notificationVisible);
+      break;
+    }
+    case SceneId::Traffic: {
+      header(c,d.trafficArea.empty()?"交通情報":d.trafficArea,d.trafficObserved);
+      const auto* road=d.trafficRoads.empty()?nullptr:&d.trafficRoads.front();
+      if(road)label(c,64,253,680,road->name,61,ink);
+      paragraph(c,64,road?350:255,40,680,road?2:3,d.traffic.empty()?d.trafficWait:d.traffic,ink);
+      if(road && road->delayValid) {
+        metric(c,std::to_string(road->delayMinutes),"分",791,346,420,146);
+        label(c,795,435,390,"遅延",32);
+      } else if(d.trafficRestrictionCountValid && d.trafficRestrictions) {
+        c.circle({970,290},135,issue);
+        c.rect(875,270,190,40,rgb(0x182941));
+      }
+      divider(c);
+      const char* names[]={"渋滞","事故","規制","通行止め"};
+      const unsigned counts[]={d.trafficCongestion,d.trafficAccident,d.trafficRestrictions,d.trafficClosures};
+      for(int i=0;i<4;++i) {
+        const bool valid=i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid;
+        column(c,i,4,names[i],valid?std::to_string(counts[i])+"件":"--",{},valid&&counts[i]?caution:ink);
+      }
+      footer(c,d.trafficAttribution,notificationVisible);
+      break;
+    }
+    case SceneId::Astronomy: {
+      header(c,"月と太陽",d.location);
+      char* end=nullptr;
+      const double age=std::strtod(d.moonAge.c_str(),&end);
+      const bool valid=d.astroValid&&end!=d.moonAge.c_str()&&!*end&&age>=0&&age<29.531;
+      metric(c,valid?d.moonAge:"--","日");
+      label(c,68,458,480,"月齢",42,ink);
+      if(valid) {
+        constexpr int r=171;
+        c.circle({955,295},r,rgb(0x38475f));
+        const double phase=age/29.53059;
+        const double terminator=std::cos(phase*6.283185307179586);
+        for(int y=1-r;y<r;++y) {
+          const int half=int(std::sqrt(r*r-y*y)), limb=int(std::round(terminator*half));
+          if(half>limb)c.line({955+(phase<=.5?limb:-half),295+y},
+                              {955+(phase<=.5?half:-limb),295+y},rgb(0xe4d9b2),1);
+        }
+      }
+      divider(c);
+      column(c,0,2,"日の出",d.astroValid?d.sunrise:"--");
+      column(c,1,2,"日の入り",d.astroValid?d.sunset:"--");
+      break;
+    }
+    case SceneId::Cost: {
+      const auto amount=[&](double value) {
+        if(!d.costValid)return std::string("--");
+        if(value>0 && value<.0001)return std::string("<0.0001");
+        return number(value,value>0 && value<.01?4:2);
+      };
+      header(c,"Sifto 利用コスト",d.costObserved);
+      metric(c,amount(d.todayUsd),"USD",64,360,645,177);
+      label(c,68,450,620,"今日の推定額",40,ink);
+      label(c,779,233,410,"今月の累計",32);
+      metric(c,amount(d.monthUsd),"USD",779,345,437,94);
+      divider(c);
+      column(c,0,2,d.costDate,d.costValid?std::to_string(d.todayCalls)+" 回":"未取得");
+      column(c,1,2,d.costMonth,d.costValid?std::to_string(d.monthCalls)+" 回":"未取得");
+      footer(c,"API 呼び出し回数と推定費用",notificationVisible);
+      break;
+    }
+    default:return false;
+  }
+  return true;
+}
+} // namespace pixovue

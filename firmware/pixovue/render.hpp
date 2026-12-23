@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core.hpp"
+#include "UiText.hpp"
 #include "WeatherVisual.hpp"
 
 namespace pixovue {
@@ -21,6 +22,8 @@ struct Point {
 struct GradientOptions {
   bool radial = false, horizontal = false, simulate565 = false, legacy = false;
   int interpolation = -1, dither = -1;
+  Color glowColor{};
+  float glowStrength = 0;
 };
 inline quality::ColorF colorF(Color c) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1}; }
 inline Color color8(quality::ColorF c) {
@@ -37,6 +40,25 @@ struct Canvas {
   virtual void text(int, int, int, std::string_view, Color, bool = false, bool = false) = 0;
   virtual void gradientRect(int x, int y, int w, int h, const std::vector<quality::Stop>& stops,
                             GradientOptions options = {}) {
+    // Sample low-frequency light in small blocks without another framebuffer.
+    if (options.glowStrength > 0 && w > 0) {
+      const float radius = .492f * w, scale = 1.f / (radius * radius);
+      const auto glow = colorF(options.glowColor);
+      for (int yy = 0; yy < h; yy += 4) {
+        if (yy % 32 == 0) renderCheckpoint();
+        const auto base = quality::sampleStops(stops, float(yy) / std::max(1, h - 1));
+        const float dy = yy - .319f * h;
+        for (int xx = 0; xx < w; xx += 4) {
+          const float dx = xx - .748f * w;
+          const float f = std::max(0.f, 1.f - (dx * dx + dy * dy) * scale);
+          const float a = options.glowStrength * f * f;
+          rect(x + xx, y + yy, std::min(4, w - xx), std::min(4, h - yy),
+               color8({base.r + (glow.r - base.r) * a, base.g + (glow.g - base.g) * a,
+                       base.b + (glow.b - base.b) * a, 1}));
+        }
+      }
+      return;
+    }
     const int length = options.horizontal ? w : h;
     for (int i = 0; i < length; ++i) {
       const auto color = color8(quality::sampleStops(stops, float(i) / std::max(1, length - 1)));
@@ -116,7 +138,7 @@ inline Color mix(Color a, Color b, float t) {
   return {uint8_t(a.r + (b.r - a.r) * t), uint8_t(a.g + (b.g - a.g) * t), uint8_t(a.b + (b.b - a.b) * t)};
 }
 inline std::string number(double value, int decimals = 0, bool sign = false) {
-  if (!std::isfinite(value)) return "—";
+  if (!std::isfinite(value)) return "--";
   char buffer[40];
   snprintf(buffer, sizeof buffer, sign ? "%+.*f" : "%.*f", decimals, double(value));
   return buffer;
@@ -159,7 +181,7 @@ inline std::vector<std::string> wrap(std::string_view value, int cells, size_t m
 inline void paragraph(Canvas& c, int x, int y, int px, int width, int maxLines, std::string_view text,
                       Color color) {
   int row = 0;
-  for (const auto& line : wrap(text, width * 2 / px, maxLines)) {
+  for (const auto& line : uitext::wrapPixels(text, width, px, maxLines)) {
     c.text(x, y + row * (px + 18), px, line, color);
     ++row;
   }
@@ -266,7 +288,8 @@ inline void weatherIcon(Canvas& c, Point center, int r, int code, bool night, Co
   }
 }
 inline Color ambientForeground(bool nightTheme) { return rgb(nightTheme ? 0xeaf5fe : 0xe4edf5); }
-inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int height = 800) {
+inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int height = 800,
+                   bool notificationVisible = false) {
   const int m = 80, bottom = height - 64;
   const auto dark = rgb(0x0b1726), white = rgb(0xeaf5fe), muted = rgb(0xb1c3d2),
              green = rgb(0x73e2bf), dim = rgb(0xb48066);
@@ -333,24 +356,38 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
                      {{0, colorF(weatherTop)},
                       {.55f, colorF(mix(weatherTop, weatherBottom, .58f))},
                       {1, colorF(weatherBottom)}});
-      c.text(m, 106, 34, d.location + " ／ 現在の天気", foreground);
-      c.text(width - m, 106, 30, d.observedAt, secondary, true);
-      c.text(m, height / 2, 215, d.weatherValid ? number(d.temperature) + "°" : "—", foreground);
-      c.text(m, height / 2 + 70, 46, d.weatherValid ? d.condition : "天気を取得できません", foreground);
-      const int cx = width - 340, cy = height / 2 - 100;
-      if (d.weatherValid) weatherIcon(c, {cx, cy}, 145, d.weatherCode, afterDark, weatherTop);
-      c.line({m, bottom - 150}, {width - m, bottom - 150}, secondary, 1);
+      const bool compact = height < 600;
+      const int headingWidth = width - 2 * m - (compact ? 160 : 440);
+      const auto fittedLocation = uitext::fitText(d.location, headingWidth, compact ? 26 : 42, compact ? 18 : 28, 0);
+      const std::string subtitle = "現在の天気 ・ " + (d.observedAt.empty() ? "観測時刻未確認" : d.observedAt);
+      const auto fittedSubtitle = uitext::fitText(subtitle, width - 2 * m - (compact ? 0 : 220), compact ? 18 : 26,
+                                                  compact ? 16 : 20, 0);
+      const std::string value = d.weatherValid ? number(d.temperature) + "°" : "--";
+      const auto fittedValue = uitext::fitText(value, width - 2 * m - (compact ? 120 : 440), compact ? 130 : 260,
+                                               compact ? 76 : 92, 0);
+      c.text(m - (compact ? 0 : 16), compact ? 82 : 78, fittedLocation.size,
+             fittedLocation.value.empty() ? "地域未設定" : fittedLocation.value, foreground);
+      c.text(m, compact ? 116 : 126, fittedSubtitle.size, fittedSubtitle.value, secondary);
+      c.text(m - (compact ? 0 : 16), compact ? 192 : height / 2 - 6, fittedValue.size, fittedValue.value, foreground);
+      c.text(m, compact ? 238 : height / 2 + 78, compact ? 28 : 42,
+             d.weatherValid ? d.condition : "天気を取得できません", foreground);
+      const int cx = width - (compact ? 250 : 360), cy = compact ? 175 : height * 36 / 100;
+      if (d.weatherValid) weatherIcon(c, {cx, cy}, compact ? 86 : 168, d.weatherCode, afterDark, weatherTop);
+      const int forecastLine = compact ? height - 170 : height * 68 / 100;
+      c.line({m, forecastLine}, {width - m, forecastLine}, secondary, 1);
       const bool hasHours = std::any_of(d.hours.begin(), d.hours.end(), [](const auto& h) { return h.valid; });
-      c.text(m, bottom - 112, 22, hasHours ? "今後の天気　気温 / 降水確率" : "今後の予報データなし", secondary);
+      c.text(m, forecastLine + 42, compact ? 16 : 22,
+             hasHours ? "今後の天気　気温 / 降水確率" : "今後の予報データなし", secondary);
       for (size_t i = 0; i < d.hours.size(); ++i)
         if (d.hours[i].valid) {
           int x = m + i * (width - 2 * m) / 4;
-          c.text(x, bottom - 65, 32, d.hours[i].label, secondary);
+          c.text(x, forecastLine + (compact ? 90 : 90), compact ? 23 : 30, d.hours[i].label, secondary);
           const int h = d.hours[i].label.size() >= 2 ? std::atoi(d.hours[i].label.substr(0, 2).c_str()) : 12;
           if (d.hours[i].weatherCode >= 0)
-            weatherIcon(c, {x + (width - 2 * m) / 4 - 52, bottom - 80}, 28,
+            weatherIcon(c, {x + (width - 2 * m) / 4 - (compact ? 40 : 50), forecastLine + 92}, compact ? 24 : 32,
                         d.hours[i].weatherCode, h < 6 || h >= 20, weatherBottom);
-          c.text(x, bottom, 42, number(d.hours[i].temp) + "°　" + number(d.hours[i].rainPct) + "%",
+          c.text(x, forecastLine + (compact ? 145 : 160), compact ? 28 : 38,
+                 number(d.hours[i].temp) + "°　" + number(d.hours[i].rainPct) + "%",
                  foreground);
         }
       break;
@@ -377,7 +414,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.fill(nightTheme ? rgb(0x09131f) : rgb(0x142837));
       c.text(m, 108, 36, d.marketName, white);
       c.text(width - m, 108, 30, d.marketObserved + " " + d.marketStatus, white, true);
-      const std::string marketValue=d.marketValid?number(d.marketValue,2):"—";
+      const std::string marketValue=d.marketValid?number(d.marketValue,2):"--";
       const int marketSize=std::min(190,std::max(48,(width-2*m)*100/(62*int(marketValue.size()))));
       c.text(m, height / 2 - 45, marketSize, marketValue, white);
       const auto movement = !d.marketChangeValid     ? rgb(0xb8cbd9)
@@ -386,7 +423,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.text(m, height / 2 + 24, 43,
              d.marketChangeValid ? (d.marketAbsoluteChangeValid ? number(d.change, 2, true) + "  " : "") +
                                        number(d.marketChangePct, 2, true) + "%"
-                                 : "前営業日比　—",
+                                 : "前営業日比　--",
              movement);
       if (d.seriesCount >= 2) {
         float lo = INFINITY, hi = -INFINITY;
@@ -431,10 +468,10 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       const int valueY = cardY + (compact ? 112 : 146);
       c.text(temperatureX + 26, labelY, compact ? 20 : 24, "温度", label);
       c.text(temperatureX + 26, valueY, compact ? 68 : 88,
-             d.indoorValid ? number(d.indoorTemperature, 1) + "°" : "—", value);
+             d.indoorValid ? number(d.indoorTemperature, 1) + "°" : "--", value);
       c.text(humidityX + 26, labelY, compact ? 20 : 24, "湿度", label);
       c.text(humidityX + 26, valueY, compact ? 68 : 88,
-             d.humidityValid ? number(d.humidity, 0) + "%" : "—", value);
+             d.humidityValid ? number(d.humidity, 0) + "%" : "--", value);
       const int chartTop = cardY + cardH + (compact ? 34 : 56);
       const int chartBottom = height - (compact ? 62 : 88);
       c.text(m, chartTop, compact ? 18 : 22, "過去6時間の室温", label);
@@ -490,7 +527,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.rect(m, 136, leftW, height - 182, nightTheme ? rgb(0x111f2d) : rgb(0x192938));
       c.text(m + 30, compact ? 174 : 188, 26, "本日の移動距離", secondary);
       c.text(m + 30, compact ? 250 : 300, compact ? 72 : 92,
-             d.journeyDistanceValid ? number(d.journeyDistanceKm, 1) : "—", foreground);
+             d.journeyDistanceValid ? number(d.journeyDistanceKm, 1) : "--", foreground);
       c.text(m + 33, compact ? 292 : 350, 30, d.journeyDistanceValid ? "km" : "距離データなし", secondary);
       c.rect(m + 30, compact ? 318 : 414, leftW - 60, 2, rgb(0x314354));
       const bool mapProvided = d.journeyMap && d.journeyMapSize;
@@ -556,7 +593,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
           if (i) c.rect(x, panelY + 14, 1, metricH - 28, edge);
           c.text(x + 22, panelY + 29, compact ? 16 : 18, labels[i], soft);
           c.text(x + metricW - 22, panelY + metricH - 13, compact ? 30 : 38,
-                 valid[i] ? std::to_string(values[i]) + "件" : "—", i && values[i] ? amber : mint, true);
+                 valid[i] ? std::to_string(values[i]) + "件" : "--", i && values[i] ? amber : mint, true);
         }
         const int roadTop = panelY + metricH + 22;
         const size_t roadLimit = std::min<size_t>(d.trafficRoads.size(), compact ? 1 : height >= 780 ? 5 : 4);
@@ -568,10 +605,13 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
         const int detailHeight = 42 + int(detailLines.size()) * detailLineStep;
         const int rowH = height >= 780 ? 67 : 61;
         const int rowTop = roadTop + 37;
+        const int attributionGap = d.trafficAttribution.empty() ? 52 : 80;
+        const int contentBottom = height - std::max(attributionGap, notificationVisible ? 60 : 52);
         size_t shown = roadLimit;
-        while (d.traffic.size() && shown && rowTop + int(shown) * rowH + 2 + detailHeight > height - 52)
+        while (d.traffic.size() && shown && rowTop + int(shown) * rowH + 2 + detailHeight > contentBottom)
           --shown;
-        if (shown) c.text(m, roadTop, 23, "道路別の状況", foreground);
+        if (shown) c.text(m, roadTop, 23,
+                          d.trafficRoadsTruncated ? "道路別の状況（影響上位）" : "道路別の状況", foreground);
         if (d.trafficRoadTotal) c.text(width - m, roadTop, 17,
           std::to_string(shown) + "/" + std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
         for (size_t i = 0; i < shown; ++i) {
@@ -598,7 +638,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
         }
         const int detailY = (shown ? rowTop + int(shown) * rowH + 2 : roadTop);
         if (!d.traffic.empty()) {
-          c.rect(m, detailY, width - 2 * m, height - detailY - 52, panel);
+          c.rect(m, detailY, width - 2 * m, std::max(0, contentBottom - detailY), panel);
           if (compact) {
             c.text(m + 18, detailY + 20, 14, "注目情報", amber);
             for (size_t i = 0; i < detailLines.size(); ++i)
@@ -613,8 +653,6 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
               d.trafficRestrictionCountValid && !d.trafficRestrictions;
           c.text(m, detailY + 45, 25, noEvents ? "対象エリアで報告中の交通事象はありません" : "道路別情報を取得できません", mint);
         }
-        if (d.trafficRoadsTruncated && detailY < height - 40)
-          c.text(m, height - 43, 15, "表示は影響の大きい路線から " + std::to_string(shown) + " 件", secondary);
       } else {
         c.rect(m, 162, width - 2 * m, 150, panel);
         const std::string fallback = d.traffic.empty() ? (d.trafficWait.empty() ?
@@ -648,8 +686,8 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
         }
         c.text(width / 2, height / 2 + 160, 44, "月齢 " + d.moonAge, white, false, true);
       }
-      c.text(m, bottom, 42, d.astroValid ? "日の出　" + d.sunrise : "日の出　—", white);
-      c.text(width - m, bottom, 42, d.astroValid ? "日の入り　" + d.sunset : "日の入り　—", white, true);
+      c.text(m, bottom, 42, d.astroValid ? "日の出　" + d.sunrise : "日の出　--", white);
+      c.text(width - m, bottom, 42, d.astroValid ? "日の入り　" + d.sunset : "日の入り　--", white, true);
       break;
     }
     case SceneId::Cost: {

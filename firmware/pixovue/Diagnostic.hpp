@@ -14,8 +14,9 @@ struct DiagnosticInfo {
 inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
   const auto black = rgb(0x101418), white = rgb(0xeaf5fe), muted = rgb(0xb8cbd9), accent = rgb(0x73e2bf);
   c.fill(black);
-  c.text(40, 58, 42, "描画品質診断", white);
-  c.text(width - 40, 58, 26, std::to_string(page + 1) + " / 3  タップで次へ・長押しで閉じる", muted, true);
+  c.text(40, 58, 36, "描画品質診断", white);
+  c.text(312, 56, 24, std::to_string(page + 1) + " / 3", accent);
+  c.text(width - 40, 58, 23, "タップで次へ　長押しで閉じる", muted, true);
   auto band = [&](int x, int y, int w, int h, Color a, Color b, GradientOptions o) {
     c.gradientRect(x, y, w, h, {{0, colorF(a)}, {1, colorF(b)}}, o);
   };
@@ -97,8 +98,8 @@ inline void renderDiagnostic(Canvas& c, int page, int width, int height, const D
          std::string("背景ディザー ") +
              (info.dithering ? (info.colorBits == 16 ? "ON" : "RGB888・不要") : "OFF"),
          white);
-  c.text(660, 266, 30, "描画 " + std::to_string(info.frameMicros) + " µs", white);
-  c.text(660, 314, 30, "転送 " + std::to_string(info.transferMicros) + " µs", white);
+  c.text(660, 266, 30, "描画 " + std::to_string(info.frameMicros) + " us", white);
+  c.text(660, 314, 30, "転送 " + std::to_string(info.transferMicros) + " us", white);
   c.text(660, 362, 30, "更新 " + std::to_string(info.lastTransferBytes) + " B", white);
   c.text(660, 410, 30, "FPS " + number(info.fps, 1) + " / frames " + std::to_string(info.frameCount), accent);
   c.text(40, 458, 24, std::string("アプリ版 ") + (info.version ? info.version : "unknown"), accent);

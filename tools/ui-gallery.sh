@@ -1,0 +1,20 @@
+#!/bin/sh
+# Publish only the explicitly listed synthetic renders into the local gallery.
+set -eu
+cd "$(dirname "$0")/.."
+src=build/ui-audit/after
+dest=docs/screenshots
+if [ "${1:-}" = --audit ]; then dest="$src/gallery"; fi
+mkdir -p "$dest"
+for scene in clock weather forecast indoor markets services world weather-alert earthquake-warning tsunami-warning typhoon-map; do
+  cp "$src/classic/$scene.png" "$dest/$scene.png"
+done
+for scene in earth-events earth-day-night air-quality space-weather space-aurora; do
+  cp "$src/earth/$scene-light-rgb888.png" "$dest/$scene.png"
+done
+for scene in transit transit-favorites transit-coverage fuel-prices fuel-comparison cost-of-living cost-history outdoor-conditions; do
+  cp "$src/daily/$scene-light-rgb888.png" "$dest/$scene.png"
+done
+cp "$src/daily/transit-local-light-rgb888.png" "$dest/transit-regional.png"
+cp "$src/daily/cost-cpi-light-rgb888.png" "$dest/cpi.png"
+cp "$src/audit-health/internet-health-ipv4-rgb888.png" "$dest/internet-health.png"

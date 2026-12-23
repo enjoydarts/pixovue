@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "core.hpp"
+#include "SettingsLabels.hpp"
 
 namespace pixovue {
 inline const char* sceneName(SceneId id) {
@@ -23,13 +24,6 @@ inline bool parseScene(const char* value, SceneId& id) {
       return true;
     }
   return false;
-}
-inline std::string minuteText(unsigned minutes) {
-  if (minutes >= 1440) return "--:--";
-  const unsigned h = minutes / 60, m = minutes % 60;
-  const char result[] = {char('0' + h / 10), char('0' + h % 10), ':',
-                         char('0' + m / 10), char('0' + m % 10), 0};
-  return result;
 }
 inline bool parseMinute(const char* value, uint16_t& minute) {
   if (!value || strlen(value) != 5 || value[2] != ':' || value[0] < '0' || value[0] > '9' || value[1] < '0' ||
@@ -63,19 +57,6 @@ inline bool copyCostSeries(JsonVariantConst value,char* output,size_t capacity){
     if((count==3&&cp<0x800)||(count==4&&cp<0x10000)||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return false;
     i+=count;}
   strlcpy(output,text,capacity);return true;
-}
-inline const char* qualityName(quality::RenderQuality q) {
-  switch (q) {
-    case quality::RenderQuality::Auto:
-      return "Auto";
-    case quality::RenderQuality::High:
-      return "High";
-    case quality::RenderQuality::Balanced:
-      return "Balanced";
-    case quality::RenderQuality::Performance:
-      return "Performance";
-  }
-  return "Auto";
 }
 inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["schemaVersion"] = s.schemaVersion;

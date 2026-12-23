@@ -6,6 +6,7 @@
 #include "DisasterSnapshot.hpp"
 #include "DisasterMap.hpp"
 #include "EewState.hpp"
+#include "TsunamiControls.hpp"
 #include "render.hpp"
 
 namespace pixovue::disaster_render {
@@ -136,12 +137,12 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   c.text(807,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(807,332,24,"予想される最大の波の高さ",sub);c.text(807,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
   c.text(807,432,23,"観測情報 / 観測地点",sub);c.text(807,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
   c.text(807,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
-  actionButton(c,795,545,445,48,"全国の発表情報一覧",accent,rgb(0x263546),23);
+  actionButton(c,kTsunamiAreasButton.x,kTsunamiAreasButton.y,kTsunamiAreasButton.w,kTsunamiAreasButton.h,"全国の発表情報一覧",accent,rgb(0x263546),23);
   c.text(807,645,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
-  c.rect(30,667,150,43,panel);c.text(105,697,25,"全国",accent,false,true);c.text(206,696,23,"紫 大津波　赤 警報　黄 注意報",sub);c.text(735,696,18,connected?"受信中":"更新停止",sub,true);
-  c.rect(785,679,145,31,panel);c.text(857,703,22,"消音",ink,false,true);
-  c.rect(935,679,145,31,panel);c.text(1007,703,22,"既読",ink,false,true);
-  c.rect(1085,679,165,31,panel);c.text(1167,703,22,"発表履歴",ink,false,true);navigation(c, 3);
+  c.rect(kTsunamiNationalButton.x,kTsunamiNationalButton.y,kTsunamiNationalButton.w,kTsunamiNationalButton.h,panel);c.text(105,697,25,"全国",accent,false,true);c.text(206,696,23,"紫 大津波　赤 警報　黄 注意報",sub);c.text(735,696,18,connected?"受信中":"更新停止",sub,true);
+  c.rect(kTsunamiMuteButton.x,kTsunamiMuteButton.y,kTsunamiMuteButton.w,kTsunamiMuteButton.h,panel);c.text(857,703,22,"消音",ink,false,true);
+  c.rect(kTsunamiAcknowledgeButton.x,kTsunamiAcknowledgeButton.y,kTsunamiAcknowledgeButton.w,kTsunamiAcknowledgeButton.h,panel);c.text(1007,703,22,"既読",ink,false,true);
+  c.rect(kTsunamiHistoryButton.x,kTsunamiHistoryButton.y,kTsunamiHistoryButton.w,kTsunamiHistoryButton.h,panel);c.text(1167,703,22,"発表履歴",ink,false,true);navigation(c, 3);
 }
 
 template <typename HistoryTime>

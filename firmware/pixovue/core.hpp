@@ -45,6 +45,27 @@ constexpr int rotationRowAt(int y,int height,bool secondPage){
   const int local=(y-120)/rowHeight;
   return local<10?(secondPage?10:0)+local:-1;
 }
+enum class RotationAction : uint8_t { None, Toggle, Decrease, Increase, MoveUp, MoveDown };
+struct RotationRect { int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;} };
+constexpr RotationRect rotationActionRect(RotationAction action,int row,int height){
+  if(row<0||row>=20)return {};
+  const int rh=rotationRowHeight(height),local=row%10,y=120+local*rh+std::max(4,(rh-44)/2),h=std::max(24,rh-16);
+  switch(action){
+    case RotationAction::Toggle:return {292,y,92,h};
+    case RotationAction::Decrease:return {700,y,82,h};
+    case RotationAction::Increase:return {804,y,82,h};
+    case RotationAction::MoveUp:return {970,y,72,h};
+    case RotationAction::MoveDown:return {1080,y,72,h};
+    default:return {};
+  }
+}
+struct RotationHit { int row=-1; RotationAction action=RotationAction::None; };
+constexpr RotationHit rotationActionAt(int x,int y,int height,bool secondPage){
+  const int row=rotationRowAt(y,height,secondPage);if(row<0)return {};
+  for(const auto action:{RotationAction::Toggle,RotationAction::Decrease,RotationAction::Increase,RotationAction::MoveUp,RotationAction::MoveDown})
+    if(rotationActionRect(action,row,height).contains(x,y))return {row,action};
+  return {};
+}
 inline constexpr std::array<int,5> kFooterX{56,293,530,767,1004};
 inline constexpr int kFooterWidth=220,kFooterTopOffset=80,kFooterHeight=64;
 constexpr int footerActionAt(int x,int y,int height){
@@ -68,6 +89,35 @@ struct RotationEntry {
   bool enabled;
   uint16_t seconds;
 };
+enum class SmartReason : uint8_t {
+  Unknown, ServiceOutage, Precipitation, AirQuality, EarthEvent, SpaceWeather,
+  RegionalRailDisruption, NationwideRailUpdate, FuelPriceUpdate, CostUpdate,
+  OutdoorAlert, ExtremeHeat, OutdoorForecast
+};
+inline const char* smartReasonLabel(SmartReason reason) {
+  switch(reason) {
+    case SmartReason::ServiceOutage:return "通信障害";
+    case SmartReason::Precipitation:return "降水予報";
+    case SmartReason::AirQuality:return "AQI上昇";
+    case SmartReason::EarthEvent:return "自然現象新着";
+    case SmartReason::SpaceWeather:return "宇宙天気";
+    case SmartReason::RegionalRailDisruption:return "地域鉄道情報";
+    case SmartReason::NationwideRailUpdate:return "全国鉄道情報";
+    case SmartReason::FuelPriceUpdate:return "燃料価格更新";
+    case SmartReason::CostUpdate:return "物価更新";
+    case SmartReason::OutdoorAlert:return "屋外警戒情報";
+    case SmartReason::ExtremeHeat:return "暑熱環境";
+    case SmartReason::OutdoorForecast:return "暑熱予報";
+    case SmartReason::Unknown:return "";
+  }
+  return "";
+}
+struct HeaderUiRect { int x; int y; int width; int height; };
+inline constexpr HeaderUiRect kSmartReasonRect{650,8,180,38};
+constexpr bool headerRectsOverlap(HeaderUiRect left,HeaderUiRect right){
+  return left.x<right.x+right.width&&right.x<left.x+left.width&&
+         left.y<right.y+right.height&&right.y<left.y+left.height;
+}
 struct SmartRotationConfig {
   bool enabled = false;
   bool quietAtNight = true, showReason = true;
@@ -84,6 +134,7 @@ struct SmartRotationConfig {
 struct SmartRotationInput {
   std::array<uint8_t, kSceneCount> priority{};
   std::array<uint32_t, kSceneCount> evidence{};
+  std::array<SmartReason, kSceneCount> reason{};
   bool suppressed = false;
 };
 // A time tag can contribute only once. CAMS global's native model interval is
@@ -276,6 +327,7 @@ class Controller {
   bool scheduledNight() const { return scheduledNight_; }
   uint8_t smartPriority() const { return smartPriority_; }
   uint32_t smartEvidence() const { return smartEvidence_; }
+  SmartReason smartReason() const { return smartPriority_?smartReason_:SmartReason::Unknown; }
   uint32_t lastShownAt(SceneId id) const {return lastShownAt_[static_cast<size_t>(id)];}
   uint32_t smartStarvationSec(const bool* available = nullptr) const {
     uint32_t cycle = 0;
@@ -302,7 +354,7 @@ class Controller {
   }
   void tick(uint32_t now, uint16_t minute, bool trustedTime, bool chimeCapable,
             const bool* available = nullptr, int64_t epochMinute = -1,
-            const SmartRotationInput* smartInput = nullptr) {
+            const SmartRotationInput* smartInput = nullptr, bool holdScene = false) {
     lastNow_ = now;
     chimeDue_ = false;
     const bool wasTrusted = trusted_;
@@ -347,6 +399,7 @@ class Controller {
       advance(1, available);
       started_ = now;
     }
+    if (holdScene) return;
     if (paused_) return;
     if (manual_) {
       if (now - started_ < uint32_t(settings_.resumeAfterSec) * 1000u) return;
@@ -379,6 +432,7 @@ class Controller {
     smartPriority_ = 0; smartEvidence_ = 0;
     started_=now;
   }
+  void restartSceneTimer(uint32_t now) { started_=now; }
   void returnToClock(uint32_t now, bool wasPaused) {
     scene_ = SceneId::Clock;
     infraPage_ = 0;
@@ -428,6 +482,7 @@ class Controller {
   uint8_t priorityStreak_ = 0;
   uint8_t smartPriority_ = 0;
   uint32_t smartEvidence_ = 0;
+  SmartReason smartReason_ = SmartReason::Unknown;
   bool smartHistoryReady_ = false;
   void reset(uint32_t now) {
     scene_ = SceneId::Clock;
@@ -509,7 +564,7 @@ class Controller {
       ++priorityStreak_;
       lastPriorityAt_[id] = now;
       lastPriorityEvidence_[id] = input.evidence[id];
-      smartPriority_ = input.priority[id]; smartEvidence_ = input.evidence[id];
+      smartPriority_ = input.priority[id]; smartEvidence_ = input.evidence[id]; smartReason_ = input.reason[id];
     } else {
       priorityStreak_ = 0;
       smartPriority_ = 0; smartEvidence_ = 0;

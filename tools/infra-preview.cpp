@@ -4,12 +4,23 @@
 #include "Antialias.hpp"
 #include "SmoothFont.hpp"
 #include "StatusOverlay.hpp"
+#include "Diagnostic.hpp"
 #include "DisasterRender.hpp"
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
+#include "InternetHealthRender.hpp"
 
+#if __has_include("ClassicHome.hpp")
+#include "ClassicHome.hpp"
+#include "SettingsStyle.hpp"
+#define PIXOVUE_HOME_PREVIEW 1
+#else
+#define PIXOVUE_HOME_PREVIEW 0
+#endif
 #include <png.h>
 #include <algorithm>
+#include <cstdlib>
+#include <limits>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -22,17 +33,67 @@ struct Preview final : Canvas, aa::PixelWriter {
   static constexpr int W=1280,H=800;
   std::vector<aa::Rgb> pixels=std::vector<aa::Rgb>(W*H);
   bool rgb565=false;
+  struct TraceEntry {
+    const char* kind;
+    int x,y,w,h,px,advance;
+    std::string value;
+    bool clipped=false;
+    double contrast=0;
+    bool complete=true;
+  };
+  bool tracing=std::getenv("PIXOVUE_UI_TRACE")!=nullptr;
+  bool measuring=false;
+  bool textOutside=false;
+  Color textInk{};
+  double worstContrast=std::numeric_limits<double>::infinity();
+  int leftBound=W,topBound=H,rightBound=-1,bottomBound=-1;
+  std::vector<TraceEntry> trace;
+#if PIXOVUE_HOME_PREVIEW
+  void action(home::Rect rect,const std::string& target) {
+    if(tracing)trace.push_back({"touch",rect.x,rect.y,rect.w,rect.h,0,0,target});
+  }
+  void detailNav(){
+    home::drawClose(*this);
+    action(home::closeRegion,"return");
+  }
+  void homeActions(SceneId scene) {
+    if(!home::hasDetail(scene))return;
+    action(home::primaryRegion,"detail");
+    const int count=home::detailColumns(scene);
+    for(int i=0;i<count;++i) {
+      const auto r=home::columnRect(i,count);
+      action({r.x,r.y,r.w-8,r.h},"detail-"+std::to_string(i+1));
+    }
+  }
+  void synthetic(){text(1216,757,20,"合成データ",rgb(0xffdf96),true);}
+#endif
   explicit Preview(bool low):rgb565(low){}
   int width()const override{return W;}
   int height()const override{return H;}
   aa::Rgb read(int x,int y)const override{return x>=0&&x<W&&y>=0&&y<H?pixels[size_t(y)*W+x]:aa::Rgb{};}
-  void write(int x,int y,aa::Rgb p)override{
-    if(x<0||x>=W||y<0||y>=H)return;
+  static double luminance(aa::Rgb p){
+    static const auto linear=[] {std::array<double,256> table{};for(size_t i=0;i<table.size();++i){const double v=i/255.0;table[i]=v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);}return table;}();
+    return .2126*linear[p.r]+.7152*linear[p.g]+.0722*linear[p.b];
+  }
+  aa::Rgb quantize(aa::Rgb p)const{
     if(rgb565){p.r=uint8_t(((p.r*31+127)/255*255+15)/31);p.g=uint8_t(((p.g*63+127)/255*255+31)/63);p.b=uint8_t(((p.b*31+127)/255*255+15)/31);}
+    return p;
+  }
+  void write(int x,int y,aa::Rgb p)override{
+    if(x<0||x>=W||y<0||y>=H){if(measuring)textOutside=true;return;}
+    if(measuring){
+      leftBound=std::min(leftBound,x);topBound=std::min(topBound,y);rightBound=std::max(rightBound,x);bottomBound=std::max(bottomBound,y);
+      const double bg=luminance(read(x,y)),fg=luminance(quantize({textInk.r,textInk.g,textInk.b}));
+      worstContrast=std::min(worstContrast,(std::max(bg,fg)+.05)/(std::min(bg,fg)+.05));
+    }
+    p=quantize(p);
     pixels[size_t(y)*W+x]=p;
   }
   void fill(Color c)override{rect(0,0,W,H,c);}
-  void rect(int x,int y,int w,int h,Color c)override{for(int yy=std::max(y,0);yy<std::min(y+h,H);++yy)for(int xx=std::max(x,0);xx<std::min(x+w,W);++xx)write(xx,yy,{c.r,c.g,c.b});}
+  void rect(int x,int y,int w,int h,Color c)override{
+    if(tracing&&w>=20&&h>=20)trace.push_back({"rect",x,y,w,h,0,0,{},x<0||y<0||x+w>W||y+h>H});
+    for(int yy=std::max(y,0);yy<std::min(y+h,H);++yy)for(int xx=std::max(x,0);xx<std::min(x+w,W);++xx)write(xx,yy,{c.r,c.g,c.b});
+  }
   void line(Point a,Point b,Color c,int w)override{aa::line(*this,a.x,a.y,b.x,b.y,w,{c.r,c.g,c.b});}
   void circle(Point p,int radius,Color c)override{aa::circle(*this,p.x,p.y,radius,{c.r,c.g,c.b});}
   void alphaRect(int x,int y,int w,int h,Color c,uint8_t alpha)override{
@@ -44,10 +105,23 @@ struct Preview final : Canvas, aa::PixelWriter {
     if(span<=0||value.empty())return;
     std::string text(value);int source=px>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
     auto metric=aa::SmoothFont::measureScaled(text,px,source);
+    if(!metric.complete&&source==aa::SmoothFont::kClockSize){
+      source=aa::SmoothFont::kUiSize;
+      metric=aa::SmoothFont::measureScaled(text,px,source);
+    }
+    const int originalAdvance=metric.advance;
     if(px>=100&&metric.advance>span){px=std::max(12,px*span/std::max(1,metric.advance));metric=aa::SmoothFont::measureScaled(text,px,source);}
     while(metric.advance>span&&!text.empty()){size_t cut=text.size()-1;while(cut&&(static_cast<unsigned char>(text[cut])&0xc0)==0x80)--cut;text.resize(cut);metric=aa::SmoothFont::measureScaled(text,px,source);}
     const int left=right?x-metric.advance:center?x-metric.advance/2:x;
+    if(tracing){measuring=true;textOutside=false;textInk=c;worstContrast=std::numeric_limits<double>::infinity();leftBound=W;topBound=H;rightBound=-1;bottomBound=-1;}
     aa::SmoothFont::drawScaled(*this,left,px>=100?y:y-std::max(2,px/9),text,px,source,{c.r,c.g,c.b});
+    if(tracing){
+      measuring=false;
+      const bool drawn=rightBound>=leftBound&&bottomBound>=topBound;
+      trace.push_back({"text",drawn?leftBound:left,drawn?topBound:y,drawn?rightBound-leftBound+1:0,
+                       drawn?bottomBound-topBound+1:0,px,originalAdvance,std::string(value),text!=value||textOutside,
+                       std::isfinite(worstContrast)?worstContrast:0,metric.complete});
+    }
   }
   bool logoPng(int x,int y,int size,const uint8_t* bytes,size_t length)override{
     png_image image{};image.version=PNG_IMAGE_VERSION;
@@ -76,6 +150,17 @@ struct Preview final : Canvas, aa::PixelWriter {
     png_image_free(&image);return true;
   }
   bool save(const std::string& path){
+    if(tracing){
+      std::ofstream out(path+".csv");
+      if(!out)return false;
+      out<<"id,kind,x,y,width,height,font_px,requested_advance,clipped,min_contrast,font_complete,text\n";
+      size_t id=0;
+      for(const auto& entry:trace){
+        out<<++id<<','<<entry.kind<<','<<entry.x<<','<<entry.y<<','<<entry.w<<','<<entry.h<<','<<entry.px<<','<<entry.advance<<','<<entry.clipped<<','<<entry.contrast<<','<<entry.complete<<",\"";
+        for(char ch:entry.value){if(ch=='\"')out<<'\"';out<<ch;}
+        out<<"\"\n";
+      }
+    }
     png_image image{};image.version=PNG_IMAGE_VERSION;image.width=W;image.height=H;image.format=PNG_FORMAT_RGB;
     std::vector<uint8_t> data;data.reserve(pixels.size()*3);
     for(auto p:pixels){data.push_back(p.r);data.push_back(p.g);data.push_back(p.b);}
@@ -117,8 +202,13 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
   if(png.empty())return false;
   for(bool low:{false,true})for(bool dark:{false,true}) {
     const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
-    auto save=[&](Preview& preview,const char* name) {
-      preview.text(850,51,20,"合成データ",rgb(0xffdf96),true);
+    auto save=[&](Preview& preview,const char* name,bool ambient=false){
+#if PIXOVUE_HOME_PREVIEW
+      overlay.home=ambient;
+      overlay.detail=!ambient;
+      if(!ambient)preview.detailNav();
+#endif
+      preview.text(ambient?1216:850,ambient?757:51,20,"合成データ",rgb(0xffdf96),true);
       drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
       return preview.save(output+"/"+name+suffix);
     };
@@ -126,27 +216,65 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
       Preview preview(low);scenerender::EarthUi ui;ui.view=view;ui.selected=earth.count?0:-1;
       scenerender::earth(preview,earth,ui,now,dark);
       constexpr const char* names[]={"earth-events","earth-satellite","earth-day-night"};
+#if PIXOVUE_HOME_PREVIEW
+      if(view==0){
+        Preview ambient(low);
+        scenerender::earthHome(ambient,earth,ui,now,dark);
+        ambient.homeActions(SceneId::Earth);
+        if(!save(ambient,names[0],true)||
+           !save(preview,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(preview,names[view]))return false;
     }
     {
       Preview preview(low);auto withImage=earth;
       withImage.satellite.available=true;withImage.satellite.observedAt=now-1800;withImage.satellite.fetchedAt=now;
       withImage.satellite.expiresAt=now+3600;
+      std::strcpy(withImage.satellite.assetId,"synthetic-image");
       std::strcpy(withImage.satellite.attribution,"開発用合成画像 / TEST PATTERN");
       scenerender::EarthUi ui;ui.view=1;
       scenerender::earth(preview,withImage,ui,now,dark,png.data(),png.size());
       if(!save(preview,"earth-satellite-fixture"))return false;
+      Preview awaiting(low);scenerender::earth(awaiting,withImage,ui,now,dark);
+      if(!save(awaiting,"earth-satellite-awaiting"))return false;
+      const uint8_t corrupt[]={0,1,2,3};
+      Preview failed(low);scenerender::earth(failed,withImage,ui,now,dark,corrupt,sizeof(corrupt));
+      if(!save(failed,"earth-satellite-corrupt"))return false;
+      Preview stale(low);scenerender::earth(stale,withImage,ui,now+3601,dark,png.data(),png.size());
+      if(!save(stale,"earth-satellite-expired"))return false;
     }
     for(int metric=0;metric<3;++metric) {
       Preview preview(low);scenerender::AirUi ui;ui.metric=metric;
       scenerender::air(preview,air,ui,now,dark);
       constexpr const char* names[]={"air-quality","air-pm25","air-pm10"};
+#if PIXOVUE_HOME_PREVIEW
+      if(metric==0){
+        Preview ambient(low);
+        scenerender::airHome(ambient,air,ui,now,dark);
+        ambient.homeActions(SceneId::AirQuality);
+        if(!save(ambient,names[0],true)||
+           !save(preview,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(preview,names[metric]))return false;
     }
     for(int view=0;view<2;++view) {
       Preview preview(low);scenerender::SpaceUi ui;ui.view=view;
       scenerender::space(preview,space,ui,now,dark);
       constexpr const char* names[]={"space-weather","space-aurora"};
+#if PIXOVUE_HOME_PREVIEW
+      if(view==0){
+        Preview ambient(low);
+        scenerender::spaceHome(ambient,space,ui,now,dark);
+        ambient.homeActions(SceneId::SpaceWeather);
+        if(!save(ambient,names[0],true)||
+           !save(preview,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(preview,names[view]))return false;
     }
     // Missing and expired inputs are visibly different from measurements.
@@ -177,8 +305,13 @@ static bool dailyLifeScreenshots(const std::string& input,const std::string& out
   overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
   for(bool low:{false,true})for(bool dark:{false,true}) {
     const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
-    auto save=[&](Preview& preview,const char* name){
-      preview.text(850,51,20,"合成データ",rgb(0xffdf96),true);
+    auto save=[&](Preview& preview,const char* name,bool ambient=false){
+#if PIXOVUE_HOME_PREVIEW
+      overlay.home=ambient;
+      overlay.detail=!ambient;
+      if(!ambient)preview.detailNav();
+#endif
+      preview.text(ambient?1216:850,ambient?757:51,20,"合成データ",rgb(0xffdf96),true);
       drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
       return preview.save(output+"/"+name+suffix);
     };
@@ -186,12 +319,32 @@ static bool dailyLifeScreenshots(const std::string& input,const std::string& out
       Preview p(low);daily_render::RailUi ui;ui.view=view;
       daily_render::railway(p,*rail,ui,now,dark);
       constexpr const char* names[]={"transit","transit-local","transit-favorites","transit-coverage"};
+#if PIXOVUE_HOME_PREVIEW
+      if(view==0){
+        Preview ambient(low);
+        daily_render::railwayHome(ambient,*rail,ui,now,dark);
+        ambient.homeActions(SceneId::Transit);
+        if(!save(ambient,names[0],true)||
+           !save(p,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(p,names[view]))return false;
     }
     for(int view=0;view<2;++view){
       Preview p(low);daily_render::FuelUi ui;ui.view=view;
       daily_render::fuelPrices(p,*fuel,ui,now,dark);
       constexpr const char* names[]={"fuel-prices","fuel-comparison"};
+#if PIXOVUE_HOME_PREVIEW
+      if(view==0){
+        Preview ambient(low);
+        daily_render::fuelHome(ambient,*fuel,ui,now,dark);
+        ambient.homeActions(SceneId::FuelPrices);
+        if(!save(ambient,names[0],true)||
+           !save(p,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(p,names[view]))return false;
     }
     constexpr dailydata::FuelKind kinds[]={dailydata::FuelKind::Regular,dailydata::FuelKind::Premium,dailydata::FuelKind::Diesel,dailydata::FuelKind::Kerosene};
@@ -209,12 +362,42 @@ static bool dailyLifeScreenshots(const std::string& input,const std::string& out
       Preview p(low);daily_render::CostUi ui;ui.view=view;
       daily_render::cost(p,*cost,ui,now,dark);
       constexpr const char* names[]={"cost-of-living","cost-history","cost-cpi"};
+#if PIXOVUE_HOME_PREVIEW
+      if(view==0){
+        Preview ambient(low);
+        daily_render::costHome(ambient,*cost,ui,now,dark);
+        ambient.homeActions(SceneId::CostOfLiving);
+        if(!save(ambient,names[0],true)||
+           !save(p,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(p,names[view]))return false;
+    }
+    {
+      auto mixed=*cost;
+      if(mixed.cardCount){mixed.cards[0].meta.expiresAt=now-1;mixed.cards[0].meta.expiresAtValid=true;}
+      if(mixed.cardCount>1){mixed.cards[1].meta.expiresAt=now+1;mixed.cards[1].meta.expiresAtValid=true;}
+      Preview p(low);daily_render::cost(p,mixed,{},now,dark);
+      if(!save(p,"cost-mixed-expiry"))return false;
+      auto empty=std::make_unique<dailydata::CostOfLiving>();
+      Preview none(low);daily_render::cost(none,*empty,{},now,dark);
+      if(!save(none,"cost-unavailable"))return false;
     }
     for(int metric=0;metric<3;++metric){
       Preview p(low);daily_render::OutdoorUi ui;ui.metric=metric;
       daily_render::outdoor(p,*outdoor,ui,now,dark);
       constexpr const char* names[]={"outdoor-conditions","outdoor-uv","outdoor-wbgt"};
+#if PIXOVUE_HOME_PREVIEW
+      if(metric==0){
+        Preview ambient(low);
+        daily_render::outdoorHome(ambient,*outdoor,ui,now,dark);
+        ambient.homeActions(SceneId::OutdoorConditions);
+        if(!save(ambient,names[0],true)||
+           !save(p,(std::string(names[0])+"-detail").c_str()))return false;
+        continue;
+      }
+#endif
       if(!save(p,names[metric]))return false;
     }
     Preview missing(low);auto empty=std::make_unique<dailydata::Railway>();
@@ -335,26 +518,188 @@ static bool readmeScreenshots(const std::string& output, const infra::Snapshot& 
   status.time = data.time;
   for (const auto& scene : scenes) {
     Preview preview(false);
+
+#if PIXOVUE_HOME_PREVIEW
+    status.home=true; renderHome(preview,scene.scene,data);
+    preview.synthetic();preview.homeActions(scene.scene);
+#else
     render(preview, scene.scene, data);
+#endif
     status.showTime = scene.scene != SceneId::Clock;
     drawStatusOverlay(preview, status, Preview::W, Preview::H);
     if (!preview.save(output + "/" + scene.file)) return false;
   }
   status.showTime = true;
   Preview services(false);
-  infra::renderServices(services, snapshot, Preview::W, Preview::H);
+
+#if PIXOVUE_HOME_PREVIEW
+    infra::renderHome(services,snapshot,infra::View::Services);
+    services.synthetic();services.homeActions(SceneId::Infra);
+#else
+    infra::renderServices(services, snapshot, Preview::W, Preview::H);
+#endif
   drawStatusOverlay(services, status, Preview::W, Preview::H);
   if (!services.save(output + "/services.png")) return false;
   Preview world(false);
-  infra::renderWorld(world, snapshot, Preview::W, Preview::H);
+
+#if PIXOVUE_HOME_PREVIEW
+    infra::renderHome(world,snapshot,infra::View::World);
+    world.synthetic();world.homeActions(SceneId::InfraWorld);
+#else
+    infra::renderWorld(world, snapshot, Preview::W, Preview::H);
+#endif
   drawStatusOverlay(world, status, Preview::W, Preview::H);
+#if PIXOVUE_HOME_PREVIEW
+  status.home=false;
+#endif
   return world.save(output + "/world.png") && disasterScreenshots(output, status);
 }
+static bool auditClassicScreenshots(const std::string& output) {
+  for(bool low:{false,true})for(int page=0;page<3;++page) {
+    Preview preview(low);
+    DiagnosticInfo sample{};
+    sample.colorBits=low?16:24;
+    sample.version="synthetic";
+    renderDiagnostic(preview,page,Preview::W,Preview::H,sample);
+    if(!preview.save(output+"/diagnostic-"+std::to_string(page+1)+(low?"-rgb565.png":"-rgb888.png")))return false;
+  }
+  struct Scene {SceneId id;const char* name;};
+  constexpr Scene scenes[]={
+    {SceneId::Clock,"clock"},{SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},
+    {SceneId::Markets,"markets"},{SceneId::Indoor,"indoor"},{SceneId::News,"news"},
+    {SceneId::Journey,"journey"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"},
+    {SceneId::Cost,"api-cost"},{SceneId::Night,"night"}
+  };
+  auto sample=fixtureData();sample.time="13:41";sample.minuteOfDay=13*60+41;
+  sample.journey="合成市";sample.journeyObserved="13:40 JST 更新";
+  sample.journeyDistanceKm=12.4;sample.journeyDistanceValid=true;
+  sample.journeyMapId="synthetic-map";
+  const auto png=syntheticSatellitePng();
+  if(png.empty())return false;
+  auto bytes=std::shared_ptr<uint8_t>(new uint8_t[png.size()],std::default_delete<uint8_t[]>());
+  std::copy(png.begin(),png.end(),bytes.get());sample.journeyMap=bytes;sample.journeyMapSize=png.size();
+  sample.trafficOverviewValid=true;sample.trafficRestrictionCountValid=true;sample.trafficRoadsTruncated=true;
+  sample.trafficArea="合成地域";sample.trafficObserved="13:40 JST";sample.trafficAttribution="Synthetic traffic fixture / TomTom";
+  sample.trafficCongestion=3;sample.trafficAccident=1;sample.trafficRestrictions=2;
+  sample.trafficRoadTotal=8;
+  sample.trafficRoads={{"合成道路A",2,1,1,0,true,true,8,2.4},{"合成道路B",1,0,1,0,true,true,5,1.2},
+                       {"合成道路C",0,0,0,0,false,false,0,0},{"合成道路D",0,0,0,0,false,false,0,0}};
+  sample.traffic="合成道路A 柏ICから三郷JCTまで、渋滞2.4 km・遅延8分（合成）";
+  sample.costValid=true;sample.todayUsd=.0049;sample.monthUsd=1.23;sample.todayCalls=42;sample.monthCalls=987;
+  sample.costDate="2026/12/20";sample.costMonth="2026/12";sample.costObserved="13:40 JST";
+  for(bool low:{false,true})for(bool dark:{false,true}) {
+    const auto suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
+    auto save=[&](SceneId scene,const char* name,Data data){
+      Preview preview(low);data.theme=dark?Theme::Dark:Theme::Light;
+
+#if PIXOVUE_HOME_PREVIEW
+      renderHome(preview,scene,data);
+      preview.homeActions(scene);
+      if(home::hasDetail(scene)){
+        Preview detail(low);
+        render(detail,scene,data);
+        detail.detailNav();
+        StatusOverlayState overlay;
+        overlay.detail=true;overlay.showTime=true;overlay.time=data.time;
+        overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
+        drawStatusOverlay(detail,overlay,Preview::W,Preview::H);
+        if(!detail.save(output+"/"+name+"-detail"+suffix))return false;
+      }
+#else
+    render(preview,scene,data);
+#endif
+      if(scene!=SceneId::Night){
+        StatusOverlayState status;status.batteryPercent=86;status.wifiConnected=true;status.wifiBars=4;
+        status.time=data.time;status.showTime=scene!=SceneId::Clock;
+
+#if PIXOVUE_HOME_PREVIEW
+    status.home=true; preview.text(1216,757,20,"合成データ",rgb(0xffdf96),true);
+#else
+    preview.text(850,51,20,"合成データ",rgb(0xffdf96),true);
+#endif
+        drawStatusOverlay(preview,status,Preview::W,Preview::H);
+      }
+      return preview.save(output+"/"+name+suffix);
+    };
+    for(const auto& scene:scenes)if(!save(scene.id,scene.name,sample))return false;
+    auto stress=sample;stress.location="非常に長い自治体名を使用した合成データの監視地域";
+    stress.condition="雨のち雪・ところにより雷を伴う";stress.temperature=-18.4;
+    stress.hours[1].valid=false;stress.hours[0].rainPct=100;
+    stress.forecast[0].condition=stress.condition;
+    if(!save(SceneId::Weather,"weather-long-negative",stress)||!save(SceneId::Clock,"clock-long",stress)||
+       !save(SceneId::Forecast,"forecast-long",stress))return false;
+    stress.headline="非常に長い見出し SyntheticLongWordWithoutAnyBreaksABCDEFGHIJKLMNOPQRSTUVWXYZ と日本語の混合記事（合成）";
+    stress.summary="";stress.publisher="長い合成ニュース配信元・Synthetic News Publisher";
+    if(!save(SceneId::News,"news-long-missing-summary",stress))return false;
+    stress.trafficRoads[0].name="合成自動車専用道路・非常に長い名称のインターチェンジ区間";
+    stress.trusted=false;stress.paused=true;
+    if(!save(SceneId::Traffic,"traffic-long-unsynced",stress))return false;
+    stress.journeyMap.reset();stress.journeyMapSize=0;stress.journeyRouteStatus="insufficient";stress.journeyDistanceKm=0;
+    if(!save(SceneId::Journey,"journey-missing-map",stress))return false;
+    stress=sample;stress.marketValue=999999.99;stress.marketChangePct=0;stress.marketAbsoluteChangeValid=false;
+    stress.indoorValid=false;stress.astroValid=false;stress.todayUsd=.000001;
+    if(!save(SceneId::Markets,"markets-large",stress)||!save(SceneId::Indoor,"indoor-partial",stress)||
+       !save(SceneId::Astronomy,"astronomy-unavailable",stress)||!save(SceneId::Cost,"api-cost-small",stress))return false;
+  }
+  return true;
+}
+static bool auditHealthScreenshots(const std::string& input,const std::string& output){
+  const auto summary=readFile(input+"/world-synthetic.json"),detailJson=readFile(input+"/world-detail-synthetic.json");
+  internet_health::WorldSnapshot world{};internet_health::WorldDetail detail{};
+  constexpr int64_t now=1797919800;
+  if(!internet_health::decodeWorldSummary(reinterpret_cast<const uint8_t*>(summary.data()),summary.size(),world)||
+     !internet_health::decodeWorldDetail(reinterpret_cast<const uint8_t*>(detailJson.data()),detailJson.size(),now,detail))return false;
+  for(bool low:{false,true})for(bool ipv6:{false,true}){
+    Preview preview(low);
+#if PIXOVUE_HOME_PREVIEW
+    internet_health::renderHome(preview,world,&detail,"JP",ipv6,0,true,now);
+#else
+    internet_health::renderWorld(preview,world,&detail,"JP",ipv6,0,true,now);
+#endif
+    StatusOverlayState status;status.showTime=true;status.time="15:10";status.batteryPercent=86;status.wifiConnected=true;status.wifiBars=4;
+#if PIXOVUE_HOME_PREVIEW
+    status.home=true;
+#endif
+    drawStatusOverlay(preview,status,Preview::W,Preview::H);
+    const std::string suffix=std::string(ipv6?"-ipv6":"-ipv4")+(low?"-rgb565.png":"-rgb888.png");
+#if PIXOVUE_HOME_PREVIEW
+    preview.homeActions(SceneId::InternetHealth);
+    Preview map(low);
+    internet_health::renderWorld(map,world,&detail,"JP",ipv6,0,true,now);
+    map.detailNav();
+    status.home=false;status.detail=true;
+    drawStatusOverlay(map,status,Preview::W,Preview::H);
+    if(!map.save(output+"/internet-health-detail"+suffix))return false;
+#endif
+    if(!preview.save(output+"/internet-health"+suffix))return false;
+  }
+  return true;
+}
 int main(int argc,char**argv){
+#if PIXOVUE_HOME_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--settings"){
+   const Settings settings{};
+   bool available[kSceneCount]{};
+   for(int page=0;page<=settings_navigation::kMenuPage;++page){
+     Preview c(false);
+     settings_style::header(c,page);
+     if(page==7)settings_style::updatePage(c,{"1.0.0",24,{"1.1.0","RGB888",7100000},false,true,
+         "待機中","更新できます",0,0,false,"0.9.0",false,false});
+     else settings_style::content(c,page,settings,available,{});
+     settings_style::footer(c,page,"");
+     c.text(936,80,20,"合成データ",home::caution,true);
+     if(!c.save(std::string(argv[2])+"/"+std::to_string(page)+".png"))return 4;
+   }
+   return 0;
+ }
+#endif
+
+ if(argc==4&&std::string(argv[3])=="--audit-classic")return auditClassicScreenshots(argv[2])?0:4;
+ if(argc==4&&std::string(argv[3])=="--audit-health")return auditHealthScreenshots(argv[1],argv[2])?0:4;
  if(argc==4&&std::string(argv[3])=="--earth-air-space")return earthAirSpaceScreenshots(argv[1],argv[2])?0:4;
  if(argc==4&&std::string(argv[3])=="--daily-life")return dailyLifeScreenshots(argv[1],argv[2])?0:4;
  const bool readme=argc==4&&std::string(argv[3])=="--readme";
- if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme|--earth-air-space|--daily-life]\n";return 2;}
+ if(argc!=3&&!readme){std::cerr<<"usage: infra-preview <fixture-json-folder> <output-folder> [--readme|--earth-air-space|--daily-life|--audit-classic|--audit-health]\n";return 2;}
  auto load=[&](const char* name){return readFile(std::string(argv[1])+"/"+name+".json");};
  auto summary=load("summary"),nextSummary=load("summary-page2"),regions=load("regions"),world=load("world"),detail=load("detail");
  infra::Snapshot s{};infra::Detail d{};

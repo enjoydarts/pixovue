@@ -10,6 +10,8 @@ test-pixovue:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/eew_state_test.cpp -o build/host/eew-state
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_layout_test.cpp -o build/host/home-layout
+	build/host/home-layout
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/framebuffer_region_test.cpp -o build/host/framebuffer-region
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board

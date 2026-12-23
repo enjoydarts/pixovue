@@ -88,6 +88,8 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     add(options.horizontal);
     add(options.simulate565);
     add(options.legacy);
+    add(packed(options.glowColor));
+    add(uint32_t(options.glowStrength * 10000));
     add(platform_.colorBits());
     return hash;
   }
@@ -196,7 +198,9 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
       memcpy(platform_.framebuffer(), resources_.gradient, platform_.framebufferBytes());
       return;
     }
-    if (legacy) {
+    if (options.glowStrength > 0) {
+      Canvas::gradientRect(x, y, w, h, stops, options);
+    } else if (legacy) {
       for (int i = 0; i < (options.horizontal ? w : h); i += 8) {
         const int n = options.horizontal ? w : h;
         auto value = quality::sampleStops(stops, float(i) / n, quality::Interpolation::SRgb);
@@ -337,10 +341,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     display_.drawString(str.c_str(), x, y);
     display_.setTextSize(1);
   }
-  bool captureStatusBackdrop() {
+  bool captureStatusBackdrop(bool home = false) {
     auto& r = resources_;
     r.statusValid = false;
-    const auto rect = statusOverlayRect(width(), height());
+    const auto rect = statusOverlayRect(width(), height(), home);
     const size_t need = size_t(rect.w) * rect.h * platform_.bytesPerPixel();
     if (!need) return false;
     if (need > r.statusCapacity) {
@@ -353,9 +357,9 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
         width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity);
     return r.statusValid;
   }
-  bool restoreStatusBackdrop() {
+  bool restoreStatusBackdrop(bool home = false) {
     auto& r = resources_;
-    const auto rect = statusOverlayRect(width(), height());
+    const auto rect = statusOverlayRect(width(), height(), home);
     if (!r.statusValid || rect.x != r.statusRect.x || rect.y != r.statusRect.y ||
         rect.w != r.statusRect.w || rect.h != r.statusRect.h) return false;
     return restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
@@ -364,10 +368,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   void clockBackdrop() override {
     if (!cacheClock_) return;
     auto& r = resources_;
-    r.patchW = scene_ == SceneId::Night ? std::min(width() - 128, 720) : std::min(width() - 128, 960);
-    r.patchX = scene_ == SceneId::Night ? (width() - r.patchW) / 2 : 64;
-    r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : height() * 62 / 100 - 300;
-    r.patchH = scene_ == SceneId::Night ? 320 : height() * 62 / 100 + 16 - r.patchY;
+    r.patchW = scene_ == SceneId::Night ? std::min(width() - 128, 720) : std::min(width() - 128, 800);
+    r.patchX = scene_ == SceneId::Night ? (width() - r.patchW) / 2 : 48;
+    r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : 140;
+    r.patchH = scene_ == SceneId::Night ? 320 : 286;
     const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();
     if (need > r.clockCapacity) {
       if (r.clockBase) heap_caps_free(r.clockBase);

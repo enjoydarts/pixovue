@@ -1,0 +1,61 @@
+#pragma once
+
+#include "core.hpp"
+
+namespace pixovue::home {
+struct Rect {
+  int x,y,w,h;
+  constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;}
+};
+namespace update {
+inline constexpr Rect check{80,352,320,70},install{430,352,360,70},rollback{820,352,360,70};
+inline constexpr Rect stop{80,568,340,64},confirm{400,400,220,62},cancel{660,400,220,62};
+}
+inline constexpr Rect primaryRegion{64,145,1152,340};
+inline constexpr Rect lowerRegion{64,525,1152,178};
+inline constexpr Rect closeRegion{898,0,112,52};
+inline constexpr int edge=64, right=1216, contentWidth=1152;
+
+constexpr bool hasDetail(SceneId scene){
+  switch(scene){
+    case SceneId::Clock:case SceneId::Night:case SceneId::Astronomy:case SceneId::Cost:return false;
+    default:return true;
+  }
+}
+// Only columns with an actual target are touchable. Regions and gaps use the
+// same half-open bounds as the renderer; non-actionable columns leave pause alone.
+constexpr int detailColumns(SceneId scene){
+  switch(scene){
+    case SceneId::Transit:case SceneId::CostOfLiving:case SceneId::AirQuality:
+    case SceneId::Earth:case SceneId::SpaceWeather:case SceneId::OutdoorConditions:return 3;
+    case SceneId::FuelPrices:case SceneId::InternetHealth:return 4;
+    default:return 0;
+  }
+}
+constexpr Rect columnRect(int index,int count){
+  if(count<=0||index<0||index>=count)return {edge,lowerRegion.y,0,lowerRegion.h};
+  const int width=contentWidth/count;
+  return {edge+index*width,lowerRegion.y,width,lowerRegion.h};
+}
+constexpr int detailRegionAt(SceneId scene,int x,int y){
+  if(!hasDetail(scene))return -1;
+  if(primaryRegion.contains(x,y))return 0;
+  const int count=detailColumns(scene);
+  for(int i=0;i<count;++i){
+    const auto cell=columnRect(i,count);
+    if(Rect{cell.x,cell.y,cell.w-8,cell.h}.contains(x,y))return i+1;
+  }
+  return -1;
+}
+struct DetailState {
+  bool active=false;
+  SceneId scene=SceneId::Clock;
+  uint32_t lastInteractionAt=0;
+  constexpr bool activeFor(SceneId current)const{return active&&scene==current;}
+  constexpr bool enter(SceneId current,uint32_t now=0){if(!hasDetail(current))return false;scene=current;active=true;lastInteractionAt=now;return true;}
+  constexpr void touch(uint32_t now){if(active)lastInteractionAt=now;}
+  constexpr bool expired(uint32_t now,uint32_t timeoutMs)const{return active&&now-lastInteractionAt>=timeoutMs;}
+  constexpr void close(){active=false;}
+  constexpr void sceneChanged(SceneId current){if(active&&scene!=current)active=false;}
+};
+} // namespace pixovue::home

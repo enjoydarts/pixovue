@@ -1,9 +1,44 @@
 #include "core.hpp"
+#include "TsunamiControls.hpp"
+#include "HomeLayout.hpp"
 
 #include <cassert>
 #include <iostream>
 using namespace pixovue;
 int main() {
+  home::DetailState homeDetail;
+  assert(!homeDetail.enter(SceneId::Clock));
+  assert(homeDetail.enter(SceneId::Weather));
+  assert(homeDetail.activeFor(SceneId::Weather));
+  assert(!homeDetail.expired(119999,120000));
+  homeDetail.touch(120000);
+  assert(!homeDetail.expired(239999,120000)&&homeDetail.expired(240000,120000));
+  assert(!homeDetail.activeFor(SceneId::Transit));
+  homeDetail.close();
+  assert(!homeDetail.active);
+  assert(home::detailRegionAt(SceneId::Weather,640,300)==0);
+  assert(home::detailRegionAt(SceneId::Transit,70,540)==1);
+  assert(home::detailRegionAt(SceneId::Clock,640,300)==-1);
+  assert(home::detailRegionAt(SceneId::Weather,40,300)==-1);
+  using disaster_render::TsunamiMapAction;
+  assert(disaster_render::tsunamiMapActionAt(850,565)==TsunamiMapAction::ShowAreas);
+  assert(disaster_render::tsunamiMapActionAt(857,695)==TsunamiMapAction::Mute);
+  assert(disaster_render::tsunamiMapActionAt(1007,695)==TsunamiMapAction::Acknowledge);
+  assert(disaster_render::tsunamiMapActionAt(1167,695)==TsunamiMapAction::ShowHistory);
+  assert(disaster_render::tsunamiMapActionAt(100,690)==TsunamiMapAction::NationalView);
+  assert(disaster_render::tsunamiMapActionAt(850,665)==TsunamiMapAction::None);
+  assert(disaster_render::tsunamiMapActionAt(850,670)==TsunamiMapAction::None);
+  assert(disaster_render::tsunamiMapActionAt(850,678)==TsunamiMapAction::None);
+  assert(disaster_render::tsunamiMapActionAt(850,710)==TsunamiMapAction::None);
+  assert(disaster_render::tsunamiMapActionAt(1240,565)==TsunamiMapAction::None);
+  assert(disaster_render::contains(disaster_render::kTsunamiHistoryNextButton,805,667));
+  assert(!disaster_render::contains(disaster_render::kTsunamiHistoryNextButton,1055,690));
+  assert(disaster_render::contains(disaster_render::kTsunamiReturnMapButton,1249,709));
+  assert(!disaster_render::contains(disaster_render::kTsunamiReturnMapButton,1250,709));
+  assert(disaster_render::contains(disaster_render::kTsunamiAreasPreviousButton,40,666));
+  assert(!disaster_render::contains(disaster_render::kTsunamiAreasPreviousButton,260,690));
+  assert(disaster_render::contains(disaster_render::kTsunamiAreasNextButton,805,666));
+  assert(!disaster_render::contains(disaster_render::kTsunamiAreasNextButton,1055,690));
   assert(settings_navigation::menuPageAt(0)==0&&settings_navigation::menuPageAt(1)==11);
   assert(settings_navigation::menuPageAt(11)==7&&settings_navigation::menuPageAt(12)==-1);
   assert(settings_navigation::adjacent(0,1)==11&&settings_navigation::adjacent(11,1)==1);
@@ -14,6 +49,15 @@ int main() {
   assert(settings_navigation::rotationRowHeight(800)==60);
   assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(719,800,true)==19);
   assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(720,800,true)==-1);
+  const auto minus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Decrease,0,800);
+  const auto plus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Increase,0,800);
+  const auto up=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveUp,10,800);
+  const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,10,800);
+  assert(settings_navigation::rotationActionAt(minus.x+1,minus.y+1,800,false).action==settings_navigation::RotationAction::Decrease);
+  assert(settings_navigation::rotationActionAt(plus.x+1,plus.y+1,800,false).action==settings_navigation::RotationAction::Increase);
+  assert(settings_navigation::rotationActionAt(up.x+1,up.y+1,800,true).action==settings_navigation::RotationAction::MoveUp);
+  assert(settings_navigation::rotationActionAt(down.x+1,down.y+1,800,true).action==settings_navigation::RotationAction::MoveDown);
+  assert(!minus.contains(plus.x,plus.y)&&!up.contains(down.x,down.y));
   assert(settings_navigation::footerActionAt(56,720,800)==0&&settings_navigation::footerActionAt(276,720,800)==-1);
   assert(settings_navigation::footerActionAt(1004,783,800)==4&&settings_navigation::footerActionAt(1004,784,800)==-1);
   assert(marketDate(20261220) == "2026/12/20");
@@ -82,6 +126,23 @@ int main() {
   assert(held.scene()==heldScene);
   held.tick(30000+uint32_t(Settings{}.resumeAfterSec)*1000,600,true,false);
   assert(held.scene()!=heldScene);
+  Controller detailHeld;
+  detailHeld.tick(0,600,true,false);
+  detailHeld.tick(120000,600,true,false,nullptr,-1,nullptr,true);
+  assert(detailHeld.scene()==SceneId::Clock&&!detailHeld.paused());
+  detailHeld.togglePause(120001);
+  detailHeld.tick(240000,600,true,false,nullptr,-1,nullptr,true);
+  assert(detailHeld.scene()==SceneId::Clock&&detailHeld.paused());
+  detailHeld.tick(240001,600,true,false);
+  assert(detailHeld.scene()==SceneId::Clock&&detailHeld.paused());
+  Controller detailTimer;
+  detailTimer.tick(0,600,true,false);
+  detailTimer.tick(120000,600,true,false,nullptr,-1,nullptr,true);
+  detailTimer.restartSceneTimer(120001);
+  detailTimer.tick(180000,600,true,false);
+  assert(detailTimer.scene()==SceneId::Clock);
+  detailTimer.tick(180001,600,true,false);
+  assert(detailTimer.scene()==SceneId::Weather);
   Controller paged;
   bool pageAvailable[14]{};
   assert(!s.rotation[12].enabled&&s.rotation[12].id==SceneId::InternetHealth);
@@ -125,9 +186,12 @@ int main() {
   SmartRotationInput smartInput;
   smartInput.priority[static_cast<unsigned>(SceneId::Earth)] = 80;
   smartInput.evidence[static_cast<unsigned>(SceneId::Earth)] = 123;
+  smartInput.reason[static_cast<unsigned>(SceneId::Earth)] = SmartReason::EarthEvent;
   smart.tick(0, 600, true, false, smartAvailable, 600, &smartInput);
   smart.tick(60000, 601, true, false, smartAvailable, 601, &smartInput);
   assert(smart.scene() == SceneId::Earth);
+  assert(smart.smartReason()==SmartReason::EarthEvent);
+  assert(std::string(smartReasonLabel(smart.smartReason()))=="自然現象新着");
   smart.tick(75000, 602, true, false, smartAvailable, 602, &smartInput);
   assert(smart.scene() == SceneId::Earth); // Minimum switch interval preserves the current scene.
   smart.tick(90000, 603, true, false, smartAvailable, 603, &smartInput);
@@ -135,6 +199,14 @@ int main() {
   smartInput.suppressed = true;
   smart.tick(150000, 604, true, false, smartAvailable, 604, &smartInput);
   assert(smart.scene() == SceneId::Weather); // Suppression restores the configured rotation order.
+  assert(smart.smartReason()==SmartReason::Unknown);
+  assert(smartReasonLabel(SmartReason::Unknown)[0]=='\0');
+  const SmartReason reasons[]={SmartReason::ServiceOutage,SmartReason::Precipitation,SmartReason::AirQuality,
+    SmartReason::EarthEvent,SmartReason::SpaceWeather,SmartReason::RegionalRailDisruption,
+    SmartReason::NationwideRailUpdate,SmartReason::FuelPriceUpdate,SmartReason::CostUpdate,
+    SmartReason::OutdoorAlert,SmartReason::ExtremeHeat,SmartReason::OutdoorForecast};
+  for(size_t i=0;i<std::size(reasons);++i){const char* label=smartReasonLabel(reasons[i]);assert(label[0]);
+    for(size_t j=0;j<i;++j)assert(std::string(label)!=smartReasonLabel(reasons[j]));}
   AqiPriority aqi;
   assert(!aqi.update(10800,110));
   assert(!aqi.update(10800,110)); // Re-reading the same model time never counts twice.

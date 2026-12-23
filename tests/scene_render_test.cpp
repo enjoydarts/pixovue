@@ -13,10 +13,12 @@ using namespace pixovue;
 
 class RecordingCanvas final : public Canvas {
  public:
-  struct TextRecord { int x,y,size; std::string value; };
+  struct TextRecord { int x,y,size; Color color; std::string value; };
   std::vector<std::string> labels;
   std::vector<TextRecord> texts;
   std::vector<std::array<int,4>> rectangles;
+  bool mapPngSucceeds=false;
+  int mapPngCalls=0;
   void fill(Color) override {}
   void rect(int x,int y,int w,int h,Color) override {
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=1280&&y+h<=800);
@@ -24,9 +26,10 @@ class RecordingCanvas final : public Canvas {
   }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
-  void text(int x,int y,int size,std::string_view value,Color,bool,bool) override {
-    labels.emplace_back(value);texts.push_back({x,y,size,std::string(value)});
+  void text(int x,int y,int size,std::string_view value,Color color,bool,bool) override {
+    labels.emplace_back(value);texts.push_back({x,y,size,color,std::string(value)});
   }
+  bool mapPng(int,int,int,int,const uint8_t*,size_t) override {++mapPngCalls;return mapPngSucceeds;}
   bool contains(std::string_view value) const {
     for(const auto& label:labels) if(label.find(value)!=std::string::npos)return true;
     return false;
@@ -87,6 +90,8 @@ int main() {
   RecordingCanvas earthCanvas;
   earth(earthCanvas,events,eu,now,true);
   assert(earthCanvas.contains("Synthetic wildfire")&&earthCanvas.contains("EONET"));
+  RecordingCanvas earthHomeCanvas;earthHome(earthHomeCanvas,events,eu,now,false);
+  assert(earthHomeCanvas.contains("地球観測")&&earthHomeCanvas.contains("公開事象")&&earthHomeCanvas.hasRect(736,185,472,210));
   RecordingCanvas expired;
   earth(expired,events,eu,now+86401,false);
   assert(expired.contains("自然現象データ未取得")&&!expired.contains("Synthetic wildfire"));
@@ -94,6 +99,33 @@ int main() {
   eu.view=1;earth(imageMissing,events,eu,now,true);
   assert(imageMissing.contains("衛星画像未取得"));
   assert(imageMissing.hasRect(32,128,620,565)&&imageMissing.hasRect(680,128,568,565));
+  scenedata::Satellite satellite{};satellite.available=true;satellite.observedAt=now-60;satellite.expiresAt=now+3600;
+  events.satellite=satellite;
+  assert(satelliteImageState(satellite,now,false,false)==SatelliteImageState::Loading);
+  assert(satelliteImageState(satellite,now,true,false)==SatelliteImageState::DisplayFailed);
+  assert(satelliteImageState(satellite,now,true,true)==SatelliteImageState::Current);
+  satellite.observedAt=now-5401;
+  assert(satelliteImageState(satellite,now,true,true)==SatelliteImageState::Past);
+  satellite.expiresAt=now-1;
+  events.satellite=satellite;
+  assert(satelliteImageState(satellite,now,true,true)==SatelliteImageState::Unavailable);
+  satellite.observedAt=now-60;satellite.expiresAt=now+3600;events.satellite=satellite;
+  const uint8_t imageBytes[]={0x89,0x50,0x4e,0x47};
+  RecordingCanvas satelliteLoading;earth(satelliteLoading,events,eu,now,false);
+  assert(satelliteLoading.contains("画像を取得中")&&!satelliteLoading.contains("画像表示中"));
+  assert(satelliteLoading.mapPngCalls==0);
+  RecordingCanvas satelliteBroken;satelliteBroken.mapPngSucceeds=false;
+  earth(satelliteBroken,events,eu,now,false,imageBytes,sizeof imageBytes);
+  assert(satelliteBroken.contains("画像を表示できません")&&!satelliteBroken.contains("画像表示中"));
+  assert(satelliteBroken.mapPngCalls==1);
+  RecordingCanvas satelliteShown;satelliteShown.mapPngSucceeds=true;
+  earth(satelliteShown,events,eu,now,false,imageBytes,sizeof imageBytes);
+  assert(satelliteShown.contains("画像表示中")&&!satelliteShown.contains("画像を取得中"));
+  assert(satelliteShown.mapPngCalls==1);
+  satellite.expiresAt=now-1;events.satellite=satellite;
+  RecordingCanvas satelliteExpired;
+  earth(satelliteExpired,events,eu,now,false,imageBytes,sizeof imageBytes);
+  assert(satelliteExpired.contains("衛星画像未取得")&&satelliteExpired.mapPngCalls==0);
   EarthUi dayUi;dayUi.view=2;RecordingCanvas dayNight;
   earth(dayNight,events,dayUi,now,true);
   assert(dayNight.hasRect(32,135,1000,500)&&dayNight.hasRect(1052,135,196,500));
@@ -103,10 +135,18 @@ int main() {
   AirUi au;assert(touchAir(au,600,720)&&au.metric==1);assert(!touchAir(au,20,100));
   RecordingCanvas airCanvas;
   air(airCanvas,aq,au,now,true);
-  assert(airCanvas.contains("敏感な人には注意")&&airCanvas.contains("モデル"));
+  assert(airCanvas.contains("敏感な人には注意")&&airCanvas.contains("モデル")&&airCanvas.contains("現在のUS AQI"));
+  const auto aqiNumber=std::find_if(airCanvas.texts.begin(),airCanvas.texts.end(),[](const auto& row){return row.value=="101";});
+  const auto aqiInk=palette(true).ink;
+  assert(aqiNumber!=airCanvas.texts.end()&&aqiNumber->color.r==aqiInk.r&&aqiNumber->color.g==aqiInk.g&&aqiNumber->color.b==aqiInk.b);
   RecordingCanvas airExpired;
   air(airExpired,aq,au,now+3600,true);
   assert(airExpired.contains("現在値未取得"));
+  RecordingCanvas airHomeCanvas;airHome(airHomeCanvas,aq,au,now,false);
+  assert(airHomeCanvas.contains("101")&&airHomeCanvas.contains("敏感な人には注意")&&airHomeCanvas.contains("PM2.5")&&airHomeCanvas.contains("予報データ未取得"));
+  RecordingCanvas staleAirHome;
+  airHome(staleAirHome,aq,au,now+3600,false);
+  assert(staleAirHome.contains("現在値未取得")&&!staleAirHome.contains("101"));
   const ChartPoint points[]={{now-60,0,true,false},{now,1e-6f,true,false},{now+60,2e-6f,true,true}};
   RecordingCanvas graph;
   chart(graph,palette(true),{0,0,600,280},points,3,now,-9,-3,rgb(0xffffff),true);
@@ -115,7 +155,9 @@ int main() {
   SpaceUi spaceUi;assert(touchSpace(spaceUi,1000,725)&&spaceUi.view==1);
   RecordingCanvas auroraMissing;
   space(auroraMissing,sw,spaceUi,now,false);
-  assert(auroraMissing.contains("予測データなし"));
+  assert(auroraMissing.contains("予測データなし")&&auroraMissing.contains("概況")&&auroraMissing.contains("オーロラ"));
+  RecordingCanvas spaceHomeCanvas;spaceHome(spaceHomeCanvas,sw,spaceUi,now,false);
+  assert(spaceHomeCanvas.contains("Kp 指数未取得")&&spaceHomeCanvas.contains("太陽風")&&spaceHomeCanvas.contains("GOES X線"));
   assert(polarPoint({320,320},200,true,90,0).x==320);
   assert(polarPoint({320,320},200,false,-90,0).y==320);
 
@@ -126,6 +168,10 @@ int main() {
   assert(daily_render::touchRailway(*railway,railUi,100,180)&&railUi.selected==0);
   assert(daily_render::touchRailway(*railway,railUi,100,670)&&railUi.favoriteToggle);
   assert(daily_render::touchRailway(*railway,railUi,1190,670)&&railUi.page==1&&railUi.selected==-1);
+  assert(daily_render::railHomeRouteAt(*railway,railUi,0)==-1);
+  RecordingCanvas railwayHomeCanvas;daily_render::railwayHome(railwayHomeCanvas,*railway,railUi,now,false);
+  assert(railwayHomeCanvas.contains("滞在地域未確認")&&railwayHomeCanvas.contains("運行状態未確認"));
+  assert(std::count(railwayHomeCanvas.labels.begin(),railwayHomeCanvas.labels.end(),"合成鉄道本線")==1);
   RecordingCanvas waiting;
   daily_render::RailUi mapUi;RecordingCanvas railMapCanvas;
   daily_render::railway(railMapCanvas,*railway,mapUi,now,false);
@@ -152,6 +198,7 @@ int main() {
 
   auto fuel=std::make_unique<dailydata::FuelPrices>();
   fuel->meta.expiresAt=now-1;
+  fuel->meta.source.status=dailydata::Status::Fresh;fuel->meta.source.expiresAt=now-1;fuel->meta.source.expiresAtValid=true;
   fuel->productCount=fuel->nationalCount=4;
   constexpr dailydata::FuelKind fuelKinds[]={dailydata::FuelKind::Regular,dailydata::FuelKind::Premium,dailydata::FuelKind::Diesel,dailydata::FuelKind::Kerosene};
   constexpr double fuelMax[]={171,500,500,10000};
@@ -165,6 +212,9 @@ int main() {
   assert(daily_render::touchFuel(compareUi,802,110)&&compareUi.product==1);
   RecordingCanvas fuelCanvas;
   daily_render::fuelPrices(fuelCanvas,*fuel,fuelUi,now,false);
+  assert(daily_render::fuelHomeProductAt(fuelUi,0)==1&&daily_render::fuelHomeProductAt(fuelUi,1)==0);
+  RecordingCanvas fuelHomeCanvas;daily_render::fuelHome(fuelHomeCanvas,*fuel,fuelUi,now,false);
+  assert(fuelHomeCanvas.contains("燃料価格")&&fuelHomeCanvas.contains("全国平均")&&fuelHomeCanvas.contains("旧情報"));
   assert(fuelCanvas.hasRect(780,397,135,40)&&fuelCanvas.hasRect(1066,397,134,40));
   assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
   for(int i=0;i<4;++i){daily_render::FuelUi maxUi;maxUi.product=i;RecordingCanvas maxCanvas;daily_render::fuelPrices(maxCanvas,*fuel,maxUi,now,false);
@@ -181,7 +231,8 @@ int main() {
   auto costData=std::make_unique<dailydata::CostOfLiving>();
   costData->cardCount=1;auto& card=costData->cards[0];card.frequency=dailydata::Frequency::Daily;
   std::strcpy(card.itemLabel,"合成野菜");std::strcpy(card.geographyLabel,"合成卸売市場");
-  card.meta.status=dailydata::Status::Stale;std::strcpy(card.meta.attribution,"MAFF卸売統計");
+  card.meta.status=dailydata::Status::Fresh;card.meta.expiresAt=now-1;card.meta.expiresAtValid=true;
+  std::strcpy(card.meta.attribution,"MAFF卸売統計");
   daily_render::CostUi costUi;
   assert(daily_render::costCpiNeedsRefresh(0,2,0));
   assert(!daily_render::costCpiNeedsRefresh(2,2,0)&&!daily_render::costCpiNeedsRefresh(0,2,1));
@@ -189,6 +240,19 @@ int main() {
   RecordingCanvas costCanvas;
   daily_render::cost(costCanvas,*costData,costUi,now,true);
   assert(costCanvas.contains("日次")&&costCanvas.contains("合成卸売市場"));
+  assert(costCanvas.contains("旧情報")&&costCanvas.contains("旧情報あり"));
+  assert(daily_render::effectiveStatus(card.meta,now)==dailydata::Status::Stale);
+  assert(std::strcmp(daily_render::costListStatus(*costData,now),"旧情報あり")==0);
+  assert(daily_render::costHomeSeriesAt(costUi,0,costData->cardCount)==-1);
+  RecordingCanvas costHomeCanvas;daily_render::costHome(costHomeCanvas,*costData,costUi,now,false);
+  assert(costHomeCanvas.contains("合成野菜")&&costHomeCanvas.contains("価格推移"));
+  card.meta.expiresAt=now;
+  assert(std::strcmp(daily_render::costListStatus(*costData,now),"全件最新")==0);
+  card.meta.expiresAt=now-1;
+  costData->cards[1].meta.status=dailydata::Status::Fresh;
+  costData->cardCount=2;
+  assert(std::strcmp(daily_render::costListStatus(*costData,now),"旧情報あり")==0);
+  costData->cardCount=1;
   assert(!daily_render::touchCost(*costData,costUi,435,200)&&!daily_render::touchCost(*costData,costUi,100,375));
   assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
   assert(daily_render::touchCost(*costData,costUi,870,290)&&costUi.period==0);
@@ -261,4 +325,9 @@ int main() {
   assert(std::strcmp(daily_render::wbgtLabel(25),"警戒")==0);
   assert(std::strcmp(daily_render::wbgtLabel(28),"厳重警戒")==0);
   assert(std::strcmp(daily_render::wbgtLabel(31),"危険")==0);
+  dailydata::OutdoorConditions outside{};outside.wbgtMeta.status=dailydata::Status::OutOfSeason;
+  daily_render::OutdoorUi outsideUi;RecordingCanvas outsideCanvas;
+  daily_render::outdoor(outsideCanvas,outside,outsideUi,now,true);
+  assert(std::count(outsideCanvas.labels.begin(),outsideCanvas.labels.end(),"提供期間外")==1);
+  assert(outsideCanvas.contains("突風")&&outsideCanvas.contains("降水確率")&&outsideCanvas.contains("今日の最大予報"));
 }
