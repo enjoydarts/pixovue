@@ -42,12 +42,12 @@ Pixovue has 21 normal scenes. The 27 checked-in gallery images include scene exa
 | Space Weather | `space-weather.png`, `space-aurora.png` | Space-weather products and aurora model | NOAA Space Weather Prediction Center |
 | Transit | `transit.png`, `transit-coverage.png`, `transit-regional.png`, `transit-favorites.png` | Nationwide coverage, regional list and saved favorites | MLIT railway registry; eligible operator reports when configured |
 | Fuel Prices | `fuel-prices.png`, `fuel-comparison.png` | Fuel types, history and regional comparison | Weekly gasoline-kakaku.com CSV, based on the Agency for Natural Resources and Energy survey |
-| Cost of Living | `cost-of-living.png`, `cpi.png`, `cost-history.png` | Price statistics, CPI and retail history | Configured MAFF, ENECHO, Ministry of the Environment and CPI sources |
+| Cost of Living | `cost-of-living.png`, `cpi.png`, `cost-history.png` | National all-items CPI, year-over-year change and individual price histories | Configured MAFF, ENECHO, Ministry of the Environment and CPI sources |
 | Outdoor Conditions | `outdoor-conditions.png` | Outdoor forecast and seasonal WBGT context | Configured weather and environmental data sources |
 
 ### Detail views and data gaps
 
-- All 17 detail entries reserve a 128 × 68 px close button at the top left. Their titles begin at x 184. The time, Wi-Fi and battery remain on the right.
+- Weather, weekly forecasts, markets, indoor conditions, news and travel have no separate detail screen. The 11 remaining detail entries reserve a 128 × 68 px close button at the top left. Their titles begin at x 184. The time, Wi-Fi and battery remain on the right.
 - The Earth overview projects events and the day/night boundary into a 736 × 368 px map. The satellite image retains a square aspect ratio.
 - Indoor charts connect consecutive samples with solid segments and separated samples with dashes. No intermediate readings are generated. The sparse test uses six observations over 24 bins.
 - Traffic uses measured line widths and available height. A delay or restriction graphic reserves its own column. Without that graphic the description can use the full width.
@@ -83,8 +83,8 @@ All 13 settings pages were rendered using synthetic state and the shared firmwar
 
 ## Evidence and limits
 
-- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 347 updated render traces produced zero findings under the same text checks. The 412 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
-- The 374 comparisons include 259 matching render paths, 88 details paired with their former default views and 27 gallery pairs. Each pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
+- The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 303 updated render traces produced zero findings under the same text checks. The 304 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
+- The 330 entries include 326 matched views and four new price-list renders. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
 - Ambient home renders and detail renders were reviewed as separate display modes.
 - The four disaster gallery images were visually inspected as synthetic training examples.
 - The 27 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.

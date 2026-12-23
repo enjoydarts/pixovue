@@ -8,6 +8,7 @@ using namespace pixovue;
 using namespace pixovue::home;
 struct Sample : Canvas {
   int separators=0;
+  std::vector<int> baselines;
   void alphaRect(int x,int y,int w,int h,Color,uint8_t alpha) override {
     if(y==554&&w==2&&h==116&&alpha>0) {
       assert(x>edge&&x<home::right);
@@ -24,12 +25,25 @@ struct Sample : Canvas {
     if(a.y>=550&&b.y>=550){dashed+=w==4;solid+=w==5;}
   }
   void circle(Point,int r,Color) override { if(r==7)++markers; }
-  void text(int x,int,int size,std::string_view value,Color,bool,bool) override {
+  void text(int x,int y,int size,std::string_view value,Color,bool,bool) override {
+    baselines.push_back(y);
     textRuns.emplace_back(value);
     lastEnd = x + advance(value,size);
   }
 };
 int main() {
+  for(auto scene:{SceneId::Weather,SceneId::Forecast,SceneId::Markets,SceneId::Indoor,SceneId::News,SceneId::Journey}){
+    DetailState detail;
+    assert(!detail.enter(scene) && !detail.active);
+    assert(detailRegionAt(scene,640,300)==-1 && detailRegionAt(scene,100,600)==-1);
+  }
+  for(bool banner:{false,true}){
+    Sample source;
+    footer(source,"出典 A\n出典 B",banner);
+    const int last=banner?739:757;
+    assert((source.baselines==std::vector<int>{last-26,last}));
+    assert(source.textRuns.back()=="出典 B");
+  }
   for(int n=2;n<=4;++n) {
     Sample sample;
     for(int i=0;i<n;++i)column(sample,i,n,"label","value");
@@ -62,7 +76,8 @@ int main() {
     for(int j=0;j<n;++j){
       auto box=columnRect(j,n);
       for(int y:{525,600,702}){
-        for(int x:{box.x,box.x+box.w/2,box.x+box.w-9})assert(detailRegionAt(scene,x,y)==j+1);
+        const bool supported=!(scene==SceneId::AirQuality&&j==2)&&!(scene==SceneId::SpaceWeather&&j!=2);
+        for(int x:{box.x,box.x+box.w/2,box.x+box.w-9})assert(detailRegionAt(scene,x,y)==(supported?j+1:-1));
         assert(detailRegionAt(scene,box.x+box.w-8,y)==-1);
         assert(detailRegionAt(scene,box.x+box.w-1,y)==-1);
       }

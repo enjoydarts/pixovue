@@ -74,14 +74,14 @@ const entries = [
   'earth/space-weather-light-rgb888', 'daily/cost-of-living-light-rgb888', 'daily/outdoor-conditions-light-rgb888',
 ];
 const details = [
-  ...['weather','forecast','markets','indoor','news','journey','traffic'].map(name => 'audit-classic/'+name+'-detail-light-rgb888'),
+  ...['traffic'].map(name => 'audit-classic/'+name+'-detail-light-rgb888'),
   'infra/services-rgb888','infra/world-rgb888','audit-health/internet-health-detail-ipv4-rgb888',
   ...['earth-events','air-quality','space-weather'].map(name => 'earth/'+name+'-detail-light-rgb888'),
   ...['transit','fuel-prices','cost-of-living','outdoor-conditions'].map(name => 'daily/'+name+'-detail-light-rgb888'),
 ];
 const alerts = ['weather-alert','earthquake-warning','tsunami-warning','typhoon-map'].map(name => 'gallery/'+name);
 const sheets = [['home', 2, 8, 640], ['all-scenes', 3, 21, 480]];
-if (existsSync(path.join(root,'after',details[0]+'.png'))) sheets.push(['details',3,17,480]);
+if (existsSync(path.join(root,'after',details[0]+'.png'))) sheets.push(['details',3,details.length,480]);
 if (existsSync(path.join(root,'after',alerts[0]+'.png'))) sheets.push(['alerts',2,4,640]);
 if (existsSync(path.join(root, 'settings', '12.png'))) sheets.push(['settings', 3, 13, 480]);
 for (const [filename, columns, count, width] of sheets) {

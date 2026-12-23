@@ -66,6 +66,7 @@ struct Preview final : Canvas, aa::PixelWriter {
     const int count=home::detailColumns(scene);
     for(int i=0;i<count;++i) {
       const auto r=home::columnRect(i,count);
+      if(home::detailRegionAt(scene,r.x,r.y)<0)continue;
       action({r.x,r.y,r.w-8,r.h},"detail-"+std::to_string(i+1));
     }
   }
@@ -379,8 +380,13 @@ static bool dailyLifeScreenshots(const std::string& input,const std::string& out
         daily_render::costHome(ambient,*cost,ui,now,dark);
         ambient.homeActions(SceneId::CostOfLiving);
         if(!save(ambient,names[0],true)||
-           !save(p,(std::string(names[0])+"-detail").c_str()))return false;
+           !save(p,"cost-list"))return false;
         continue;
+      }
+      if(view==2){
+        Preview primary(low);
+        daily_render::cost(primary,*cost,ui,now,dark);
+        if(!save(primary,"cost-of-living-detail"))return false;
       }
 #endif
       if(!save(p,names[view]))return false;

@@ -18,8 +18,12 @@ inline constexpr int edge=64, right=1216, contentWidth=1152;
 
 constexpr bool hasDetail(SceneId scene){
   switch(scene){
-    case SceneId::Clock:case SceneId::Night:case SceneId::Astronomy:case SceneId::Cost:return false;
-    default:return true;
+    // Opt in only for incident lists, selectable breakdowns or additional series.
+    case SceneId::Traffic:case SceneId::Infra:case SceneId::InfraWorld:
+    case SceneId::InternetHealth:case SceneId::Earth:case SceneId::AirQuality:
+    case SceneId::SpaceWeather:case SceneId::Transit:case SceneId::FuelPrices:
+    case SceneId::CostOfLiving:case SceneId::OutdoorConditions:return true;
+    default:return false;
   }
 }
 // Only columns with an actual target are touchable. Regions and gaps use the
@@ -42,6 +46,8 @@ constexpr int detailRegionAt(SceneId scene,int x,int y){
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){
+    // No O3 series or solar wind / magnetic time series are available.
+    if((scene==SceneId::AirQuality&&i==2)||(scene==SceneId::SpaceWeather&&i!=2))continue;
     const auto cell=columnRect(i,count);
     if(Rect{cell.x,cell.y,cell.w-8,cell.h}.contains(x,y))return i+1;
   }

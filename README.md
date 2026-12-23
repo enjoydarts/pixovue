@@ -9,7 +9,7 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) on `main` currently reports **2.9.1**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware source:** [`VERSION`](VERSION) on `main` currently reports **2.9.2**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
@@ -39,7 +39,7 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 | **Saved railway favorites** | **Fuel price comparison** |
 | ![Synthetic saved railway favorites](docs/screenshots/transit-favorites.png) | ![Synthetic prefectural fuel price comparison](docs/screenshots/fuel-comparison.png) |
 | **Cost of Living** | **Outdoor Conditions** |
-| ![Synthetic official price series](docs/screenshots/cost-of-living.png) | ![Synthetic outdoor weather and seasonal WBGT state](docs/screenshots/outdoor-conditions.png) |
+| ![Synthetic national CPI and individual prices](docs/screenshots/cost-of-living.png) | ![Synthetic outdoor weather and seasonal WBGT state](docs/screenshots/outdoor-conditions.png) |
 | **Consumer Price Index** | **Retail price history** |
 | ![Synthetic CPI index and year-on-year series](docs/screenshots/cpi.png) | ![Synthetic retail price history](docs/screenshots/cost-history.png) |
 
@@ -106,7 +106,7 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 
 ### Configure the device
 
-Swipe horizontally to change scenes, tap to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Settings have a main menu, previous/next page controls and a dedicated firmware update page. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
+Swipe horizontally to change scenes, tap an interactive panel for a breakdown or tap elsewhere to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Settings have a main menu, previous/next page controls and a dedicated firmware update page. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
 
 `examples/defaults.json` shows the public settings format. It contains no credentials. Scenes, durations, brightness, night hours, rendering quality, and privacy preferences can be adjusted on the device.
 

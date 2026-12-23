@@ -173,9 +173,10 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       column(c,0,2,"更新時刻",d.journeyObserved.empty()?"未確認":d.journeyObserved);
       column(c,1,2,"移動軌跡",d.journeyRouteStatus=="insufficient"?"プライバシー保護のため省略":
              d.journeyPath.size()<2?"未取得":map?"表示中":"地図未取得");
-      if(!d.journey.empty())label(c,64,notificationVisible?713:731,1100,
-        "出典：「位置参照情報ダウンロードサービス」（国土交通省）を加工して作成",20);
-      footer(c,"国土地理院の地理院タイルを加工して作成　https://maps.gsi.go.jp/development/siyou.html",notificationVisible);
+      footer(c,d.journey.empty()
+        ?"国土地理院の地理院タイルを加工して作成　https://maps.gsi.go.jp/development/siyou.html"
+        :"出典：「位置参照情報ダウンロードサービス」（国土交通省）を加工して作成\n国土地理院の地理院タイルを加工して作成　https://maps.gsi.go.jp/development/siyou.html",
+        notificationVisible);
       break;
     }
     case SceneId::Traffic: {

@@ -218,27 +218,33 @@ inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,b
 }
 inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   shell(c,"障害の詳細","fresh",d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt,w,h);
-  c.circle({185,137},9,severityColor(d.event.severity));paragraph(c,207,145,28,w-260,2,d.event.title,ink);
-  c.text(52,218,28,severityLabel(d.event.severity),mix(severityColor(d.event.severity),ink,.35f));
-  c.text(52,255,21,phaseLabel(d.event.phase),sub);
-  c.text(52,320,22,"経過時間",sub);c.text(52,374,48,elapsed(d.event),ink);
-  if(d.event.providerTimeLabel[0])paragraph(c,52,422,19,536,1,std::string("公表 ")+d.event.providerTimeLabel,sub);
-  else if(d.event.publishedDate[0])paragraph(c,52,422,19,536,1,std::string("掲載 ")+d.event.publishedDate,sub);
-  else paragraph(c,52,422,18,536,1,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),sub);
-  c.text(52,474,21,"対象地域",sub);
+  const int split=w/2, left=52, right=split+36;
+  const int col=split-left-26;
+  c.rect(split,130,2,h-255,rgb(0x384f63));
+  c.circle({left+10,140},10,severityColor(d.event.severity));
+  home::label(c,left+34,152,col-34,severityLabel(d.event.severity),34,mix(severityColor(d.event.severity),ink,.45f));
+  paragraph(c,left,206,30,col,2,d.event.title,ink);
+  c.text(left,294,23,std::string("進行状況　")+phaseLabel(d.event.phase),sub);
+  c.text(left,352,22,"継続時間",sub);
+  home::label(c,left+135,354,col-135,elapsed(d.event),39,ink);
+  std::string published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
+  if(!published.empty())paragraph(c,left,400,20,col,1,std::string(d.event.providerTimeLabel[0]?"公式発表　":"掲載日　")+published,sub);
+  else home::label(c,left,400,col,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),20,sub);
+  c.text(left,464,22,"対象地域",accent);
   std::string region;for(size_t i=0;i<d.event.regionCount;++i){if(i)region+=" / ";region+=d.event.regions[i];}
-  paragraph(c,52,514,23,536,2,region.empty()?"地域未特定":region,ink);
-  c.text(52,577,21,"対象サービス",sub);
+  paragraph(c,left,502,24,col,2,region.empty()?"地域未特定":region,ink);
+  c.text(left,589,22,"対象サービス",accent);
   std::string services;for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
-  paragraph(c,52,613,23,536,2,services.empty()?"対象未確認":services,ink);
-  if(d.event.sourceUrl[0])paragraph(c,52,674,16,536,1,d.event.sourceUrl,sub);
-  c.text(648,141,30,"更新履歴",accent);
+  paragraph(c,left,627,24,col,2,services.empty()?"対象未確認":services,ink);
+  c.text(right,152,29,"更新履歴",ink);
+  if(!d.count)c.text(right,215,23,"更新履歴なし",sub);
   for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
-    const int y=186+int(i)*166;c.text(648,y,21,timestamp(d.updates[i].at),accent);
-    paragraph(c,648,y+36,20,w-696-48,4,d.updates[i].text,ink);
-    if(i<2)c.line({648,y+142},{w-52,y+142},rgb(0x34495b),1);
+    const int y=202+int(i)*169;
+    c.text(right,y,21,timestamp(d.updates[i].at),accent);
+    paragraph(c,right,y+38,23,w-right-left,4,d.updates[i].text,ink);
   }
-  if(d.nextCursor[0])c.text(w-32,h-62,22,"次の更新",accent,true);
+  if(d.event.sourceUrl[0])home::label(c,left,h-60,w-360,std::string("公式情報　")+d.event.sourceUrl,20,sub);
+  if(d.nextCursor[0])navButton(c,{w-262,h-97,230,50},"次の更新");
   navButton(c,returnLink,"戻る");
 }
 inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVisible=false){

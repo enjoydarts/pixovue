@@ -24,7 +24,9 @@ The weekly survey date identifies the observation period. The provider reads the
 
 ## Cost of living
 
-The scene identifies the product, geography, unit, survey period, frequency and publication metadata. Weekly retail statistics, monthly statistics, daily wholesale prices and CPI are separate series. CPI is an index, not a yen-denominated price.
+The main screen shows the national all-items CPI, its year-over-year change and the monthly trend. Tap the index for CPI history or tap a price below it to open that item's history. Closing the detail restores the all-items series. If the overall index is unavailable, the screen marks it as missing.
+
+The detail view identifies the product, geography, unit, survey period, frequency and publication metadata. Weekly retail statistics, monthly statistics, daily wholesale prices and CPI are separate series. CPI is an index, not a yen-denominated price.
 
 The public [MAFF vegetable price data](https://www.maff.go.jp/j/seisan/ryutu/yasai/index.html) includes daily Tokyo central wholesale market prices, in yen per kilogram, for designated vegetables. These prices describe that market. Attribution includes MAFF's wholesale market statistics and the Tokyo Central Market produce association. See the [MAFF website use terms](https://www.maff.go.jp/j/use/link.html).
 

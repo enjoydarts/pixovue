@@ -155,28 +155,27 @@ int main() {
                     "詳細　事故による複数車線規制、現場確認中\n"
                     "遅延 123分　影響 45.6 km\n"
                     "2026/12/23 23:59 確認";
-  const auto assertTrafficTextVisible = [&](int width, int height, int px, int textX) {
+  const auto assertTrafficTextVisible = [&](int width, int height, int px) {
     c.w = width;
     c.h = height;
     c.texts.clear();
     render(c, SceneId::Traffic, fixture, width, height);
-    const int actualTextWidth=width==800?width-2*80-36:width-2*80-150;
-    const auto lines = uitext::wrapPixels(fixture.traffic,actualTextWidth,px,64);
-    assert(!lines.empty());
-    for (const auto& line : lines) {
-      assert(!line.empty() && (line.size() < 3 || line.substr(line.size() - 3) != "…"));
-      assert(std::any_of(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
-        return call.x == textX && call.px == px && call.value == line;
-      }));
-    }
-    const auto last = std::find_if(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
-      return call.x == textX && call.px == px && call.value == lines.back();
-    });
-    assert(last != c.texts.end() && last->y + px <= height - 52);
+    assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+      return call.value == "個別の交通事象";
+    }));
+    assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+      return call.value == "首都高速中央環状線";
+    }));
+    assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+      return call.value == "事象の詳細";
+    }));
+    assert(std::any_of(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
+      return call.px == px && call.x == (width==1280?756:80) && call.y + px <= height;
+    }));
   };
-  assertTrafficTextVisible(1280, 800, 17, 80 + 150);
-  assertTrafficTextVisible(1280, 720, 17, 80 + 150);
-  assertTrafficTextVisible(800, 480, 12, 80 + 18);
+  assertTrafficTextVisible(1280, 800, 25);
+  assertTrafficTextVisible(1280, 720, 25);
+  assertTrafficTextVisible(800, 480, 12);
   const std::string maxBoundPlace(32, 'x');
   const std::string maxBoundJapanese = [] {
     std::string value;
@@ -185,15 +184,15 @@ int main() {
   }();
   fixture.traffic = "渋滞　常磐道 " + maxBoundPlace + "\n" + maxBoundJapanese + " → " + maxBoundJapanese +
                     "\n遅延 99分　影響 45.6 km\n12/23 23:59 確認";
-  assertTrafficTextVisible(1280, 800, 17, 80 + 150);
-  assertTrafficTextVisible(1280, 720, 17, 80 + 150);
-  assertTrafficTextVisible(800, 480, 12, 80 + 18);
+  assertTrafficTextVisible(1280, 800, 25);
+  assertTrafficTextVisible(1280, 720, 25);
+  assertTrafficTextVisible(800, 480, 12);
   c.w = 1280;
   c.h = 800;
   c.texts.clear();
   render(c, SceneId::Traffic, fixture, 1280, 800, true);
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.value == "道路別の状況（影響上位）";
+    return call.value == "個別の交通事象";
   }));
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
     return call.value == "出典: 交通情報" && call.y == 736;

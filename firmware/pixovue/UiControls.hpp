@@ -47,7 +47,7 @@ using uitext::conservativeTextAdvance;
 using uitext::fitText;
 inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool selected) {
   home::surface(c,b.x,b.y,b.w,b.h,selected?p.accent:rgb(0x263c52));
-  const auto fitted=fitText(label,b.w);
+  const auto fitted=fitText(label,b.w,b.h>=52?27:22);
   c.text(b.x+b.w/2, b.y+b.h/2+fitted.size/3, fitted.size, fitted.value, selected ? rgb(0x10252b) : p.ink, false, true);
 }
 template <size_t N>

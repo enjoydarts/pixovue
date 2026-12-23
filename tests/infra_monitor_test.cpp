@@ -85,6 +85,12 @@ int main(){
   assert(!detailMatchesSelection(&detail,"",true));
   assert(detailMatchesSelection(&detail,"e1",true));
   DetailCanvas canvas;
+  strcpy(detail.event.title,"主要サービスで通信障害が発生");strcpy(detail.event.severity,"partial_outage");strcpy(detail.event.phase,"investigating");
+  strcpy(detail.event.startedAt,"2026-12-21T01:00:00Z");strcpy(detail.event.regions[0],"日本");detail.event.regionCount=1;
+  strcpy(detail.event.services[0],"主要 API");detail.event.serviceCount=1;strcpy(detail.updates[0].at,"2026-12-21T02:00:00Z");strcpy(detail.updates[0].text,"原因を調査しています");detail.count=1;
+  renderDetail(canvas,detail,1280,800);
+  assert(canvas.has("一部障害")&&canvas.has("進行状況　調査中")&&canvas.has("対象地域")&&canvas.has("対象サービス")&&canvas.has("更新履歴"));
+  canvas.labels.clear();canvas.draws.clear();
   renderDetailPending(canvas,1280,800);
   assert(canvas.has("障害の詳細")&&canvas.has("詳細を読み込んでいます")&&canvas.has("戻る"));
   assert(!canvas.has("世界の通信障害"));

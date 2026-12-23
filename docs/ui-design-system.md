@@ -2,6 +2,10 @@
 
 The native display is 1280 × 800. A rotating scene first answers one question at a distance. A short tap on the reading or illustration opens its existing detail view when available. Swipe to move between scenes. Tap unused space to pause or resume. Long press opens settings. Double tap returns to the clock where supported.
 
+## Drill-downs
+
+Enable a target only when it opens additional information such as an incident list, a time series or a regional breakdown. A second arrangement of the same values does not need a separate screen. Open the selected item directly. Keep labels and units beside their values, align comparison columns and paginate long lists before reducing text size. Place source lines on the same final baseline and reserve space for alerts.
+
 ## Layout
 
 | Region | Logical coordinates | Content |

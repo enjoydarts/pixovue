@@ -213,6 +213,24 @@ class App {
   daily_render::RailUi dailyRailUi_{};
   daily_render::FuelUi dailyFuelUi_{};
   daily_render::CostUi dailyCostUi_{};
+  // The API returns one history per response. Browsing other series is transient.
+  static constexpr const char* overallCpi = "estat:cpi:2025:overall";
+  char costHistoryId_[97]="estat:cpi:2025:overall";
+  void selectCostHistory(const dailydata::CostOfLiving* data){
+    const char* id=overallCpi;
+    if(data && dailyCostUi_.view!=0){
+      const bool cpi=dailyCostUi_.view==2;
+      const int index=dailyCostUi_.selected;
+      if(index>=0 && index<(cpi?data->cpiSeriesCount:data->cardCount))
+        id=(cpi?data->cpiSeries:data->cards)[index].seriesId;
+    }
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(strcmp(id,costHistoryId_)!=0){
+      strlcpy(costHistoryId_,id,sizeof(costHistoryId_));
+      ++dailyQueryRevision_;
+    }
+    xSemaphoreGive(lock_);
+  }
   daily_render::OutdoorUi dailyOutdoorUi_{};
   std::atomic<uint32_t> dailyQueryRevision_{1},dailyRailServerPage_{0};
   scenerender::EarthUi earthUi_{};
@@ -1054,8 +1072,12 @@ class App {
   }
   bool dailyRequestPath(unsigned dailyIndex,char* output,size_t capacity){
     if(!output||!capacity)return false;
-    DailyMonitorSettings daily{};unsigned selectedProduct=0;int selectedCost=-1;std::shared_ptr<const dailydata::CostOfLiving> costSnapshot;
-    xSemaphoreTake(lock_,portMAX_DELAY);daily=settings_.daily;selectedProduct=std::min<unsigned>(3,dailyFuelUi_.product);selectedCost=dailyCostUi_.selected;costSnapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+    DailyMonitorSettings daily{};unsigned selectedProduct=0;char series[97]{};
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    daily=settings_.daily;
+    selectedProduct=std::min<unsigned>(3,dailyFuelUi_.product);
+    strlcpy(series,costHistoryId_,sizeof(series));
+    xSemaphoreGive(lock_);
     if(dailyIndex==0){
       std::string path="/v1/pixovue/scenes/transit?";
       if(!daily.transitAutoRegion&&daily.transitFixedRegion[0])path+="region="+std::string(daily.transitFixedRegion)+"&";
@@ -1069,8 +1091,7 @@ class App {
       if(!daily.fuelAutoPrefecture&&daily.fuelFixedPrefecture[0])snprintf(output,capacity,"/v1/pixovue/scenes/fuel_prices?prefecture=%s&product=%s",daily.fuelFixedPrefecture,product[selectedProduct]);
       else snprintf(output,capacity,"/v1/pixovue/scenes/fuel_prices?product=%s",product[selectedProduct]);
       return true;}
-    if(dailyIndex==2){char series[97]{};strlcpy(series,daily.costSeriesId,sizeof(series));
-      if(!series[0]&&costSnapshot&&selectedCost>=0&&selectedCost<costSnapshot->cardCount)strlcpy(series,costSnapshot->cards[selectedCost].seriesId,sizeof(series));
+    if(dailyIndex==2){
       if(series[0]){std::string encoded;constexpr char hex[]="0123456789ABCDEF";for(const unsigned char byte:std::string(series)){
           if((byte>='a'&&byte<='z')||(byte>='A'&&byte<='Z')||(byte>='0'&&byte<='9')||byte=='-'||byte=='_'||byte=='.'||byte=='~'||byte==':')encoded.push_back(static_cast<char>(byte));
           else{encoded.push_back('%');encoded.push_back(hex[byte>>4]);encoded.push_back(hex[byte&15]);}}
@@ -3669,15 +3690,21 @@ class App {
             dailyRailUi_.selected=selected;
             xSemaphoreGive(lock_);
           }
-        }else if(homeRegion>0&&touchScene==SceneId::CostOfLiving){
-          std::shared_ptr<const dailydata::CostOfLiving> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
-          const size_t count=snapshot?(dailyCostUi_.view==2?snapshot->cpiSeriesCount:snapshot->cardCount):0;const int selected=snapshot?daily_render::costHomeSeriesAt(dailyCostUi_,homeRegion-1,count):-1;homeTargetValid=selected>=0;if(homeTargetValid){
-            xSemaphoreTake(lock_,portMAX_DELAY);
-            dailyCostUi_.selected=selected;
-            xSemaphoreGive(lock_);
+        }else if(homeRegion>=0&&touchScene==SceneId::CostOfLiving){
+          std::shared_ptr<const dailydata::CostOfLiving> snapshot;
+          xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+          const int selected=!snapshot?-1:homeRegion==0?daily_render::costHomeCpiSeriesIndex(*snapshot):
+            daily_render::costHomeSeriesAt(dailyCostUi_,homeRegion-1,snapshot->cardCount);
+          homeTargetValid=homeRegion==0||selected>=0;
+          if(homeTargetValid){
+            dailyCostUi_={};
+            dailyCostUi_.view=homeRegion==0?2:1;
+            dailyCostUi_.selected=std::max(0,selected);
+            selectCostHistory(selected<0?nullptr:snapshot.get());
           }
         }else if(homeRegion>0&&touchScene==SceneId::OutdoorConditions){dailyOutdoorUi_.metric=homeRegion-1;}
-        else if(homeRegion>0&&touchScene==SceneId::AirQuality){airUi_.metric=homeRegion%3;}
+        else if(homeRegion>=0&&touchScene==SceneId::AirQuality){airUi_.metric=homeRegion;}
+        else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){spaceUi_.view=0;}
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=earthPublished_;xSemaphoreGive(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
         else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
@@ -3769,10 +3796,7 @@ class App {
           int previousView=0;
           xSemaphoreTake(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);xSemaphoreGive(lock_);
           if(handled&&daily_render::costCpiNeedsRefresh(previousView,dailyCostUi_.view,snapshot?snapshot->cpiSeriesCount:0))++dailyQueryRevision_;
-          if(handled&&snapshot&&dailyCostUi_.view!=0){const auto* rows=dailyCostUi_.view==2?snapshot->cpiSeries:snapshot->cards;const size_t count=dailyCostUi_.view==2?snapshot->cpiSeriesCount:snapshot->cardCount;
-            if(dailyCostUi_.selected>=0&&size_t(dailyCostUi_.selected)<count){const char* selected=rows[dailyCostUi_.selected].seriesId;DailyMonitorSettings beforeSettings{};bool changed=false;
-              xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;changed=strcmp(settings_.daily.costSeriesId,selected)!=0;if(changed)strlcpy(settings_.daily.costSeriesId,selected,sizeof(settings_.daily.costSeriesId));xSemaphoreGive(lock_);
-              if(changed&&persistDailySettings(beforeSettings))++dailyQueryRevision_;}}
+          if(handled&&dailyCostUi_.view!=0)selectCostHistory(snapshot.get());
         }else{xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchOutdoor(dailyOutdoorUi_,touch.x,touch.y);xSemaphoreGive(lock_);}
         if(handled)homeDetail_.touch(now);
         dirty_=true;
@@ -3909,6 +3933,8 @@ class App {
     }
     const auto scene = controller_.scene();
     homeDetail_.sceneChanged(scene);
+    if(!homeDetail_.activeFor(SceneId::CostOfLiving)&&strcmp(costHistoryId_,overallCpi)!=0)
+      selectCostHistory(nullptr);
     if(!homeDetail_.active && infraView_==infra::View::Detail){
       xSemaphoreTake(lock_,portMAX_DELAY);
       closeInfraDetailLocked();

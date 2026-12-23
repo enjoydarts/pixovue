@@ -600,79 +600,59 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       if (!d.trafficArea.empty()) c.text(184, 86, 20, uitext::fitText(d.trafficArea, width-540, 20, 18, 0).value, secondary);
       if (!d.trafficObserved.empty()) c.text(width - m, 86, 20, d.trafficObserved, secondary, true);
       if (d.trafficOverviewValid) {
-        const int panelY = 142, metricH = compact ? 68 : 82;
-        const int metricW = (width - 2 * m) / 4;
-        const std::array<std::string, 4> labels = {"渋滞", "事故", "規制", "通行止め"};
-        const std::array<unsigned, 4> values = {d.trafficCongestion, d.trafficAccident,
-                                                d.trafficRestrictions, d.trafficClosures};
-        const std::array<bool, 4> valid = {true, true, d.trafficRestrictionCountValid, true};
-        for (size_t i = 0; i < labels.size(); ++i) {
-          const int x = m + int(i) * metricW;
-          if (i) c.line({x,panelY+14},{x,panelY+metricH-12},edge,1);
-          c.text(x + 22, panelY + 29, compact ? 16 : 18, labels[i], soft);
-          c.text(x + metricW - 22, panelY + metricH - 13, compact ? 30 : 38,
-                 valid[i] ? std::to_string(values[i]) + "件" : "--", i && values[i] ? amber : mint, true);
-        }
-        const int roadTop = panelY + metricH + 22;
-        const size_t roadLimit = std::min<size_t>(d.trafficRoads.size(), compact ? 1 : height >= 780 ? 5 : 4);
-        const int detailTextPx = compact ? 12 : 17;
-        const int detailTextWidth = compact ? width - 2 * m - 36 : width - 2 * m - 150;
-        const int detailLineStep = compact ? detailTextPx + 8 : detailTextPx + 18;
-        const int rowH = height >= 780 ? 67 : 61;
-        const int rowTop = roadTop + 37;
-        const int attributionGap = d.trafficAttribution.empty() ? 52 : 80;
-        const int contentBottom = height - std::max(attributionGap, notificationVisible ? 60 : 52);
-        size_t shown = roadLimit;
-        const int textOffset=compact?42:26;
-        const int textWidth=compact?detailTextWidth:width-m-(m+150);
-        const int requiredLines=d.traffic.empty()?0:int(uitext::wrapPixels(d.traffic,textWidth,detailTextPx,64).size());
-        auto availableLines=[&](size_t rows){
-          const int y=rows?rowTop+int(rows)*rowH+2:roadTop;
-          return std::max(0,(contentBottom-y-textOffset-4)/detailLineStep);
-        };
-        while(shown>0&&availableLines(shown)<requiredLines)--shown;
-        if (shown) c.text(m, roadTop, 23,
-                          d.trafficRoadsTruncated ? "道路別の状況（影響上位）" : "道路別の状況", foreground);
-        if (d.trafficRoadTotal) c.text(width - m, roadTop, 17,
-          std::to_string(shown) + "/" + std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
-        for (size_t i = 0; i < shown; ++i) {
-          const auto& road = d.trafficRoads[i];
-          const int y = rowTop + int(i) * rowH;
-          const bool issue = road.accident || road.closures || road.restrictions;
-          c.rect(m, y+8, 3, rowH - 20, issue ? amber : mint);
-          if(i)c.line({m+12,y},{width-m,y},edge,1);
-          paragraph(c, m + 22, y + 25, 21, width - 2 * m - 360, 1, road.name, foreground);
-          std::string status;
-          if (road.accident) status += "事故 " + std::to_string(road.accident) + "　";
-          if (road.closures) status += "通行止め " + std::to_string(road.closures) + "　";
-          if (road.restrictions) status += "規制 " + std::to_string(road.restrictions) + "　";
-          if (road.congestion) status += "混雑 " + std::to_string(road.congestion);
-          if (status.empty()) status = "目立った事象なし";
-          c.text(m + 22, y + rowH - 16, 15, status, issue ? amber : soft);
-          std::string measure;
-          if (road.delayValid) measure = "最大遅延 " + std::to_string(road.delayMinutes) + "分";
-          if (road.affectedValid) {
-            if (!measure.empty()) measure += "　";
-            measure += "最大影響 " + number(road.affectedKm, 1) + "km";
+        const int top = compact ? 140 : 150;
+        if(!d.trafficRoads.empty()||d.traffic.empty())c.text(m, top, compact ? 20 : 30, "個別の交通事象", foreground);
+        const bool split=!compact&&!d.traffic.empty()&&!d.trafficRoads.empty();
+        const int end=split?690:width-m;
+        const size_t limit = std::min<size_t>(d.trafficRoads.size(), compact ? 2 : height >= 780 ? 5 : 4);
+        if (limit&&d.trafficRoadTotal) c.text(end, top, 21,
+          std::to_string(limit) + "/" +
+          std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
+        const int rowTop = top + 38;
+        const int rowH = compact ? 68 : height>=780?92:90;
+        for (size_t i=0; i<limit; ++i) {
+          const auto& road=d.trafficRoads[i];
+          const int y=rowTop+int(i)*rowH;
+          const bool issue=road.accident||road.closures||road.restrictions;
+          c.rect(m,y+8,4,rowH-18,issue?amber:mint);
+          const int namePx=compact?17:27;
+          const auto name=uitext::fitText(road.name,end-m-290,namePx,compact?14:18,0);
+          c.text(m+20,y+34,name.size,name.value,foreground);
+          std::string events;
+          if(road.accident) events += "事故 " + std::to_string(road.accident) + "件　";
+          if(road.closures) events += "通行止め " + std::to_string(road.closures) + "件　";
+          if(road.restrictions) events += "規制 " + std::to_string(road.restrictions) + "件　";
+          if(road.congestion) events += "渋滞 " + std::to_string(road.congestion) + "件　";
+          if(events.empty()) events="報告中の事象なし";
+          const int eventPx=compact?13:21;
+          c.text(m+20,y+rowH-12,eventPx,uitext::fitText(events,end-m-40,eventPx,compact?11:14,0).value,issue?amber:soft);
+          std::string extra;
+          if(road.delayValid) extra="遅延 "+std::to_string(road.delayMinutes)+"分";
+          if(road.affectedValid) {
+            if(!extra.empty()) extra+="　";
+            extra+="影響 "+number(road.affectedKm,1)+" km";
           }
-          if (!measure.empty()) c.text(width - m - 20, y + rowH / 2 + 6, 17, measure, mint, true);
-        }
-        const int detailY = (shown ? rowTop + int(shown) * rowH + 2 : roadTop);
-        if (!d.traffic.empty()) {
-          c.line({m,detailY},{width-m,detailY},edge,1);
-          const int labelOffset=compact?20:24;
-          const int maxLines=std::max(0,(contentBottom-detailY-textOffset-4)/detailLineStep);
-          const int textX=compact?m+18:m+150;
-          const auto detailLines=uitext::wrapPixels(d.traffic,textWidth,detailTextPx,maxLines);
-          if(maxLines>0){
-            c.text(m+18,detailY+labelOffset,compact?14:16,"注目情報",amber);
-            for(size_t i=0;i<detailLines.size();++i)
-              c.text(textX,detailY+textOffset+int(i)*detailLineStep,detailTextPx,detailLines[i],foreground);
+          if(!extra.empty()){
+            const auto impact=uitext::fitText(extra,255,compact?14:21,14,0);
+            c.text(end,y+34,impact.size,impact.value,mint,true);
           }
-        } else if (!shown) {
-          const bool noEvents = !d.trafficCongestion && !d.trafficAccident && !d.trafficClosures &&
-              d.trafficRestrictionCountValid && !d.trafficRestrictions;
-          c.text(m, detailY + 45, 25, noEvents ? "対象エリアで報告中の交通事象はありません" : "道路別情報を取得できません", mint);
+          if(i) c.line({m+12,y},{end,y},edge,1);
+        }
+        if(d.trafficRoadsTruncated) c.text(m,rowTop+int(limit)*rowH+20,compact?13:21,
+          "影響の大きい路線を表示しています",secondary);
+        if(!d.traffic.empty()) {
+          const int x=split?756:m;
+          const int noteY=split||!limit?top:rowTop+int(limit)*rowH+(d.trafficRoadsTruncated?42:12);
+          if(split)c.line({720,top-24},{720,bottom-35},edge,1);
+          const int px=compact?12:25,step=px+(compact?6:12);
+          const int maxLines=std::max(1,(bottom-noteY-12)/step);
+          const auto lines=uitext::wrapPixels(d.traffic,width-m-x,px,maxLines);
+          c.text(x,noteY,compact?14:30,"事象の詳細",amber);
+          for(size_t i=0;i<lines.size();++i)c.text(x,noteY+(int(i)+1)*step,px,lines[i],foreground);
+        } else if(limit==0) {
+          const bool noEvents=!d.trafficCongestion&&!d.trafficAccident&&!d.trafficClosures&&
+              d.trafficRestrictionCountValid&&!d.trafficRestrictions;
+          c.text(m,rowTop+44,24,noEvents?"対象エリアで報告中の交通事象はありません":"個別の道路情報を取得できません",mint);
         }
       } else {
         c.rect(m, 162, 3, 150, mint);
@@ -684,7 +664,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
         const auto lines=uitext::wrapPixels(fallback,width-2*m-50,textSize,maxLines);
         for(size_t i=0;i<lines.size();++i)c.text(m+25,textY+int(i)*lineStep,textSize,lines[i],d.traffic.empty()?secondary:foreground);
       }
-      if (!d.trafficAttribution.empty()) c.text(width - m, bottom, 15, d.trafficAttribution, secondary, true);
+      if (!d.trafficAttribution.empty()) c.text(m, bottom, compact?15:20, d.trafficAttribution, secondary);
       break;
     }
     case SceneId::Astronomy: {

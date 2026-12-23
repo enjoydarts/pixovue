@@ -42,6 +42,19 @@ for (const scene of ['earth', 'air_quality', 'space_weather']) {
 }
 for (const scene of ['transit', 'fuel_prices', 'cost_of_living', 'outdoor_conditions']) {
   const sample = dailyLifeFixture(scene, now);
+  if (scene === 'cost_of_living') {
+    const { cpi } = sample.payload;
+    const overall = { ...cpi.series[0], seriesId: 'estat:cpi:2025:overall', itemLabel: '総合', geographyLabel: '全国' };
+    cpi.series = [
+      ['overall', '総合'], ['excluding-fresh-food', '生鮮食品を除く総合'],
+      ['food', '食料'], ['rice', '米類'], ['utilities-water', '光熱・水道'],
+      ['excluding-fresh-food-energy', '生鮮食品及びエネルギーを除く総合'],
+    ].map(([id, itemLabel], index) => ({
+      ...overall, seriesId: 'estat:cpi:2025:' + id, itemLabel, value: overall.value + index,
+    }));
+    cpi.selectedSeriesId = overall.seriesId;
+    cpi.history.at(-1).yearOverYearPct = overall.yearOverYearPct;
+  }
   if (scene === 'transit') {
     const { events } = sample.payload.nationwide;
     for (const [kind, routeName, section] of [

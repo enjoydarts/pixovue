@@ -58,12 +58,11 @@ inline int metric(Canvas& c,std::string_view value,std::string_view unit,int x=e
 inline void divider(Canvas& c,int y=505){c.alphaRect(edge,y,contentWidth,2,muted,55);}
 inline void footer(Canvas& c,std::string_view value,bool notification=false){
   const int baseline=notification?739:757;
-  if(advance(value,20)<=995){c.text(edge,baseline,20,value,muted);return;}
-  const auto pos=value.find(" https://");
-  if(pos!=std::string_view::npos){
-    label(c,edge,baseline-26,1120,value.substr(0,pos),20);
-    label(c,edge,baseline,995,value.substr(pos+1),20);
-  }else paragraph(c,edge,baseline-26,18,990,2,std::string(value),muted);
+  const auto lines=uitext::wrapPixels(value,contentWidth-132,20,2);
+  if(lines.empty())return;
+  const int first=baseline-(int(lines.size())-1)*26;
+  for(size_t i=0;i<lines.size();++i)
+    c.text(edge,first+int(i)*26,20,lines[i],muted);
 }
 inline void columnSeparator(Canvas& c,int i,int count) {
   if(i>0)c.alphaRect(columnRect(i,count).x-16,554,2,116,muted,36);
