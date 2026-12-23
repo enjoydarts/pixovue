@@ -34,26 +34,16 @@ The new device endpoints are `GET /v1/pixovue/scenes/earth`, `GET /v1/pixovue/sc
 
 Append the desired providers to the comma-separated `PIXOVUE_PROVIDERS` list in the existing Worker configuration. The provider IDs are `earth`, `air-quality`, `space-weather` and `satellite`. Air quality additionally requires `AIR_QUALITY_NONCOMMERCIAL_CONFIRMED=true` for the free public endpoint. Satellite requires `SATELLITE_USAGE_CONFIRMED=true` and an explicitly configured, existing object-storage bucket. Set `PIXOVUE_ASSETS_R2_BUCKET` to use one private Pixovue asset bucket for both the satellite and infrastructure logo caches. The per-provider settings `PIXOVUE_EARTH_R2_BUCKET` and `INFRA_R2_BUCKET` remain supported. The two caches use separate `earth/satellite/` and `infra/logos/` object prefixes and limit their cleanup to their own prefixes. Satellite image IDs are content-addressed, and the corresponding `/v1/pixovue/earth/assets/{id}.png` route uses the same device authentication as the JSON API.
 
-### Public source validation
+### Public source behavior
 
-The following public GET checks were made on 2026-12-23 (approximately 06:04–06:14 UTC). Response sizes describe a single sample, before normalization. The public fixtures are independent synthetic data.
+Live feed responses and their availability change over time, so published values and payload sizes are not treated as fixed specifications. Pixovue normalizes the public feeds into bounded, authenticated scene responses:
 
-| Feed | HTTP status | Sample size | Product coverage |
-| --- | ---: | ---: | --- |
-| EONET open events (30 days), GeoJSON | 200 | 712,506 B | 600 features returned, bounded coverage |
-| Open-Meteo Air Quality (CAMS global) | 200 | 4,357 B | 72 hourly forecast slots and seven variables |
-| Planetary Kp | 200 | 4,469 B | 58 reported time tags |
-| Kp forecast | 200 | 6,909 B | 81 report/estimate/forecast rows |
-| Solar wind speed summary | 200 | 59 B | Timestamped scalar summary |
-| Magnetic field summary | 200 | 60 B | Timestamped Bt and Bz GSM values |
-| GOES primary X-ray 1-day | 200 | 656,238 B | On-disk data reduced to a bounded series |
-| OVATION latest | 200 | 918,597 B | Model latitude/longitude grid |
-| GIBS WMTS DescribeDomains | 200 | 510 B | Himawari infrared 10-minute time dimension |
-| GIBS WMS GetMap | 200 | 352,513 B | 512 × 512 PNG, observation 05:10 UTC |
+- NASA EONET supplies GeoJSON events. The Worker selects a bounded set of recent representative events and marks partial coverage when the returned source set is incomplete.
+- Open-Meteo supplies CAMS global air-quality forecasts for the authorized rounded location. The scene retains separate forecast values and freshness information for AQI, PM2.5 and PM10.
+- NOAA SWPC supplies separate Kp, X-ray, solar-wind, magnetic-field and OVATION products. Each product keeps its own observation or forecast time and can be missing or stale independently.
+- NASA GIBS supplies bounded Himawari infrared imagery when the satellite provider is enabled and an existing object-storage bucket is configured. Pixovue requests the `Himawari_AHI_Band13_Clean_Infrared` layer in geographic EPSG:4326 with WMS 1.1.1 GetMap over 70°E–180°E and 55°S–55°N, after checking the advertised time domain. The image response labels its observation time, and the satellite scene remains available without an image. Follow the [GIBS acknowledgement](https://nasa-gibs.github.io/gibs-api-docs/) and [Earthdata data-use guidance](https://www.earthdata.nasa.gov/engage/open-data-services-software-policies/data-use-guidance), along with the original provider's terms.
 
-The satellite adapter uses the GIBS `Himawari_AHI_Band13_Clean_Infrared` layer, geographic EPSG:4326 and a bounded time-domain request followed by WMS 1.1.1 GetMap. The image bounding box is 70°E–180°E and 55°S–55°N. The first version displays the latest valid image. Three-hour frame playback is a planned extension. Use the [GIBS acknowledgement](https://nasa-gibs.github.io/gibs-api-docs/), the [Earthdata data-use guidance](https://www.earthdata.nasa.gov/engage/open-data-services-software-policies/data-use-guidance), and original-provider terms for third-party imagery. See [GIBS access basics](https://nasa-gibs.github.io/gibs-api-docs/access-basics/) for service specifications.
-
-An independent repeat of the public GET checks at approximately 06:34 UTC was normalized locally using the provider implementation. EONET returned 24 selected events from 600 features (6,435 B normalized). Air Quality returned 72 hourly points (5,666 B before adding additional hourly pollutant fields). Space Weather returned independent Kp, X-ray, solar wind, magnetic and 648-cell OVATION data (5,869 B). These are one-time validation results, without device credentials or production storage. All normalized payloads were below the 30 KB cache limit. The EONET response's content type did not match its valid GeoJSON body in this sample.
+The Worker caches normalized JSON snapshots. Satellite PNGs use the configured object-storage bucket and are kept outside D1. Collection cadence, upstream responses, and cache freshness depend on source availability and operator configuration.
 
 ### Smart Rotation
 

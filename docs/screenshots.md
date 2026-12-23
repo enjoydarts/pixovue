@@ -28,7 +28,13 @@ The training label is part of each rendered disaster screenshot; all alarm data 
 
 ![Synthetic Internet Health](screenshots/internet-health.png)
 
-Run `make preview-internet-health` to render the synthetic fixtures in RGB888 and RGB565 into `build/internet-health-preview/`. Use `world-synthetic-rgb888.svg` to recreate the world scene screenshot at 1280 × 800. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
+Run `make preview-internet-health` to render the synthetic fixtures in RGB888 and RGB565 into `build/internet-health-preview/`. Convert `world-synthetic-rgb888.svg` to the gallery PNG with Sharp. The preview uses the firmware scene renderer with host font approximation and includes a visible synthetic-data label.
+
+```sh
+mkdir -p build/screenshot-tools
+npm install --prefix build/screenshot-tools --no-save sharp@0.35.5
+node -e "require('./build/screenshot-tools/node_modules/sharp')('build/internet-health-preview/world-synthetic-rgb888.svg').png().toFile('docs/screenshots/internet-health.png')"
+```
 
 ### Earth, outdoor air quality and space weather
 
@@ -44,9 +50,15 @@ Run `make preview-internet-health` to render the synthetic fixtures in RGB888 an
 
 | Railway Monitor | Fuel Prices |
 | --- | --- |
-| ![Synthetic rail operator report and coverage](screenshots/transit.png) | ![Synthetic weekly fuel prices](screenshots/fuel-prices.png) |
+| ![Synthetic railway registry and sample operating report](screenshots/transit.png) | ![Synthetic weekly fuel prices](screenshots/fuel-prices.png) |
+| **Nationwide railway coverage** | **Regional railway list** |
+| ![Synthetic nationwide railway coverage](screenshots/transit-coverage.png) | ![Synthetic regional railway list](screenshots/transit-regional.png) |
+| **Saved railway favorites** | **Fuel price comparison** |
+| ![Synthetic saved railway favorites](screenshots/transit-favorites.png) | ![Synthetic prefectural fuel price comparison](screenshots/fuel-comparison.png) |
 | **Cost of Living** | **Outdoor Conditions** |
 | ![Synthetic price-statistic cards](screenshots/cost-of-living.png) | ![Synthetic outdoor model values](screenshots/outdoor-conditions.png) |
+| **Consumer Price Index** | **Retail price history** |
+| ![Synthetic CPI index and year-on-year series](screenshots/cpi.png) | ![Synthetic retail price history](screenshots/cost-history.png) |
 
 ## Regenerate
 
@@ -117,6 +129,17 @@ JS
 build/host/infra-preview build/daily-life-fixtures build/daily-life-preview --daily-life
 for scene in transit fuel-prices cost-of-living outdoor-conditions; do
   cp "build/daily-life-preview/${scene}-light-rgb888.png" "docs/screenshots/${scene}.png"
+done
+for entry in \
+  cpi:cost-cpi \
+  cost-history:cost-history \
+  fuel-comparison:fuel-comparison \
+  transit-regional:transit-local \
+  transit-coverage:transit-coverage \
+  transit-favorites:transit-favorites; do
+  name=${entry%%:*}
+  scene=${entry#*:}
+  cp "build/daily-life-preview/${scene}-light-rgb888.png" "docs/screenshots/${name}.png"
 done
 ```
 

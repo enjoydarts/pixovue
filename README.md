@@ -8,6 +8,8 @@
 Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, outdoor air quality, space weather, railway coverage, fuel prices, living costs and outdoor conditions. The display runs natively on the device and connects to an optional self-hosted API for live data.
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
+>
+> **Firmware source:** [`VERSION`](VERSION) on `main` currently reports **2.8.1**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
@@ -21,21 +23,25 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 | **Service status** | **World connectivity** |
 | ![Infrastructure services with synthetic statuses](docs/screenshots/services.png) | ![World map with synthetic outage and anomaly reports](docs/screenshots/world.png) |
 
-**Internet Health observations (synthetic)**
-
-![Synthetic RIPE Atlas communication observations](docs/screenshots/internet-health.png)
-
 | Earth Monitor | Air Quality |
 | --- | --- |
 | ![Synthetic global natural events](docs/screenshots/earth-events.png) | ![Synthetic outdoor air quality forecast](docs/screenshots/air-quality.png) |
 | **Space Weather** | **Day and night** |
 | ![Synthetic solar and geomagnetic conditions](docs/screenshots/space-weather.png) | ![Calculated geometric daylight map](docs/screenshots/earth-day-night.png) |
+| **Internet Health** | **Aurora forecast** |
+| ![Synthetic RIPE Atlas communication observations](docs/screenshots/internet-health.png) | ![Synthetic aurora forecast](docs/screenshots/space-aurora.png) |
 
 | Railway Monitor | Fuel Prices |
 | --- | --- |
-| ![Synthetic rail coverage and operating report](docs/screenshots/transit.png) | ![Synthetic weekly fuel price comparison](docs/screenshots/fuel-prices.png) |
+| ![Synthetic railway registry and sample operating report](docs/screenshots/transit.png) | ![Synthetic weekly fuel prices and history](docs/screenshots/fuel-prices.png) |
+| **Nationwide railway coverage** | **Regional railway list** |
+| ![Synthetic nationwide railway coverage](docs/screenshots/transit-coverage.png) | ![Synthetic regional railway list](docs/screenshots/transit-regional.png) |
+| **Saved railway favorites** | **Fuel price comparison** |
+| ![Synthetic saved railway favorites](docs/screenshots/transit-favorites.png) | ![Synthetic prefectural fuel price comparison](docs/screenshots/fuel-comparison.png) |
 | **Cost of Living** | **Outdoor Conditions** |
 | ![Synthetic official price series](docs/screenshots/cost-of-living.png) | ![Synthetic outdoor weather and seasonal WBGT state](docs/screenshots/outdoor-conditions.png) |
+| **Consumer Price Index** | **Retail price history** |
+| ![Synthetic CPI index and year-on-year series](docs/screenshots/cpi.png) | ![Synthetic retail price history](docs/screenshots/cost-history.png) |
 
 *Screenshots rendered by the firmware's scene renderer using synthetic values and events. Screens are 1280 × 800. [Reproduce the screenshots](docs/screenshots.md).*
 
@@ -62,7 +68,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
-- Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's railway registry and eligible operating reports, weekly fuel prices, official price statistics and outdoor weather conditions, with coverage and source status.
+- Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.
@@ -100,7 +106,7 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 
 ### Configure the device
 
-Swipe horizontally to change scenes, tap to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
+Swipe horizontally to change scenes, tap to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Settings have a main menu, previous/next page controls and a dedicated firmware update page. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
 
 `examples/defaults.json` shows the public settings format. It contains no credentials. Scenes, durations, brightness, night hours, rendering quality, and privacy preferences can be adjusted on the device.
 

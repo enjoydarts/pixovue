@@ -26,7 +26,7 @@ make fw-pixovue-d1001
 | `fw-pixovue-d1001-rgb565` | `build/PixovueD1001Rgb565/` | RGB565 fallback profile. |
 | `fw-pixovue-d1001-fixture` | `build/PixovueD1001Fixture/` | Offline synthetic display and development fixture. |
 
-The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. The build validates it and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. The manifest's `revision` remains the supported D1001 board revision; it is separate from the Pixovue firmware version. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
+The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. `main` currently builds source version **2.8.1**. The build validates the version and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. Build the current source locally or download its CI artifacts. OTA packages are published for tagged releases on [GitHub Releases](https://github.com/enjoydarts/pixovue/releases). The manifest's `revision` identifies the supported D1001 board revision. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
 
 ## Flash the D1001
 
@@ -50,7 +50,7 @@ CI artifacts are named `pixovue-d1001-<profile>-<VERSION>`. A `v<VERSION>` Git t
 Before flashing a downloaded ZIP, verify it from the extracted release directory:
 
 ```sh
-version=2.1.0  # Replace with the release you selected.
+version=2.4.0  # Replace with the tagged release you selected.
 sha256sum -c --ignore-missing SHA256SUMS.txt
 unzip "pixovue-d1001-v1-${version}.zip"
 cat "pixovue-d1001-v1-${version}/manifest.json"
@@ -111,7 +111,8 @@ These commands write the partition table and audio data only. Do not use whole-c
 - Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
 - Enable Earth Monitor, Air Quality and Space Weather independently in scene settings. Their subviews use on-screen tabs and controls. Smart Rotation is an opt-in normal-scene selection mode in Settings. See [the monitors guide](earth-air-space.md) for provider configuration and interpretation.
 - Enable Railway Monitor, Fuel Prices, Cost of Living and Outdoor Conditions independently in scene settings. Their availability depends on the deployment's configured sources. The [daily life monitors guide](daily-life-monitors.md) describes coverage, units, source conditions and the railway registry.
-- Hold for approximately 800 milliseconds to open Settings. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.
+- Hold for approximately 800 milliseconds to open Settings. The settings menu links to related pages, and the footer provides previous/next navigation. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.
+- Open the **Firmware Update** page in Settings to check and install a compatible tagged OTA release. USB recovery remains available for initial migration and recovery.
 - For the public settings format, see [`examples/defaults.json`](../examples/defaults.json).
 
 The display can show a clock locally. Live data requires Wi-Fi, an API endpoint and an appropriate device token. A self-hosted API must use a trusted HTTPS origin with a DNS hostname. The firmware supports distinct configured origins for a market backend and Pixovue ambient data.
