@@ -550,11 +550,21 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
                  valid[i] ? std::to_string(values[i]) + "件" : "—", i && values[i] ? amber : mint, true);
         }
         const int roadTop = panelY + metricH + 22;
-        const size_t shown = std::min<size_t>(d.trafficRoads.size(), compact ? 1 : height >= 780 ? 5 : 4);
-        c.text(m, roadTop, 23, "道路別の状況", foreground);
+        const size_t roadLimit = std::min<size_t>(d.trafficRoads.size(), compact ? 1 : height >= 780 ? 5 : 4);
+        const int detailTextPx = compact ? 12 : 17;
+        const int detailTextWidth = compact ? width - 2 * m - 36 : width - 2 * m - 175;
+        const auto detailLines = d.traffic.empty() ? std::vector<std::string>{} :
+          wrap(d.traffic, detailTextWidth * 2 / detailTextPx, 64);
+        const int detailLineStep = compact ? detailTextPx + 8 : detailTextPx + 18;
+        const int detailHeight = 42 + int(detailLines.size()) * detailLineStep;
+        const int rowH = height >= 780 ? 67 : 61;
+        const int rowTop = roadTop + 37;
+        size_t shown = roadLimit;
+        while (d.traffic.size() && shown && rowTop + int(shown) * rowH + 2 + detailHeight > height - 52)
+          --shown;
+        if (shown) c.text(m, roadTop, 23, "道路別の状況", foreground);
         if (d.trafficRoadTotal) c.text(width - m, roadTop, 17,
           std::to_string(shown) + "/" + std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
-        const int rowTop = roadTop + 37, rowH = height >= 780 ? 67 : 61;
         for (size_t i = 0; i < shown; ++i) {
           const auto& road = d.trafficRoads[i];
           const int y = rowTop + int(i) * rowH;
@@ -577,11 +587,18 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
           }
           if (!measure.empty()) c.text(width - m - 20, y + rowH / 2 + 6, 17, measure, mint, true);
         }
-        const int detailY = rowTop + int(shown) * rowH + 2;
+        const int detailY = (shown ? rowTop + int(shown) * rowH + 2 : roadTop);
         if (!d.traffic.empty()) {
           c.rect(m, detailY, width - 2 * m, height - detailY - 52, panel);
-          c.text(m + 18, detailY + 24, 16, "注目情報", amber);
-          paragraph(c, m + 150, detailY + 26, 17, width - 2 * m - 175, 2, d.traffic, foreground);
+          if (compact) {
+            c.text(m + 18, detailY + 20, 14, "注目情報", amber);
+            for (size_t i = 0; i < detailLines.size(); ++i)
+              c.text(m + 18, detailY + 42 + int(i) * detailLineStep, detailTextPx, detailLines[i], foreground);
+          } else {
+            c.text(m + 18, detailY + 24, 16, "注目情報", amber);
+            for (size_t i = 0; i < detailLines.size(); ++i)
+              c.text(m + 150, detailY + 26 + int(i) * detailLineStep, detailTextPx, detailLines[i], foreground);
+          }
         } else if (!shown) {
           const bool noEvents = !d.trafficCongestion && !d.trafficAccident && !d.trafficClosures &&
               d.trafficRestrictionCountValid && !d.trafficRestrictions;

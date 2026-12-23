@@ -127,6 +127,51 @@ int main() {
   render(c, SceneId::Traffic, fixture, 1280, 800);
   c.h = 720;
   render(c, SceneId::Traffic, fixture, 1280, 720);
+  fixture.traffic = "通行止め　高速道路・中央環状線　外回り\n"
+                    "東京都千代田区の入口から神奈川県横浜市の出口まで\n"
+                    "詳細　事故による複数車線規制、現場確認中\n"
+                    "遅延 123分　影響 45.6 km\n"
+                    "2026/12/23 23:59 確認";
+  const auto assertTrafficTextVisible = [&](int width, int height, int px, int textWidth, int textX) {
+    c.w = width;
+    c.h = height;
+    c.texts.clear();
+    render(c, SceneId::Traffic, fixture, width, height);
+    const auto lines = wrap(fixture.traffic, textWidth * 2 / px, 64);
+    assert(!lines.empty());
+    for (const auto& line : lines) {
+      assert(!line.empty() && (line.size() < 3 || line.substr(line.size() - 3) != "…"));
+      assert(std::any_of(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
+        return call.x == textX && call.px == px && call.value == line;
+      }));
+    }
+    const auto last = std::find_if(c.texts.begin(), c.texts.end(), [&](const Mock::TextCall& call) {
+      return call.x == textX && call.px == px && call.value == lines.back();
+    });
+    assert(last != c.texts.end() && last->y + px <= height - 52);
+  };
+  assertTrafficTextVisible(1280, 800, 17, 1280 - 160 - 175, 80 + 150);
+  assertTrafficTextVisible(1280, 720, 17, 1280 - 160 - 175, 80 + 150);
+  assertTrafficTextVisible(800, 480, 12, 800 - 160 - 36, 80 + 18);
+  const std::string maxBoundPlace(32, 'x');
+  const std::string maxBoundJapanese = [] {
+    std::string value;
+    for (int i = 0; i < 32; ++i) value += "東";
+    return value;
+  }();
+  fixture.traffic = "渋滞　常磐道 " + maxBoundPlace + "\n" + maxBoundJapanese + " → " + maxBoundJapanese +
+                    "\n遅延 99分　影響 45.6 km\n12/23 23:59 確認";
+  assertTrafficTextVisible(1280, 800, 17, 1280 - 160 - 175, 80 + 150);
+  assertTrafficTextVisible(1280, 720, 17, 1280 - 160 - 175, 80 + 150);
+  assertTrafficTextVisible(800, 480, 12, 800 - 160 - 36, 80 + 18);
+  fixture.traffic.clear();
+  c.texts.clear();
+  c.w = 1280;
+  c.h = 800;
+  render(c, SceneId::Traffic, fixture, 1280, 800);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "5/7路線";
+  }));
   fixture.trafficRoads.clear();
   fixture.trafficRoadTotal = 0;
   fixture.traffic.clear();
