@@ -6,10 +6,20 @@
 #include <iterator>
 #include <string>
 using namespace pixovue::internet_health;
+struct RenderCanvas : pixovue::Canvas {
+  std::vector<std::string> labels;
+  void fill(pixovue::Color) override {}
+  void rect(int,int,int,int,pixovue::Color) override {}
+  void line(pixovue::Point,pixovue::Point,pixovue::Color,int) override {}
+  void circle(pixovue::Point,int,pixovue::Color) override {}
+  void text(int,int,int,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);}
+};
 int main(){
   std::ifstream input("tests/fixtures/internet-health/synthetic.json");const std::string json((std::istreambuf_iterator<char>(input)),{});assert(!json.empty());
   Snapshot s;assert(decode(reinterpret_cast<const uint8_t*>(json.data()),json.size(),1797919800,s));assert(s.count==5&&s.synthetic&&s.partial);assert(!strcmp(s.countries[0].code,"JP"));assert(s.countries[0].v4.roots[0].hasP50&&s.countries[0].v4.roots[0].p50==22);assert(s.countries[0].v6.quality==Quality::Partial);assert(find(s,"BR")&&find(s,"BR")->v4.quality==Quality::Unknown);
   Snapshot stale;assert(decode(reinterpret_cast<const uint8_t*>(json.data()),json.size(),1797921001,stale)&&stale.stale);
+  RenderCanvas rendered;panelText(rendered,540,15,std::string(120,'9')+" probes · "+std::string(120,'A')+" ASNs",pixovue::rgb(0xffffff));
+  assert(rendered.labels.size()==1&&rendered.labels[0].find("…")!=std::string::npos&&rendered.labels[0].size()<200);
   auto makePartial=[&](const std::string& roots,bool fresh=false){std::string value=json;const auto family=value.find("\"v4\":{");assert(family!=std::string::npos);const auto quality=value.find("\"q\":1",family);assert(quality!=std::string::npos);if(!fresh)value.replace(quality,5,"\"q\":2");const auto rootKey=value.find("\"roots\":",family);assert(rootKey!=std::string::npos);const auto start=value.find('[',rootKey);const auto end=value.find("],\"lastKnownState\"",start);assert(start!=std::string::npos&&end!=std::string::npos);value.replace(start,end-start+1,roots);return value;};
   auto partialEmpty=makePartial("[]");Snapshot emptyRoots;assert(decode(reinterpret_cast<const uint8_t*>(partialEmpty.data()),partialEmpty.size(),1797919800,emptyRoots));assert(emptyRoots.countries[0].v4.quality==Quality::Partial&&emptyRoots.countries[0].v4.roots[0].measurement==0&&emptyRoots.countries[0].v4.roots[1].measurement==0&&emptyRoots.countries[0].v4.roots[2].measurement==0);
   auto partialFamily=makePartial("[[1004,20,15,4,45,45,17,null,1,0]]");Snapshot oneRoot;assert(decode(reinterpret_cast<const uint8_t*>(partialFamily.data()),partialFamily.size(),1797919800,oneRoot));assert(oneRoot.countries[0].v4.roots[0].measurement==0&&oneRoot.countries[0].v4.roots[1].measurement==1004&&oneRoot.countries[0].v4.roots[2].measurement==0);

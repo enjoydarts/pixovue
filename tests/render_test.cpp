@@ -83,6 +83,10 @@ int main() {
   fixture.series.fill(123);
   fixture.seriesCount = 20;
   render(c, SceneId::Markets, fixture, 1280, 720);
+  fixture.marketValid=true;fixture.marketValue=12345678.9;c.texts.clear();c.h=800;
+  render(c,SceneId::Markets,fixture,1280,800);
+  const auto largeMarket=std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call){return call.value=="12345678.90";});
+  assert(largeMarket!=c.texts.end()&&largeMarket->x==80&&largeMarket->px<=164);
   fixture.costValid = true;
   fixture.todayUsd = 0.42;
   fixture.monthUsd = 12.35;

@@ -99,7 +99,7 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
     if(!stale&&q.passiveStatus[0]&&strcmp(q.observationKind,"passive"))footer=std::string(!strcmp(q.passiveStatus,"responding")?"API実績あり":"実測異常")+" "+timestamp(q.passiveAt);
     c.text(x+16,y+174,18,footer,sub);
   }
-  if(important)c.text(32,h-62,22,std::string(important->name)+"　重大障害",rgb(0xee9294));
+  if(important)paragraph(c,32,h-62,20,500,1,std::string(important->name)+"　重大障害",rgb(0xee9294));
   if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
   c.text(w-32,h-28,20,"AWS　世界地図",accent,true);
 }
@@ -126,17 +126,17 @@ inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,s
     const auto& r=s.regions[offset+i];const int col=int(i%2),row=int(i/2),x=32+col*608,y=96+row*200;
     c.rect(x,y,592,188,panel);c.circle({x+30,y+35},12,severityColor(r.severity));
     paragraph(c,x+54,y+44,30,510,1,r.name,ink);c.text(x+54,y+75,20,r.id,sub);
-    c.text(x+20,y+123,29,awsRegionLabel(r),ink);
-    c.text(x+20,y+163,21,std::to_string(r.affected)+" 影響サービス　取得対象 "+std::to_string(r.covered),sub);
+    paragraph(c,x+20,y+123,27,548,1,awsRegionLabel(r),ink);
+    paragraph(c,x+20,y+163,19,395,1,std::to_string(r.affected)+" 影響サービス　取得対象 "+std::to_string(r.covered),sub);
     c.text(x+570,y+163,19,stale?"更新停止":qualityLabel(r.quality),sub,true);
   }
   if(s.regionCount>6){
     const auto& global=s.regions[6];c.text(32,h-62,20,std::string("グローバル　")+awsRegionLabel(global),severityColor(global.severity));
   }
-  if(s.regionCount>7&&s.regions[7].eventId[0])c.text(376,h-62,20,std::string("未特定　")+severityLabel(s.regions[7].severity),severityColor(s.regions[7].severity));
+  if(s.regionCount>7&&s.regions[7].eventId[0])paragraph(c,376,h-62,18,300,1,std::string("未特定　")+severityLabel(s.regions[7].severity),severityColor(s.regions[7].severity));
   if(s.regionCount>8){
     const Region* major=nullptr;for(size_t i=8;i<s.regionCount;++i)if(!strcmp(s.regions[i].severity,"major_outage")){major=&s.regions[i];break;}
-    if(offset==0){c.text(w-32,h-62,22,std::string("その他 ")+std::to_string(s.regionCount-8)+"地域　"+(major?"重大障害":"障害公表あり"),major?severityColor(major->severity):accent,true);}
+    if(offset==0){paragraph(c,w-390,h-62,18,358,1,std::string("その他 ")+std::to_string(s.regionCount-8)+"地域　"+(major?"重大障害":"障害公表あり"),major?severityColor(major->severity):accent);}
     else {c.text(w-32,h-62,22,nextAwsPage(offset,s.regionCount)?"次の地域一覧":"優先6地域に戻る",accent,true);}
   }
   c.text(w-32,h-28,22,"一覧に戻る",accent,true);
@@ -177,18 +177,18 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
     if(anomaly&&e.endedAt[0]&&!strcmp(e.verification,"UNVERIFIED"))state+="・未検証";
     std::string countries;for(size_t k=0;k<e.countryCount&&k<3;++k){if(k)countries+="/";countries+=e.countries[k];}
     const std::string when=timestamp(e.endedAt[0]?e.endedAt:e.updatedAt);
-    c.text(896,y+83,16,countries+"　"+state+"　"+when,sub);
+    paragraph(c,896,y+83,15,336,1,countries+"　"+state+"　"+when,sub);
   }
   const size_t active=std::count_if(rows,rows+count,[](const WorldRow& row){return !row.event->endedAt[0];});
   if(!count)c.text(896,172,20,country&&*country?"選択地域の公表なし":!strcmp(s.worldQuality,"fresh")?"対象の進行中・過去7日公表なし": "Radar情報を取得できていません",sub);
   const std::string countLabel="進行中公表 "+std::to_string(active)+"　終了7日 "+std::to_string(count-active);
-  c.text(880,690,19,countLabel,accent);
+  paragraph(c,880,690,17,300,1,countLabel,accent);
   if(count>5)c.text(w-32,690,18,std::to_string(offset/5+1)+" / "+std::to_string((count+4)/5),accent,true);
   c.circle({44,h-67},7,rgb(0xc74e55));c.text(58,h-62,18,"通信障害",sub);
   c.circle({202,h-67},7,rgb(0xf0d06a));c.text(216,h-62,18,"通信異常",sub);
   c.circle({360,h-67},7,rgb(0x9d8aef));c.text(374,h-62,18,"公式地域障害",sub);
   c.circle({560,h-67},7,rgb(0x7cbfb9));c.text(574,h-62,18,"終了7日以内",sub);
-  c.text(880,h-62,20,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
+  paragraph(c,880,h-62,18,340,1,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
   c.text(w-32,h-28,20,"一覧に戻る",accent,true);
 }
 inline int worldCardAt(int x,int y) {
@@ -211,20 +211,20 @@ inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   c.text(52,218,28,severityLabel(d.event.severity),severityColor(d.event.severity));
   c.text(52,255,21,phaseLabel(d.event.phase),sub);
   c.text(52,320,22,"経過時間",sub);c.text(52,374,48,elapsed(d.event),ink);
-  if(d.event.providerTimeLabel[0])paragraph(c,52,422,20,536,2,std::string("公表 ")+d.event.providerTimeLabel,sub);
-  else if(d.event.publishedDate[0])c.text(52,422,21,std::string("掲載 ")+d.event.publishedDate,sub);
-  else c.text(52,422,21,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),sub);
+  if(d.event.providerTimeLabel[0])paragraph(c,52,422,19,536,1,std::string("公表 ")+d.event.providerTimeLabel,sub);
+  else if(d.event.publishedDate[0])paragraph(c,52,422,19,536,1,std::string("掲載 ")+d.event.publishedDate,sub);
+  else paragraph(c,52,422,18,536,1,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),sub);
   c.text(52,474,21,"対象地域",sub);
   std::string region;for(size_t i=0;i<d.event.regionCount;++i){if(i)region+=" / ";region+=d.event.regions[i];}
   paragraph(c,52,514,23,536,2,region.empty()?"地域未特定":region,ink);
   c.text(52,577,21,"対象サービス",sub);
   std::string services;for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
   paragraph(c,52,613,23,536,2,services.empty()?"対象未確認":services,ink);
-  if(d.event.sourceUrl[0])paragraph(c,52,674,18,536,1,d.event.sourceUrl,sub);
+  if(d.event.sourceUrl[0])paragraph(c,52,674,16,536,1,d.event.sourceUrl,sub);
   c.text(648,141,30,"更新履歴",ink);
   for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
     const int y=186+int(i)*166;c.text(648,y,21,timestamp(d.updates[i].at),accent);
-    paragraph(c,648,y+36,22,w-696,4,d.updates[i].text,ink);
+    paragraph(c,648,y+36,20,w-696-48,4,d.updates[i].text,ink);
     if(i<2)c.line({648,y+142},{w-52,y+142},rgb(0x34495b),1);
   }
   if(d.nextCursor[0])c.text(w-32,h-62,22,"次の更新",accent,true);

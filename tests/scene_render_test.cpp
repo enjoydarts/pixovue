@@ -1,5 +1,6 @@
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
+#include "SmoothFont.hpp"
 #include <array>
 #include <cassert>
 #include <array>
@@ -46,6 +47,12 @@ int main() {
   const Rect firstTab=rowButton(tabs,0,3),lastTab=rowButton(tabs,2,3);
   assert(firstTab.x==32&&lastTab.x+lastTab.w==1248);
   assert(tabAt(32,704,3)==0&&tabAt(434,704,3)==-1&&tabAt(1247,704,3)==2&&tabAt(1248,704,3)==-1);
+  for(const std::string& label:{std::string(48,'W'),std::string("生鮮食品及びエネルギーを除く総合指数の長い表示サンプル"),std::string("長い Latin WM blend with Japanese 表示サンプル")}){
+    const auto fitted=fitText(label,128);
+    const auto measured=aa::SmoothFont::measureScaled(fitted.value,fitted.size,aa::SmoothFont::kUiSize);
+    assert(measured.complete?measured.advance<=108:conservativeTextAdvance(fitted.value,fitted.size)<=108);
+    assert(fitted.size>=16&&fitted.value.size()<=label.size());
+  }
   const equalearth::Viewport projection(824,412);
   for(double latitude:{-90.0,-60.0,-23.4,0.0,36.2,60.0,90.0}){
     const auto projected=equalearth::atLatitude(latitude);
@@ -145,9 +152,11 @@ int main() {
 
   auto fuel=std::make_unique<dailydata::FuelPrices>();
   fuel->meta.expiresAt=now-1;
-  fuel->productCount=1;fuel->products[0].product=dailydata::FuelKind::Regular;
-  fuel->products[0].value=171;fuel->products[0].valueValid=true;
-  std::strcpy(fuel->products[0].unit,"円/L");
+  fuel->productCount=fuel->nationalCount=4;
+  constexpr dailydata::FuelKind fuelKinds[]={dailydata::FuelKind::Regular,dailydata::FuelKind::Premium,dailydata::FuelKind::Diesel,dailydata::FuelKind::Kerosene};
+  constexpr double fuelMax[]={171,500,500,10000};
+  for(size_t i=0;i<4;++i){fuel->products[i].product=fuel->national[i].product=fuelKinds[i];fuel->products[i].value=fuel->national[i].value=fuelMax[i];fuel->products[i].valueValid=fuel->national[i].valueValid=true;
+    std::strcpy(fuel->products[i].unit,i==3?"円/18L":"円/L");std::strcpy(fuel->national[i].unit,i==3?"円/18L":"円/L");}
   daily_render::FuelUi fuelUi;
   fuelUi.product=0;assert(!daily_render::touchFuel(fuelUi,355,350));
   assert(daily_render::touchFuel(fuelUi,363,350)&&fuelUi.product==1);
@@ -158,6 +167,14 @@ int main() {
   daily_render::fuelPrices(fuelCanvas,*fuel,fuelUi,now,false);
   assert(fuelCanvas.hasRect(780,397,135,40)&&fuelCanvas.hasRect(1066,397,134,40));
   assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
+  for(int i=0;i<4;++i){daily_render::FuelUi maxUi;maxUi.product=i;RecordingCanvas maxCanvas;daily_render::fuelPrices(maxCanvas,*fuel,maxUi,now,false);
+    const std::string value=i==3?"10000":i==0?"171.0":"500.0";const std::string unit=i==3?"円/18L":"円/L";
+    assert(maxCanvas.hasTextAt(value,270)&&maxCanvas.hasTextAt(unit,270));
+    assert(std::any_of(maxCanvas.texts.begin(),maxCanvas.texts.end(),[&](const auto& text){return text.x==500&&text.y==270&&text.value==unit;}));
+    assert(maxCanvas.hasTextAt(value,206));
+    assert(80+aa::SmoothFont::measureScaled(value,112,aa::SmoothFont::kClockSize).advance+24<=500);
+    assert(680+aa::SmoothFont::measureScaled(value,48,aa::SmoothFont::kUiSize).advance+24<=900);
+  }
   assert(daily_render::touchFuel(fuelUi,1050,356)&&fuelUi.product==3);
   assert(daily_render::touchFuel(fuelUi,875,415)&&fuelUi.period==0);
 
@@ -177,7 +194,16 @@ int main() {
   assert(daily_render::touchCost(*costData,costUi,870,290)&&costUi.period==0);
   costUi.view=1;RecordingCanvas retailTrend;
   daily_render::cost(retailTrend,*costData,costUi,now,true);
-  assert(retailTrend.hasRect(80,340,1120,310));
+  assert(retailTrend.hasRect(80,365,1120,285));
+  std::strcpy(card.surveyMethod,"長い調査方法の説明を安全に折り返すための合成ストレス表示テキスト");
+  std::strcpy(card.itemLabel,"東京都中央卸売市場の長い商品名称と追加説明を含む合成データ表示サンプル");
+  card.value=999999999;card.valueValid=true;
+  RecordingCanvas longRetail;daily_render::cost(longRetail,*costData,costUi,now,true);
+  const auto longTitle=std::find_if(longRetail.texts.begin(),longRetail.texts.end(),[](const auto& row){return row.x==80&&row.y==229;});
+  assert(longTitle!=longRetail.texts.end());
+  const auto titleMetrics=aa::SmoothFont::measureScaled(longTitle->value,longTitle->size,aa::SmoothFont::kUiSize);
+  assert(titleMetrics.complete&&titleMetrics.advance<=530);
+  assert(longRetail.hasTextAt("長い調査方法",334)&&!longRetail.hasTextAt("長い調査方法",269));
   costData->cpiSeriesCount=1;auto& cpi=costData->cpiSeries[0];std::strcpy(cpi.seriesId,"estat:monthly:all");
   std::strcpy(cpi.itemLabel,"総合");std::strcpy(cpi.unit,"2025年=100");std::strcpy(cpi.geographyLabel,"全国");
   std::strcpy(cpi.surveyMethod,"消費者物価指数");cpi.value=111.2;cpi.valueValid=true;cpi.yearOverYearPct=2.8;cpi.yearOverYearValid=true;

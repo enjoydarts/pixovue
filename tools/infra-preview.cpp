@@ -194,6 +194,17 @@ static bool dailyLifeScreenshots(const std::string& input,const std::string& out
       constexpr const char* names[]={"fuel-prices","fuel-comparison"};
       if(!save(p,names[view]))return false;
     }
+    constexpr dailydata::FuelKind kinds[]={dailydata::FuelKind::Regular,dailydata::FuelKind::Premium,dailydata::FuelKind::Diesel,dailydata::FuelKind::Kerosene};
+    constexpr const char* labels[]={"レギュラー","ハイオク","軽油","灯油"};
+    constexpr double limits[]={500,500,500,10000};
+    for(int product=0;product<4;++product){auto edge=*fuel;edge.productCount=edge.nationalCount=4;
+      for(int i=0;i<4;++i){edge.products[i].product=edge.national[i].product=kinds[i];edge.products[i].value=edge.national[i].value=limits[i];edge.products[i].valueValid=edge.national[i].valueValid=true;
+        strlcpy(edge.products[i].label,labels[i],sizeof(edge.products[i].label));strlcpy(edge.national[i].label,labels[i],sizeof(edge.national[i].label));
+        strlcpy(edge.products[i].unit,i==3?"円/18L":"円/L",sizeof(edge.products[i].unit));strlcpy(edge.national[i].unit,i==3?"円/18L":"円/L",sizeof(edge.national[i].unit));}
+      Preview p(low);daily_render::FuelUi ui;ui.product=product;daily_render::fuelPrices(p,edge,ui,now,dark);
+      constexpr const char* names[]={"fuel-regular-max","fuel-premium-max","fuel-diesel-max","fuel-kerosene-max"};
+      if(!save(p,names[product]))return false;
+    }
     for(int view=0;view<3;++view){
       Preview p(low);daily_render::CostUi ui;ui.view=view;
       daily_render::cost(p,*cost,ui,now,dark);

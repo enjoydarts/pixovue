@@ -1,14 +1,16 @@
 #include "InfraRender.hpp"
 #include <cassert>
 #include <cstring>
+#include <tuple>
 using namespace pixovue::infra;
 struct DetailCanvas : pixovue::Canvas {
   std::vector<std::string> labels;
+  std::vector<std::tuple<int,int,int,std::string>> draws;
   void fill(pixovue::Color) override {}
   void rect(int,int,int,int,pixovue::Color) override {}
   void line(pixovue::Point,pixovue::Point,pixovue::Color,int) override {}
   void circle(pixovue::Point,int,pixovue::Color) override {}
-  void text(int,int,int,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);}
+  void text(int x,int y,int px,std::string_view label,pixovue::Color,bool,bool) override {labels.emplace_back(label);draws.emplace_back(x,y,px,label);}
   bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
 };
 int main(){
@@ -86,6 +88,10 @@ int main(){
   renderDetailPending(canvas,1280,800);
   assert(canvas.has("障害の詳細")&&canvas.has("詳細を読み込んでいます")&&canvas.has("戻る"));
   assert(!canvas.has("世界の通信障害"));
+  canvas.labels.clear();canvas.draws.clear();
+  std::string longLabel(180,'W');paragraph(canvas,32,100,18,300,1,longLabel,sub);
+  assert(canvas.draws.size()==1&&std::get<0>(canvas.draws[0])==32&&std::get<1>(canvas.draws[0])==100);
+  assert(std::get<3>(canvas.draws[0]).size()<longLabel.size()&&std::get<3>(canvas.draws[0]).find("…")!=std::string::npos);
   canvas.labels.clear();renderDetailPending(canvas,1280,800,true);
   assert(canvas.has("詳細を取得できませんでした")&&canvas.has("戻る"));
   Snapshot worldHistory{};worldHistory.eventCount=3;

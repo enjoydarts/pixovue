@@ -5,6 +5,7 @@
 #include "DisasterMap.hpp"
 #include "SolarTerminator.hpp"
 #include "EqualEarthProjection.hpp"
+#include "SmoothFont.hpp"
 #include "render.hpp"
 #include <array>
 #include <cmath>
@@ -68,9 +69,36 @@ inline void heading(Canvas& c, const Palette& p, const char* title, const char* 
   c.text(32, 51, 36, title, p.ink);
   c.text(32, 86, 20, subtitle, p.muted);
 }
+struct FittedText {std::string value;int size=22;};
+inline size_t utf8ScalarLength(unsigned char lead){return lead<0x80?1:lead<0xe0?2:lead<0xf0?3:4;}
+inline int conservativeTextAdvance(std::string_view value,int size){
+  int advance=0;
+  for(size_t at=0;at<value.size();){const auto lead=static_cast<unsigned char>(value[at]);const size_t bytes=std::min(utf8ScalarLength(lead),value.size()-at);
+    advance+=bytes==1?size:bytes==4?size*2:size;at+=bytes;}
+  return advance;
+}
+inline FittedText fitText(std::string_view label,int width,int preferred=22,int minimum=16,int horizontalPadding=20) {
+  const int available=std::max(0,width-horizontalPadding);
+  for(int size=preferred;size>=minimum;--size){
+    const auto metrics=aa::SmoothFont::measureScaled(label,size,aa::SmoothFont::kUiSize);
+    if(metrics.complete&&metrics.advance<=available)return {std::string(label),size};
+    if(!metrics.complete&&conservativeTextAdvance(label,size)<=available)return {std::string(label),size};
+  }
+  constexpr std::string_view ellipsis="…";
+  std::string fitted;int used=0;const int ellipsisWidth=aa::SmoothFont::measureScaled(ellipsis,minimum,aa::SmoothFont::kUiSize).advance;
+  for(size_t at=0;at<label.size();){const auto lead=static_cast<unsigned char>(label[at]);const size_t bytes=std::min(utf8ScalarLength(lead),label.size()-at);
+    const auto next=label.substr(at,bytes);const auto nextMetrics=aa::SmoothFont::measureScaled(next,minimum,aa::SmoothFont::kUiSize);
+    const int width=nextMetrics.complete?nextMetrics.advance:conservativeTextAdvance(next,minimum);
+    if(used+width+ellipsisWidth>available)break;
+    fitted.append(next);used+=width;at+=bytes;
+  }
+  if(!label.empty()&&fitted.size()<label.size()&&ellipsisWidth<=available)fitted+=ellipsis;
+  return {std::move(fitted),minimum};
+}
 inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool selected) {
   c.rect(b.x, b.y, b.w, b.h, selected ? p.accent : p.grid);
-  c.text(b.x+b.w/2, b.y+b.h/2+7, 22, label, selected ? rgb(0x10252b) : p.ink, false, true);
+  const auto fitted=fitText(label,b.w);
+  c.text(b.x+b.w/2, b.y+b.h/2+fitted.size/3, fitted.size, fitted.value, selected ? rgb(0x10252b) : p.ink, false, true);
 }
 template <size_t N>
 inline void tabBar(Canvas& c, const Palette& p, const char* const (&labels)[N], int selected) {
@@ -425,7 +453,7 @@ inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeath
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);
   c.text(53,245,82,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?rgb(0xe7a45d):p.ink);
   c.text(53,285,20,kp?kpKind(s.kp.kind):"未取得",p.muted);
-  c.text(53,311,17,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
+  paragraph(c,53,311,15,278,1,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
   c.text(32,365,26,"Kp 過去48時間・予報",p.ink);
   std::array<ChartPoint,2*scenedata::kSpaceSeries> kpSeries{};
   size_t count=0;

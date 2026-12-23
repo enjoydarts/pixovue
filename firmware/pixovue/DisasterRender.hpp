@@ -127,7 +127,7 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
                              bool evacuate, HistoryTime historyTime) {
   const auto ink=rgb(0xe5eef8),sub=rgb(0x9fb7c9),accent=rgb(0x64ddce),panel=rgb(0x172a3b);
   c.text(42,87,38,"津波情報",ink);if(selected)c.text(1220,87,20,std::string("発表 ")+historyTime(selected->reportedAt),sub,true);c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
-  c.text(50,156,34,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
+  paragraph(c,50,156,34,evacuate?700:1150,1,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
   if(evacuate)c.text(1225,152,27,"海岸や川から離れ、高い所へ避難",rgb(0xffc1b2),true);
   const disaster_map::Rect map{30,194,736,465};
   disaster_map::renderBase(c, viewport, map, coasts);
@@ -137,9 +137,7 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   c.text(807,432,23,"観測情報 / 観測地点",sub);c.text(807,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
   c.text(807,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
   actionButton(c,795,545,445,48,"全国の発表情報一覧",accent,rgb(0x263546),23);
-  c.text(807,605,23,"大津波警報",rgb(0xd394ff));c.text(1220,605,23,std::to_string(counts[3])+" 区",ink,true);
-  c.text(807,635,23,"津波警報",rgb(0xf16b6d));c.text(1220,635,23,std::to_string(counts[2])+" 区",ink,true);
-  c.text(807,665,23,"津波注意報",rgb(0xffda66));c.text(1220,665,23,std::to_string(counts[1])+" 区",ink,true);
+  c.text(807,645,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
   c.rect(30,667,150,43,panel);c.text(105,697,25,"全国",accent,false,true);c.text(206,696,23,"紫 大津波　赤 警報　黄 注意報",sub);c.text(735,696,18,connected?"受信中":"更新停止",sub,true);
   c.rect(785,679,145,31,panel);c.text(857,703,22,"消音",ink,false,true);
   c.rect(935,679,145,31,panel);c.text(1007,703,22,"既読",ink,false,true);
@@ -159,7 +157,7 @@ inline void renderTyphoonMap(Canvas& c, const ambient::TyphoonStorm& storm, Hist
     disaster_map::renderRadius(c,viewport,map,center,p.warningRadius,rgb(0xf3be67),2);
     disaster_map::renderMarker(c,viewport,map,center,i==0);
   }
-  c.text(800,185,30,std::string(storm.number)+"　"+storm.name,ink);c.text(800,225,24,storm.classification,sub);
+  paragraph(c,800,185,30,440,1,std::string(storm.number)+"　"+storm.name,ink);paragraph(c,800,225,24,440,1,storm.classification,sub);
   for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];c.text(800,276+int(i)*62,22,std::string(p.label)+"　"+historyTime(p.at),sub);c.text(800,302+int(i)*62,23,p.center,ink);}
   c.text(42,695,20,"水色 予報円　赤 暴風域　黄 暴風警戒域",sub);
   c.rect(1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"台風本文",ink,false,true);navigation(c, 1);

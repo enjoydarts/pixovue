@@ -377,7 +377,9 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       c.fill(nightTheme ? rgb(0x09131f) : rgb(0x142837));
       c.text(m, 108, 36, d.marketName, white);
       c.text(width - m, 108, 30, d.marketObserved + " " + d.marketStatus, white, true);
-      c.text(m, height / 2 - 45, 190, d.marketValid ? number(d.marketValue, 2) : "—", white);
+      const std::string marketValue=d.marketValid?number(d.marketValue,2):"—";
+      const int marketSize=std::min(190,std::max(48,(width-2*m)*100/(62*int(marketValue.size()))));
+      c.text(m, height / 2 - 45, marketSize, marketValue, white);
       const auto movement = !d.marketChangeValid     ? rgb(0xb8cbd9)
                             : d.marketChangePct >= 0 ? green
                                                      : rgb(0xf99b80);
