@@ -13,6 +13,7 @@ export default defineConfig(({mode})=>{
   const earthBucket=assetBucket??process.env.PIXOVUE_EARTH_R2_BUCKET;
   const logoBucket=assetBucket??process.env.INFRA_R2_BUCKET;
   const dailyMaffEnabled=enabled('maff-vegetable')&&process.env.MAFF_PDL_CONFIRMED==='true';
+  const dailyFuelEnabled=enabled('fuel-price-csv')&&process.env.FUEL_PRICE_CSV_CC_BY_CONFIRMED==='true';
   const dailyCpiEnabled=enabled('estat-cpi')&&process.env.ESTAT_CPI_CONFIRMED==='true'&&Boolean(process.env.ESTAT_CPI_APP_ID);
   const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
   const dailyTransitAutoEnabled=enabled('daily-transit-auto');
@@ -22,7 +23,7 @@ export default defineConfig(({mode})=>{
   const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
-  const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
+  const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||dailyFuelEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
   const geologkitNeeded=enabled('journey')||(needsLocation&&locationSource==='geologkit');
   const vistinkNeeded=enabled('indoor')||(needsLocation&&locationSource==='vistink');
   return {worker:{
@@ -49,6 +50,7 @@ export default defineConfig(({mode})=>{
       PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),
+      PIXOVUE_DAILY_FUEL_ENABLED:bindings.text(String(dailyFuelEnabled)),
       PIXOVUE_DAILY_CPI_ENABLED:bindings.text(String(dailyCpiEnabled)),
       ESTAT_CPI_CONFIRMED:bindings.text(String(dailyCpiEnabled)),
       ESTAT_CPI_APP_ID:dailyCpiEnabled?bindings.secret():undefined,

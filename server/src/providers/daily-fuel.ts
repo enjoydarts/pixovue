@@ -1,9 +1,12 @@
-import { boundedText,boundedArray,boundedCount,finiteValue,isIsoDate,normalizeSourceMeta,objectValue,type DailyFuelPayload,type DailyFuelPoint,type DailyProductId,type DailyStatus } from './daily-life-contract.ts';
+import { boundedText,boundedArray,finiteValue,isIsoDate,normalizeSourceMeta,objectValue,type DailyFuelPayload,type DailyFuelPoint,type DailyProductId,type DailyStatus } from './daily-life-contract.ts';
 
 const PRODUCT_IDS:DailyProductId[]=['regular','premium','diesel','kerosene'];
 const LABELS:Record<DailyProductId,string>={regular:'レギュラー',premium:'ハイオク',diesel:'軽油',kerosene:'灯油'};
 const PRODUCT_UNITS:Record<DailyProductId,Set<string>>={regular:new Set(['円/L']),premium:new Set(['円/L']),diesel:new Set(['円/L']),kerosene:new Set(['円/18L','円/L'])};
 const statuses=new Set<DailyStatus>(['fresh','stale','unavailable','disabled','out_of_coverage','out_of_season','unknown']);
+export const FUEL_SOURCE_ID='fuel-retail-csv';
+export const FUEL_ATTRIBUTION='ガソリン価格.com（資源エネルギー庁「石油製品価格調査」にもとづく集計） CC BY 4.0 https://gasoline-kakaku.com/data/';
+export const FUEL_SOURCE_PAGE='https://gasoline-kakaku.com/data/';
 const status=(value:unknown):DailyStatus=>typeof value==='string'&&statuses.has(value as DailyStatus)?value as DailyStatus:'unknown';
 const prefectureCode=(value:unknown):string|null=>typeof value==='string'&&/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(value)?value:null;
 function product(value:unknown):DailyFuelPoint|null{
