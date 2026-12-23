@@ -121,11 +121,15 @@ struct FuelPrices {
   uint8_t historyCount = 0;
 };
 
-struct CostPoint { int64_t periodStart = 0, periodEnd = 0; double value = 0; bool valueValid = false; };
+struct CostPoint {
+  int64_t periodStart = 0, periodEnd = 0;
+  double value = 0, yearOverYearPct = 0;
+  bool valueValid = false, yearOverYearValid = false;
+};
 struct PricePoint {
   char seriesId[65]{}, itemLabel[97]{}, geographyId[33]{}, geographyLabel[97]{}, unit[33]{}, surveyMethod[97]{};
-  double value = 0;
-  bool valueValid = false, baseYearValid = false;
+  double value = 0, yearOverYearPct = 0;
+  bool valueValid = false, yearOverYearValid = false, baseYearValid = false;
   Frequency frequency = Frequency::Weekly;
   uint16_t baseYear = 0;
   int64_t periodStart = 0, periodEnd = 0;
@@ -339,6 +343,7 @@ inline bool pricePoint(JsonVariantConst value, int64_t now, PricePoint& output) 
   p.frequency=!std::strcmp(frequency,"daily")?Frequency::Daily:!std::strcmp(frequency,"weekly")?Frequency::Weekly:Frequency::Monthly;
   if(!row["baseYear"].isNull()) {if(!row["baseYear"].is<uint16_t>()||row["baseYear"].as<uint16_t>()<1900||row["baseYear"].as<uint16_t>()>2200)return false;p.baseYear=row["baseYear"].as<uint16_t>();p.baseYearValid=true;}
   if(!nullableNumber(row["value"],0,1e9,p.value,p.valueValid))return false;
+  if(!row["yearOverYearPct"].isNull()&&!nullableNumber(row["yearOverYearPct"],-1000,1000,p.yearOverYearPct,p.yearOverYearValid))return false;
   output=p; return true;
 }
 inline bool event(JsonVariantConst value, int64_t now, RailEvent& output) {
@@ -452,6 +457,7 @@ inline bool compactHistory(JsonVariantConst value,size_t max,CostPoint* output,u
   size_t n=0;if(!readArrayCount(value,max,n))return false;int64_t previous=0;
   for(size_t i=0;i<n;++i){auto row=value[i];CostPoint point{};
     if(!row.is<JsonObjectConst>()||!isoDate(row["periodEnd"],point.periodEnd)||!nullableNumber(row["value"],0,1e9,point.value,point.valueValid)||
+       (!row["yearOverYearPct"].isNull()&&!nullableNumber(row["yearOverYearPct"],-1000,1000,point.yearOverYearPct,point.yearOverYearValid))||
        (previous&&point.periodEnd<=previous))return false;
     previous=point.periodEnd;output[i]=point;
   }

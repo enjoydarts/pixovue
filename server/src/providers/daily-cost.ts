@@ -12,19 +12,23 @@ function point(value:unknown,now:Date):DailyPricePoint|null{
   const amount=row.value===null?null:finiteValue(row.value,0,1e9);if(row.value!==null&&amount===null)return null;
   const baseYear=row.baseYear;
   if(baseYear!==undefined&&(typeof baseYear!=='number'||!Number.isInteger(baseYear)||baseYear<1900||baseYear>2200))return null;
+  const yoy=row.yearOverYearPct===undefined||row.yearOverYearPct===null?null:finiteValue(row.yearOverYearPct,-1000,1000);
+  if(row.yearOverYearPct!==undefined&&row.yearOverYearPct!==null&&yoy===null)return null;
   return {seriesId,itemLabel,geographyId,geographyLabel,value:amount===null?null:Math.round(amount*1000)/1000,unit,
-    frequency:row.frequency,periodStart:row.periodStart,periodEnd:row.periodEnd,surveyMethod,...(baseYear===undefined?{}:{baseYear}),meta};
+    frequency:row.frequency,periodStart:row.periodStart,periodEnd:row.periodEnd,surveyMethod,...(baseYear===undefined?{}:{baseYear}),yearOverYearPct:yoy===null?null:Math.round(yoy*1000)/1000,meta};
 }
 function points(value:unknown,limit:number,now:Date):DailyPricePoint[]{
   const seen=new Set<string>();return boundedArray(value,limit,item=>point(item,now)).filter(item=>{
     const key=`${item.seriesId}\0${item.geographyId}\0${item.periodEnd}`;if(seen.has(key))return false;seen.add(key);return true;
   }).sort((a,b)=>a.periodEnd.localeCompare(b.periodEnd));
 }
-function seriesHistory(value:unknown,limit:number):Array<{periodEnd:string;value:number|null}>{
+function seriesHistory(value:unknown,limit:number):Array<{periodEnd:string;value:number|null;yearOverYearPct:number|null}>{
   return boundedArray(value,Math.min(120,limit*2),item=>{
     const row=objectValue(item);if(!row||!isIsoDate(row.periodEnd))return null;
     const amount=row.value===null?null:finiteValue(row.value,0,1e9);if(row.value!==null&&amount===null)return null;
-    return {periodEnd:row.periodEnd,value:amount===null?null:Math.round(amount*1000)/1000};
+    const yoy=row.yearOverYearPct===undefined||row.yearOverYearPct===null?null:finiteValue(row.yearOverYearPct,-1000,1000);
+    if(row.yearOverYearPct!==undefined&&row.yearOverYearPct!==null&&yoy===null)return null;
+    return {periodEnd:row.periodEnd,value:amount===null?null:Math.round(amount*1000)/1000,yearOverYearPct:yoy===null?null:Math.round(yoy*1000)/1000};
   }).filter((item,index,all)=>all.findIndex(other=>other.periodEnd===item.periodEnd)===index).sort((a,b)=>a.periodEnd.localeCompare(b.periodEnd)).slice(-limit);
 }
 

@@ -12,6 +12,7 @@ import { fetchSpaceWeather } from './providers/space-weather.ts';
 import { dailyLifeFixture,selectDailyLifeFixture } from './providers/daily-life-fixtures.ts';
 import { readDailyTransitRegistry } from './providers/daily-transit-registry.ts';
 import { fetchMaffVegetableWholesale,isSupportedMaffVegetable } from './providers/daily-cost-source.ts';
+import { CPI_SERIES,fetchEstatCpi } from './providers/daily-cpi.ts';
 import { dailyOutdoorFromWeather } from './providers/daily-outdoor.ts';
 import { refreshSatellite, readSatelliteAsset, type SatelliteEnv } from './providers/satellite.ts';
 import { readAuthorizedLocation } from './providers/location.ts';
@@ -58,6 +59,8 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     AIR_QUALITY_NONCOMMERCIAL_CONFIRMED?: string;
     PIXOVUE_SPACE_WEATHER_ENABLED?: string;
     PIXOVUE_DAILY_MAFF_ENABLED?: string;
+    PIXOVUE_DAILY_CPI_ENABLED?: string;
+    ESTAT_CPI_APP_ID?: string;
     PIXOVUE_DAILY_OUTDOOR_ENABLED?: string;
     PIXOVUE_DAILY_TRANSIT_AUTO_ENABLED?: string;
     PIXOVUE_SATELLITE_ENABLED?: string;
@@ -386,7 +389,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     const prefecture=url.searchParams.get('prefecture'),product=url.searchParams.get('product'),seriesId=url.searchParams.get('seriesId');
     if(scene==='transit'&&(region!==null&&!/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(region)||page!==null&&!/^\d{1,4}$/.test(page)||favorites!==null&&new TextEncoder().encode(favorites).length>520||auto!==null&&auto!=='0'&&auto!=='1'))return json({error:'bad_query'},400);
     if(scene==='fuel_prices'&&(prefecture!==null&&!/^(0[1-9]|[1-3][0-9]|4[0-7])$/.test(prefecture)||product!==null&&!['regular','premium','diesel','kerosene'].includes(product)))return json({error:'bad_query'},400);
-    if(scene==='cost_of_living'&&seriesId!==null&&((!seriesId.startsWith('maff:tokyo-central:vegetable:')||!isSupportedMaffVegetable(seriesId.slice('maff:tokyo-central:vegetable:'.length)))&&!(env.MODE==='fixture'&&seriesId.startsWith('synthetic-'))||new TextEncoder().encode(seriesId).byteLength>96))return json({error:'bad_query'},400);
+    if(scene==='cost_of_living'&&seriesId!==null&&((!seriesId.startsWith('maff:tokyo-central:vegetable:')||!isSupportedMaffVegetable(seriesId.slice('maff:tokyo-central:vegetable:'.length)))&&!CPI_SERIES.some(item=>item.id===seriesId)&&!(env.MODE==='fixture'&&seriesId.startsWith('synthetic-'))||new TextEncoder().encode(seriesId).byteLength>96))return json({error:'bad_query'},400);
     if(env.MODE==='fixture'){
       const fixture=dailyLifeFixture(scene,now);if(!fixture)return json(unavailable(`daily-life:${scene}`,now));
       const selected=selectDailyLifeFixture(fixture,scene,url.searchParams);
@@ -397,15 +400,29 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       const result=readDailyTransitRegistry(now,{region:resolvedRegion,page,favoriteRouteIds:favorites});
       return result?await cachedSceneResponse(request,result):json({error:'selection_not_found'},404);
     }
-    if(scene==='cost_of_living'&&env.PIXOVUE_DAILY_MAFF_ENABLED==='true'&&env.DB){
+    if(scene==='cost_of_living'&&(env.PIXOVUE_DAILY_MAFF_ENABLED==='true'||env.PIXOVUE_DAILY_CPI_ENABLED==='true')&&env.DB){
       try{
-        const result=await readScene(env.DB,'daily-cost','maff-tokyo-central-vegetable-wholesale',now,()=>fetchMaffVegetableWholesale(true,now,fetcher));
-        const payload=result.payload as (import('./providers/daily-life-contract.ts').DailyCostPayload&{seriesCatalog?:Array<{definition:import('./providers/daily-life-contract.ts').DailyPricePoint;history:import('./providers/daily-life-contract.ts').DailySeriesHistoryPoint[]}>})|null;
-        if(!payload)return await cachedSceneResponse(request,result);
-        const selected=seriesId?payload.seriesCatalog?.find(item=>item.definition.seriesId===seriesId):payload.seriesCatalog?.[0];if(!selected)return json({error:'selection_not_found'},404);
+        let maffResult:Envelope<unknown>|null=null,cpiResult:Envelope<unknown>|null=null;
+        try{if(env.PIXOVUE_DAILY_MAFF_ENABLED==='true')maffResult=await readScene(env.DB,'daily-cost','maff-tokyo-central-vegetable-wholesale',now,()=>fetchMaffVegetableWholesale(true,now,fetcher));}catch{}
+        try{if(env.PIXOVUE_DAILY_CPI_ENABLED==='true')cpiResult=await readScene(env.DB,'daily-cpi','estat-cpi',now,()=>fetchEstatCpi(true,env.ESTAT_CPI_APP_ID,now,fetcher));}catch{}
+        const maff=maffResult?.payload as (import('./providers/daily-life-contract.ts').DailyCostPayload&{seriesCatalog?:Array<{definition:import('./providers/daily-life-contract.ts').DailyPricePoint;history:import('./providers/daily-life-contract.ts').DailySeriesHistoryPoint[]}>})|null;
+        const cpi=cpiResult?.payload as import('./providers/daily-life-contract.ts').DailyCpiPayload|null;
+        if(!maff&&!cpi)return await cachedSceneResponse(request,maffResult??cpiResult??unavailable('daily-cost',now));
+        const maffCatalog=(maff?.seriesCatalog??[]).map(item=>maffResult?.status==='stale'?{...item,definition:{...item.definition,meta:{...item.definition.meta,status:'stale' as const}}}:item);
+        const cpiCatalog=(cpi?.seriesCatalog??[]).map(item=>cpiResult?.status==='stale'?{...item,definition:{...item.definition,meta:{...item.definition.meta,status:'stale' as const}}}:item);
+        const selectedId=seriesId??maffCatalog[0]?.definition.seriesId??cpiCatalog[0]?.definition.seriesId??null;
+        let maffSelected=maffCatalog.find(item=>item.definition.seriesId===selectedId)??null;
+        let cpiSelected=cpiCatalog.find(item=>item.definition.seriesId===selectedId)??null;
+        if(!maffSelected&&!cpiSelected&&seriesId===null){maffSelected=maffCatalog[0]??null;if(!maffSelected)cpiSelected=cpiCatalog[0]??null;}
+        const base=maff??{version:1 as const,status:cpi!.status,attribution:cpi!.attribution,revision:cpi!.revision,cards:[],selectedSeries:null,cpi:{series:[],selectedSeriesId:null,history:[]},meta:cpi!.meta};
+        const sourceResult=cpiSelected?cpiResult!:maffSelected?maffResult!:maffResult?.payload?maffResult:cpiResult!;
+        const activePayload=(sourceResult===cpiResult?cpi:maff)??cpi??maff!;
+        const activeMeta={...activePayload.meta,status:sourceResult.status==='stale'?'stale' as const:activePayload.meta.status};
+        const cards=maffResult?.status==='stale'?base.cards.map(point=>({...point,meta:{...point.meta,status:'stale' as const}})):base.cards;
+        const payload={...base,cards,selectedSeries:maffSelected,cpi:{series:cpiCatalog.map(item=>item.definition),selectedSeriesId:cpiSelected?.definition.seriesId??null,history:cpiSelected?.history??[]},meta:activeMeta,status:activeMeta.status};
         const {seriesCatalog:_internalCatalog,...publicPayload}=payload;
-        return await cachedSceneResponse(request,{...result,payload:{...publicPayload,selectedSeries:selected}});
-      }catch{return await cachedSceneResponse(request,unavailable('maff-tokyo-central-vegetable-wholesale',now));}
+        return await cachedSceneResponse(request,{...sourceResult,payload:publicPayload});
+      }catch{return await cachedSceneResponse(request,unavailable('daily-cost',now));}
     }
     if(scene==='outdoor_conditions'&&env.PIXOVUE_DAILY_OUTDOOR_ENABLED==='true'&&env.DB){
       try{

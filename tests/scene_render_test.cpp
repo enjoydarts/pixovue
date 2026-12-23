@@ -1,6 +1,8 @@
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
+#include <array>
 #include <cassert>
+#include <array>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -11,15 +13,21 @@ using namespace pixovue;
 class RecordingCanvas final : public Canvas {
  public:
   std::vector<std::string> labels;
+  std::vector<std::array<int,4>> rectangles;
   void fill(Color) override {}
   void rect(int x,int y,int w,int h,Color) override {
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=1280&&y+h<=800);
+    rectangles.push_back({x,y,w,h});
   }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
   void text(int,int,int,std::string_view value,Color,bool,bool) override { labels.emplace_back(value); }
   bool contains(std::string_view value) const {
     for(const auto& label:labels) if(label.find(value)!=std::string::npos)return true;
+    return false;
+  }
+  bool hasRect(int x,int y,int w,int h) const {
+    for(const auto& r:rectangles)if(r==std::array<int,4>{x,y,w,h})return true;
     return false;
   }
 };
@@ -116,12 +124,61 @@ int main() {
   auto costData=std::make_unique<dailydata::CostOfLiving>();
   costData->cardCount=1;auto& card=costData->cards[0];card.frequency=dailydata::Frequency::Daily;
   std::strcpy(card.itemLabel,"合成野菜");std::strcpy(card.geographyLabel,"合成卸売市場");
+  card.meta.status=dailydata::Status::Stale;std::strcpy(card.meta.attribution,"MAFF卸売統計");
   daily_render::CostUi costUi;
   RecordingCanvas costCanvas;
   daily_render::cost(costCanvas,*costData,costUi,now,true);
   assert(costCanvas.contains("日次")&&costCanvas.contains("合成卸売市場"));
   assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
   assert(daily_render::touchCost(*costData,costUi,870,310)&&costUi.period==0);
+  costUi.view=1;RecordingCanvas retailTrend;
+  daily_render::cost(retailTrend,*costData,costUi,now,true);
+  assert(retailTrend.hasRect(80,340,1120,310));
+  costData->cpiSeriesCount=1;auto& cpi=costData->cpiSeries[0];std::strcpy(cpi.seriesId,"estat:monthly:all");
+  std::strcpy(cpi.itemLabel,"総合");std::strcpy(cpi.unit,"2025年=100");std::strcpy(cpi.geographyLabel,"全国");
+  std::strcpy(cpi.surveyMethod,"消費者物価指数");cpi.value=111.2;cpi.valueValid=true;cpi.yearOverYearPct=2.8;cpi.yearOverYearValid=true;
+  cpi.baseYear=2025;cpi.baseYearValid=true;cpi.periodEnd=now;cpi.frequency=dailydata::Frequency::Monthly;
+  std::strcpy(costData->cpiSelectedSeriesId,"estat:monthly:all");costData->cpiSelectedSeriesValid=true;
+  costData->cpiHistoryCount=1;costData->cpiHistory[0].periodEnd=now;costData->cpiHistory[0].value=111.2;costData->cpiHistory[0].valueValid=true;
+  costData->cpiHistory[0].yearOverYearPct=2.8;costData->cpiHistory[0].yearOverYearValid=true;
+  costData->meta.source.status=dailydata::Status::Stale;std::strcpy(costData->meta.source.attribution,"MAFF卸売統計");
+  cpi.meta.status=dailydata::Status::Fresh;cpi.meta.issuedAt=now;cpi.meta.issuedAtValid=true;
+  cpi.meta.expiresAt=now+86400;cpi.meta.expiresAtValid=true;std::strcpy(cpi.meta.attribution,"e-Stat / 総務省統計局");
+  constexpr std::array<const char*,6> cpiIds={"estat:cpi:2025:overall","estat:cpi:2025:excluding-fresh-food","estat:cpi:2025:food","estat:cpi:2025:rice","estat:cpi:2025:utilities-water","estat:cpi:2025:excluding-fresh-food-energy"};
+  constexpr std::array<const char*,6> cpiNames={"総合","生鮮食品を除く総合","食料","米類","光熱・水道","生鮮食品及びエネルギーを除く総合"};
+  costData->cpiSeriesCount=6;
+  for(size_t i=0;i<cpiIds.size();++i){auto& item=costData->cpiSeries[i];std::strcpy(item.seriesId,cpiIds[i]);std::strcpy(item.itemLabel,cpiNames[i]);
+    std::strcpy(item.unit,"2025年=100");std::strcpy(item.geographyLabel,"全国");item.value=100+i;item.valueValid=true;item.frequency=dailydata::Frequency::Monthly;item.meta=cpi.meta;}
+  cpi.value=111.2;std::strcpy(cpi.itemLabel,cpiNames[0]);
+  costUi.view=2;costUi.selected=0;RecordingCanvas cpiCanvas;
+  daily_render::cost(cpiCanvas,*costData,costUi,now,true);
+  assert(cpiCanvas.contains("111.2")&&cpiCanvas.contains("2025 年基準")&&cpiCanvas.contains("指数"));
+  assert(cpiCanvas.contains("e-Stat")&&cpiCanvas.contains("公表 2026/12/23")&&!cpiCanvas.contains("MAFF卸売統計"));
+  assert(cpiCanvas.contains("生鮮食品除く")&&cpiCanvas.contains("生鮮・エネ除く"));
+  assert(cpiCanvas.hasRect(80,400,1120,250));
+  assert(daily_render::touchCost(*costData,costUi,1150,140)&&costUi.selected==5);
+  RecordingCanvas longName;daily_render::cost(longName,*costData,costUi,now,true);
+  assert(longName.contains("生鮮食品及びエネルギーを除く総合"));
+  costUi.selected=0;
+  assert(daily_render::touchCost(*costData,costUi,230,300)&&costUi.cpiMetric==1);
+  RecordingCanvas yoyCanvas;daily_render::cost(yoyCanvas,*costData,costUi,now,true);
+  assert(yoyCanvas.contains("2.8")&&yoyCanvas.contains("前年比")&&yoyCanvas.contains("%"));
+  costUi.view=1;RecordingCanvas maffTrend;
+  daily_render::cost(maffTrend,*costData,costUi,now,true);
+  assert(maffTrend.contains("MAFF卸売統計"));
+  costData->meta.source.status=dailydata::Status::Fresh;std::strcpy(costData->meta.source.attribution,"e-Stat root selected");
+  costData->cards[0].meta.status=dailydata::Status::Stale;std::strcpy(costData->cards[0].meta.attribution,"MAFF card source");
+  RecordingCanvas switchedBackToMaff;daily_render::cost(switchedBackToMaff,*costData,costUi,now,true);
+  assert(switchedBackToMaff.contains("MAFF card source")&&switchedBackToMaff.contains("旧情報")&&!switchedBackToMaff.contains("e-Stat root selected"));
+  costUi.view=2;RecordingCanvas switchedBackToCpi;daily_render::cost(switchedBackToCpi,*costData,costUi,now,true);
+  assert(switchedBackToCpi.contains("e-Stat / 総務省統計局")&&!switchedBackToCpi.contains("MAFF card source"));
+  auto noCpi=*costData;noCpi.cpiSeriesCount=0;costUi.view=2;RecordingCanvas unavailableCpi;
+  daily_render::cost(unavailableCpi,noCpi,costUi,now,true);
+  assert(unavailableCpi.contains("CPI未取得")&&unavailableCpi.contains("CPIデータ未取得")&&!unavailableCpi.contains("MAFF卸売統計"));
+  const daily_render::PriceSample negativeYoy[]={{now-30*86400LL,-4,true},{now,-2,true}};
+  RecordingCanvas negativeChart;
+  daily_render::priceChart(negativeChart,scenerender::palette(true),{80,400,1120,250},negativeYoy,2,32,"%");
+  assert(negativeChart.contains("-4.0")&&negativeChart.contains("-2.0"));
   assert(std::strcmp(daily_render::wbgtLabel(24.9),"注意")==0);
   assert(std::strcmp(daily_render::wbgtLabel(25),"警戒")==0);
   assert(std::strcmp(daily_render::wbgtLabel(28),"厳重警戒")==0);

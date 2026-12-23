@@ -120,7 +120,13 @@ JsonDocument costFixture() {
   definition["value"]=2200;definition["unit"]="円/5kg";definition["frequency"]="weekly";definition["periodStart"]="2026-12-14";
   definition["periodEnd"]="2026-12-20";definition["surveyMethod"]="合成調査";addMeta(definition);
   JsonObject history=selected["history"].to<JsonArray>().add<JsonObject>();history["periodEnd"]="2026-12-20";history["value"]=2200;
-  JsonObject cpi = p["cpi"].to<JsonObject>(); cpi["series"].to<JsonArray>();cpi["selectedSeriesId"]=nullptr; cpi["history"].to<JsonArray>();
+  JsonObject cpi = p["cpi"].to<JsonObject>();
+  JsonObject cpiPoint=cpi["series"].to<JsonArray>().add<JsonObject>();
+  cpiPoint["seriesId"]="estat:monthly:all";cpiPoint["itemLabel"]="総合";cpiPoint["geographyId"]="JP";cpiPoint["geographyLabel"]="全国";
+  cpiPoint["value"]=111.2;cpiPoint["yearOverYearPct"]=2.8;cpiPoint["unit"]="2025年=100";cpiPoint["frequency"]="monthly";
+  cpiPoint["periodStart"]="2026-11-01";cpiPoint["periodEnd"]="2026-11-30";cpiPoint["baseYear"]=2025;cpiPoint["surveyMethod"]="消費者物価指数";addMeta(cpiPoint);
+  cpi["selectedSeriesId"]="estat:monthly:all";
+  JsonObject cpiHistory=cpi["history"].to<JsonArray>().add<JsonObject>();cpiHistory["periodEnd"]="2026-11-30";cpiHistory["value"]=111.2;cpiHistory["yearOverYearPct"]=2.8;
   return doc;
 }
 JsonDocument outdoorFixture() {
@@ -162,6 +168,13 @@ int main() {
   assert(decode(reinterpret_cast<const uint8_t*>(costJson.data()), costJson.size(), kNow, cost));
   assert(cost.cardCount == 1 && cost.cards[0].frequency == Frequency::Weekly && cost.cards[0].valueValid);
   assert(cost.selectedSeries.definitionValid&&cost.selectedSeries.count==1);
+  assert(cost.cpiSeriesCount==1&&cost.cpiSeries[0].baseYear==2025&&cost.cpiSeries[0].yearOverYearValid&&std::abs(cost.cpiSeries[0].yearOverYearPct-2.8)<0.001);
+  assert(cost.cpiHistoryCount==1&&cost.cpiHistory[0].yearOverYearValid&&std::abs(cost.cpiHistory[0].yearOverYearPct-2.8)<0.001);
+  auto priorCpiDoc=costFixture();priorCpiDoc["payload"]["cpi"]["series"][0].remove("yearOverYearPct");priorCpiDoc["payload"]["cpi"]["history"][0].remove("yearOverYearPct");
+  auto priorCpiJson=json(priorCpiDoc);assert(decode(reinterpret_cast<const uint8_t*>(priorCpiJson.data()),priorCpiJson.size(),kNow,cost));
+  assert(cost.cpiSeries[0].valueValid&&!cost.cpiSeries[0].yearOverYearValid&&!cost.cpiHistory[0].yearOverYearValid);
+  auto invalidCpiDoc=costFixture();invalidCpiDoc["payload"]["cpi"]["series"][0]["yearOverYearPct"]=1000.1;
+  auto invalidCpiJson=json(invalidCpiDoc);assert(!decode(reinterpret_cast<const uint8_t*>(invalidCpiJson.data()),invalidCpiJson.size(),kNow,cost));
   auto dailyDoc=costFixture();dailyDoc["payload"]["cards"][0]["frequency"]="daily";auto dailyJson=json(dailyDoc);
   assert(decode(reinterpret_cast<const uint8_t*>(dailyJson.data()),dailyJson.size(),kNow,cost));assert(cost.cards[0].frequency==Frequency::Daily);
   auto outsideDoc = outdoorFixture(); auto outsideJson = json(outsideDoc); OutdoorConditions outside{};

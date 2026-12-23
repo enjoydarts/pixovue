@@ -33,8 +33,9 @@ export function dailyLifeFixture(scene:DailyLifeScene,now:Date):Envelope<DailyLi
       value:Number(raw),unit,frequency,periodStart:latest,periodEnd:latest,surveyMethod:'合成値（画面確認用）',meta:common}));
     const history=Array.from({length:52},(_,index)=>({periodEnd:utc(new Date(Date.parse(`${latest}T00:00:00Z`)-(51-index)*7*86400_000)).slice(0,10),value:3900+Math.round(180*Math.sin(index/4))}));
     history[history.length-1]!.value=Number(points[0]!.value);
-    const cpi={...points[0]!,seriesId:'synthetic-cpi-food',itemLabel:'食料CPI',value:108,unit:'2025年=100',frequency:'monthly' as const,surveyMethod:'合成値（画面確認用）'};
-    const cpiHistory=Array.from({length:24},(_,index)=>({periodEnd:utc(new Date(now.getTime()-(23-index)*30*86400_000)).slice(0,10),value:101+index*0.3+Math.sin(index/3)}));
+    const monthEnd=(offset:number)=>{const d=new Date(now.getUTCFullYear(),now.getUTCMonth()-offset+1,0);return utc(d).slice(0,10);};
+    const cpiEnd=monthEnd(0),cpi={...points[0]!,seriesId:'synthetic-cpi-food',itemLabel:'食料CPI',value:108,unit:'2025年=100',frequency:'monthly' as const,periodStart:cpiEnd.slice(0,7)+'-01',periodEnd:cpiEnd,baseYear:2025,yearOverYearPct:3.1,surveyMethod:'合成値（画面確認用）'};
+    const cpiHistory=Array.from({length:24},(_,index)=>({periodEnd:monthEnd(23-index),value:101+index*0.3+Math.sin(index/3),yearOverYearPct:1.2+index*0.08}));
     cpiHistory[cpiHistory.length-1]!.value=Number(cpi.value);
     payload=normalizeDailyCost({status:'unknown',meta:common,cards:points,selectedSeries:{seriesId:points[0]!.seriesId,history},cpi:{series:[cpi],selectedSeriesId:cpi.seriesId,history:cpiHistory}},now);
   }else if(scene==='outdoor_conditions'){
@@ -63,7 +64,8 @@ export function selectDailyLifeFixture(data:Envelope<DailyLifePayload>,scene:Dai
     const product=params.get('product');if(product!==null&&['regular','premium','diesel','kerosene'].includes(product))payload.comparisonProduct=product as typeof payload.comparisonProduct;
     const code=params.get('prefecture');if(code!==null&&/^\d{2}$/.test(code)){const index=Number(code)-1,label=PREFECTURES[index];if(index>=0&&label){payload.prefecture.code=code;payload.prefecture.label=label;}}
   }else if(scene==='cost_of_living'&&'selectedSeries'in payload){
-    const seriesId=params.get('seriesId');if(seriesId){const definition=payload.cards.find(item=>item.seriesId===seriesId);if(!definition)return null;
+    const seriesId=params.get('seriesId');if(seriesId?.startsWith('synthetic-cpi-')){const definition=payload.cpi.series.find(item=>item.seriesId===seriesId);if(!definition)return null;payload.cpi.selectedSeriesId=seriesId;payload.cpi.history=Array.from({length:24},(_,index)=>({periodEnd:new Date(Date.UTC(Number(definition.periodEnd.slice(0,4)),Number(definition.periodEnd.slice(5,7))-23+index,0)).toISOString().slice(0,10),value:100+index*0.2,yearOverYearPct:1+index*0.1}));payload.cpi.history[payload.cpi.history.length-1]!.value=definition.value;payload.cpi.history[payload.cpi.history.length-1]!.yearOverYearPct=definition.yearOverYearPct??null;
+    }else if(seriesId){const definition=payload.cards.find(item=>item.seriesId===seriesId);if(!definition)return null;
       if(definition.frequency==='weekly'){
         const base=definition.value??0,latest=definition.periodEnd;
         const history=Array.from({length:52},(_,index)=>({periodEnd:utc(new Date(Date.parse(`${latest}T00:00:00Z`)-(51-index)*7*86400_000)).slice(0,10),value:base*(0.95+0.05*Math.sin(index/5))}));

@@ -62,7 +62,7 @@ test('all DailyLife fixture scenes use synthetic metadata and the current final 
   assert.match(JSON.stringify(fixture.payload),/合成データ/);assert.ok(Buffer.byteLength(JSON.stringify(fixture))<28_000);
  }
  const cost=dailyLifeFixture('cost_of_living',now);assert.ok(cost?.payload&&'selectedSeries'in cost.payload);
- assert.ok(cost.payload.selectedSeries?.definition);assert.ok(cost.payload.selectedSeries?.history.every(point=>Object.keys(point).sort().join(',')==='periodEnd,value'));
+ assert.ok(cost.payload.selectedSeries?.definition);assert.ok(cost.payload.selectedSeries?.history.every(point=>Object.keys(point).sort().join(',')==='periodEnd,value,yearOverYearPct'));
 });
 
 test('static railway registry keeps unknown live status separate and clamps valid pages',()=>{

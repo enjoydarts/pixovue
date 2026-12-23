@@ -7,6 +7,7 @@ const staleLimits: Record<string, number> = {
   earth:86400,space_weather:12*3600,'space-weather:kp':6*3600,'space-weather:forecast':24*3600,
   'space-weather:xray':3600,'space-weather:wind':3600,'space-weather:magnetic':3600,'space-weather:aurora':3*3600,
   'daily-cost':3*86400,
+  'daily-cpi':120*86400,
   'daily-transit-region':86400,
 };
 

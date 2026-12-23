@@ -8,8 +8,10 @@ export type DailyFuelPoint={product:DailyProductId;label:string;value:number|nul
 export type DailyFuelHistoryPoint={periodEnd:string;value:number|null};
 export type DailyFuelPayload={version:1;status:DailyStatus;attribution:string;revision:string;prefecture:{code:string|null;label:string|null;meta:DailySourceMeta};national:{products:DailyFuelPoint[];meta:DailySourceMeta};products:DailyFuelPoint[];prefectureComparison:Array<{code:string;label:string;value:number|null}>;comparisonProduct:DailyProductId;history:DailyFuelHistoryPoint[];meta:DailySourceMeta};
 
-export type DailyPricePoint={seriesId:string;itemLabel:string;geographyId:string;geographyLabel:string;value:number|null;unit:string;frequency:'daily'|'weekly'|'monthly';periodStart:string;periodEnd:string;surveyMethod:string;baseYear?:number;meta:DailySourceMeta};
-export type DailySeriesHistoryPoint={periodEnd:string;value:number|null};
+export type DailyPricePoint={seriesId:string;itemLabel:string;geographyId:string;geographyLabel:string;value:number|null;unit:string;frequency:'daily'|'weekly'|'monthly';periodStart:string;periodEnd:string;surveyMethod:string;baseYear?:number;yearOverYearPct?:number|null;meta:DailySourceMeta};
+export type DailySeriesHistoryPoint={periodEnd:string;value:number|null;yearOverYearPct?:number|null};
+export type DailyCpiSeries={definition:DailyPricePoint;history:DailySeriesHistoryPoint[]};
+export type DailyCpiPayload={version:1;status:DailyStatus;attribution:string;revision:string;seriesCatalog:DailyCpiSeries[];meta:DailySourceMeta};
 export type DailyCostPayload={version:1;status:DailyStatus;attribution:string;revision:string;cards:DailyPricePoint[];selectedSeries:{definition:DailyPricePoint;history:DailySeriesHistoryPoint[]}|null;cpi:{series:DailyPricePoint[];selectedSeriesId:string|null;history:DailySeriesHistoryPoint[]};meta:DailySourceMeta;seriesCatalog?:Array<{definition:DailyPricePoint;history:DailySeriesHistoryPoint[]}>};
 
 export type DailyOutdoorPoint={time:string;temperatureC:number|null;apparentTemperatureC:number|null;humidityPct:number|null;windKmh:number|null;windGustKmh:number|null;precipitationPct:number|null;uvIndex:number|null};

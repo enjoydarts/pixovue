@@ -16,7 +16,7 @@ using scenerender::timeText;
 
 struct RailUi { int view=0,page=0,selected=-1;bool favoriteToggle=false; };
 struct FuelUi { int view=0,product=0,period=2,page=0; };
-struct CostUi { int view=0,selected=0,period=2; };
+struct CostUi { int view=0,selected=0,period=2,cpiMetric=0; };
 struct OutdoorUi { int metric=0; };
 
 inline const char* statusText(dailydata::Status status) {
@@ -184,7 +184,7 @@ inline void priceChart(Canvas& c,const Palette& p,Rect r,const PriceSample* poin
   for(size_t i=0;i<n;++i){if(points[i].at>0){if(!start)start=points[i].at;end=points[i].at;}
     if(points[i].valid&&std::isfinite(points[i].value)){lo=std::min(lo,points[i].value);hi=std::max(hi,points[i].value);}}
   if(!std::isfinite(lo)||!start||end<=start){c.text(r.x+r.w/2,r.y+r.h/2,24,"比較できる履歴なし",p.muted,false,true);return;}
-  if(hi<=lo){lo=std::max(0.0,lo-1);hi+=1;}
+  if(hi<=lo){const double padding=std::max(std::abs(lo)*0.05,1.0);lo-=padding;hi+=padding;}
   const int l=r.x+88,rr=r.x+r.w-25,t=r.y+18,b=r.y+r.h-41;
   c.line({l,t},{rr,t},p.grid,1);c.line({l,b},{rr,b},p.grid,1);
   c.text(l-10,t+7,17,number(hi,1),p.muted,true);c.text(l-10,b+6,17,number(lo,1),p.muted,true);
@@ -250,9 +250,35 @@ inline const char* frequencyLabel(dailydata::Frequency frequency){
   switch(frequency){case dailydata::Frequency::Daily:return "日次";case dailydata::Frequency::Weekly:return "週次";case dailydata::Frequency::Monthly:return "月次";}
   return "";
 }
+inline bool cpiSource(const dailydata::SourceMeta& meta){
+  return std::strstr(meta.sourceId,"estat")||std::strstr(meta.attribution,"e-Stat")||std::strstr(meta.attribution,"総務省統計局");
+}
+inline const char* cpiTabLabel(const dailydata::PricePoint& point){
+  const char* id=point.seriesId;
+  if(!std::strcmp(id,"estat:cpi:2025:overall"))return "総合";
+  if(!std::strcmp(id,"estat:cpi:2025:excluding-fresh-food"))return "生鮮食品除く";
+  if(!std::strcmp(id,"estat:cpi:2025:food"))return "食料";
+  if(!std::strcmp(id,"estat:cpi:2025:rice"))return "米類";
+  if(!std::strcmp(id,"estat:cpi:2025:utilities-water"))return "光熱・水道";
+  if(!std::strcmp(id,"estat:cpi:2025:excluding-fresh-food-energy"))return "生鮮・エネ除く";
+  return point.itemLabel;
+}
 inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int64_t now,bool dark){
   const auto p=scenerender::palette(dark);heading(c,p,"生活物価 / COST OF LIVING","公式統計 / 価格・調査地域・公表時点");
-  freshness(c,p,s.meta,now);
+  const int cpiSelected=std::clamp(ui.selected,0,std::max(0,int(s.cpiSeriesCount)-1));
+  const int cardSelected=std::clamp(ui.selected,0,std::max(0,int(s.cardCount)-1));
+  const dailydata::SourceMeta* activeMeta=nullptr;
+  if(ui.view==2&&s.cpiSeriesCount){
+    activeMeta=&s.cpiSeries[cpiSelected].meta;
+  }else if(ui.view==2)c.text(1240,86,20,"CPI未取得",p.muted,true);
+  else if(s.cardCount){
+    activeMeta=&s.cards[cardSelected].meta;
+    if(ui.view==1&&s.selectedSeries.definitionValid&&!std::strcmp(s.selectedSeries.definition.seriesId,s.cards[cardSelected].seriesId))
+      activeMeta=&s.selectedSeries.definition.meta;
+  }else if(!cpiSource(s.meta.source))activeMeta=&s.meta.source;
+  else c.text(1240,86,20,"価格データ未取得",p.muted,true);
+  if(activeMeta){const auto state=activeMeta->expiresAtValid&&now>activeMeta->expiresAt?dailydata::Status::Stale:activeMeta->status;
+    c.text(1240,86,20,statusText(state),state==dailydata::Status::Fresh?p.accent:p.muted,true);}
   if(ui.view==0){
     for(size_t i=0;i<s.cardCount;++i){const auto& item=s.cards[i];int x=32+int(i%3)*408,y=125+int(i/3)*257;
       c.rect(x,y,400,245,p.panel);c.rect(x,y,6,245,p.accent);
@@ -269,12 +295,18 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
     const bool cpi=ui.view==2;
     const auto* items=cpi?s.cpiSeries:s.cards;const int count=cpi?s.cpiSeriesCount:s.cardCount;
     const int selected=std::clamp(ui.selected,0,std::max(0,count-1));const auto* chosen=count?&items[selected]:nullptr;
-    for(int i=0;i<count;++i){const int width=1216/std::max(1,count);button(c,p,{32+i*width,118,width-6,52},items[i].itemLabel,i==selected);}
-    if(chosen){c.text(80,229,30,chosen->itemLabel,p.ink);c.text(80,300,70,amount(chosen->value,chosen->valueValid),p.ink);c.text(330,300,26,chosen->unit,p.muted);
+    for(int i=0;i<count;++i){const int width=1216/std::max(1,count);button(c,p,{32+i*width,118,width-6,52},cpi?cpiTabLabel(items[i]):items[i].itemLabel,i==selected);}
+    if(chosen){
+      const bool yoy=cpi&&ui.cpiMetric==1;
+      c.text(80,229,30,chosen->itemLabel,p.ink);
+      if(cpi){button(c,p,{80,286,128,42},"指数",!yoy);button(c,p,{216,286,128,42},"前年比",yoy);}
+      const double currentValue=yoy?chosen->yearOverYearPct:chosen->value;
+      const bool currentValid=yoy?chosen->yearOverYearValid:chosen->valueValid;
+      c.text(80,cpi?354:300,70,amount(currentValue,currentValid),p.ink);c.text(330,cpi?354:300,26,yoy?"%":chosen->unit,p.muted);
       const std::string detail=chosen->geographyLabel+std::string(" / ")+dateText(chosen->periodEnd);paragraph(c,650,229,23,585,1,detail,p.muted);
       std::string method=chosen->surveyMethod;
       if(chosen->baseYearValid)method+=" / "+std::to_string(chosen->baseYear)+" 年基準";
-      paragraph(c,650,269,19,585,1,method,p.muted);
+      paragraph(c,650,cpi?334:269,19,585,1,method,p.muted);
       const auto* raw=cpi?s.cpiHistory:s.selectedSeries.points;const int n=cpi?s.cpiHistoryCount:s.selectedSeries.count;
       std::array<PriceSample,dailydata::kSelectedCostHistory> points{};size_t samples=0;
       const bool weekly=chosen->frequency==dailydata::Frequency::Weekly,daily=chosen->frequency==dailydata::Frequency::Daily;
@@ -283,15 +315,28 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
       const int options=daily||weekly?3:2;const int period=std::clamp(ui.period,0,options-1),window=windows[period];
       for(int i=0;i<options;++i){const auto label=std::to_string(windows[i])+(daily?"日":weekly?"週":"か月");button(c,p,{820+i*140,286,132,42},label.c_str(),period==i);}
       const bool matching=cpi?s.cpiSelectedSeriesValid&&!std::strcmp(s.cpiSelectedSeriesId,chosen->seriesId):s.selectedSeries.definitionValid&&!std::strcmp(s.selectedSeries.definition.seriesId,chosen->seriesId);
-      if(matching)for(int i=0;i<n;++i)points[samples++]={raw[i].periodEnd,raw[i].value,raw[i].valueValid};
+      if(matching)for(int i=0;i<n;++i){const bool valid=yoy?raw[i].yearOverYearValid:raw[i].valueValid;points[samples++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,valid};}
       size_t first=samples>size_t(window)?samples-window:0;
-      priceChart(c,p,{80,340,1120,310},points.data()+first,samples-first,daily?1:weekly?8:32,chosen->unit);
+      priceChart(c,p,cpi?Rect{80,400,1120,250}:Rect{80,340,1120,310},points.data()+first,samples-first,daily?1:weekly?8:32,yoy?"%":chosen->unit);
     }else c.text(80,275,32,cpi?"CPI未取得":"価格系列未取得",p.muted);
   }
-  (void)now;sourceLine(c,p,s.meta.source);constexpr const char* labels[]={"品目一覧","価格推移","CPI"};scenerender::tabBar(c,p,labels,ui.view);
+  if(ui.view==2){
+    if(s.cpiSeriesCount){
+      const auto& meta=s.cpiSeries[cpiSelected].meta;
+      const auto state=meta.expiresAtValid&&now>meta.expiresAt?dailydata::Status::Stale:meta.status;
+      std::string text=meta.attribution[0]?meta.attribution:"出典未確認";
+      text+=" / ";text+=statusText(state);
+      if(meta.issuedAtValid)text+=" / 公表 "+dateText(meta.issuedAt);
+      else if(meta.fetchedAt>0)text+=" / 取得 "+dateText(meta.fetchedAt);
+      paragraph(c,32,689,17,1200,1,text,p.muted);
+    }else paragraph(c,32,689,17,1200,1,"CPIデータ未取得 / 出典・公表日未確認",p.muted);
+  }else if(activeMeta)sourceLine(c,p,*activeMeta);
+  else paragraph(c,32,689,17,1200,1,"価格データ未取得 / 出典・公表日未確認",p.muted);
+  constexpr const char* labels[]={"品目一覧","価格推移","CPI"};scenerender::tabBar(c,p,labels,ui.view);
 }
 inline bool touchCost(const dailydata::CostOfLiving& s,CostUi& ui,int x,int y){
   if(const int tab=scenerender::tabAt(x,y,3);tab>=0){ui.view=tab;ui.selected=0;return true;}
+  if(ui.view==2&&Rect{80,286,264,42}.contains(x,y)){ui.cpiMetric=x<208?0:1;return true;}
   if(ui.view==0&&Rect{32,125,1224,514}.contains(x,y)){int index=(y-125)/257*3+(x-32)/408;if(index<s.cardCount){ui.selected=index;ui.view=1;return true;}}
   if(ui.view!=0&&Rect{32,118,1216,52}.contains(x,y)){const int count=ui.view==2?s.cpiSeriesCount:s.cardCount;if(count){ui.selected=std::min(count-1,(x-32)*count/1216);return true;}}
   if(ui.view!=0&&Rect{820,286,420,42}.contains(x,y)){ui.period=std::min(2,(x-820)/140);return true;}
