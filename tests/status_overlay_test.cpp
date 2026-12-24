@@ -1,4 +1,5 @@
 #include "StatusOverlay.hpp"
+#include "BatteryIndicator.hpp"
 
 #include <cassert>
 #include <string>
@@ -35,6 +36,47 @@ struct Mock : Canvas {
 };
 
 int main() {
+  {
+    BatteryIndicator indicator;
+    assert(indicator.update(80, false, false, 0) == 80);
+    assert(indicator.update(81, true, false, 5000) == 81);
+    for (uint32_t now = 10000; now <= 80000; now += BatteryIndicator::sampleIntervalMs)
+      assert(indicator.update(98, true, false, now) < 100);
+  }
+
+  {
+    BatteryIndicator indicator;
+    assert(indicator.update(70, false, false, 100) == 70);
+    assert(indicator.update(72, true, true, 5100) == 71);
+    assert(indicator.update(90, true, true, 10100) == 72);
+    assert(indicator.update(98, true, false, 15100) == 73);  // Charge completion starts debounce.
+    for (uint32_t now = 20100; now < 75100; now += BatteryIndicator::sampleIntervalMs)
+      indicator.update(98, true, false, now);
+    assert(indicator.update(98, true, false, 75100) == 100);
+    assert(indicator.update(70, false, false, 80100) == 99);  // Detach is rate limited too.
+    assert(indicator.update(70, false, false, 85100) == 98);
+  }
+
+  {
+    BatteryIndicator indicator;
+    assert(indicator.update(60, false, false, 0) == 60);
+    assert(indicator.update(90, true, true, 5000) == 61);
+    assert(indicator.update(4, false, false, 6000) == 4);  // Show a low estimate immediately.
+    assert(indicator.update(-1, false, false, 7000) == -1);
+    assert(indicator.update(44, false, false, 8000) == 44);  // Invalid input resets history.
+  }
+
+  {
+    BatteryIndicator indicator;
+    assert(indicator.update(100, true, true, 0) == 99);
+    assert(indicator.update(97, true, false, 5000) == 98);
+    assert(indicator.update(94, true, false, 60000) == 97);  // A dip restarts the full check.
+    assert(indicator.update(97, true, false, 65000) == 97);
+    assert(indicator.update(97, true, false, 120000) == 97);
+    assert(indicator.update(97, true, false, 125000) == 100);
+    assert(indicator.update(100, true, true, 130000) == 99);
+  }
+
   assert(wifiSignalBars(-50) == 4 && wifiSignalBars(-65) == 3 && wifiSignalBars(-75) == 2);
   assert(wifiSignalBars(-90) == 1 && wifiSignalBars(0) == 0 && wifiSignalBars(-128) == 0);
   Mock canvas;

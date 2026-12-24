@@ -18,6 +18,7 @@
 
 #include "AmbientData.hpp"
 #include "AmbientEndpoint.hpp"
+#include "BatteryIndicator.hpp"
 #include "BoardTransport.hpp"
 #include "Chime.hpp"
 #include "DevicePlatform.hpp"
@@ -369,6 +370,7 @@ class App {
   std::atomic<uint32_t> networkStackFree_{0};
   std::atomic<int> wifiBars_{0};
   StatusOverlayState deviceStatus_{}, drawnDeviceStatus_{};
+  BatteryIndicator batteryIndicator_;
   bool deviceStatusDrawn_ = false;
   uint32_t deviceWifiAt_ = 0, deviceBatteryAt_ = 0;
   int64_t deviceClockMinute_ = -1;
@@ -833,9 +835,10 @@ class App {
       deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
       deviceWifiAt_ = now;
     }
-    if (!deviceBatteryAt_ || now - deviceBatteryAt_ >= 15000) {
+    if (!deviceBatteryAt_ || now - deviceBatteryAt_ >= BatteryIndicator::sampleIntervalMs) {
       const auto battery = platform_.battery();
-      deviceStatus_.batteryPercent = battery.percent;
+      deviceStatus_.batteryPercent = batteryIndicator_.update(
+          battery.percent, battery.externalPower, battery.charging, now);
       deviceStatus_.charging = battery.charging;
       deviceBatteryAt_ = now;
     }
@@ -2471,10 +2474,12 @@ class App {
         platform_.serial().printf("PIXOVUE COST ready=%d enabled=%d\n",
                                    available_[static_cast<unsigned>(SceneId::Cost)], enabled(SceneId::Cost));
       } else if (!overflow_ && !strcmp(serialLine_, "DEVICESTATUS")) {
-        platform_.serial().printf("PIXOVUE DEVICE battery=%d charging=%d wifi=%s bars=%d mini_time=%d\n",
+        const auto battery = platform_.battery();
+        platform_.serial().printf("PIXOVUE DEVICE battery=%d charging=%d wifi=%s bars=%d mini_time=%d battery_raw=%d battery_mv=%d usb_mv=%d external_power=%d\n",
                                   deviceStatus_.batteryPercent, deviceStatus_.charging,
                                   deviceStatus_.wifiConnected ? "connected" : "offline",
-                                  deviceStatus_.wifiBars, deviceStatus_.showTime);
+                                  deviceStatus_.wifiBars, deviceStatus_.showTime,
+                                  battery.percent, battery.millivolts, battery.usbMillivolts, battery.externalPower);
       } else if (!overflow_ && !strcmp(serialLine_, "DIAG")) {
         diagnosticOpen_ = true;
         diagnosticPage_ = 0;

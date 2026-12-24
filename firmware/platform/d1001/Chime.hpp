@@ -12,7 +12,7 @@
 
 namespace pixovue::d1001 {
 // Lightweight optional speaker output for the D1001 ES8311. The BSP source is
-// patched by patch_audio.cmake so failures return here rather than aborting.
+// patched by patch_bsp.cmake so failures return here rather than aborting.
 class D1001Chime {
  public:
   bool begin() {

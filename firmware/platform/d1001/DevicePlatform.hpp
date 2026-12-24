@@ -31,6 +31,7 @@
 
 // The pinned Seeed BSP owns this I/O expander handle after bsp_power_init.
 extern "C" esp_io_expander_handle_t io_expander;
+extern "C" void pixovue_battery_estimate_read(int* millivolts, int* percent);
 
 namespace miruba {
 
@@ -243,12 +244,15 @@ class DevicePlatform {
 
   bool touchEnabled() const { return touch_ != nullptr; }
   BatteryState battery() const {
-    const int millivolts = bsp_battery_voltage_read();
-    const int percent = bsp_battery_percent_read();
+    int millivolts = 0;
+    int percent = -1;
+    pixovue_battery_estimate_read(&millivolts, &percent);
+    const int usbMillivolts = bsp_usb_voltage_read();
+    const bool externalPower = usbMillivolts > 4000;  // Same threshold as the D1001 BSP.
     // The BSP's static voltage begins at zero before the first task sample.
     // Report unknown until a plausible cell voltage is available.
     return {millivolts >= 2500 && millivolts <= 5000 && percent >= 0 && percent <= 100 ? percent : -1,
-            bsp_battery_charge_status_read()};
+            externalPower && bsp_battery_charge_status_read(), millivolts, usbMillivolts, externalPower};
   }
   bool setBrightness(int value) {
     const int percent = (std::clamp(value, 0, 255) * 100 + 127) / 255;

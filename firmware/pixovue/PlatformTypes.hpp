@@ -14,6 +14,9 @@ struct TouchSample {
 struct BatteryState {
   int percent = -1;
   bool charging = false;
+  int millivolts = 0;
+  int usbMillivolts = 0;
+  bool externalPower = false;
 };
 
 struct KeyboardStatus {
