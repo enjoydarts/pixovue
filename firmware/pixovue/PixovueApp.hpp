@@ -566,7 +566,7 @@ class App {
   }
   static void eewTask(void* context) {
     static_cast<App*>(context)->eewNetwork();
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
   }
   static uint8_t ledgerKind(d1001::D1001Chime::Tone tone){
     using Tone=d1001::D1001Chime::Tone;
@@ -3897,7 +3897,10 @@ class App {
       if(criticalSeismicQueue_)vQueueDelete(criticalSeismicQueue_);
       seismicQueue_=criticalSeismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");
     }
-    if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
+    // The subscription supervisor uses PSRAM like the history network task.
+    // The WebSocket SDK still needs its own contiguous internal stack.
+    if (xTaskCreatePinnedToCoreWithCaps(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
       status("緊急地震速報タスク起動失敗");
     if (xTaskCreatePinnedToCore(disasterTask, "pixovue-alerts", 49152, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
       status("防災情報取得タスク起動失敗");
