@@ -1,5 +1,6 @@
 #pragma once
 #include "DisasterData.hpp"
+#include "TsunamiAreaCodes.hpp"
 
 namespace pixovue::ambient {
 struct TyphoonPoint { char at[25]{},label[32]{},center[96]{},direction[32]{}; double latitude=0,longitude=0;bool coordinates=false;int pressure=-1,wind=-1,gust=-1,speed=-1,radius=-1,stormRadius=-1,warningRadius=-1; };
@@ -89,18 +90,22 @@ inline bool decodeSeismic(const uint8_t* b,size_t n,int64_t now,const Region& re
     }
   }
   auto current=t["current"].as<JsonArrayConst>();
+  size_t localUnknownAreas=0;
   if(!current.isNull()){
     if(current.size()>kTsunamiRegions)return false;
     for(auto a:current){
       auto& z=out.current[out.currentCount++];
       if(!copyText(a["eventId"],z.id,sizeof(z.id))||!copyText(a["reportedAt"],z.reportedAt,sizeof(z.reportedAt))||!copyText(a["code"],z.code,sizeof(z.code))||!copyText(a["kindCode"],z.kindCode,sizeof(z.kindCode))||!copyText(a["name"],z.name,sizeof(z.name))||!copyText(a["kind"],z.kind,sizeof(z.kind))||!a["active"].is<bool>()||!a["canceled"].is<bool>())return false;
       z.active=a["active"].as<bool>();z.cancel=a["canceled"].as<bool>();
-      z.local=validRegion&&matchesRegion(z.code,region.tsunamiCode,region.tsunamiCount);
+      const bool known=knownTsunamiAreaCode(z.code);
+      if(!known)++localUnknownAreas;
+      z.local=known&&validRegion&&matchesRegion(z.code,region.tsunamiCode,region.tsunamiCount);
       copyText(a["arrival"],z.arrival,sizeof(z.arrival),false);copyText(a["wave"],z.wave,sizeof(z.wave),false);
       auto stations=a["observations"].as<JsonArrayConst>();if(stations.size()){auto station=stations[0];copyText(station["name"],z.station,sizeof(z.station),false);copyText(station["wave"],z.stationWave,sizeof(z.stationWave),false);copyText(station["time"],z.stationTime,sizeof(z.stationTime),false);}
     }
   }
   if(version==2&&out.returnedRows!=out.currentCount+out.tombstoneCount)return false;
+  out.unknownAreas=std::max(out.unknownAreas,localUnknownAreas);
   if(version==1){out.tsunamiComplete=false;out.expectedAreas=out.currentCount;out.decodedAreas=out.currentCount;}
   if(version==2)out.tsunamiComplete=!strcmp(tc,"complete")&&out.meta.available&&!out.meta.stale&&!out.unknownAreas&&!out.overflowAreas&&!out.unresolvedConflicts&&!out.truncated&&out.totalRows==out.returnedRows;
   out.tsunamiOverflow=out.tsunamiOverflow||out.overflowAreas!=0||out.truncated;

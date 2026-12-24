@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compactRecovery, emptySeismicRecovery, loadRecovery, mergeTsunami } from '../src/seismic-store.ts';
-import { compactTsunamiSnapshotV2, projectLegacyTsunamiCurrent, readGroup, readSeismicSnapshot } from '../src/providers/seismic.ts';
+import { compactTsunamiSnapshotV2, isOfficialTsunamiAreaCode, projectLegacyTsunamiCurrent, readGroup, readSeismicSnapshot } from '../src/providers/seismic.ts';
 import { makeEnvelope } from '../src/types.ts';
 import type { TsunamiReport } from '../src/providers/seismic.ts';
 
@@ -65,12 +65,16 @@ test('older cancellation preserves a newer area version as conflict, then newer 
   const resolved=compactTsunamiSnapshotV2(state,'complete');assert.equal(resolved.coverage,'complete');assert.equal(resolved.conflicts,1);assert.equal(resolved.unresolvedConflicts,0);
 });
 
-test('v2 snapshot retains 81 synthetic active regions within its payload budget and marks overflow',()=>{
+test('v2 snapshot retains synthetic active regions but flags unregistered codes as partial',()=>{
   const state=emptySeismicRecovery();
   const areas=Array.from({length:81},(_,index)=>({code:String(100+index),name:`合成沿岸${index}`,kind:'津波警報',kindCode:'52',arrival:null,wave:null,observations:[]}));
   mergeTsunami(state,{id:'20261224060000',reportedAt:'2026-12-24T06:00:00Z',type:'VTSE41',cancel:false,comment:null,areas},now);
   const result=compactTsunamiSnapshotV2(state,'complete');
-  assert.equal(result.current.length,81);assert.equal(result.decodedAreas,81);assert.equal(result.coverage,'complete');assert.equal(result.truncated,false);
+  assert.equal(result.current.length,81);assert.equal(result.decodedAreas,81);assert.equal(result.coverage,'partial');assert.ok(result.unknownAreas>0);assert.equal(result.truncated,false);
+  const withCount=(count:number)=>{const candidate=emptySeismicRecovery();candidate.areas=Array.from({length:count},(_,index)=>({eventId:`synthetic-${index}`,reportedAt:'2026-12-24T06:00:00Z',reportType:'VTSE41',code:String(100+index),name:`合成沿岸${index}`,kind:'津波警報',kindCode:'52',arrival:null,wave:null,observations:[],active:true,canceled:false,comment:null}));return compactTsunamiSnapshotV2(candidate,'complete');};
+  const eighty=withCount(80),oneTwentyEight=withCount(128);
+  assert.equal(eighty.current.length,80);assert.equal(eighty.coverage,'partial');assert.ok(eighty.unknownAreas>0);
+  assert.equal(oneTwentyEight.current.length,128);assert.equal(oneTwentyEight.coverage,'partial');assert.ok(oneTwentyEight.unknownAreas>0);
   assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength<28000);
   const envelope=makeEnvelope('dmdata',now.toISOString(),now,60,{version:2,earthquakes:{coverage:'complete',events:[]},tsunami:result,checkedAt:now.toISOString()},'ok');
   const envelopeBytes=new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
@@ -79,12 +83,14 @@ test('v2 snapshot retains 81 synthetic active regions within its payload budget 
   const tooMany=emptySeismicRecovery();
   mergeTsunami(tooMany,{id:'20261224060100',reportedAt:'2026-12-24T05:59:00Z',type:'VTSE41',cancel:false,comment:null,areas:Array.from({length:129},(_,index)=>({code:String(100+index),name:`合成沿岸${index}`,kind:'津波警報',kindCode:'52',arrival:null,wave:null,observations:[]}))},now);
   const partial=compactTsunamiSnapshotV2(tooMany,'complete');
-  assert.equal(partial.current.length,128);assert.equal(partial.overflowAreas,1);assert.equal(partial.truncated,true);assert.equal(partial.coverage,'partial');
+  assert.equal(partial.current.length,128);assert.equal(partial.overflowAreas,1);assert.equal(partial.truncated,true);assert.equal(partial.coverage,'partial');assert.ok(partial.unknownAreas>0);
 });
 
 test('v2 66-region worst-case Japanese strings fit device char buffers and envelope budget',()=>{
   const state=emptySeismicRecovery(),longName='合成沿岸予報区域の名称'.repeat(10),longKind='津波警報の種類を示す合成情報'.repeat(5);
-  state.areas=Array.from({length:66},(_,index)=>({eventId:`20261224${String(index).padStart(6,'0')}`,reportedAt:'2026-12-24T05:59:00Z',reportType:'VTSE41',code:String(100+index),name:longName,kind:longKind,kindCode:'52',arrival:null,wave:null,observations:[],active:true,canceled:false,comment:null}));
+  const officialCodes=['100','101','102','110','111','120','200','201','202','210','220','230','240','250','300','310','311','312','320','321','330','340','341','350','360','361','370','380','390','391','400','500','510','520','521','522','530','540','550','551','560','570','580','590','600','601','610','700','701','710','711','712','720','730','731','740','750','751','760','770','771','772','773','800','801','802'];
+  assert.equal(officialCodes.length,66);assert.ok(officialCodes.every(isOfficialTsunamiAreaCode));
+  state.areas=officialCodes.map((code,index)=>({eventId:`20261224${String(index).padStart(6,'0')}`,reportedAt:'2026-12-24T05:59:00Z',reportType:'VTSE41',code,name:longName,kind:longKind,kindCode:'52',arrival:null,wave:null,observations:[],active:true,canceled:false,comment:null}));
   const tsunami=compactTsunamiSnapshotV2(state,'complete');
   assert.equal(tsunami.coverage,'complete');assert.equal(tsunami.current.length,66);assert.equal(tsunami.decodedAreas,66);
   for(const row of tsunami.current){assert.ok(new TextEncoder().encode(row.name).byteLength<96);assert.ok(new TextEncoder().encode(row.kind).byteLength<96);}

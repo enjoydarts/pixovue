@@ -8,6 +8,10 @@ export type Intensity={code:string;name:string;value:string;unit?:'region'|'muni
 export type EarthquakeEvent={id:string;reportedAt:string;occurredAt:string|null;hypocenter:string|null;depthKm:number|null;magnitude:number|null;maxIntensity:string|null;latitude?:number|null;longitude?:number|null;observations:Intensity[];type:string;cancel:boolean};
 export type TsunamiArea={code:string;name:string;kind:string;kindCode:string;arrival:string|null;wave:string|null;observations:{name:string;time:string|null;wave:string|null}[]};
 export type TsunamiReport={id:string;reportedAt:string;type:string;cancel:boolean;areas:TsunamiArea[];comment:string|null;duplicateAreas?:number;unknownAreas?:number;overflowAreas?:number};
+// Forecast-area codes mirrored from DisasterMapData.hpp (generated from JMA public GIS).
+// Code 000 is the non-area sentinel and is intentionally excluded.
+const officialTsunamiAreaCodes=new Set(['100','101','102','110','111','120','200','201','202','210','220','230','240','250','300','310','311','312','320','321','330','340','341','350','360','361','370','380','390','391','400','500','510','520','521','522','530','540','550','551','560','570','580','590','600','601','610','700','701','710','711','712','720','730','731','740','750','751','760','770','771','772','773','800','801','802']);
+export function isOfficialTsunamiAreaCode(code:string){return officialTsunamiAreaCodes.has(code);}
 type SeismicPayloadV1={version:1;earthquakes:{coverage:'complete'|'partial'|'unknown';events:EarthquakeEvent[]};tsunami:{coverage:'partial'|'unknown';reports:TsunamiReport[];current?:TsunamiAreaState[];lastSuccessfulAt?:string|null};checkedAt:string};
 export type TsunamiCurrentRow={eventId:string;reportedAt:string;code:string;kindCode:string;name:string;kind:string;active:boolean;canceled:boolean;arrival:string|null;wave:string|null;observations?:{name:string;time:string|null;wave:string|null}[]};
 export type SeismicPayloadV2={version:2;earthquakes:{coverage:'complete'|'partial'|'unknown';events:EarthquakeEvent[]};tsunami:{coverage:'complete'|'partial'|'unknown';expectedAreas:number;decodedAreas:number;unknownAreas:number;duplicateAreas:number;overflowAreas:number;conflicts:number;unresolvedConflicts:number;total:number;returned:number;truncated:boolean;reports:TsunamiReport[];current:TsunamiCurrentRow[];tombstones:TsunamiEventTombstone[];recoveryWatermark:string|null;lastSuccessfulAt?:string|null};checkedAt:string};
@@ -22,7 +26,8 @@ export function compactTsunamiSnapshotV2(state:ReturnType<typeof emptySeismicRec
  const current=all.slice(0,128).map(a=>({eventId:a.eventId,reportedAt:a.reportedAt,code:a.code,kindCode:a.kindCode,name:boundedUtf8(a.name,95),kind:boundedUtf8(a.kind,95),active:a.active,canceled:a.canceled,arrival:a.arrival?boundedUtf8(a.arrival,63):null,wave:a.wave?boundedUtf8(a.wave,63):null,...(a.observations.length?{observations:a.observations.slice(0,1).map(o=>({name:boundedUtf8(o.name,63),time:o.time?boundedUtf8(o.time,31):null,wave:o.wave?boundedUtf8(o.wave,31):null}))}:{})}));
  const tombstones=[...state.tombstones].sort((a,b)=>b.reportedAt.localeCompare(a.reportedAt)).slice(0,32);
  const currentOverflow=Math.max(0,all.length-current.length),tombstoneOverflow=Math.max(0,state.tombstones.length-tombstones.length);
- const unknownAreas=all.filter(a=>tsunamiCodeState(a.kindCode)==='unknown').length+state.reports.reduce((n,r)=>n+(r.unknownAreas??0),0);
+ const unknownCurrent=all.filter(a=>!isOfficialTsunamiAreaCode(a.code)||tsunamiCodeState(a.kindCode)==='unknown').length;
+ const unknownAreas=Math.max(unknownCurrent,state.reports.reduce((n,r)=>n+(r.unknownAreas??0),0));
  const duplicateAreas=state.reports.reduce((n,r)=>n+(r.duplicateAreas??0),0),reportOverflow=state.reports.reduce((n,r)=>n+(r.overflowAreas??0),0);
  const overflowAreas=currentOverflow+tombstoneOverflow+reportOverflow+(state.tombstoneOverflow??0),total=all.length+state.tombstones.length+(state.tombstoneOverflow??0);
  const unresolvedIds=new Set([...state.unresolvedConflicts.map(item=>item.eventId),...all.filter(area=>area.conflict).map(area=>area.eventId),...tombstones.filter(item=>item.conflict).map(item=>item.eventId)]);
@@ -69,7 +74,7 @@ export function parseTsunami(xml:string,type:string):TsunamiReport|null{
   const area=child(item,'Area'),kind=child(child(item,'Category'),'Kind'),code=text(area,'Code'),name=text(area,'Name'),kindName=text(kind,'Name'),kindCode=text(kind,'Code');
   if(!code||!name||!kindName||!kindCode||!/^\d{3}$/.test(code)){unknownAreas++;continue;}
   if(forecastCodes.has(code)){duplicateAreas++;continue;}forecastCodes.add(code);
-  if(tsunamiCodeState(kindCode)==='unknown')unknownAreas++;
+  if(!isOfficialTsunamiAreaCode(code)||tsunamiCodeState(kindCode)==='unknown')unknownAreas++;
   if(areas.length>=256){overflowAreas++;continue;}
   const first=child(item,'FirstHeight');areas.push({code,name,kind:kindName,kindCode,arrival:epoch(text(first,'ArrivalTime'))??text(first,'Condition'),wave:waveText(child(item,'MaxHeight')),observations:[]});
  }

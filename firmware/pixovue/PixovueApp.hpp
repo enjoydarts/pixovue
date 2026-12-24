@@ -1694,7 +1694,7 @@ class App {
         before=ambient::tsunamiSeverity(ledger->areas[j]);previousLocal=ledger->areas[j].local;sameEvent=!strcmp(ledger->areas[j].id,area.id);break;
       }
       int64_t validUntil=0;
-      area.local=region.meta.available&&ambient::isoEpoch(region.validUntil,validUntil)&&now<validUntil&&ambient::matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);
+      area.local=ambient::knownTsunamiAreaCode(area.code)&&region.meta.available&&ambient::isoEpoch(region.validUntil,validUntil)&&now<validUntil&&ambient::matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);
       const int severity=ambient::tsunamiSeverity(area);
       const int64_t reported=ambient::tsunamiTime(area);
       if(allowInterrupt&&trusted_&&reported<now-7*86400)continue;

@@ -95,10 +95,12 @@ inline void end(void* arg,const XML_Char*){
     if(x.path({"Report","Body","Tsunami","Forecast","Item","FirstHeight","ArrivalTime"})||x.path({"Report","Body","Tsunami","Forecast","Item","FirstHeight","Condition"}))copy(x.area.arrival,sizeof(x.area.arrival),c.text);
     if(x.path({"Report","Body","Tsunami","Forecast","Item"})){
       bool active=x.kindCode=="51"||x.kindCode=="52"||x.kindCode=="53"||x.kindCode=="62";
-      bool local=matchesRegion(x.code.c_str(),x.region.tsunamiCode,x.region.tsunamiCount);
+      const bool known=knownTsunamiAreaCode(x.code.c_str());
+      bool local=known&&matchesRegion(x.code.c_str(),x.region.tsunamiCode,x.region.tsunamiCount);
       if(!validAreaCode(x.code)||x.area.name[0]==0||x.area.kind[0]==0||!knownKindCode(x.kindCode)){
         ++x.result->unknownAreas;x.result->coveragePartial=true;
       }else{
+        if(!known){++x.result->unknownAreas;x.result->coveragePartial=true;}
         Tsunami* duplicate=nullptr;for(size_t i=0;i<x.result->areaCount;++i)if(!strcmp(x.result->areas[i].code,x.code.c_str())){duplicate=&x.result->areas[i];break;}
         if(duplicate){
           if(!strcmp(duplicate->kindCode,x.kindCode.c_str())&&!strcmp(duplicate->name,x.area.name)&&!strcmp(duplicate->kind,x.area.kind))++x.result->duplicateAreas;
@@ -187,6 +189,7 @@ inline bool mergeTsunamiTombstone(LiveSeismic& ledger,const char* eventId,const 
 inline bool mergeTsunamiArea(LiveSeismic& ledger,const Tsunami& next,bool recovered=false){
   if(!next.code[0]||!tsunamiTime(next))return false;
   if(!live_detail::knownKindCode(next.kindCode)){++ledger.unknownAreas;ledger.coveragePartial=true;return false;}
+  if(!knownTsunamiAreaCode(next.code)){++ledger.unknownAreas;ledger.coveragePartial=true;}
   if(tsunamiTime(next)<=ledger.recoveryWatermark&&!recovered){ledger.coveragePartial=true;return false;}
   if(ledger.tombstoneOverflow&&!recovered)return false;
   if(const auto* tomb=tsunamiTombstone(ledger,next.id)){
@@ -272,7 +275,7 @@ inline void compactTsunamiLedger(LiveSeismic& ledger,int64_t now){
 inline void normalizeTsunamiLedger(LiveSeismic& ledger,const Region& region,int64_t now){
   int64_t until=0;const bool valid=region.meta.available&&isoEpoch(region.validUntil,until)&&now<until;
   ledger.major=false;ledger.tsunami=true;ledger.valid=true;ledger.canceled=false;
-  for(size_t i=0;i<ledger.areaCount;++i){auto& area=ledger.areas[i];area.local=valid&&matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);ledger.major|=tsunamiSeverity(area)>0;}
+  for(size_t i=0;i<ledger.areaCount;++i){auto& area=ledger.areas[i];area.local=valid&&knownTsunamiAreaCode(area.code)&&matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);ledger.major|=tsunamiSeverity(area)>0;}
   std::sort(ledger.areas.begin(),ledger.areas.begin()+ledger.areaCount,[](const Tsunami& a,const Tsunami& b){
     const int left=tsunamiSeverity(a),right=tsunamiSeverity(b);
     if(left!=right)return left>right;

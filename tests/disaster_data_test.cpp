@@ -98,6 +98,9 @@ int main(){
   };
   auto parseSynthetic=[&](const std::vector<std::pair<std::string,std::string>>& entries,LiveSeismic& parsed){auto xml=makeTsunamiXml(entries);assert(parseLiveSeismic(reinterpret_cast<const uint8_t*>(xml.data()),xml.size(),"VTSE41",region,now,parsed));};
   LiveSeismic unknownKind{};parseSynthetic({{"310","99"}},unknownKind);assert(unknownKind.areaCount==0&&unknownKind.unknownAreas==1&&unknownKind.coveragePartial);
+  LiveSeismic unknownRegion{};parseSynthetic({{"999","51"}},unknownRegion);assert(unknownRegion.areaCount==1&&unknownRegion.unknownAreas==1&&unknownRegion.coveragePartial&&!unknownRegion.areas[0].local);
+  std::vector<std::pair<std::string,std::string>> officialRows;for(auto code:tsunamiForecastCodes)officialRows.emplace_back(std::to_string(code),"51");
+  LiveSeismic officialAreas{};parseSynthetic(officialRows,officialAreas);assert(officialAreas.areaCount==66&&!officialAreas.coveragePartial);
   LiveSeismic duplicateRows{};parseSynthetic({{"310","51"},{"310","51"}},duplicateRows);assert(duplicateRows.areaCount==1&&duplicateRows.duplicateAreas==1);
   LiveSeismic conflictingRows{};parseSynthetic({{"310","51"},{"310","52"}},conflictingRows);assert(conflictingRows.areaCount==1&&conflictingRows.conflicts==1&&conflictingRows.coveragePartial&&conflictingRows.areas[0].conflict);
   std::vector<std::pair<std::string,std::string>> overflowRows;for(int i=1;i<=129;++i){char code[8]{};snprintf(code,sizeof(code),"%03d",i);overflowRows.emplace_back(code,"51");}
@@ -105,7 +108,7 @@ int main(){
   // Snapshot capacity covers all 66 official forecast regions and 81 synthetic rows.
   static_assert(kTsunamiRegions>=81,"snapshot must not truncate the 81-row regression");
   std::string currentRows;
-  for(int i=1;i<=81;++i){if(i>1)currentRows+=',';char code[8];snprintf(code,sizeof(code),"%03d",((i-1)%66)+1);const char* eventId=i<=66?"synthetic":"synthetic-b";currentRows+="{\"eventId\":\""+std::string(eventId)+"\",\"reportedAt\":\"2026-12-20T09:59:00Z\",\"code\":\""+std::string(code)+"\",\"kindCode\":\"51\",\"name\":\"合成区域\",\"kind\":\"津波警報\",\"active\":true,\"canceled\":false,\"observations\":[]}";}
+  for(int i=1;i<=81;++i){if(i>1)currentRows+=',';char code[8];snprintf(code,sizeof(code),"%03u",unsigned(tsunamiForecastCodes[(i-1)%66]));const char* eventId=i<=66?"synthetic":"synthetic-b";currentRows+="{\"eventId\":\""+std::string(eventId)+"\",\"reportedAt\":\"2026-12-20T09:59:00Z\",\"code\":\""+std::string(code)+"\",\"kindCode\":\"51\",\"name\":\"合成区域\",\"kind\":\"津波警報\",\"active\":true,\"canceled\":false,\"observations\":[]}";}
   std::string snapshotJson=R"({"source":"dmdata","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"version":2,"earthquakes":{"coverage":"complete","events":[]},"tsunami":{"coverage":"complete","expectedAreas":66,"decodedAreas":66,"unknownAreas":0,"duplicateAreas":0,"overflowAreas":0,"conflicts":0,"unresolvedConflicts":0,"total":82,"returned":82,"truncated":false,"lastSuccessfulAt":"2026-12-20T09:58:00Z","recoveryWatermark":null,"current":[)"+currentRows+R"(],"tombstones":[{"eventId":"canceled-event","reportedAt":"2026-12-20T09:58:00Z","reportType":"VTSE41"}],"reports":[]}}})";
   SeismicSnapshot capacitySnapshot{};
   assert(decodeSeismic(reinterpret_cast<const uint8_t*>(snapshotJson.data()),snapshotJson.size(),now,region,capacitySnapshot));
