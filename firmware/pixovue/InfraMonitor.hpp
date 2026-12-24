@@ -58,5 +58,26 @@ inline bool decodeSummary(const uint8_t* b,size_t n,Snapshot& out){JsonDocument 
 inline bool decodeRegions(const uint8_t* b,size_t n,Snapshot& out){JsonDocument d;auto p=payload(d,b,n);if(p.isNull())return false;if(!sameRevision(p["revision"],out.revision,sizeof(out.revision)))return false;out.regionCount=0;auto a=p["regions"].as<JsonArrayConst>();if(a.isNull())return false;out.partial=out.partial||a.size()>kRegions;for(auto v:a){if(out.regionCount==kRegions)break;auto& r=out.regions[out.regionCount++];if(!copy(v["id"],r.id,sizeof(r.id))||!copyDisplay(v["name"],r.name,sizeof(r.name))||!copy(v["severity"],r.severity,sizeof(r.severity))||!copy(v["quality"],r.quality,sizeof(r.quality),false)||!copy(v["lastSuccess"],r.lastSuccess,sizeof(r.lastSuccess),false)||!copy(v["eventId"],r.eventId,sizeof(r.eventId),false))return false;r.affected=v["affectedCount"]|0;r.covered=v["coveredCount"]|0;}out.available=true;return true;}
 inline bool readEvent(JsonObjectConst v,Event& e,bool world){if(!copy(v["id"],e.id,sizeof(e.id))||!copyDisplay(v["title"],e.title,sizeof(e.title))||!copy(v["kind"],e.kind,sizeof(e.kind),world)||!copy(v["severity"],e.severity,sizeof(e.severity))||!copy(v["phase"],e.phase,sizeof(e.phase))||!copy(v["startedAt"],e.startedAt,sizeof(e.startedAt),false)||!copy(v["updatedAt"],e.updatedAt,sizeof(e.updatedAt),false)||!copy(v["endedAt"],e.endedAt,sizeof(e.endedAt),false)||!copyDisplay(v["sourceUrl"],e.sourceUrl,sizeof(e.sourceUrl),false)||!copyDisplay(v["providerTimeLabel"],e.providerTimeLabel,sizeof(e.providerTimeLabel),false)||!copy(v["publishedDate"],e.publishedDate,sizeof(e.publishedDate),false)||!copy(v["observedAt"],e.observedAt,sizeof(e.observedAt),false)||!copy(v["endedObservedAt"],e.endedObservedAt,sizeof(e.endedObservedAt),false))return false;if(world){e.relatedReport=v["relatedReport"]|false;copy(v["verification"],e.verification,sizeof(e.verification),false);auto c=v["countries"].as<JsonArrayConst>();if(!c.isNull())for(auto item:c){if(e.countryCount==kNames)break;if(!copy(item,e.countries[e.countryCount],4))return false;++e.countryCount;}auto as=v["asns"].as<JsonArrayConst>();if(!as.isNull())for(auto item:as){if(e.asnCount==8)break;e.asns[e.asnCount++]=item|0;}}else{auto readNames=[&](const char* key,auto& rows,size_t& count){auto a=v[key].as<JsonArrayConst>();if(a.isNull())return false;for(auto item:a){if(count==kNames)break;if(!copyDisplay(item,rows[count],sizeof(rows[count])))return false;++count;}return true;};if(!readNames("regions",e.regions,e.regionCount)||!readNames("services",e.services,e.serviceCount))return false;}return true;}
 inline bool decodeWorld(const uint8_t* b,size_t n,Snapshot& out){JsonDocument d;auto p=payload(d,b,n);if(p.isNull())return false;if(!sameRevision(p["revision"],out.revision,sizeof(out.revision))||!copy(p["quality"],out.worldQuality,sizeof(out.worldQuality),false)||!copy(p["lastSuccess"],out.worldLastSuccess,sizeof(out.worldLastSuccess),false))return false;auto a=p["events"].as<JsonArrayConst>();if(a.isNull())return false;out.eventCount=0;out.partial=out.partial||a.size()>kEvents;for(auto v:a){if(out.eventCount==kEvents)break;if(!readEvent(v.as<JsonObjectConst>(),out.events[out.eventCount++],true))return false;}out.available=true;return true;}
+inline bool preserveWorldAfterFetchFailure(Snapshot& fresh,const Snapshot* previous){
+  if(!previous||!previous->worldLastSuccess[0]){
+    fresh.worldQuality[0]=0;
+    fresh.worldLastSuccess[0]=0;
+    fresh.eventCount=0;
+    fresh.partial=true;
+    return false;
+  }
+  std::strcpy(fresh.worldQuality,"stale");
+  std::strcpy(fresh.worldLastSuccess,previous->worldLastSuccess);
+  fresh.eventCount=previous->eventCount;
+  std::copy_n(previous->events,previous->eventCount,fresh.events);
+  fresh.partial=true;
+  return true;
+}
+inline bool worldChanged(const Snapshot* previous,const Snapshot& fresh){
+  if(!previous)return true;
+  return strcmp(previous->worldQuality,fresh.worldQuality)||
+    strcmp(previous->worldLastSuccess,fresh.worldLastSuccess)||
+    previous->eventCount!=fresh.eventCount;
+}
 inline bool decodeDetail(const uint8_t* b,size_t n,Detail& out){JsonDocument d;auto p=payload(d,b,n);if(p.isNull()||!readEvent(p["event"].as<JsonObjectConst>(),out.event,false))return false;auto a=p["updates"].as<JsonArrayConst>();if(a.isNull())return false;Detail x{};if(!readEvent(p["event"].as<JsonObjectConst>(),x.event,false)||!copy(p["nextCursor"],x.nextCursor,sizeof(x.nextCursor),false))return false;for(auto v:a){if(x.count==kUpdates)break;auto& u=x.updates[x.count++];if(!copy(v["at"],u.at,sizeof(u.at))||!copyDisplay(v["text"],u.text,sizeof(u.text)))return false;}out=x;return true;}
 }

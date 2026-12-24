@@ -73,6 +73,18 @@ int main(){
   const char world[]="{\"payload\":{\"revision\":43,\"quality\":\"partial\",\"lastSuccess\":\"2026-12-21T00:01:00Z\",\"events\":[{\"id\":\"e1\",\"title\":\"incident\",\"kind\":\"outage\",\"severity\":\"major_outage\",\"phase\":\"investigating\",\"countries\":[\"JP\"],\"asns\":[123],\"verification\":\"VERIFIED\",\"sourceUrl\":\"https://example.com\"}]}}";
   assert(!decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),s));
   Snapshot worldSnapshot{};assert(decodeWorld(reinterpret_cast<const uint8_t*>(world),strlen(world),worldSnapshot));assert(worldSnapshot.eventCount==1&&worldSnapshot.events[0].countryCount==1&&!strcmp(worldSnapshot.events[0].countries[0],"JP"));
+  Snapshot partialSnapshot{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),partialSnapshot));
+  assert(preserveWorldAfterFetchFailure(partialSnapshot,&worldSnapshot));
+  assert(partialSnapshot.partial&&!strcmp(partialSnapshot.worldQuality,"stale")&&!strcmp(partialSnapshot.worldLastSuccess,worldSnapshot.worldLastSuccess));
+  assert(partialSnapshot.eventCount==worldSnapshot.eventCount&&!strcmp(partialSnapshot.events[0].id,worldSnapshot.events[0].id));
+  DetailCanvas staleWorldScreen;renderWorld(staleWorldScreen,partialSnapshot,1280,800);
+  assert(staleWorldScreen.has("更新停止　最終確認 12/21 09:01")&&staleWorldScreen.has("世界の通信障害"));
+  Snapshot noWorld{};strcpy(noWorld.worldQuality,"partial");strcpy(noWorld.worldLastSuccess,"2026-12-21T00:00:00Z");noWorld.eventCount=1;
+  assert(!preserveWorldAfterFetchFailure(noWorld,nullptr));assert(!noWorld.worldQuality[0]&&!noWorld.worldLastSuccess[0]&&!noWorld.eventCount);
+  const char emptyWorld[]="{\"payload\":{\"revision\":43,\"quality\":\"fresh\",\"lastSuccess\":\"2026-12-21T00:02:00Z\",\"events\":[]}}";
+  std::strcpy(partialSnapshot.revision,"43");
+  assert(decodeWorld(reinterpret_cast<const uint8_t*>(emptyWorld),strlen(emptyWorld),partialSnapshot));
+  assert(!partialSnapshot.eventCount&&!strcmp(partialSnapshot.worldQuality,"fresh"));
   DetailCanvas worldScreen;renderWorld(worldScreen,worldSnapshot,1280,800);
   assert(worldScreen.has("世界の通信障害")&&!worldScreen.has("一覧に戻る"));
   assert(!decodeSummary(reinterpret_cast<const uint8_t*>("{}"),2,s));
