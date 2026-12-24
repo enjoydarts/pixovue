@@ -10,7 +10,7 @@ Pixovue renders information obtained through configurable integrations. A source
 | Markets | Miruba-compatible board API | Market values and historical series supplied by the configured backend. |
 | Indoor | Vistink | Temperature, humidity and recent observation history. |
 | News and estimated usage cost | Sifto | Headlines, summaries, publisher labels and estimated daily/monthly USD spend and request counts. |
-| Journey | GeoLogKit | Daily distance, privacy-filtered route and last successful measurement time. |
+| Journey | GeoLogKit | Daily distance, valid GNSS measurements and last successful measurement time. |
 | Astronomy | Authorized location and local calculations | Sunrise, sunset and moon age. |
 | Traffic | [TomTom Incident Details](https://docs.tomtom.com/traffic-api/documentation/tomtom-orbis-maps/v2/traffic-incidents/incident-details) | Expressway congestion, accidents, restrictions and closures. |
 | Disaster information | [JMA](https://www.jma.go.jp/bosai/) and [DMDATA.JP](https://dmdata.jp/) | Weather warnings, typhoons, earthquake and tsunami history, and optional earthquake early warning. |
@@ -28,7 +28,7 @@ The source adapters live in [`server/src/providers/`](../server/src/providers/) 
 ## Location and retention
 
 - An authorized location is used for location-dependent scenes. The device receives a coarse locality label rather than raw coordinates. Weather requests use rounded coordinates and the traffic query uses a coarsened area. Disaster monitoring may use a fixed region or the latest valid measured municipality, identified with the measurement time when older than one hour. The live EEW current-region check continues to require a sufficiently recent fix.
-- The Journey scene may show today's distance and a privacy-filtered route. Segment endpoints are suppressed and retained route points are quantized. When history cannot provide a map, a coarse view of the last successful fix may be shown, with the measurement time. Cached route maps are access-controlled. A displayed map or path can still reveal approximate location, so enable these features only with the user's consent.
+- The Journey scene may show today's distance and acquired valid GNSS measurements. Gaps in the measurements split the route into separate segments. The API sends projected display points rather than precise latitude and longitude to the device. The map and route can reveal approximate travel, including near the route endpoints, so enable them only with the user's consent. When the history cannot provide a route, a coarse view of the last successful fix may be shown with its measurement time. Cached route maps are access-controlled.
 - The Worker stores normalized scene results in D1. The Journey map cache uses opaque image identifiers and a one-day expiration. OAuth tokens for GeoLogKit are encrypted at rest in D1. Provider credentials belong in Worker secrets rather than firmware, source code, or public screenshots.
 - TomTom incident content is relayed directly without persistent incident storage. The retained device view is bounded by the configured lifetime (at most 30 minutes). Dispatch timestamps and provider cooldown information enforce request budgets.
 - Normalized seismic history and passive infrastructure observations are retained for 30 days. Missing reports and stale observations are represented explicitly.

@@ -25,6 +25,7 @@ struct Sample : Canvas {
     if(a.y>=550&&b.y>=550){dashed+=w==4;solid+=w==5;}
   }
   void circle(Point,int r,Color) override { if(r==7)++markers; }
+  bool mapPng(int,int,int,int,const uint8_t* data,size_t size) override { return data&&size; }
   void text(int x,int y,int size,std::string_view value,Color,bool,bool) override {
     baselines.push_back(y);
     textRuns.emplace_back(value);
@@ -111,6 +112,17 @@ int main() {
   assert(closeRegion.x==32&&closeRegion.y>=12&&closeRegion.h>=64);
   assert(!closeRegion.contains(930,30));
   auto data=fixtureData();
+  auto emptyJourney=data;
+  auto journeyPng=std::make_shared<std::array<uint8_t,8>>();
+  emptyJourney.journeyMap=std::shared_ptr<const uint8_t>(journeyPng,journeyPng->data());
+  emptyJourney.journeyMapSize=journeyPng->size();
+  emptyJourney.journeyRouteStatus="insufficient";
+  Sample journey;
+  assert(renderHome(journey,SceneId::Journey,emptyJourney));
+  assert(std::find(journey.textRuns.begin(),journey.textRuns.end(),"表示できる移動区間なし")!=journey.textRuns.end());
+  assert(std::none_of(journey.textRuns.begin(),journey.textRuns.end(),[](const std::string& value){
+    return value.find("プライバシー保護")!=std::string::npos;
+  }));
   Sample traffic;
   auto incident=data;
   incident.trafficRoads.push_back({"合成道路A",0,0,0,0,true,false,8,0});

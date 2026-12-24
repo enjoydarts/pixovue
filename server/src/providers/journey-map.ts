@@ -21,7 +21,6 @@ const EARTH = 6_371_008.8;
 const validRows = (rows: JourneyMapRow[]) => rows.filter((p) => p.status === "ok" && p.source === "gnss" &&
   typeof p.lat === "number" && Number.isFinite(p.lat) && Math.abs(p.lat) <= 85.05112878 &&
   typeof p.lon === "number" && Number.isFinite(p.lon) && Math.abs(p.lon) <= 180 &&
-  typeof p.accuracy_m === "number" && p.accuracy_m >= 0 && p.accuracy_m <= 30 &&
   typeof p.observed_at === "string" && Number.isFinite(Date.parse(p.observed_at)));
 function world(lat: number, lon: number, z: number) {
   const n = 2 ** z;
@@ -76,15 +75,14 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
   const segments: Array<Array<{ x: number; y: number }>> = [];
   for (const r of runs) {
     let segment: Array<{ x: number; y: number }> = [];
-    const flush = () => { if (segment.length >= 2) segments.push(segment); segment = []; };
+    const flush = () => { if (segment.length) segments.push(segment); segment = []; };
     for (const p of r) {
       const w = world(p.lat as number, p.lon as number, z);
-      if (distance(p, r[0]!) < 450 || distance(p, r[r.length - 1]!) < 450 ||
-          w.x < x0 || w.x >= x0 + 2 || w.y < y0 || w.y >= y0 + 2) {
+      if (w.x < x0 || w.x >= x0 + 2 || w.y < y0 || w.y >= y0 + 2) {
         flush();
         continue;
       }
-      // Stable four-pixel quantization; never bridge a redacted interval.
+      // Stable four-pixel quantization; never bridge a missing or clipped interval.
       const point = { x: Math.round(Math.round((w.x - x0) * TILE / 4) * 4 / SIZE * 1000),
         y: Math.round(Math.round((w.y - y0) * TILE / 4) * 4 / SIZE * 1000) };
       const last = segment.at(-1);
@@ -92,16 +90,29 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
     }
     flush();
   }
-  // Two points and one separator per segment must fit the device's 128-point limit.
-  const usable = segments.slice(0, 42);
-  const extraBudget = 128 - Math.max(0, usable.length - 1) - usable.length * 2;
-  const totalExtras = usable.reduce((sum, segment) => sum + segment.length - 2, 0);
+  // Keep isolated fixes visible while fitting points and separators in the device payload.
+  const usable: typeof segments = [];
+  let requiredPoints = 0;
+  for (const segment of segments) {
+    const cost = Math.min(2, segment.length) + (usable.length ? 1 : 0);
+    if (requiredPoints + cost > 128) break;
+    usable.push(segment);
+    requiredPoints += cost;
+  }
+  const minimumPoints = usable.map((segment) => Math.min(2, segment.length));
+  const extraBudget = 128 - requiredPoints;
+  const totalExtras = usable.reduce((sum, segment, i) => sum + segment.length - minimumPoints[i]!, 0);
   const bounded: JourneyMapPoint[] = [];
-  for (const segment of usable) {
-    const extra = totalExtras ? Math.floor(extraBudget * (segment.length - 2) / totalExtras) : 0;
-    const count = Math.min(segment.length, 2 + extra);
+  for (let index = 0; index < usable.length; index++) {
+    const segment = usable[index]!;
+    const minimum = minimumPoints[index]!;
+    const extra = totalExtras ? Math.floor(extraBudget * (segment.length - minimum) / totalExtras) : 0;
+    const count = Math.min(segment.length, minimum + extra);
     if (bounded.length) bounded.push(null);
-    for (let i = 0; i < count; i++) bounded.push(segment[Math.round(i * (segment.length - 1) / (count - 1))]!);
+    for (let i = 0; i < count; i++) {
+      const sourceIndex = count === 1 ? 0 : Math.round(i * (segment.length - 1) / (count - 1));
+      bounded.push(segment[sourceIndex]!);
+    }
   }
   return { ...plan, ...(bounded.length ? { points: bounded } : {}) };
 }

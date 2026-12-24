@@ -29,7 +29,7 @@ Pixovue has 23 normal scenes. The 29 checked-in gallery images include scene exa
 | Markets | `markets.png` | Market value and history | Configured Miruba-compatible board API |
 | Indoor | `indoor.png` | Temperature, humidity, history | Vistink |
 | News | Local preview | Headline, summary, publisher | Sifto |
-| Journey | Local preview | Daily distance, privacy-filtered map and route | GeoLogKit |
+| Journey | Local preview | Daily distance, valid GNSS route segments and map | GeoLogKit |
 | Traffic | Local preview | Road overview, incidents, restrictions and closures | TomTom Incident Details |
 | Astronomy | Local preview | Sunrise, sunset and moon age | Authorized location and local calculations |
 | Cost | Local preview | Estimated daily/monthly spend and request counts | Sifto usage data |

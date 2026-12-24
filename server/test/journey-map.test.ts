@@ -17,15 +17,16 @@ async function tile(r: number, g: number, b: number) {
   const out=new Uint8Array(parts.reduce((s,p)=>s+p.length,0));let i=0;for(const p of parts){out.set(p,i);i+=p.length;}return out;
 }
 
-test("plans fixed coarse 2x2 GSI area from valid GNSS even when a path cannot be drawn", () => {
+test("plans a coarse GSI area and keeps an isolated successful GNSS fix visible", () => {
   const plan = planJourneyMap([point(35.68,139.76,0)]);
   assert.ok(plan); assert.equal(plan.tiles.length,4); assert.ok(plan.tiles.every(t=>t.z<=12));
-  assert.equal(plan.points,undefined);
+  assert.equal(plan.points?.length,1);
+  assert.ok(plan.points?.[0]);
   assert.equal(plan.tiles[0]!.x % 2,0); assert.equal(plan.tiles[0]!.y % 2,0);
   assert.equal(planJourneyMap([{...point(35,139,0),source:"wifi"}]),null);
 });
 
-test("hides 450m at every contiguous segment endpoint and preserves missing-fix gaps", () => {
+test("plots segment endpoints and preserves missing-fix gaps", () => {
   const rows=[point(35,139,0),point(35.005,139,30),point(35.01,139,60),point(35.015,139,90),
     {...point(35.02,139,120),status:"error"},point(35.03,139,180),point(35.035,139,210),point(35.04,139,240),point(35.045,139,270)];
   const plan=planJourneyMap(rows); assert.ok(plan?.points);
@@ -34,13 +35,20 @@ test("hides 450m at every contiguous segment endpoint and preserves missing-fix 
   for (const p of plan.points) if (p) assert.ok(Number.isInteger(p.x)&&p.x>=0&&p.x<=1000&&Number.isInteger(p.y)&&p.y>=0&&p.y<=1000);
 });
 
-test("does not connect across a return into a hidden endpoint area", () => {
+test("keeps a return path connected when every fix is valid", () => {
   const rows = [0, .005, .01, .002, .007, .012, .017].map((dy, i) => point(35 + dy, 139, i * 30));
   const plan = planJourneyMap(rows);
   assert.ok(plan?.points);
-  assert.ok(plan.points.includes(null));
+  assert.equal(plan.points.includes(null), false);
   assert.equal(plan.points[0] === null, false);
   assert.equal(plan.points.at(-1) === null, false);
+});
+
+test("plots successful GNSS fixes with accuracy above 30m and stationary fixes", () => {
+  const rows = [0, 1, 2].map((i) => ({ ...point(35, 139, i * 30), accuracy_m: 55 }));
+  const plan = planJourneyMap(rows);
+  assert.equal(plan?.points?.length, 1);
+  assert.ok(plan?.points?.[0]);
 });
 
 test("bounded route preserves valid separators even with many short runs", () => {

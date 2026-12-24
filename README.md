@@ -9,7 +9,7 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) reports **2.10.9**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware source:** [`VERSION`](VERSION) reports **2.10.11**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
@@ -63,7 +63,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Smooth, configurable scene rotation with touch navigation, pause, night brightness, and an on-device settings screen.
 - RGB888 rendering with an RGB565 fallback, antialiasing, dithering, and selectable quality settings.
 - Weather and forecasts, indoor temperature history, market data, headlines, journey summaries, astronomy, and estimated API usage costs.
-- A coarse journey map with the last successful location and its timestamp, plus privacy-filtered route history when available.
+- A journey map with today's valid GNSS measurements and the last successful location time. Measurement gaps break the route into separate segments.
 - Optional Japan disaster-information scenes with JMA alerts, typhoon information, earthquake and tsunami history, and user-controlled earthquake early-warning audio.
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
@@ -128,7 +128,7 @@ Local fixture mode provides synthetic responses. A live deployment needs an oper
 
 ## Data, privacy, and provider terms
 
-Journey and location-dependent scenes require explicit operator configuration and user consent. Weather and traffic requests use coarsened coordinates. Device-facing location labels are limited to municipality-level descriptions. Journey maps can show a coarse area around the latest authorized fix while the displayed route remains limited to eligible daily history. The device does not need to receive the precise coordinates used for provider queries.
+Journey and location-dependent scenes require explicit operator configuration and user consent. Weather and traffic requests use coarsened coordinates. Device-facing location labels are limited to municipality-level descriptions. The Journey map displays acquired valid GNSS measurements, with gaps breaking the route into separate segments. Its coarse map and route can reveal approximate travel, including near the route endpoints. The API sends projected display points rather than precise latitude and longitude to the device.
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) and uses the [CC BY 4.0 license](https://creativecommons.org/licenses/by/4.0/). Free API access is intended for non-commercial use under [Open-Meteo's terms](https://open-meteo.com/en/terms). Municipality labels use [HeartRails GeoAPI](https://geoapi.heartrails.com/api.html) and public Japanese location reference data.
 

@@ -172,7 +172,6 @@ function pointRuns(value: unknown): RecordPoint[][] | null {
     const p = object(raw) as RecordPoint | null;
     const t = typeof p?.observed_at === "string" ? Date.parse(p.observed_at) : NaN;
     const valid = p?.status === "ok" && finite(p.lat) && finite(p.lon) &&
-      finite(p.accuracy_m) && p.accuracy_m >= 0 && p.accuracy_m <= 30 &&
       p.source === "gnss" && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180 && Number.isFinite(t);
     if (!valid) { finish(); previous = null; continue; }
     if (previous) {
@@ -195,35 +194,33 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number): numb
   return 6_371_008.8 * 2 * Math.asin(Math.sqrt(Math.min(1, h)));
 }
 
-function redactedRelativePath(runs: RecordPoint[][]): JourneyPoint[] | undefined {
-  // Remove both endpoint observations of every contiguous segment. In
-  // particular this prevents home/work endpoints from being inferred from the
-  // first/last fixes even when a failed fix split a route into multiple runs.
-  const interiors = runs.map((run) => {
-    let first = 1, last = run.length - 2;
-    while (first < last && haversine(run[0]!.lat as number, run[0]!.lon as number,
-      run[first]!.lat as number, run[first]!.lon as number) < 100) first++;
-    while (last > first && haversine(run[run.length - 1]!.lat as number, run[run.length - 1]!.lon as number,
-      run[last]!.lat as number, run[last]!.lon as number) < 100) last--;
-    return first < last ? run.slice(first, last + 1) : [];
-  }).filter((run) => run.length >= 2);
-  const retained = interiors.flatMap((run) => run);
-  if (retained.length < 2) return undefined;
+function relativePath(runs: RecordPoint[][]): JourneyPoint[] | undefined {
+  const usable: RecordPoint[][] = [];
+  let requiredPoints = 0;
+  for (const run of runs) {
+    const cost = Math.min(2, run.length) + (usable.length ? 1 : 0);
+    if (requiredPoints + cost > 128) break;
+    usable.push(run);
+    requiredPoints += cost;
+  }
+  const retained = usable.flatMap((run) => run);
+  if (!retained.length) return undefined;
   const lats = retained.map((p) => p.lat as number), lons = retained.map((p) => p.lon as number);
   const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
   const latSpan = maxLat - minLat, lonSpan = maxLon - minLon;
-  if (latSpan === 0 && lonSpan === 0) return undefined;
-  const scale = Math.max(latSpan, lonSpan);
-  if (interiors.length * 3 - 1 > 128) return undefined;
-  const budget = 128 - (interiors.length - 1) - interiors.length * 2;
-  const variable = retained.length - interiors.length * 2;
+  const scale = Math.max(latSpan, lonSpan) || 1;
+  const minimumPoints = usable.map((run) => Math.min(2, run.length));
+  const basePointCount = minimumPoints.reduce((sum, count) => sum + count, 0);
+  const budget = 128 - requiredPoints;
+  const variable = retained.length - basePointCount;
   const output: JourneyPoint[] = [];
-  for (let r = 0; r < interiors.length; r++) {
+  for (let r = 0; r < usable.length; r++) {
     if (r) output.push(null);
-    const run = interiors[r]!;
-    const count = Math.min(run.length, 2 + (variable ? Math.floor(budget * (run.length - 2) / variable) : 0));
+    const run = usable[r]!;
+    const minimum = minimumPoints[r]!;
+    const count = Math.min(run.length, minimum + (variable ? Math.floor(budget * (run.length - minimum) / variable) : 0));
     for (let i = 0; i < count; i++) {
-      const p = run[Math.round(i * (run.length - 1) / (count - 1))]!;
+      const p = run[count === 1 ? 0 : Math.round(i * (run.length - 1) / (count - 1))]!;
       output.push({
         x: Math.max(0, Math.min(1000, Math.round(((p.lon as number) - minLon) / scale * 1000))),
         y: Math.max(0, Math.min(1000, Math.round((maxLat - (p.lat as number)) / scale * 1000))),
@@ -258,7 +255,7 @@ export async function fetchJourney(
         const runs = pointRuns(history);
         if (runs) {
           historyLatest = runs.flat().at(-1);
-          const points = redactedRelativePath(runs);
+          const points = relativePath(runs);
           if (points) {
             payload.points = points;
             payload.routeStatus = "available";

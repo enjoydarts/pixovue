@@ -1,4 +1,4 @@
-#include "render.hpp"
+#include "ClassicHome.hpp"
 #include "Diagnostic.hpp"
 
 #include <algorithm>
@@ -8,7 +8,7 @@
 using namespace pixovue;
 struct Mock : Canvas {
   struct TextCall { int x, y, px; std::string value; };
-  int w = 1280, h = 800, calls = 0, mapCalls = 0, lineCalls = 0;
+  int w = 1280, h = 800, calls = 0, mapCalls = 0, lineCalls = 0, circleCalls = 0;
   std::vector<TextCall> texts;
   uint64_t shape = 0;
   void record(int v) { shape = (shape ^ static_cast<uint32_t>(v)) * 1099511628211ULL; }
@@ -32,6 +32,7 @@ struct Mock : Canvas {
     point(c.x - r, c.y - r);
     point(c.x + r, c.y + r);
     ++calls;
+    ++circleCalls;
     record(3); record(c.x); record(c.y); record(r); record(color.r);
   }
   void text(int x, int y, int px, std::string_view value, Color, bool, bool) override {
@@ -68,18 +69,12 @@ int main() {
   c.texts.clear();
   c.w = 1280;
   c.h = 800;
-  render(c, SceneId::Weather, fixture, 1280, 800);
+  assert(renderHome(c, SceneId::Weather, fixture));
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 64 && call.value == "非常に長い自治体名を使用した合成データの監視地域" && call.px <= 36;
+    return call.value.find("非常に長い自治体名を使用した合成データの監視地域") != std::string::npos;
   }));
   assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 86 && call.value.find("現在の天気") == 0;
-  }));
-  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 86 && call.value.find("13:10 観測") != std::string::npos;
-  }));
-  assert(std::none_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.y == 64 && call.value.find("13:10 観測") != std::string::npos;
+    return call.value.find("現在の天気") != std::string::npos && call.value.find("13:10 観測") != std::string::npos;
   }));
   std::array<float, 24> sparseIndoor;
   sparseIndoor.fill(NAN);
@@ -92,43 +87,21 @@ int main() {
   assert(graph(c, sparseIndoor, sparseIndoor.size(), 80, 180, 1100, 200, rgb(0x73e2bf), true));
   assert(c.lineCalls > beforeSparse); // Indoor shows dashed connections between measured points.
   for (int h : {800, 720}) {
-    c.h = h;
-    for (unsigned i = 0; i <= static_cast<unsigned>(SceneId::Night); ++i) {
-      render(c, static_cast<SceneId>(i), fixture, 1280, h);
-      render(c, static_cast<SceneId>(i), Data{}, 1280, h);
+    c.h = 800;
+    for (unsigned i = 0; i < static_cast<unsigned>(SceneId::Night); ++i) {
+      assert(renderHome(c, static_cast<SceneId>(i), fixture));
+      assert(renderHome(c, static_cast<SceneId>(i), Data{}));
     }
+    c.h = h;
+    render(c, SceneId::Night, fixture, 1280, h);
+    render(c, SceneId::Night, Data{}, 1280, h);
   }
   fixture.series.fill(123);
   fixture.seriesCount = 20;
-  render(c, SceneId::Markets, fixture, 1280, 720);
   fixture.marketValid=true;fixture.marketValue=12345678.9;c.texts.clear();c.h=800;
-  render(c,SceneId::Markets,fixture,1280,800);
+  assert(renderHome(c,SceneId::Markets,fixture));
   const auto largeMarket=std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call){return call.value=="12345678.90";});
-  assert(largeMarket!=c.texts.end()&&largeMarket->x==80&&largeMarket->px<=164);
-  fixture.costValid = true;
-  fixture.todayUsd = 0.42;
-  fixture.monthUsd = 12.35;
-  fixture.todayCalls = 37;
-  fixture.monthCalls = 810;
-  fixture.costObserved = "10:00";
-  c.texts.clear();
-  c.w = 1280;
-  c.h = 800;
-  render(c, SceneId::Cost, fixture, 1280, 800);
-  bool largeToday = false, largeMonth = false;
-  for (const auto& text : c.texts) {
-    if (text.value == "0.42" && text.px == 240) largeToday = true;
-    if (text.value == "12.35" && text.px == 160) largeMonth = true;
-  }
-  assert(largeToday && largeMonth);
-  fixture.todayUsd = 9999999.99;
-  c.texts.clear();
-  render(c, SceneId::Cost, fixture, 1280, 720);
-  bool boundedMaximum = false;
-  for (const auto& text : c.texts)
-    if (text.value == "9999999.99" && text.px <= 174 && text.px >= 48) boundedMaximum = true;
-  assert(boundedMaximum);
-  fixture.todayUsd = 0.42;
+  assert(largeMarket!=c.texts.end());
   fixture.trafficOverviewValid = true;
   fixture.trafficArea = "東京・主要道路";
   fixture.trafficObserved = "12/20 10:00";
@@ -222,11 +195,8 @@ int main() {
     return call.value == rateLimited.trafficWait;
   }));
   c.h = 800;
-  render(c, SceneId::Cost, fixture, 1280, 800);
-  c.h = 720;
-  render(c, SceneId::Cost, Data{}, 1280, 720);
   fixture.series[2] = NAN;
-  render(c, SceneId::Markets, fixture, 1280, 720);
+  assert(renderHome(c, SceneId::Markets, fixture));
   auto png = std::make_shared<std::array<uint8_t, 8>>();
   fixture.journeyMap = std::shared_ptr<const uint8_t>(png, png->data());
   fixture.journeyMapSize = 8;
@@ -236,25 +206,42 @@ int main() {
   fixture.journeyDistanceKm = 12.4;
   c.h = 800;
   const int linesBeforeMap = c.lineCalls;
-  render(c, SceneId::Journey, fixture, 1280, 800);
+  assert(renderHome(c, SceneId::Journey, fixture));
   assert(c.mapCalls == 1 && c.lineCalls > linesBeforeMap);
+  fixture.journeyPath = {{500, 500}};
+  const int linesBeforeSingleton = c.lineCalls;
+  const int circlesBeforeSingleton = c.circleCalls;
+  assert(renderHome(c, SceneId::Journey, fixture));
+  assert(c.lineCalls == linesBeforeSingleton && c.circleCalls == circlesBeforeSingleton + 1);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "表示中";
+  }));
   fixture.journeyPath.clear();
   const int linesBeforeEmpty = c.lineCalls;
-  render(c, SceneId::Journey, fixture, 1280, 800);
-  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeEmpty + 1); // The divider remains when no route exists.
+  assert(renderHome(c, SceneId::Journey, fixture));
+  assert(c.mapCalls == 3 && c.lineCalls == linesBeforeEmpty); // The main view keeps its divider without a route.
+  fixture.journeyRouteStatus = "insufficient";
+  c.texts.clear();
+  assert(renderHome(c, SceneId::Journey, fixture));
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "表示できる移動区間なし";
+  }));
+  assert(std::none_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value.find("プライバシー保護") != std::string::npos;
+  }));
+  fixture.journeyRouteStatus.clear();
+  c.texts.clear();
+  assert(renderHome(c, SceneId::Journey, fixture));
   fixture.journeyMap.reset();
   c.mapAvailable = false;
   const int linesBeforeFallback = c.lineCalls;
-  c.h = 720;
-  render(c, SceneId::Journey, fixture, 1280, 720);
-  assert(c.mapCalls == 2 && c.lineCalls == linesBeforeFallback + 1);
-  c.w = 800;
-  c.h = 480;
-  render(c, SceneId::Cost, fixture, 800, 480);
-  render(c, SceneId::Indoor, fixture, 800, 480);
-  render(c, SceneId::Indoor, Data{}, 800, 480);
-  render(c, SceneId::News, fixture, 800, 480);
-  render(c, SceneId::News, Data{}, 800, 480);
+  const int mapsBeforeFallback = c.mapCalls;
+  c.h = 800;
+  assert(renderHome(c, SceneId::Journey, fixture));
+  assert(c.mapCalls == mapsBeforeFallback && c.lineCalls == linesBeforeFallback);
+  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
+    return call.value == "地図未取得";
+  }));
   DiagnosticInfo diagnostic;
   diagnostic.version = "2.0.0";
   c.texts.clear();

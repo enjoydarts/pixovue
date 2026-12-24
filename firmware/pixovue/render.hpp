@@ -324,8 +324,7 @@ inline void detailBackground(Canvas& c, int width, int height, SceneId scene, bo
 inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int height = 800,
                    bool notificationVisible = false) {
   const int m = 80, bottom = height - 64;
-  const auto dark = rgb(0x0b1726), white = home::ink, muted = home::muted,
-             green = home::normal, dim = rgb(0xb48066);
+  const auto muted = home::muted, dim = rgb(0xb48066);
   const bool afterDark = d.daylightKnown ? !d.daylight : d.minuteOfDay < 360 || d.minuteOfDay >= 1200;
   const bool nightTheme = d.theme == Theme::Dark || (d.theme == Theme::Auto && afterDark);
   const Color foreground = ambientForeground(nightTheme);
@@ -336,433 +335,80 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     c.text(width / 2, height / 2 + 100, 220, d.time, dim, false, true);
     return;
   }
-  switch (s) {
-    case SceneId::Infra:
-    case SceneId::InfraWorld:
-      c.fill(dark);
-      c.text(m, 100, 32, "稼働情報を読み込み中", foreground);
-      break;
-    case SceneId::InternetHealth:
-      c.fill(dark);
-      c.text(m,100,32,"通信実測を読み込み中",foreground);
-      break;
-    case SceneId::Transit:
-    case SceneId::FuelPrices:
-    case SceneId::CostOfLiving:
-    case SceneId::OutdoorConditions:
-      c.fill(dark);
-      c.text(m,100,32,"日常モニターを読み込み中",foreground);
-      break;
-    case SceneId::Clock: {
-      Color a = rgb(0x253044), b = rgb(0x33404b);
-      if (d.minuteOfDay >= 600 && d.minuteOfDay < 1020) {
-        a = rgb(0x1b3449);
-        b = rgb(0x29404d);
-      } else if (d.minuteOfDay >= 1020) {
-        a = rgb(0x3e2c36);
-        b = rgb(0x44384a);
+  if (s != SceneId::Traffic) return;
+  const bool compact = height < 600;
+  const Color edge = rgb(0x52636c);
+  const Color mint = rgb(0x73e2bf), amber = rgb(0xf1a76f), soft = rgb(0xb8c7d2);
+  detailBackground(c,width,height,s,nightTheme);
+  c.text(184, 64, 36, "交通情報", foreground);
+  if (!d.trafficArea.empty()) c.text(184, 86, 20, uitext::fitText(d.trafficArea, width-540, 20, 18, 0).value, secondary);
+  if (!d.trafficObserved.empty()) c.text(width - m, 86, 20, d.trafficObserved, secondary, true);
+  if (d.trafficOverviewValid) {
+    const int top = compact ? 140 : 150;
+    if(!d.trafficRoads.empty()||d.traffic.empty())c.text(m, top, compact ? 20 : 30, "個別の交通事象", foreground);
+    const bool split=!compact&&!d.traffic.empty()&&!d.trafficRoads.empty();
+    const int end=split?690:width-m;
+    const size_t limit = std::min<size_t>(d.trafficRoads.size(), compact ? 2 : height >= 780 ? 5 : 4);
+    if (limit&&d.trafficRoadTotal) c.text(end, top, 21,
+      std::to_string(limit) + "/" +
+      std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
+    const int rowTop = top + 38;
+    const int rowH = compact ? 68 : height>=780?92:90;
+    for (size_t i=0; i<limit; ++i) {
+      const auto& road=d.trafficRoads[i];
+      const int y=rowTop+int(i)*rowH;
+      const bool issue=road.accident||road.closures||road.restrictions;
+      c.rect(m,y+8,4,rowH-18,issue?amber:mint);
+      const int namePx=compact?17:27;
+      const auto name=uitext::fitText(road.name,end-m-290,namePx,compact?14:18,0);
+      c.text(m+20,y+34,name.size,name.value,foreground);
+      std::string events;
+      if(road.accident) events += "事故 " + std::to_string(road.accident) + "件　";
+      if(road.closures) events += "通行止め " + std::to_string(road.closures) + "件　";
+      if(road.restrictions) events += "規制 " + std::to_string(road.restrictions) + "件　";
+      if(road.congestion) events += "渋滞 " + std::to_string(road.congestion) + "件　";
+      if(events.empty()) events="報告中の事象なし";
+      const int eventPx=compact?13:21;
+      c.text(m+20,y+rowH-12,eventPx,uitext::fitText(events,end-m-40,eventPx,compact?11:14,0).value,issue?amber:soft);
+      std::string extra;
+      if(road.delayValid) extra="遅延 "+std::to_string(road.delayMinutes)+"分";
+      if(road.affectedValid) {
+        if(!extra.empty()) extra+="　";
+        extra+="影響 "+number(road.affectedKm,1)+" km";
       }
-      if (nightTheme) {
-        a = dark;
-        b = rgb(0x31425c);
+      if(!extra.empty()){
+        const auto impact=uitext::fitText(extra,255,compact?14:21,14,0);
+        c.text(end,y+34,impact.size,impact.value,mint,true);
       }
-      gradient(c, width, height, a, b);
-      if (d.weatherValid)
-        weatherIcon(c, {width - 300, height / 2 - 110}, 150, d.weatherCode, afterDark, mix(a, b, 0.36f));
-      c.text(m, 112, 34, d.date, foreground);
-      if (d.weatherValid)
-        c.text(m, height * 62 / 100 + 75, 40,
-               d.location + "　" + d.condition + "　" + number(d.temperature) + "°", foreground);
-      if (d.weatherValid) c.text(width - m, bottom, 20, "Open-Meteo", secondary, true);
-      c.clockBackdrop();
-      c.text(m, height * 62 / 100, 268, d.time, foreground);
-      break;
+      if(i) c.line({m+12,y},{end,y},edge,1);
     }
-    case SceneId::Weather: {
-      detailBackground(c,width,height,s,nightTheme);
-      const Color weatherTop=nightTheme?dark:rgb(0x192e42);
-      const Color weatherBottom=nightTheme?rgb(0x23344a):rgb(0x0d1a29);
-      const bool compact = height < 600;
-      const int headingWidth = width - 184 - (compact ? 160 : 340);
-      const auto fittedLocation = uitext::fitText(d.location, headingWidth, compact ? 26 : 36, compact ? 18 : 28, 0);
-      const std::string subtitle = "現在の天気 ・ " + (d.observedAt.empty() ? "観測時刻未確認" : d.observedAt);
-      const auto fittedSubtitle = uitext::fitText(subtitle, width - 2 * m - (compact ? 0 : 220), compact ? 18 : 26,
-                                                  compact ? 16 : 20, 0);
-      const std::string value = d.weatherValid ? number(d.temperature) + "°" : "--";
-      const auto fittedValue = uitext::fitText(value, width - 2 * m - (compact ? 120 : 440), compact ? 130 : 260,
-                                               compact ? 76 : 92, 0);
-      c.text(compact?m:184, compact ? 112 : 64, fittedLocation.size,
-             fittedLocation.value.empty() ? "地域未設定" : fittedLocation.value, foreground);
-      c.text(compact?m:184, compact ? 140 : 86, compact?fittedSubtitle.size:20, fittedSubtitle.value, secondary);
-      c.text(m - (compact ? 0 : 16), compact ? 192 : height / 2 - 6, fittedValue.size, fittedValue.value, foreground);
-      c.text(m, compact ? 238 : height / 2 + 78, compact ? 28 : 42,
-             d.weatherValid ? d.condition : "天気を取得できません", foreground);
-      const int cx = width - (compact ? 250 : 360), cy = compact ? 175 : height * 36 / 100;
-      if (d.weatherValid) weatherIcon(c, {cx, cy}, compact ? 86 : 168, d.weatherCode, afterDark, weatherTop);
-      const int forecastLine = compact ? height - 170 : height * 68 / 100;
-      c.line({m, forecastLine}, {width - m, forecastLine}, secondary, 1);
-      const bool hasHours = std::any_of(d.hours.begin(), d.hours.end(), [](const auto& h) { return h.valid; });
-      c.text(m, forecastLine + 42, compact ? 16 : 22,
-             hasHours ? "今後の天気　気温 / 降水確率" : "今後の予報データなし", secondary);
-      for (size_t i = 0; i < d.hours.size(); ++i)
-        if (d.hours[i].valid) {
-          int x = m + i * (width - 2 * m) / 4;
-          c.text(x, forecastLine + (compact ? 90 : 90), compact ? 23 : 30, d.hours[i].label, secondary);
-          const int h = d.hours[i].label.size() >= 2 ? std::atoi(d.hours[i].label.substr(0, 2).c_str()) : 12;
-          if (d.hours[i].weatherCode >= 0)
-            weatherIcon(c, {x + (width - 2 * m) / 4 - (compact ? 40 : 50), forecastLine + 92}, compact ? 24 : 32,
-                        d.hours[i].weatherCode, h < 6 || h >= 20, weatherBottom);
-          c.text(x, forecastLine + (compact ? 145 : 160), compact ? 28 : 38,
-                 number(d.hours[i].temp) + "°　" + number(d.hours[i].rainPct) + "%",
-                 foreground);
-        }
-      break;
+    if(d.trafficRoadsTruncated) c.text(m,rowTop+int(limit)*rowH+20,compact?13:21,
+      "影響の大きい路線を表示しています",secondary);
+    if(!d.traffic.empty()) {
+      const int x=split?756:m;
+      const int noteY=split||!limit?top:rowTop+int(limit)*rowH+(d.trafficRoadsTruncated?42:12);
+      if(split)c.line({720,top-24},{720,bottom-35},edge,1);
+      const int px=compact?12:25,step=px+(compact?6:12);
+      const int maxLines=std::max(1,(bottom-noteY-12)/step);
+      const auto lines=uitext::wrapPixels(d.traffic,width-m-x,px,maxLines);
+      c.text(x,noteY,compact?14:30,"事象の詳細",amber);
+      for(size_t i=0;i<lines.size();++i)c.text(x,noteY+(int(i)+1)*step,px,lines[i],foreground);
+    } else if(limit==0) {
+      const bool noEvents=!d.trafficCongestion&&!d.trafficAccident&&!d.trafficClosures&&
+          d.trafficRestrictionCountValid&&!d.trafficRestrictions;
+      c.text(m,rowTop+44,24,noEvents?"対象エリアで報告中の交通事象はありません":"個別の道路情報を取得できません",mint);
     }
-    case SceneId::Forecast: {
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "週間予報", foreground);
-      c.text(width - m, 86, 20, d.location, secondary, true);
-      c.text(width - m, bottom, 20, "Open-Meteo", secondary, true);
-      const int column = (width - 2 * m) / 5;
-      for (size_t i = 0; i < d.forecast.size(); ++i) {
-        auto f = d.forecast[i];
-        if (!f.valid) continue;
-        int x = m + column * i + column / 2;
-        if(i)c.line({m+column*int(i),176},{m+column*int(i),height-112},rgb(0x52636c),1);
-        c.text(x, 240, 36, f.day, foreground, false, true);
-        weatherIcon(c, {x, height / 2 - 55}, 62, f.weatherCode, false, dark);
-        c.text(x, height / 2 + 50, f.condition.size() > 18 ? 22 : 27, f.condition, secondary, false, true);
-        c.text(x, height / 2 + 140, 42, "↑" + number(f.high) + "°", foreground, false, true);
-        c.text(x, height / 2 + 198, 38, "↓" + number(f.low) + "°", secondary, false, true);
-      }
-      break;
-    }
-    case SceneId::Markets: {
-      detailBackground(c,width,height,s,nightTheme);
-      const auto marketTitle=uitext::fitText(d.marketName,width-184-420,36,26,0);
-      c.text(184,64,marketTitle.size,marketTitle.value.empty()?"市場":marketTitle.value,white);
-      c.text(width - m, 86, 20, d.marketObserved + " " + d.marketStatus, secondary, true);
-      const std::string marketValue=d.marketValid?number(d.marketValue,2):"--";
-      const int marketSize=std::min(190,std::max(48,(width-2*m)*100/(62*int(marketValue.size()))));
-      c.text(m, height / 2 - 45, marketSize, marketValue, white);
-      const auto movement = !d.marketChangeValid     ? rgb(0xb8cbd9)
-                            : d.marketChangePct >= 0 ? green
-                                                     : rgb(0xf99b80);
-      c.text(m, height / 2 + 24, 43,
-             d.marketChangeValid ? (d.marketAbsoluteChangeValid ? number(d.change, 2, true) + "  " : "") +
-                                       number(d.marketChangePct, 2, true) + "%"
-                                 : "前営業日比　--",
-             movement);
-      if (d.seriesCount >= 2) {
-        float lo = INFINITY, hi = -INFINITY;
-        for (size_t i = 0; i < std::min(d.seriesCount, d.series.size()); ++i) {
-          if (std::isfinite(d.series[i])) { lo = std::min(lo, d.series[i]); hi = std::max(hi, d.series[i]); }
-        }
-        if (std::isfinite(lo)) {
-          const int chartTop = height / 2 + 68, chartH = bottom - chartTop - 42;
-          const int chartW = width - 2 * m - 180;
-          c.line({m, chartTop}, {m + chartW, chartTop}, rgb(0x3b4d58), 1);
-          c.line({m, chartTop + chartH}, {m + chartW, chartTop + chartH}, rgb(0x3b4d58), 1);
-          c.text(width - m, chartTop + 23, 23, number(hi, 2), secondary, true);
-          c.text(width - m, chartTop + chartH, 23, number(lo, 2), secondary, true);
-          graph(c, d.series, d.seriesCount, m, chartTop, chartW, chartH, movement);
-        }
-      }
-      c.text(m, bottom, 30,
-             d.seriesCount ? "直近" + std::to_string(d.seriesCount) + "営業日" : "系列データなし",
-             rgb(0xb8cbd9));
-      break;
-    }
-    case SceneId::Indoor: {
-      const bool compact = height < 600;
-      const Color label = rgb(0xaabdc5), value = rgb(0xf4f5f0);
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "室内環境", value);
-      c.text(width - m, 86, 20, d.indoorObserved.empty() ? "観測時刻なし" : d.indoorObserved,
-             label, true);
-      const int gap = compact ? 18 : 28;
-      const int cardY = compact ? 160 : 182;
-      const int cardH = compact ? 150 : 200;
-      const int cardW = (width - 2 * m - gap) / 2;
-      const int temperatureX = m, humidityX = m + cardW + gap;
-      c.rect(temperatureX, cardY, 3, cardH, rgb(0x73e2bf));
-      c.rect(humidityX, cardY, 3, cardH, rgb(0x76b9ef));
-      c.line({humidityX-gap/2,cardY+10},{humidityX-gap/2,cardY+cardH-10},rgb(0x52636c),1);
-      const int labelY = cardY + (compact ? 38 : 46);
-      const int valueY = cardY + (compact ? 112 : 146);
-      c.text(temperatureX + 26, labelY, compact ? 20 : 24, "温度", label);
-      c.text(temperatureX + 26, valueY, compact ? 68 : 88,
-             d.indoorValid ? number(d.indoorTemperature, 1) + "°" : "--", value);
-      c.text(humidityX + 26, labelY, compact ? 20 : 24, "湿度", label);
-      c.text(humidityX + 26, valueY, compact ? 68 : 88,
-             d.humidityValid ? number(d.humidity, 0) + "%" : "--", value);
-      const int chartTop = cardY + cardH + (compact ? 34 : 56);
-      const int chartBottom = height - (compact ? 62 : 88);
-      c.text(m, chartTop, compact ? 18 : 22, "過去6時間の室温", label);
-      if (d.indoorSeriesCount >= 2) {
-        const bool gaps = graph(c, d.indoorSeries, d.indoorSeriesCount, m, chartTop + 28, width - 2 * m,
-                                std::max(24, chartBottom - chartTop - 36), rgb(0x73e2bf), true);
-        if (gaps) c.text(width - m, chartTop, compact ? 14 : 18, "破線は未観測区間", label, true);
-        c.text(m, chartBottom + 22, compact ? 14 : 18, "6時間前", label);
-        c.text(width - m, chartBottom + 22, compact ? 14 : 18, "現在", label, true);
-      }
-      else
-        c.text(m, chartBottom, compact ? 16 : 18, "履歴データなし", label);
-      break;
-    }
-    case SceneId::News: {
-      const bool compact = height < 600;
-      const Color ink = rgb(0xf4f5f0), body = rgb(0xb5c4ca), accent = rgb(0x73e2bf);
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "ニュース", ink);
-      c.text(184, 86, 20, d.publisher.empty()?"最新記事":"最新記事　・　"+d.publisher, body);
-      const int panelY = compact ? 184 : 218;
-      const int panelBottom = height - (compact ? 74 : 94);
-      c.rect(m, panelY, 3, panelBottom - panelY, accent);
-      const int contentX = m + (compact ? 20 : 30);
-      const int contentWidth = width - contentX - m - 24;
-      c.text(contentX, panelY + (compact ? 44 : 52), compact ? 17 : 20, "今日の記事", accent);
-      paragraph(c, contentX, panelY + (compact ? 94 : 124), compact ? 33 : 54, contentWidth, 2,
-                d.headline.empty() ? "ニュース記事を取得できません" : d.headline, ink);
-      if (!d.summary.empty()) {
-        if (compact)
-          paragraph(c, contentX, panelBottom - 58, 18, contentWidth, 1, d.summary, body);
-        else
-          paragraph(c, contentX, panelY + 258, 30, contentWidth, 3, d.summary, body);
-      }
-      if (!d.publisher.empty())
-        c.text(contentX, panelBottom - (compact ? 18 : 25), compact ? 16 : 22, d.publisher, accent);
-      break;
-    }
-    case SceneId::Journey: {
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "今日の移動", foreground);
-      const int gap = std::max(32, width / 32);
-      const int mapSide = std::max(200, std::min({512, height - 230, width / 2 - gap - 32}));
-      const int mapX = width - m - mapSide, mapY = 138;
-      const int leftW = mapX - m - gap;
-      const bool compact = height < 600;
-      c.text(width-m,86,20,d.journeyObserved.empty()?"今日の移動":d.journeyObserved,secondary,true);
-      c.rect(m, 136, 3, height - 182, rgb(0x73e2bf));
-      c.text(m + 30, compact ? 174 : 188, 26, "本日の移動距離", secondary);
-      c.text(m + 30, compact ? 250 : 300, compact ? 72 : 92,
-             d.journeyDistanceValid ? number(d.journeyDistanceKm, 1) : "--", foreground);
-      c.text(m + 33, compact ? 292 : 350, 30, d.journeyDistanceValid ? "km" : "距離データなし", secondary);
-      c.line({m+30, compact ? 318 : 414},{mapX-gap/2, compact ? 318 : 414},rgb(0x52636c),1);
-      const bool mapProvided = d.journeyMap && d.journeyMapSize;
-      const std::string place = d.journey.empty() ? (mapProvided ? "地名未取得" : "位置情報を取得できません") : d.journey;
-      paragraph(c, m + 30, compact ? 356 : 470, compact ? 28 : 38, leftW - 60, 2, place, foreground);
-      c.text(m + 30, height - (compact ? 70 : 126), 22, d.journeyObserved.empty() ? "更新時刻なし" : d.journeyObserved,
-             secondary);
-
-      const bool hasMap = d.journeyMap && d.journeyMapSize &&
-                          c.mapPng(mapX, mapY, mapSide, mapSide, d.journeyMap.get(), d.journeyMapSize);
-      if (!hasMap) {
-        c.rect(mapX, mapY, mapSide, mapSide, nightTheme ? rgb(0x122132) : rgb(0x1b2c39));
-        c.text(mapX + mapSide / 2, mapY + mapSide / 2 - 18, 28,
-               d.journeyMapId.empty() ? "地図を準備しています" : "地図を表示できません", secondary, false, true);
-        c.text(mapX + mapSide / 2, mapY + mapSide / 2 + 28, 19, "更新後にもう一度表示します", secondary,
-               false, true);
-      } else if (d.journeyPath.size() > 1) {
-        // Only server supplied, privacy-filtered map-relative points are shown.
-        auto point = [&](Point p) {
-          return Point{mapX + std::clamp(p.x, 0, 1000) * mapSide / 1000,
-                       mapY + std::clamp(p.y, 0, 1000) * mapSide / 1000};
-        };
-        for (size_t i = 1; i < d.journeyPath.size(); ++i) {
-          const auto valid = [](Point p) { return p.x >= 0 && p.y >= 0 && p.x <= 1000 && p.y <= 1000; };
-          if (!valid(d.journeyPath[i - 1]) || !valid(d.journeyPath[i])) continue;
-          auto a = point(d.journeyPath[i - 1]), b = point(d.journeyPath[i]);
-          c.line(a, b, rgb(0xe7f1f5), 9);
-          c.line(a, b, rgb(0x28d4b0), 5);
-        }
-      }
-      c.text(mapX, mapY + mapSide + 26, 16, "国土地理院の地理院タイルを加工して作成", secondary);
-      c.text(mapX, mapY + mapSide + 48, 13, "maps.gsi.go.jp/development/siyou.html", secondary);
-      if (!d.journey.empty()) {
-        c.text(mapX, mapY + mapSide + 68, 13, "出典：「位置参照情報ダウンロードサービス」", secondary);
-        c.text(mapX, mapY + mapSide + 84, 13, "（国土交通省）を加工して作成", secondary);
-      }
-      if (d.journeyRouteStatus == "insufficient")
-        paragraph(c, m + 30, height - (compact ? 58 : 82), compact ? 16 : 20, leftW - 60, 2,
-                  "プライバシー保護のため軌跡を省略しています", secondary);
-      else if (d.journeyPath.size() < 2)
-        paragraph(c, m + 30, height - (compact ? 58 : 82), compact ? 16 : 20, leftW - 60, 2,
-                  "表示できる移動軌跡はありません", secondary);
-      break;
-    }
-    case SceneId::Traffic: {
-      const bool compact = height < 600;
-      const Color edge = rgb(0x52636c);
-      const Color mint = rgb(0x73e2bf), amber = rgb(0xf1a76f), soft = rgb(0xb8c7d2);
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "交通情報", foreground);
-      if (!d.trafficArea.empty()) c.text(184, 86, 20, uitext::fitText(d.trafficArea, width-540, 20, 18, 0).value, secondary);
-      if (!d.trafficObserved.empty()) c.text(width - m, 86, 20, d.trafficObserved, secondary, true);
-      if (d.trafficOverviewValid) {
-        const int top = compact ? 140 : 150;
-        if(!d.trafficRoads.empty()||d.traffic.empty())c.text(m, top, compact ? 20 : 30, "個別の交通事象", foreground);
-        const bool split=!compact&&!d.traffic.empty()&&!d.trafficRoads.empty();
-        const int end=split?690:width-m;
-        const size_t limit = std::min<size_t>(d.trafficRoads.size(), compact ? 2 : height >= 780 ? 5 : 4);
-        if (limit&&d.trafficRoadTotal) c.text(end, top, 21,
-          std::to_string(limit) + "/" +
-          std::to_string(d.trafficRoadTotal) + "路線", secondary, true);
-        const int rowTop = top + 38;
-        const int rowH = compact ? 68 : height>=780?92:90;
-        for (size_t i=0; i<limit; ++i) {
-          const auto& road=d.trafficRoads[i];
-          const int y=rowTop+int(i)*rowH;
-          const bool issue=road.accident||road.closures||road.restrictions;
-          c.rect(m,y+8,4,rowH-18,issue?amber:mint);
-          const int namePx=compact?17:27;
-          const auto name=uitext::fitText(road.name,end-m-290,namePx,compact?14:18,0);
-          c.text(m+20,y+34,name.size,name.value,foreground);
-          std::string events;
-          if(road.accident) events += "事故 " + std::to_string(road.accident) + "件　";
-          if(road.closures) events += "通行止め " + std::to_string(road.closures) + "件　";
-          if(road.restrictions) events += "規制 " + std::to_string(road.restrictions) + "件　";
-          if(road.congestion) events += "渋滞 " + std::to_string(road.congestion) + "件　";
-          if(events.empty()) events="報告中の事象なし";
-          const int eventPx=compact?13:21;
-          c.text(m+20,y+rowH-12,eventPx,uitext::fitText(events,end-m-40,eventPx,compact?11:14,0).value,issue?amber:soft);
-          std::string extra;
-          if(road.delayValid) extra="遅延 "+std::to_string(road.delayMinutes)+"分";
-          if(road.affectedValid) {
-            if(!extra.empty()) extra+="　";
-            extra+="影響 "+number(road.affectedKm,1)+" km";
-          }
-          if(!extra.empty()){
-            const auto impact=uitext::fitText(extra,255,compact?14:21,14,0);
-            c.text(end,y+34,impact.size,impact.value,mint,true);
-          }
-          if(i) c.line({m+12,y},{end,y},edge,1);
-        }
-        if(d.trafficRoadsTruncated) c.text(m,rowTop+int(limit)*rowH+20,compact?13:21,
-          "影響の大きい路線を表示しています",secondary);
-        if(!d.traffic.empty()) {
-          const int x=split?756:m;
-          const int noteY=split||!limit?top:rowTop+int(limit)*rowH+(d.trafficRoadsTruncated?42:12);
-          if(split)c.line({720,top-24},{720,bottom-35},edge,1);
-          const int px=compact?12:25,step=px+(compact?6:12);
-          const int maxLines=std::max(1,(bottom-noteY-12)/step);
-          const auto lines=uitext::wrapPixels(d.traffic,width-m-x,px,maxLines);
-          c.text(x,noteY,compact?14:30,"事象の詳細",amber);
-          for(size_t i=0;i<lines.size();++i)c.text(x,noteY+(int(i)+1)*step,px,lines[i],foreground);
-        } else if(limit==0) {
-          const bool noEvents=!d.trafficCongestion&&!d.trafficAccident&&!d.trafficClosures&&
-              d.trafficRestrictionCountValid&&!d.trafficRestrictions;
-          c.text(m,rowTop+44,24,noEvents?"対象エリアで報告中の交通事象はありません":"個別の道路情報を取得できません",mint);
-        }
-      } else {
-        c.rect(m, 162, 3, 150, mint);
-        const std::string fallback = d.traffic.empty() ? (d.trafficWait.empty() ?
-            "交通情報を取得できません。しばらくしてから再確認してください。" : d.trafficWait) : d.traffic;
-        const int textY=221, textSize=26, lineStep=textSize+18;
-        const int contentBottom=height-std::max(80,notificationVisible?60:52);
-        const int maxLines=std::max(1,(contentBottom-textY-4)/lineStep);
-        const auto lines=uitext::wrapPixels(fallback,width-2*m-50,textSize,maxLines);
-        for(size_t i=0;i<lines.size();++i)c.text(m+25,textY+int(i)*lineStep,textSize,lines[i],d.traffic.empty()?secondary:foreground);
-      }
-      if (!d.trafficAttribution.empty()) c.text(m, bottom, compact?15:20, d.trafficAttribution, secondary);
-      break;
-    }
-    case SceneId::Astronomy: {
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "月と太陽", white);
-      c.text(width-m,86,20,d.location.empty()?"日の出・日の入り":d.location,secondary,true);
-      if (d.astroValid && !d.moonAge.empty()) {
-        char* end = nullptr;
-        const double age = std::strtod(d.moonAge.c_str(), &end);
-        if (end && *end == 0 && end != d.moonAge.c_str() && age >= 0 && age < 29.531) {
-          const Point center{width / 2, height / 2 - 40};
-          const int radius = 135;
-          c.circle(center, radius, rgb(0x43516a));
-          const double phase = age / 29.53059;
-          const double terminator = std::cos(phase * 6.283185307179586);
-          for (int y = -radius + 1; y < radius; ++y) {
-            const int half = std::sqrt(radius * radius - y * y);
-            const int edge = std::round(terminator * half);
-            if (phase <= .5)
-              c.line({center.x + edge, center.y + y}, {center.x + half, center.y + y}, rgb(0xe4d9b2), 1);
-            else
-              c.line({center.x - half, center.y + y}, {center.x - edge, center.y + y}, rgb(0xe4d9b2), 1);
-          }
-        }
-        c.text(width / 2, height / 2 + 160, 44, "月齢 " + d.moonAge, white, false, true);
-      }
-      c.text(m, bottom, 42, d.astroValid ? "日の出　" + d.sunrise : "日の出　--", white);
-      c.text(width - m, bottom, 42, d.astroValid ? "日の入り　" + d.sunset : "日の入り　--", white, true);
-      break;
-    }
-    case SceneId::Cost: {
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184, 64, 36, "API利用コスト", white);
-      c.text(width - m, 86, 20, "推定・USD", secondary, true);
-      if (d.costValid) {
-        // Keep large values numeric: the 240px native atlas has smooth digits and
-        // a decimal point, while currency symbols live in the small UI atlas.
-        const auto amount = [](double value) {
-          if (value > 0 && value < .0001) return std::string("0.0001");
-          return number(value, value > 0 && value < .01 ? 4 : 2);
-        };
-        const auto today = amount(d.todayUsd), month = amount(d.monthUsd);
-        const bool compact = height < 600;
-        const int contentWidth = width - 2 * m - 40;
-        // DisplayCanvas measures the real glyph advances and shrinks a line to
-        // fit. This estimate also bounds the requested size for other canvases.
-        const auto fitSize = [contentWidth](const std::string& value, int preferred) {
-          return std::min(preferred, std::max(48, contentWidth * 100 / (62 * int(value.size()))));
-        };
-        const int todayLabelY = compact ? 154 : height * 22 / 100;
-        const int todayValueY = compact ? 260 : height * 47 / 100;
-        const int monthLabelY = compact ? 326 : height * 60 / 100;
-        const int monthValueY = compact ? 418 : height * 79 / 100;
-        const int todaySize = fitSize(today, compact ? 120 : 240);
-        const int monthSize = fitSize(month, compact ? 92 : 160);
-        const auto label = [](std::string_view period, const std::string& date, uint32_t calls) {
-          std::string out(period);
-          if (!date.empty()) out += "　" + date;
-          out += "　・　" + std::to_string(calls) + " 回";
-          return out;
-        };
-        auto todayLabel = label("今日", d.costDate, d.todayCalls);
-        auto monthLabel = label("今月", d.costMonth, d.monthCalls);
-        if (d.todayUsd > 0 && d.todayUsd < .0001) todayLabel += "　・　表示額未満";
-        if (d.monthUsd > 0 && d.monthUsd < .0001) monthLabel += "　・　表示額未満";
-        c.text(width / 2, todayLabelY, compact ? 21 : 27,
-               todayLabel, muted, false, true);
-        c.text(width / 2, todayValueY, todaySize, today, rgb(0x8fe2c2), false, true);
-        c.text(width / 2, monthLabelY, compact ? 20 : 25,
-               monthLabel, muted, false, true);
-        c.text(width / 2, monthValueY, monthSize, month, white, false, true);
-        if (!compact && !d.costObserved.empty())
-          c.text(width / 2, bottom, 20, d.costObserved, muted, false, true);
-      } else {
-        c.text(width / 2, height / 2, 48, "コストデータ未取得", muted, false, true);
-      }
-      break;
-    }
-    case SceneId::Night:
-      break;
-    case SceneId::Satellite:
-    case SceneId::DayNight:
-    case SceneId::Earth:
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184,64,36,s==SceneId::Satellite?"衛星画像":s==SceneId::DayNight?"昼夜境界":"地球観測",foreground);
-      c.text(184,86,20,"データを読み込み中",secondary);
-      break;
-    case SceneId::AirQuality:
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184,64,36,"大気質",foreground);
-      c.text(184,86,20,"予報を読み込み中",secondary);
-      break;
-    case SceneId::SpaceWeather:
-      detailBackground(c,width,height,s,nightTheme);
-      c.text(184,64,36,"宇宙天気",foreground);
-      c.text(184,86,20,"データを読み込み中",secondary);
-      break;
+  } else {
+    c.rect(m, 162, 3, 150, mint);
+    const std::string fallback = d.traffic.empty() ? (d.trafficWait.empty() ?
+        "交通情報を取得できません。しばらくしてから再確認してください。" : d.trafficWait) : d.traffic;
+    const int textY=221, textSize=26, lineStep=textSize+18;
+    const int contentBottom=height-std::max(80,notificationVisible?60:52);
+    const int maxLines=std::max(1,(contentBottom-textY-4)/lineStep);
+    const auto lines=uitext::wrapPixels(fallback,width-2*m-50,textSize,maxLines);
+    for(size_t i=0;i<lines.size();++i)c.text(m+25,textY+int(i)*lineStep,textSize,lines[i],d.traffic.empty()?secondary:foreground);
   }
+  if (!d.trafficAttribution.empty()) c.text(m, bottom, compact?15:20, d.trafficAttribution, secondary);
 }
 inline Data fixtureData() {
   Data d;

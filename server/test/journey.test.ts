@@ -53,12 +53,12 @@ test("uses GeoLogKit read-scope trip summary for the current JST day", async () 
   assert.equal(JSON.stringify(result).includes("server-only-token"), false);
 });
 
-test("redacts segment endpoints and returns bounded relative coordinates only with location consent", async () => {
+test("returns every successful measured segment point only with location consent", async () => {
   const requests: RequestInit[] = [];
   const rows = [
     point(35.000, 139.000, 0), point(35.001, 139.001, 30), point(35.002, 139.002, 60), point(35.003, 139.003, 90),
     point(35.010, 139.010, 600), point(35.011, 139.011, 630), point(35.012, 139.012, 660), point(35.013, 139.013, 690),
-  ];
+  ].map((row, index) => index === 1 ? { ...row, accuracy_m: 55 } : row);
   const locationEnv = { ...env, GEOLOGKIT_LOCATION_CONSENT: "true" };
   const result = await fetchJourney(locationEnv, NOW, mockFetch([
     { device_id: "owned-device", period: {}, data: { distance_m: 5000 }, missing: [] },
@@ -70,8 +70,8 @@ test("redacts segment endpoints and returns bounded relative coordinates only wi
   assert.equal(requests.length, 4);
   assert.equal(JSON.parse(String(requests[2]?.body)).params.name, "get_latest_location");
   const points = result.payload.points;
-  assert.equal(points.length, 5);
-  assert.equal(points[2], null);
+  assert.equal(points.length, 9);
+  assert.equal(points[4], null);
   for (const p of points) if (p) {
     assert.ok(Number.isInteger(p.x) && p.x >= 0 && p.x <= 1000);
     assert.ok(Number.isInteger(p.y) && p.y >= 0 && p.y <= 1000);
@@ -82,6 +82,19 @@ test("redacts segment endpoints and returns bounded relative coordinates only wi
     assert.equal(encoded.includes(String(location.lon)), false);
   }
   assert.equal(result.payload.locality, "最終測位 12/20 19:00 千葉県柏市周辺");
+});
+
+test("keeps an isolated successful GNSS fix available as a point", async () => {
+  const onlyPoint = { ...point(35.12, 139.65, 0), accuracy_m: 55 };
+  const result = await fetchJourney({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, mockFetch([
+    { data: { distance_m: 0 } },
+    { data: [onlyPoint], next_cursor: null, has_more: false },
+    { device_id: "owned-device", data: onlyPoint },
+    { response: { location: [] } },
+  ], []));
+  assert.equal(result?.payload?.routeStatus, "available");
+  assert.equal(result?.payload?.points?.length, 1);
+  assert.ok(result?.payload?.points?.[0]);
 });
 
 test("omits incomplete history when the bounded first page has more records", async () => {
@@ -101,7 +114,7 @@ test("fails closed for missing credentials or malformed aggregate responses", as
 });
 
 
-test("reads a bounded multi-page day before redacting and simplifying the route", async () => {
+test("reads a bounded multi-page day before simplifying the route", async () => {
   const requests: RequestInit[] = [];
   const rows = Array.from({length: 8}, (_, i) => point(35 + i * .001, 139 + i * .001, i * 30));
   const result = await fetchJourney({...env, GEOLOGKIT_LOCATION_CONSENT:"true"}, NOW, mockFetch([
