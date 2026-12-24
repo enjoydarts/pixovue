@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <ctime>
+#include <string_view>
 
 #include "DisasterData.hpp"
 #include "DisasterHistory.hpp"
@@ -12,6 +14,35 @@
 #include "render.hpp"
 
 namespace pixovue::disaster_render {
+
+enum class BulletinCoverage : uint8_t { Unavailable, Partial, Complete };
+
+inline std::string_view tsunamiStatusText(BulletinCoverage coverage, bool hasActive) {
+  if (hasActive) {
+    switch (coverage) {
+      case BulletinCoverage::Complete: return "津波警報・注意報 発表中";
+      case BulletinCoverage::Partial: return "発表あり・一部未確認";
+      case BulletinCoverage::Unavailable: return "最終確認時の発表";
+    }
+  }
+  switch (coverage) {
+    case BulletinCoverage::Complete: return "津波警報・注意報 発表なし";
+    case BulletinCoverage::Partial: return "確認範囲では発表なし・一部未確認";
+    case BulletinCoverage::Unavailable: return "最新情報未取得";
+  }
+  return "最新情報未取得";
+}
+
+inline std::string_view weatherStatusText(bool fresh, bool partial, bool hasBulletins, bool hasWarning) {
+  if (hasBulletins) {
+    if (!fresh) return hasWarning ? "気象警報 最終確認時の発表" : "気象注意報 最終確認時の発表";
+    if (partial) return hasWarning ? "気象警報 発表中・一部未確認" : "気象注意報 発表中・一部未確認";
+    return hasWarning ? "気象警報 発表中" : "気象注意報 発表中";
+  }
+  if (!fresh) return "気象警報・注意報 最新情報未取得";
+  if (partial) return "確認範囲では発表なし・一部未確認";
+  return "気象警報・注意報 発表なし";
+}
 
 inline constexpr disaster_map::Rect seismicMap{514,194,736,465},weatherMap{514,135,736,525};
 
@@ -117,14 +148,14 @@ inline void renderEewDetail(Canvas& c, int height, const EewNotice& e, bool conn
 inline void renderWeatherAlert(Canvas& c, int height, const ambient::WeatherAlerts& a, bool fresh,
                              int page, std::string (*formatTimestamp)(time_t)) {
   const auto ink=home::ink, sub=home::muted;
-  const bool major=a.count&&a.alerts[0].severity>=2&&fresh;
-  const bool advisory=a.count&&!major&&fresh;
+  const bool major=a.count&&a.alerts[0].severity>=2;
+  const bool advisory=a.count&&!major;
   const Color accent=major?rgb(0xf07768):advisory?rgb(0xe9bc5c):rgb(0xa8bac7);
   const Color panel=major?rgb(0x52202b):advisory?rgb(0x43351c):rgb(0x263546);
   home::background(c,home::Tone::Blue,true);
   c.rect(0,0,12,height,accent);
   warningTriangle(c,76,95,65,accent);
-  const char* heading=major?"気象警報 発表中":advisory?"気象注意報 発表中":fresh&&!a.meta.partial?"気象警報・注意報": "気象警報　確認が必要";
+  const auto heading = weatherStatusText(fresh, a.meta.partial, a.count != 0, major);
   c.text(132,116,49,heading,accent);
   if(a.count)c.text(1210,110,30,std::to_string(a.total)+" 件",ink,true);
   c.rect(40,144,1200,256,panel);
@@ -136,11 +167,11 @@ inline void renderWeatherAlert(Canvas& c, int height, const ambient::WeatherAler
     c.text(72,334,35,std::string(a.areaName)+(a.lastKnown?"":a.fixed?"（固定監視地域）":fresh?"（現在地）":"（前回の監視地域）"),ink);
     c.text(72,379,25,top.issuedAt?"発表　"+formatTimestamp(top.issuedAt):"発表時刻　未確認・継続",sub);
   }else{
-    c.text(72,270,52,fresh?(a.meta.partial?"確認済み範囲に発表なし":"発表なし（対応範囲）"):"最新状況を確認できません",ink);
+    c.text(72,270,52,fresh?(a.meta.partial?"確認範囲では発表なし":"発表なし"):"最新情報を取得できません",ink);
     c.text(72,334,35,a.areaName[0]?a.areaName:"監視地域未確認",sub);
   }
   c.text(1200,379,24,a.meta.fetchedAt?"最終確認　"+formatTimestamp(a.meta.fetchedAt):"最終確認　未取得",sub,true);
-  if(!fresh || a.meta.partial)c.text(60,446,29,"注意：最新状況または一部情報が未確認です",rgb(0xe6bb78));
+  if(!fresh || a.meta.partial)c.text(60,446,29,!fresh?"最新情報を取得できていません": "一部の情報を確認できていません",rgb(0xe6bb78));
   const size_t first=1+size_t(page)*3;
   for(size_t i=0;i<3&&first+i<a.count;++i){
     const auto& item=a.alerts[first+i];int y=478+int(i)*58;
@@ -159,22 +190,39 @@ template <typename HistoryTime>
 inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const unsigned (&counts)[4],
                              const std::vector<disaster_map::Coast>& coasts, const disaster_map::Viewport& viewport,
                              const disaster_map::GeoPoint* local, bool resolved, bool connected,
-                             bool evacuate, HistoryTime historyTime,bool confirmed=false) {
+                             bool evacuate, HistoryTime historyTime,
+                             BulletinCoverage coverage = BulletinCoverage::Unavailable) {
   const auto ink=home::ink,sub=home::muted,accent=home::normal,panel=rgb(0x172a3b);
+  const bool hasActive = selected != nullptr || counts[0] || counts[1] || counts[2] || counts[3];
+  std::string status(tsunamiStatusText(coverage, hasActive));
+  if (selected) status += "　" + historyTime(selected->reportedAt);
   home::background(c,home::Tone::Blue,true);
   c.text(42,87,38,"津波情報",ink);
-  if(selected)c.text(1220,87,20,std::string(confirmed?"発表 ":"一部未確認　発表 ")+historyTime(selected->reportedAt),sub,true);
-  else c.text(1220,87,20,confirmed?"確認済み":"確認中・一部未確認",sub,true);
+  c.text(1220,87,20,status,sub,true);
   c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
-  paragraph(c,50,156,34,evacuate?700:1150,1,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
+  paragraph(c,50,156,34,evacuate?700:1150,1,selected?std::string(selected->kind)+"　"+selected->name:status,ink);
   if(evacuate)c.text(1225,152,27,"海岸や川から離れ、高い所へ避難",rgb(0xffc1b2),true);
   constexpr auto map=seismicMap;
   disaster_map::renderBase(c, viewport, map, coasts);
   if(local)disaster_map::renderMarker(c, viewport, map, *local, false);
-  c.rect(30,194,466,465,panel);c.text(53,233,24,"第1波到達予想 / 予報区",sub);
-  c.text(53,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(53,332,24,"予想される最大の波の高さ",sub);c.text(53,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
-  c.text(53,432,23,"観測情報 / 観測地点",sub);c.text(53,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
-  c.text(53,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved&&confirmed?"地域との対応確認済み":"当地との対応未確認",sub);
+  c.rect(30,194,466,465,panel);
+  if (!hasActive && coverage == BulletinCoverage::Complete) {
+    c.text(53,246,26,"現在の発表状況",sub);
+    paragraph(c,53,304,34,410,3,"津波警報・注意報は発表されていません",ink);
+    c.line({53,390},{470,390},rgb(0x33495a),1);
+    paragraph(c,53,435,25,410,3,"気象庁の津波情報を確認済みです",sub);
+  } else {
+    c.text(53,233,24,"第1波到達予想 / 予報区",sub);
+    c.text(53,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);
+    c.text(53,332,24,"予想される最大の波の高さ",sub);
+    c.text(53,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
+    c.text(53,432,23,"観測情報 / 観測地点",sub);
+    c.text(53,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
+    const char* relation = selected && selected->local ? "監視地域の関連沿岸"
+                         : resolved && coverage == BulletinCoverage::Complete ? "地域との対応確認済み"
+                         : "当地との対応未確認";
+    c.text(53,522,24,relation,sub);
+  }
   actionButton(c,kTsunamiAreasButton.x,kTsunamiAreasButton.y,kTsunamiAreasButton.w,kTsunamiAreasButton.h,"全国の発表情報一覧",accent,rgb(0x263546),23);
   c.text(53,635,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
   actionButton(c,kTsunamiNationalButton.x,kTsunamiNationalButton.y,kTsunamiNationalButton.w,kTsunamiNationalButton.h,"全国",accent,panel,25);

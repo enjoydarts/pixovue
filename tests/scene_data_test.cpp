@@ -25,6 +25,18 @@ int main() {
   assert(earth.meta.available && earth.meta.partial && earth.count == 1 && earth.total == 600 && earth.truncated);
   assert(earth.events[0].latitudeValid && earth.events[0].latitude > 35 && earth.categoryCount == 1);
   assert(earth.satellite.available && earth.satellite.layerId[0] && earth.satellite.observedAt < earth.satellite.fetchedAt);
+  assert(!earth.satellite.japanRegion);
+
+  auto japanRegion = earthDoc;
+  japanRegion["payload"]["satellite"]["region_id"] = "japan";
+  scenedata::Earth japanEarth;
+  assert(scenedata::decodeEarth(japanRegion.as<JsonObjectConst>(), now, japanEarth));
+  assert(japanEarth.satellite.japanRegion);
+
+  auto unknownRegion = earthDoc;
+  unknownRegion["payload"]["satellite"]["region_id"] = "region-with-an-unsupported-name";
+  assert(scenedata::decodeEarth(unknownRegion.as<JsonObjectConst>(), now, japanEarth));
+  assert(!japanEarth.satellite.japanRegion);
 
   const std::string airJson = R"({
     "source":"open-meteo-air-quality","status":"ok","observedAt":null,

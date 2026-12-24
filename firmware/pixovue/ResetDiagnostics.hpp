@@ -5,6 +5,11 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_attr.h>
+#include <esp_partition.h>
+#include <esp_rom_sys.h>
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+#include <esp_core_dump.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -12,7 +17,8 @@
 namespace pixovue::resetdiag {
 
 constexpr uint32_t kHistoryMagic = 0x50585248;  // PXRH
-constexpr uint32_t kMarkerMagic = 0x50585354;   // PXST
+constexpr uint32_t kMarkerMagic = 0x50585355;  // PXSU
+constexpr uint32_t kCrashMagic = 0x50584352;  // PXCR
 constexpr size_t kHistorySize = 8;
 
 struct Entry {
@@ -33,6 +39,19 @@ struct Marker {
   uint32_t magic;
   uint32_t scene;
   uint32_t stage;
+  uint32_t internalFree;
+  uint32_t internalLargest;
+};
+struct CrashRecord {
+  uint32_t magic = kCrashMagic;
+  uint32_t sequence = 0;
+  int32_t reason = 0;
+  uint32_t romReason0 = 0;
+  uint32_t romReason1 = 0;
+  uint32_t priorScene = 0;
+  uint32_t priorStage = 0;
+  uint32_t internalFree = 0;
+  uint32_t internalLargest = 0;
 };
 
 // RTC no-init RAM is intentionally used for breadcrumbs only; it survives a
@@ -51,6 +70,7 @@ inline const char* reasonName(esp_reset_reason_t reason) {
     case ESP_RST_DEEPSLEEP: return "deep-sleep";
     case ESP_RST_BROWNOUT: return "brownout";
     case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
     default: return "other";
   }
 }
@@ -64,6 +84,17 @@ inline const char* stageName(uint32_t stage) {
     case 5: return "clock-patch";
     case 6: return "status-overlay";
     case 7: return "diagnostic-draw";
+    case 8: return "serial";
+    case 9: return "wifi";
+    case 10: return "availability";
+    case 11: return "rotation";
+    case 12: return "device-status";
+    case 13: return "snapshot";
+    case 14: return "fingerprint";
+    case 15: return "scene-render";
+    case 16: return "display-write";
+    case 17: return "input";
+    case 18: return "disaster-refresh";
     default: return "unknown";
   }
 }
@@ -75,7 +106,7 @@ inline const char* sceneName(uint32_t scene) {
   return scene < sizeof(names) / sizeof(names[0]) ? names[scene] : "unknown";
 }
 inline bool validMarker(const Marker& marker) {
-  return marker.magic == kMarkerMagic && marker.scene <= 22 && marker.stage <= 7;
+  return marker.magic == kMarkerMagic && marker.scene <= 22 && marker.stage <= 18;
 }
 
 class Diagnostics {
@@ -86,7 +117,10 @@ class Diagnostics {
     previous.magic = retainedMarker.magic;
     previous.scene = retainedMarker.scene;
     previous.stage = retainedMarker.stage;
+    previous.internalFree = retainedMarker.internalFree;
+    previous.internalLargest = retainedMarker.internalLargest;
     const bool previousValid = validMarker(previous);
+    const auto reason = esp_reset_reason();
 
     Preferences prefs;
     if (prefs.begin("px-reset", false)) {
@@ -109,10 +143,28 @@ class Diagnostics {
       history.next = static_cast<uint8_t>((history.next + 1) % kHistorySize);
       history.count = static_cast<uint8_t>(std::min<size_t>(kHistorySize, history.count + 1));
       prefs.putBytes("history", &history, sizeof(history));  // One NVS write per boot.
+      if (isAbnormal(reason)) {
+        CrashRecord crash{};
+        crash.magic = kCrashMagic;
+        crash.sequence = history.sequence;
+        crash.reason = static_cast<int32_t>(reason);
+        crash.romReason0 = esp_rom_get_reset_reason(0);
+        crash.romReason1 = esp_rom_get_reset_reason(1);
+        if (previousValid) {
+          crash.priorScene = previous.scene;
+          crash.priorStage = previous.stage;
+          crash.internalFree = previous.internalFree;
+          crash.internalLargest = previous.internalLargest;
+        } else {
+          crash.priorScene = UINT32_MAX;
+          crash.priorStage = 0;
+          crash.internalFree = crash.internalLargest = 0;
+        }
+        prefs.putBytes("crash", &crash, sizeof(crash));
+      }
       prefs.end();
     }
     setStage(0, 1);
-    const auto reason = esp_reset_reason();
     out.printf("PIXOVUE RESET boot=%s code=%d prior=%s/%s\n", reasonName(reason), int(reason),
                previousValid ? resetdiag::sceneName(previous.scene) : "unknown",
                previousValid ? stageName(previous.stage) : "unknown");
@@ -128,11 +180,50 @@ class Diagnostics {
     stage_ = stage;
   }
 
+  template <typename Console>
+  void printCrash(Console& out) {
+    Preferences prefs;
+    CrashRecord crash{};
+    const bool opened = prefs.begin("px-reset", true);
+    const bool available = opened && prefs.getBytesLength("crash") == sizeof(crash) &&
+        prefs.getBytes("crash", &crash, sizeof(crash)) == sizeof(crash) && crash.magic == kCrashMagic;
+    if (opened) prefs.end();
+    if (available) {
+      out.printf("PIXOVUE CRASH sequence=%lu reason=%s code=%ld rom0=%lu rom1=%lu prior=%s/%s internal_free=%lu internal_largest=%lu\n",
+                 static_cast<unsigned long>(crash.sequence),
+                 reasonName(static_cast<esp_reset_reason_t>(crash.reason)), static_cast<long>(crash.reason),
+                 static_cast<unsigned long>(crash.romReason0), static_cast<unsigned long>(crash.romReason1),
+                 resetdiag::sceneName(crash.priorScene), stageName(crash.priorStage),
+                 static_cast<unsigned long>(crash.internalFree), static_cast<unsigned long>(crash.internalLargest));
+    } else {
+      out.println("PIXOVUE CRASH none");
+    }
+    const esp_partition_t* partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
+    out.printf("PIXOVUE COREDUMP partition=%s partition_address=0x%lx capacity=%lu\n",
+               partition ? "found" : "missing", partition ? static_cast<unsigned long>(partition->address) : 0UL,
+               partition ? static_cast<unsigned long>(partition->size) : 0UL);
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    size_t address = 0, size = 0;
+    const esp_err_t image = esp_core_dump_image_get(&address, &size);
+    const esp_err_t check = image == ESP_OK ? esp_core_dump_image_check() : image;
+    out.printf("PIXOVUE COREDUMP valid=%u result=%d image_address=0x%lx image_size=%lu\n",
+               unsigned(check == ESP_OK), int(check), static_cast<unsigned long>(address),
+               static_cast<unsigned long>(size));
+#else
+    out.println("PIXOVUE COREDUMP image=disabled");
+#endif
+  }
+
   void sampleHeap() {
     const uint32_t free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const uint32_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     minFree_ = std::min(minFree_, free);
     minLargest_ = std::min(minLargest_, largest);
+    if (retainedMarker.magic == kMarkerMagic) {
+      retainedMarker.internalFree = free;
+      retainedMarker.internalLargest = largest;
+    }
   }
 
   template <typename Console>
@@ -169,6 +260,11 @@ class Diagnostics {
   }
 
  private:
+  static bool isAbnormal(esp_reset_reason_t reason) {
+    return reason != ESP_RST_POWERON && reason != ESP_RST_SW && reason != ESP_RST_DEEPSLEEP &&
+           reason != ESP_RST_USB;
+  }
+
   uint32_t scene_ = 0, stage_ = 1;
   uint32_t minFree_ = UINT32_MAX, minLargest_ = UINT32_MAX;
 };

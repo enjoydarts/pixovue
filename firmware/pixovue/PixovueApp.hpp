@@ -154,6 +154,7 @@ class App {
   ambient::WeatherAlerts displayedAlerts_{};
   std::shared_ptr<const ambient::TyphoonSnapshot> typhoons_, displayedTyphoons_;
   std::shared_ptr<const ambient::SeismicSnapshot> seismic_, displayedSeismic_;
+  disaster_render::BulletinCoverage tsunamiCoverage_ = disaster_render::BulletinCoverage::Unavailable;
   std::shared_ptr<const ambient::LiveSeismic> liveQuake_, liveTsunami_, displayedLiveQuake_, displayedLiveTsunami_;
   std::shared_ptr<const ambient::LiveSeismic> recentQuake_,shownRecentQuake_,localQuake_,shownLocalQuake_;
   bool seismicInterrupt_=false; int seismicTab_=0;
@@ -2326,6 +2327,8 @@ class App {
       }
       else if (!overflow_ && !strcmp(serialLine_, "RESETSTATUS")) {
         resetDiagnostics_.print(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_, "CRASHSTATUS")) {
+        resetDiagnostics_.printCrash(platform_.serial());
       }
 #ifdef PIXOVUE_FIXTURE
       else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
@@ -3388,6 +3391,18 @@ class App {
     xSemaphoreGive(lock_);
     const bool fresh = trusted_ && displayedAlerts_.meta.available && !displayedAlerts_.meta.stale &&
                        epoch <= displayedAlerts_.meta.expiresAt && epoch >= displayedAlerts_.meta.fetchedAt;
+    const auto& snapshot = displayedSeismic_;
+    const auto& tsunami = displayedLiveTsunami_;
+    const bool freshSnapshot = trusted_ && snapshot && snapshot->meta.available && !snapshot->meta.stale &&
+        epoch >= snapshot->meta.fetchedAt && epoch <= snapshot->meta.expiresAt;
+    const bool completeTsunami = freshSnapshot && snapshot->schemaVersion == 2 && snapshot->tsunamiComplete &&
+        !seismicGap_ && tsunami && tsunami->valid && !tsunami->coveragePartial;
+    using Coverage = disaster_render::BulletinCoverage;
+    const auto coverage = completeTsunami ? Coverage::Complete : freshSnapshot ? Coverage::Partial : Coverage::Unavailable;
+    if (tsunamiCoverage_ != coverage) {
+      tsunamiCoverage_ = coverage;
+      dirty_ = true;
+    }
     const bool liveTsunami=displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled&&eewEnabled_;
     const bool recentQuake=shownRecentQuake_&&epoch>=shownRecentQuake_->reported&&epoch-shownRecentQuake_->reported<=1800;
     const bool localNotice=localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0;
@@ -3491,7 +3506,7 @@ class App {
       if(!selected||(!selected->local&&a.local))selected=&a;
     }
     for(const auto& coast:coasts)++counts[coast.severity];
-    if(ledger&&tsunamiSelectedCode_[0])for(size_t i=0;i<ledger->areaCount;++i)if(ledger->areas[i].active&&!ledger->areas[i].cancel&&!strcmp(tsunamiSelectedCode_,ledger->areas[i].code)){selected=&ledger->areas[i];break;}
+    if(ledger&&tsunamiSelectedCode_[0])for(size_t i=0;i<ledger->areaCount;++i)if(ambient::tsunamiSeverity(ledger->areas[i])&&!strcmp(tsunamiSelectedCode_,ledger->areas[i].code)){selected=&ledger->areas[i];break;}
     if(!tsunamiViewportReady_){tsunamiViewport_.bounds={20,122,46,154};tsunamiViewport_.zoom=1;tsunamiViewport_.panX=tsunamiViewport_.panY=0;tsunamiViewport_.mode=disaster_map::Mode::Automatic;
       if(selected&&(selected->local||tsunamiSelectedCode_[0])){std::vector<disaster_map::GeoPoint> bounds;uint32_t code=strtoul(selected->code,nullptr,10);for(const auto& path:disaster_map::assets::paths)if(path.kind==2&&path.code==code){bounds.push_back({path.south/10000.,path.west/10000.});bounds.push_back({path.north/10000.,path.east/10000.});}if(!bounds.empty())tsunamiViewport_.bounds=disaster_map::boundsOf(bounds,.3);}
       tsunamiViewportReady_=true;
@@ -3499,11 +3514,9 @@ class App {
     int64_t validUntil=0;const bool resolved=displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,validUntil)&&time(nullptr)<validUntil&&displayedRegion_.tsunamiCount;
     disaster_map::GeoPoint local;
     const bool localValid=mapRepresentative(local);
-    const auto& snapshot=displayedSeismic_;
-    const bool confirmed=trusted_&&!seismicGap_&&snapshot&&snapshot->tsunamiComplete&&!snapshot->meta.stale&&time(nullptr)<=snapshot->meta.expiresAt&&(!ledger||!ledger->coveragePartial);
     disaster_render::renderTsunamiMap(c, selected, counts, coasts, tsunamiViewport_,
         localValid?&local:nullptr, resolved, eewConnected_, selected&&ambient::tsunamiSeverity(*selected)>=2,
-        [this](const char* value){return historyTime(value);},confirmed);
+        [this](const char* value){return historyTime(value);},tsunamiCoverage_);
   }
   void drawTsunamiHistory(DisplayCanvas& c){
     const auto ink=home::ink,sub=home::muted,accent=home::normal;
@@ -3538,7 +3551,9 @@ class App {
     if(known)disaster_map::renderMarker(c,viewport,map,local,false);
     home::label(c,50,180,424,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",31,ink);
     for(size_t i=0;i<std::min<size_t>(a.count,5);++i)home::label(c,50,252+int(i)*67,424,a.alerts[i].name,28,disaster_map::coastColor(a.alerts[i].severity));
-    c.text(50,615,24,disasterFresh_?"区域単位の発表情報":"最新状況未確認",sub);
+    const char* status=!disasterFresh_?"最新情報未取得":a.meta.partial?"警報・注意報の一部未確認":
+        a.count?"区域単位の発表情報":"発表なし（確認範囲）";
+    c.text(50,615,24,status,sub);
     home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
   }
   void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
@@ -3553,7 +3568,7 @@ class App {
       c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
       c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x263546),22);
     }
-    if(!active)c.text(50,260,32,"発表区は未確認です",sub);
+    c.text(50,active?135:260,active?24:32,disaster_render::tsunamiStatusText(tsunamiCoverage_,active>0),sub);
     if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x263546),25);
     if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x263546),25);
     home::surface(c,1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
@@ -3562,9 +3577,12 @@ class App {
     const auto ink=home::ink, sub=home::muted, accent=home::caution;
     const int64_t now=time(nullptr);
     if(disasterTab_==2){if(historyMap_)drawQuakeMap(c);else drawHistoryList(c);return;}
-    if(disasterTab_==3&&disasterPage_==0){drawTsunamiMap(c);return;}
-    if(disasterTab_==3&&disasterPage_==1){drawTsunamiHistory(c);return;}
-    if(disasterTab_==3&&disasterPage_==2){drawTsunamiAreas(c);return;}
+    if(disasterTab_==3){
+      if(disasterPage_==1)drawTsunamiHistory(c);
+      else if(disasterPage_==2)drawTsunamiAreas(c);
+      else drawTsunamiMap(c);
+      return;
+    }
     if(disasterTab_==1){
       home::sectionTitle(c,"気象庁　台風情報");
       const auto& data=displayedTyphoons_;
@@ -3584,28 +3602,6 @@ class App {
         home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
       }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
       else c.text(70,300,36,"台風情報未取得",sub);
-    }else{
-      home::sectionTitle(c,"津波情報　DMDATA.JP");
-      const auto& data=displayedSeismic_;
-      c.text(70,166,32,"津波現況は未確認　公式情報を確認してください",accent);
-      if(displayedLiveTsunami_&&displayedLiveTsunami_->valid){const auto& ledger=*displayedLiveTsunami_;
-        size_t displayed=0,skipped=0,total=0;
-        for(size_t i=0;i<ledger.areaCount;++i){const auto& area=ledger.areas[i];if(area.active&&!area.cancel)++total;}
-        for(size_t i=0;i<ledger.areaCount&&displayed<4;++i){const auto& t=ledger.areas[i];if(!t.active||t.cancel)continue;if(skipped++<size_t(disasterPage_*4))continue;
-          int y=245+int(displayed++)*100;
-          c.text(70,y,31,std::string(t.name)+"　"+t.kind,rgb(0xffb3a4));
-          c.text(70,y+35,24,std::string(t.reportedAt)+"　"+t.wave+"　"+t.arrival,sub);
-          c.text(70,y+64,23,t.local?"監視地域の関連沿岸":"全国発表・当地との対応未判定",sub);
-        }
-        if(total==0)c.text(70,280,34,"現在の警報を確認できません",sub);
-        if(total>4)disaster_render::actionButton(c,1010,652,230,48,std::to_string(disasterPage_+1)+" / "+std::to_string((total+3)/4)+"　次へ",ink,rgb(0x354354),24);
-      }else if(data&&data->tsunamiRegionResolved){
-        for(size_t i=0;i<std::min<size_t>(data->tsunamiCount,4);++i){const auto& t=data->tsunami[i];int y=245+int(i)*106;
-          c.text(70,y,30,std::string(t.name)+"　"+(t.cancel?"取消":t.kind),ink);
-          c.text(70,y+35,24,std::string(t.reportedAt)+"　"+t.wave+"　"+t.arrival,sub);
-          c.text(70,y+67,22,std::string(t.station)+"　"+t.stationWave,sub);
-        }
-      }else c.text(70,245,29,data&&data->tsunamiNotApplicable?"監視地域は津波予報区に該当しません":"津波予報区を確認できません",sub);
     }
     c.text(70,710,22,"補助表示　気象庁の公式情報を確認してください",sub);
     disasterNavigation(c);
@@ -3932,7 +3928,7 @@ class App {
   }
   void tick(uint32_t now) {
     if (!ready_) return;
-    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 2);
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 8);
     if (now - resetSampleAt_ >= 1000) {
       resetSampleAt_ = now;
       resetDiagnostics_.sampleHeap();
@@ -3945,13 +3941,16 @@ class App {
       if(ledgerVersion_==ledgerSaved_)ESP.restart();
       else if(now-restartAt>5000){otaRestartAt_=0;otaInstallScreen_=false;otaBusy_=false;otaSetResult(ota::Status::UpdateError);status("防災通知台帳の保存に失敗");}
     }
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 9);
     serviceWifi();
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 10);
     const time_t epoch = time(nullptr);
     struct tm t{};
     localtime_r(&epoch, &t);
     int minute = t.tm_hour * 60 + t.tm_min;
     availability(epoch);
     const SmartRotationInput smartInput = smartRotationInput(epoch,now);
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 11);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
                      settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active);
     if (otaBootVerificationPending_ && !otaBootVerified_) {
@@ -3981,8 +3980,10 @@ class App {
       xQueueOverwrite(chimeQueue_, &volume);
     }
     if (otaInstallScreen_.load()) {
+      resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 18);
       refreshDisaster(now, epoch, controller_.scene());
       if (!eewDetail_) {
+        resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
         const auto sample = platform_.touch();
         if (otaScreenDrawn_ && sample.released && sample.x >= 450 && sample.x < 830 &&
             sample.y >= 572 && sample.y < 640 && otaScreenStage_ == ota::Stage::Downloading) {
@@ -3998,6 +3999,7 @@ class App {
       otaScreenDrawn_ = false;
       dirty_ = true;
     }
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
     const auto touch = platform_.touch();
     const bool transitFavoriteEdit=controller_.scene()==SceneId::Transit&&dailyRailUi_.view==2;
     const bool detailTimeoutSuppressed = settingsOpen_ || diagnosticOpen_ ||
@@ -4343,7 +4345,6 @@ class App {
         else if(touch.y>=625&&touch.y<669&&touch.x>=1060&&touch.x<1240){
           if(disasterTab_==0&&displayedAlerts_.count>4)disasterPage_=(disasterPage_+1)%int((displayedAlerts_.count-1+2)/3);
           else if(disasterTab_==1&&displayedTyphoons_&&displayedTyphoons_->count)disasterPage_=(disasterPage_+1)%int(displayedTyphoons_->count);
-          else if(disasterTab_==3&&displayedLiveTsunami_){size_t count=0;for(size_t i=0;i<displayedLiveTsunami_->areaCount;++i)if(displayedLiveTsunami_->areas[i].active&&!displayedLiveTsunami_->areas[i].cancel)++count;if(count>4)disasterPage_=(disasterPage_+1)%int((count+3)/4);}
           disasterDetailUntil_=0;
         }else if(disasterDetailUntil_)disasterDetail_=false;
         dirty_ = true;
@@ -4401,6 +4402,7 @@ class App {
       infraView_=infraPreviousView_;
     }
     if(scene!=lastScene_&&infraView_==infra::View::Detail){xSemaphoreTake(lock_,portMAX_DELAY);closeInfraDetailLocked();xSemaphoreGive(lock_);infraView_=infra::View::Services;}
+    resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 18);
     refreshDisaster(now, epoch, scene);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
       if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=0;}
@@ -4448,6 +4450,7 @@ class App {
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
+    resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);
     refreshDeviceStatus(now, epoch, scene, ui);
     if (diagnosticOpen_ && !eewDetail_) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 7);
@@ -4463,7 +4466,9 @@ class App {
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
                          revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue;
     if (request) {
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
       const auto key = fingerprint(scene, data, monitorRevision, epoch/300);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
@@ -4482,12 +4487,13 @@ class App {
             drawHomeTime(canvas, data);
           else
             canvas.text(80, canvas.height() * 62 / 100, 268, data.time, ambientForeground(dark));
-          resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 5);
+          resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
           platform_.update(renderResources_.patchX, renderResources_.patchY, renderResources_.patchW,
                            renderResources_.patchH);
           recordFrame(start, now);
         }
       } else if (!unchanged || (timed && minute != lastMinute_) || earthSolarDue) {
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 15);
         renderResources_.invalidateClock();
         auto& display = platform_.display();
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
@@ -4610,7 +4616,7 @@ class App {
         canvas.captureStatusBackdrop(deviceStatus_.home);
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
         drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
-        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 4);
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
         platform_.update();
         drawnDeviceStatus_ = deviceStatus_;
         deviceStatusDrawn_ = true;
@@ -4636,7 +4642,7 @@ class App {
       }
       drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
       const auto rect = statusOverlayRect(canvas.width(), canvas.height(), deviceStatus_.home);
-      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 4);
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
       platform_.update(rect.x, rect.y, rect.w, rect.h);
       drawnDeviceStatus_ = deviceStatus_;
       deviceStatusDrawn_ = true;

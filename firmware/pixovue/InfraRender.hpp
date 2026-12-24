@@ -281,7 +281,7 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     const bool known=s.worldLastSuccess[0]!=0;size_t official=0,radar=0,endedOfficial=0,endedRadar=0;
     for(size_t i=0;i<s.eventCount;++i){const auto& e=s.events[i];const bool provider=!strcmp(e.kind,"provider");if(e.endedAt[0]){if(provider)++endedOfficial;else ++endedRadar;}else{if(provider)++official;else ++radar;}}
     header(c,"世界の通信・地域障害",known?std::string("公式発表 / Cloudflare Radar / ")+timestamp(s.worldLastSuccess):"公式発表とRadarの観測");
-    infra_world::renderWorldMap(c,s,720,164,470,282);const size_t active=official+radar;
+    infra_world::renderWorldMap(c,s,596,124,620,372);const size_t active=official+radar;
     metric(c,known?std::to_string(active):"未取得",known?"件":"",64,367,520,176,known?(active?issue:normal):muted);
     label(c,70,430,520,known?"進行中の公表・異常":"世界情報を取得できません",28);divider(c);
     column(c,0,3,"公式発表",known?std::to_string(official)+"件":"未取得",known?std::to_string(endedOfficial)+"件 終了":"状態未確認",official?issue:known?ink:muted);

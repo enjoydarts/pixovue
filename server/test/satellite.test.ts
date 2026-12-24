@@ -78,6 +78,7 @@ test("uses bounded GIBS DescribeDomains and validated WMS image, stores a conten
   const urls: URL[] = [];
   const snapshot = await refreshSatellite(enabledEnv(bucket), now, providerFetch(image, domains, (url) => urls.push(url)));
   assert.equal(snapshot.status, "fresh");
+  assert.equal(snapshot.region_id, "japan");
   assert.equal(snapshot.layer_id, SATELLITE_LAYER);
   assert.equal(snapshot.observed_at, "2026-12-23T05:40:00Z");
   assert.equal(snapshot.asset_id?.length, 64);
@@ -86,7 +87,7 @@ test("uses bounded GIBS DescribeDomains and validated WMS image, stores a conten
   assert.equal(urls[0]!.searchParams.get("LAYER"), SATELLITE_LAYER);
   assert.match(urls[0]!.search, /TIME=.*\//);
   assert.equal(urls[1]!.searchParams.get("VERSION"), "1.1.1");
-  assert.equal(urls[1]!.searchParams.get("BBOX"), "70,-55,180,55");
+  assert.equal(urls[1]!.searchParams.get("BBOX"), "119,18,157,56");
   assert.equal(urls[1]!.searchParams.get("WIDTH"), "512");
   assert.equal(records.size, 2);
   const response = await readSatelliteAsset(enabledEnv(bucket), snapshot.asset_id!, now);
@@ -94,6 +95,65 @@ test("uses bounded GIBS DescribeDomains and validated WMS image, stores a conten
   assert.equal(response?.headers.get("content-type"), "image/png");
   assert.equal(response?.headers.get("content-length"), String(image.byteLength));
   assert.deepEqual(new Uint8Array(await response!.arrayBuffer()), image);
+});
+
+test("upgrades a legacy cached full-disk image to Japan at the same observation time", async () => {
+  const { bucket, records } = fakeBucket();
+  const timestamp = "2026-12-23T05:40:00Z";
+  const legacyImage = png([21, 80, 135]);
+  const legacyId = "a".repeat(64);
+  records.set(`earth/satellite/images/${legacyId}.png`, {
+    bytes: legacyImage,
+    httpMetadata: { contentType: "image/png" },
+    customMetadata: { layer_id: SATELLITE_LAYER },
+    uploaded: now,
+  });
+  records.set("earth/satellite/latest.json", {
+    bytes: new TextEncoder().encode(JSON.stringify({
+      status: "fresh", observed_at: timestamp, fetched_at: now.toISOString(),
+      expires_at: "2026-12-23T17:40:00Z", asset_id: legacyId, layer_id: SATELLITE_LAYER,
+      attribution: SATELLITE_ATTRIBUTION, retry_after: null,
+    })),
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: {},
+    uploaded: now,
+  });
+  const urls: URL[] = [];
+  const refreshed = await refreshSatellite(enabledEnv(bucket), now, providerFetch(png([38, 97, 162]), domains,
+    (url) => urls.push(url)));
+  assert.equal(urls.filter((url) => url.searchParams.get("REQUEST") === "GetMap").length, 1);
+  assert.equal(refreshed.observed_at, timestamp);
+  assert.equal(refreshed.region_id, "japan");
+  assert.notEqual(refreshed.asset_id, legacyId);
+  assert.equal(await readSatelliteAsset(enabledEnv(bucket), refreshed.asset_id!, now)?.then((value) => value?.status), 200);
+});
+
+test("continues serving a valid unmarked legacy region when the provider is unavailable", async () => {
+  const { bucket, records } = fakeBucket();
+  const id = "b".repeat(64);
+  records.set(`earth/satellite/images/${id}.png`, {
+    bytes: png(),
+    httpMetadata: { contentType: "image/png" },
+    customMetadata: { layer_id: SATELLITE_LAYER },
+    uploaded: now,
+  });
+  records.set("earth/satellite/latest.json", {
+    bytes: new TextEncoder().encode(JSON.stringify({
+      status: "fresh", observed_at: "2026-12-23T05:40:00Z", fetched_at: now.toISOString(),
+      expires_at: "2026-12-23T17:40:00Z", asset_id: id, layer_id: SATELLITE_LAYER,
+      attribution: SATELLITE_ATTRIBUTION, retry_after: null,
+    })),
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: {},
+    uploaded: now,
+  });
+  const unavailable = (async () => new Response("", { status: 503 })) as typeof fetch;
+  const fallback = await refreshSatellite(enabledEnv(bucket), now, unavailable);
+  assert.equal(fallback.status, "stale");
+  assert.equal(fallback.asset_id, id);
+  assert.equal(fallback.region_id, undefined);
+  const response = await readSatelliteAsset(enabledEnv(bucket), id, now);
+  assert.equal(response?.status, 200);
 });
 
 test("rejects a transparent newest frame and falls back to an earlier rendered timestamp", async () => {

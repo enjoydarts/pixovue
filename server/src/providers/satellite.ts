@@ -30,6 +30,7 @@ export type SatelliteSnapshot = {
   layer_id: string;
   attribution: string;
   retry_after: number | null;
+  region_id?: "japan";
 };
 
 export interface SatelliteEnv {
@@ -59,6 +60,7 @@ function storedSnapshot(value: unknown): SatelliteSnapshot | null {
       typeof item.expires_at !== "string" || !Number.isFinite(Date.parse(item.expires_at)) ||
       typeof item.asset_id !== "string" || !/^[a-f0-9]{64}$/.test(item.asset_id) ||
       item.attribution !== SATELLITE_ATTRIBUTION ||
+      (item.region_id !== undefined && item.region_id !== "japan") ||
       !(item.retry_after === null || (typeof item.retry_after === "number" && Number.isInteger(item.retry_after) &&
         item.retry_after >= 0 && item.retry_after <= 86_400))) return null;
   return item as SatelliteSnapshot;
@@ -202,7 +204,7 @@ function mapUrl(observedAt: string): string {
   const params = new URLSearchParams({
     SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetMap",
     LAYERS: SATELLITE_LAYER, STYLES: "", SRS: "EPSG:4326",
-    BBOX: "70,-55,180,55", WIDTH: "512", HEIGHT: "512", FORMAT: "image/png", TIME: observedAt,
+    BBOX: "119,18,157,56", WIDTH: "512", HEIGHT: "512", FORMAT: "image/png", TIME: observedAt,
   });
   return `${MAP_URL}?${params}`;
 }
@@ -259,7 +261,8 @@ export async function refreshSatellite(
   let retryAfter: number | null = null;
   const fallbackDeadline = Date.now() + FALLBACK_BUDGET_MS;
   for (const candidate of candidates) {
-    if (previous && Date.parse(previous.observed_at!) >= Date.parse(candidate)) break;
+    if (previous && (Date.parse(previous.observed_at!) > Date.parse(candidate) ||
+        (Date.parse(previous.observed_at!) === Date.parse(candidate) && previous.region_id === "japan"))) break;
     const remaining = fallbackDeadline - Date.now();
     if (remaining <= 0) break;
     const imageResult = await request(fetcher, mapUrl(candidate), IMAGE_MAX_BYTES, "image/png", remaining);
@@ -284,10 +287,12 @@ export async function refreshSatellite(
     status: age <= FRESH_MS ? "fresh" : "stale", observed_at: observedAt,
     fetched_at: isoSeconds(now), expires_at: isoSeconds(new Date(Date.parse(observedAt) + HARD_TTL_MS)),
     asset_id: assetId, layer_id: SATELLITE_LAYER, attribution: SATELLITE_ATTRIBUTION, retry_after: null,
+    region_id: "japan",
   };
   try {
     const current = await loadLatestValid(bucket, now);
-    if (current?.observed_at && Date.parse(current.observed_at) > Date.parse(observedAt)) {
+    if (current?.observed_at && (Date.parse(current.observed_at) > Date.parse(observedAt) ||
+        (Date.parse(current.observed_at) === Date.parse(observedAt) && current.region_id === "japan"))) {
       const currentAge = now.getTime() - Date.parse(current.observed_at);
       return { ...current, status: currentAge <= FRESH_MS ? "fresh" : "stale" };
     }

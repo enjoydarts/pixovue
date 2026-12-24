@@ -16,7 +16,7 @@ BSP = ROOT / ".board/d1001"
 VERSION_FILE = ROOT / "VERSION"
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 OTA_SLOT_SIZE = 0x7B0000
-OTA_SLOT_1_SIZE = 0x7F0000
+COREDUMP_SIZE = 0x40000
 BOOTLOADER_MAX_SIZE = 0x6000  # 0x2000 to the partition table at 0x8000
 
 
@@ -61,7 +61,8 @@ def validate_ota_layout(csv_path):
         "nvs": ("data", "nvs", 0x9000, 0x6000),
         "phy_init": ("data", "phy", 0xF000, 0x1000),
         "ota_0": ("app", "ota_0", 0x10000, OTA_SLOT_SIZE),
-        "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_1_SIZE),
+        "ota_1": ("app", "ota_1", 0x800000, OTA_SLOT_SIZE),
+        "coredump": ("data", "coredump", 0xFB0000, COREDUMP_SIZE),
         "otadata": ("data", "ota", 0xFF0000, 0x2000),
         "alert_audio": ("data", "0x40", 0x7C0000, 0x40000),
     }
@@ -70,8 +71,8 @@ def validate_ota_layout(csv_path):
     spans = sorted((offset, offset + size, name) for name, (_, _, offset, size) in rows.items())
     if spans[-1][1] > 0x2000000 or any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise RuntimeError("D1001 partition layout overlaps or exceeds 32 MiB flash")
-    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_1_SIZE, "otadata": 0x2000,
-            "alert_audio": 0x40000}
+    return {"ota_0": OTA_SLOT_SIZE, "ota_1": OTA_SLOT_SIZE, "otadata": 0x2000,
+            "alert_audio": 0x40000, "coredump": COREDUMP_SIZE}
 
 
 def build_ota_release_manifest(release_version, profiles):

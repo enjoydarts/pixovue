@@ -30,7 +30,7 @@ struct EarthEvent {
 struct Satellite {
   char assetId[65]{}, layerId[49]{}, attribution[193]{};
   int64_t observedAt = 0, fetchedAt = 0, expiresAt = 0;
-  bool available = false, stale = false;
+  bool available = false, stale = false, japanRegion = false;
 };
 struct Earth {
   Meta meta{};
@@ -186,6 +186,7 @@ inline bool decodeEarth(JsonObjectConst root, int64_t now, Earth& output) {
           !text(satellite["asset_id"], candidate.satellite.assetId, sizeof(candidate.satellite.assetId), true) ||
           !text(satellite["layer_id"], candidate.satellite.layerId, sizeof(candidate.satellite.layerId), true) ||
           !text(satellite["attribution"], candidate.satellite.attribution, sizeof(candidate.satellite.attribution), true)) return false;
+      candidate.satellite.japanRegion = satellite["region_id"] == "japan";
     }
   }
   output = candidate;

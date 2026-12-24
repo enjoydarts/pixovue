@@ -286,8 +286,9 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
       c.text(960,406,42,"--",home::muted,false,true);
     }
     home::label(c,64,262,580,"ひまわり",76,home::ink);
-    home::label(c,64,344,580,"アジア・西太平洋",36,home::muted);
-    home::label(c,64,438,580,satelliteImageLabel(state),32,ok?home::normal:home::muted);
+    home::label(c,64,344,580,sat.japanRegion?"日本周辺":"アジア・西太平洋",36,home::muted);
+    if(state!=SatelliteImageState::Current)
+      home::label(c,64,438,580,satelliteImageLabel(state),32,home::muted);
     c.alphaRect(64,505,568,2,home::muted,55);
     home::label(c,64,579,560,ok?"観測時刻":"観測時刻 未確認",26);
     home::label(c,64,653,560,ok?timeText(sat.observedAt):"--",49,home::ink);

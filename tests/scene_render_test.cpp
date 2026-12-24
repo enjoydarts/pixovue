@@ -1,5 +1,6 @@
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
+#include "DisasterRender.hpp"
 #include "SmoothFont.hpp"
 #include <array>
 #include <cassert>
@@ -52,6 +53,21 @@ class RecordingCanvas final : public Canvas {
 
 int main() {
   using namespace scenerender;
+  using disaster_render::BulletinCoverage;
+  using disaster_render::tsunamiStatusText;
+  using disaster_render::weatherStatusText;
+  assert(tsunamiStatusText(BulletinCoverage::Complete, false) == "津波警報・注意報 発表なし");
+  assert(tsunamiStatusText(BulletinCoverage::Partial, false) == "確認範囲では発表なし・一部未確認");
+  assert(tsunamiStatusText(BulletinCoverage::Unavailable, false) == "最新情報未取得");
+  assert(tsunamiStatusText(BulletinCoverage::Complete, true) == "津波警報・注意報 発表中");
+  assert(tsunamiStatusText(BulletinCoverage::Partial, true) == "発表あり・一部未確認");
+  assert(tsunamiStatusText(BulletinCoverage::Unavailable, true) == "最終確認時の発表");
+  assert(weatherStatusText(true, false, false, false) == "気象警報・注意報 発表なし");
+  assert(weatherStatusText(true, true, false, false) == "確認範囲では発表なし・一部未確認");
+  assert(weatherStatusText(false, false, false, false) == "気象警報・注意報 最新情報未取得");
+  assert(weatherStatusText(true, false, true, true) == "気象警報 発表中");
+  assert(weatherStatusText(true, false, true, false) == "気象注意報 発表中");
+  assert(weatherStatusText(false, false, true, true) == "気象警報 最終確認時の発表");
   constexpr int64_t now=1798005600;
   const Rect firstTab=rowButton(tabs,0,3),lastTab=rowButton(tabs,2,3);
   assert(firstTab.x==32&&lastTab.x+lastTab.w==1248);
@@ -135,8 +151,16 @@ int main() {
   assert(satelliteBroken.mapPngCalls==1);
   RecordingCanvas satelliteShown;satelliteShown.mapPngSucceeds=true;
   earthHome(satelliteShown,events,eu,now,false,imageBytes,sizeof imageBytes);
-  assert(satelliteShown.contains("画像表示中")&&!satelliteShown.contains("画像を取得中"));
+  assert(!satelliteShown.contains("画像表示中")&&!satelliteShown.contains("画像を取得中"));
+  assert(satelliteShown.contains("アジア・西太平洋")&&!satelliteShown.contains("日本周辺"));
+  assert(satelliteShown.contains("観測時刻")&&satelliteShown.contains("NASA GIBS"));
   assert(satelliteShown.mapPngCalls==1);
+  satellite.japanRegion=true;
+  events.satellite=satellite;
+  RecordingCanvas japanSatelliteShown;japanSatelliteShown.mapPngSucceeds=true;
+  earthHome(japanSatelliteShown,events,eu,now,false,imageBytes,sizeof imageBytes);
+  assert(japanSatelliteShown.contains("日本周辺")&&!japanSatelliteShown.contains("アジア・西太平洋"));
+  assert(japanSatelliteShown.contains("観測時刻")&&japanSatelliteShown.mapPngCalls==1);
   satellite.expiresAt=now-1;events.satellite=satellite;
   RecordingCanvas satelliteExpired;
   earthHome(satelliteExpired,events,eu,now,false,imageBytes,sizeof imageBytes);
@@ -357,4 +381,18 @@ int main() {
   daily_render::outdoor(outsideCanvas,outside,outsideUi,now,true);
   assert(std::count(outsideCanvas.labels.begin(),outsideCanvas.labels.end(),"提供期間外")==1);
   assert(outsideCanvas.contains("突風")&&outsideCanvas.contains("降水")&&outsideCanvas.contains("今日の最大予報"));
+  outside.weather.current.humidityValid=true;outside.weather.current.humidityPct=58;
+  outside.weather.hourCount=2;
+  outside.weather.hourly[0].time=now-3600;outside.weather.hourly[0].humidityValid=true;outside.weather.hourly[0].humidityPct=52;
+  outside.weather.hourly[1].time=now+3600;outside.weather.hourly[1].humidityValid=true;outside.weather.hourly[1].humidityPct=63;
+  outsideUi.metric=3;RecordingCanvas humidityCanvas;
+  daily_render::outdoor(humidityCanvas,outside,outsideUi,now,true);
+  assert(humidityCanvas.contains("相対湿度（%）"));
+  for(const char* tick:{"100","75","50","25","0"})
+    assert(std::find(humidityCanvas.labels.begin(),humidityCanvas.labels.end(),tick)!=humidityCanvas.labels.end());
+  assert(humidityCanvas.contains("58%"));
+  assert(daily_render::touchOutdoor(outsideUi,32+3*304+10,710)&&outsideUi.metric==3);
+  RecordingCanvas outdoorHome;
+  daily_render::outdoorHome(outdoorHome,outside,outsideUi,now,true);
+  assert(outdoorHome.contains("24時間の体感温度（°C）")&&outdoorHome.contains("相対湿度  58 %"));
 }

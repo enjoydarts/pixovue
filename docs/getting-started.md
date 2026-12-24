@@ -26,7 +26,7 @@ make fw-pixovue-d1001
 | `fw-pixovue-d1001-rgb565` | `build/PixovueD1001Rgb565/` | RGB565 fallback profile. |
 | `fw-pixovue-d1001-fixture` | `build/PixovueD1001Fixture/` | Offline synthetic display and development fixture. |
 
-The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. This source builds firmware version **2.10.7**. The build validates the version and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. Build the current source locally or download its CI artifacts. OTA packages are published for tagged releases on [GitHub Releases](https://github.com/enjoydarts/pixovue/releases). The manifest's `revision` identifies the supported D1001 board revision. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
+The repository-root [`VERSION`](../VERSION) file holds the firmware SemVer. This source builds firmware version **2.10.9**. The build validates the version and writes it to `manifest.json` as `firmware_version`, along with the source commit, source digest, binary hashes and flash layout. Build the current source locally or download its CI artifacts. OTA packages are published for tagged releases on [GitHub Releases](https://github.com/enjoydarts/pixovue/releases). The manifest's `revision` identifies the supported D1001 board revision. The Docker variable works with all three targets. The fixture is for development and visual inspection and must be replaced with the regular profile for real data. Each output includes a `manifest.json` and `flasher_args.json`.
 
 ## Flash the D1001
 
@@ -62,7 +62,7 @@ Firmware 2.6 and later also retain a compact settings record compatible with the
 
 ## Enable OTA from an existing USB installation
 
-OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. The new table keeps the existing NVS at `0x9000`/`0x6000` and PHY data at `0xf000`/`0x1000`, uses `ota_0` at `0x10000`, `ota_1` at `0x800000`, and puts the two-sector OTA selector at `0xFF0000`. The `ota_0` partition is `0x7B0000` bytes, `ota_1` remains `0x7F0000` bytes, and the optional 256 KiB `alert_audio` data partition occupies `0x7C0000` through `0x7FFFFF`. Every partition remains below 16 MiB, the supported access range for this D1001 flash driver. The build enforces the `0x7B0000` maximum for app images, checks the fixed OTA offsets, and rejects custom partition overlaps or flash bounds beyond 32 MiB.
+OTA releases require the `ab-v1` layout introduced in firmware 2.1.0. Firmware 2.10.8 reserves a 256 KiB core-dump partition at `0xFB0000`. The table keeps the existing NVS at `0x9000`/`0x6000`, PHY data at `0xf000`/`0x1000`, `ota_0` at `0x10000`, `alert_audio` at `0x7C0000`, `ota_1` at `0x800000`, and the two-sector OTA selector at `0xFF0000`. The `ota_0` and `ota_1` partitions are each `0x7B0000` bytes. The coredump partition occupies `0xFB0000` through `0xFEFFFF`. Every partition remains below 16 MiB, the supported access range for this D1001 flash driver. The build enforces the `0x7B0000` maximum for app images, checks the fixed OTA offsets, and rejects custom partition overlaps or flash bounds beyond 32 MiB.
 
 When migrating from the earlier single-app partition table, connect by USB and first verify the device and generated flash arguments. After confirming the device, erase only the previously unused new OTA selector, then flash the new bootloader, partition table and app. Do not run a whole-chip erase; it would delete NVS settings. With blank OTA data and no factory partition, ESP-IDF 5.4 boots `ota_0`. The `otadata` location and selection behavior follow the [ESP-IDF 5.4 OTA guide](https://docs.espressif.com/projects/esp-idf/en/v5.4.2/esp32p4/api-reference/system/ota.html).
 
@@ -76,6 +76,37 @@ esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
 ```
 
 The USB commands above are for the initial migration or full recovery. After migration, use the device OTA flow, which writes and selects only the inactive app slot; do not manually write an app image to `0x10000` while an OTA installation is active. Rollback support is enabled; a new image must pass its first-boot self-test and mark itself valid or ESP-IDF will revert to the previous app on a later reboot. A v2.0.0 image uses the old `factory` layout and cannot be selected by OTA after this migration. To return to it, use USB to restore its bootloader, old partition table and app from the v2.0.0 full-flash ZIP; the unchanged NVS region remains at the same address.
+
+### Add persistent core dumps to an existing OTA installation
+
+Updating an existing `ab-v1` device to firmware 2.10.8 uses the existing OTA slots and remains compatible with its current partition table. Its existing table does not include coredump storage. A one-time USB write of the 2.10.8 partition table enables persistent dumps. Update the app to 2.10.8 first and confirm it starts normally. Keep the firmware image and manifest for that exact build available for recovery.
+
+Before replacing the table, send `OTASTATUS` over USB to identify which firmware occupies `ota_1`. Check the matching image in its build or release manifest. The image at `0x800000` must fit within `0x7B0000` bytes, the space below the new coredump partition.
+
+The partition-table update writes the table only. It preserves NVS settings, installed alert sound, both OTA app slots and OTA selector at their existing offsets. Do not erase flash or erase any partition. Verify the connected device and generated partition table before writing:
+
+```sh
+python -m esptool --chip esp32p4 --port /dev/ttyUSB0 write-flash \
+  --flash-size 32MB 0x8000 build/PixovueD1001/partition_table/partition-table.bin
+```
+
+Reboot and send `CRASHSTATUS`. A migrated device reports `partition=found`, `partition_address=0xfb0000`, and `capacity=262144`. A fatal panic can save a dump there. A hard watchdog reset that bypasses the panic handler can still leave a reset record with its cause and last known processing stage.
+
+When `CRASHSTATUS` reports `valid=1`, use its `image_address` and `image_size` to read the saved dump over USB:
+
+```sh
+pixovue_dump_size=12345  # Replace with the image_size from CRASHSTATUS.
+python -m esptool --chip esp32p4 --port /dev/ttyUSB0 read-flash \
+  0xFB0000 "$pixovue_dump_size" /path/to/pixovue-coredump.bin
+```
+
+Decode the file with ESP-IDF 5.4.2, the matching RGB888 or RGB565 firmware ELF, and that build's configuration:
+
+```sh
+idf.py -C firmware/D1001 -B build/PixovueD1001 coredump-info -c /path/to/pixovue-coredump.bin
+```
+
+Use the build directory from the same source commit and profile as the running firmware. Keep raw dump files private. They can contain private values from task stacks and memory. Pixovue does not upload core dumps to a server.
 
 ## Install a private warning sound
 

@@ -486,7 +486,8 @@ static bool disasterScreenshots(const std::string& output, const StatusOverlaySt
   Preview tsunami(false);
   tsunami.fill(rgb(0x101a28));
   disaster_render::renderTsunamiMap(tsunami, &selected, counts, coasts, tsunamiViewport,
-                                    nullptr, false, true, true, fixtureHistoryTime);
+                                    nullptr, false, true, true, fixtureHistoryTime,
+                                    disaster_render::BulletinCoverage::Complete);
   trainingOverlay(tsunami, status);
   if (!tsunami.save(output + "/tsunami-warning.png")) return false;
 
