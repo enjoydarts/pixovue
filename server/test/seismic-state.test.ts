@@ -18,7 +18,7 @@ test('tsa​unami updates are per forecast area and observations do not clear wa
 });
 test('same-event cancellation cannot clear another earthquake tsunami warning',()=>{
  const s=emptySeismicRecovery();mergeTsunami(s,report('one','2026-12-21T03:56:00Z',[area('310','51','津波警報')]),now);mergeTsunami(s,report('two','2026-12-21T03:57:00Z',[area('310','52','大津波警報')]),now);
- mergeTsunami(s,report('one','2026-12-21T03:58:00Z',[], 'VTSE41',true),now);assert.equal(s.areas[0]?.active,true);assert.equal(s.areas[0]?.eventId,'two');
+ mergeTsunami(s,report('one','2026-12-21T03:58:00Z',[], 'VTSE41',true),now);assert.equal(s.areas.find(a=>a.eventId==='two')?.active,true);assert.equal(s.areas.find(a=>a.eventId==='one')?.active,false);
 });
 test('earthquake revisions are independent by event and telegram type',()=>{
  const s=emptySeismicRecovery();const event:EarthquakeEvent={id:'one',reportedAt:'2026-12-21T03:56:00Z',occurredAt:null,hypocenter:null,depthKm:null,magnitude:null,maxIntensity:'4',observations:[],type:'VXSE51',cancel:false};

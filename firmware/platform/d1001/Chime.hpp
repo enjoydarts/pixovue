@@ -17,20 +17,22 @@ class D1001Chime {
  public:
   bool begin() {
     if (opened_) return true;
-    if (attempted_) return false;
-    attempted_ = true;
-    codec_ = bsp_audio_codec_speaker_init();
+    if (!codec_) codec_ = bsp_audio_codec_speaker_init();
     if (!codec_) return false;
     esp_codec_dev_sample_info_t format{};
     format.bits_per_sample = 16;
     format.channel = 1;
     format.sample_rate = kSampleRate;
     if (esp_codec_dev_open(codec_, &format) != ESP_CODEC_DEV_OK) {
-      codec_ = nullptr;
+      esp_codec_dev_close(codec_);
       return false;
     }
     opened_ = true;
     return true;
+  }
+  void recover() {
+    if(opened_&&codec_)esp_codec_dev_close(codec_);
+    opened_=false;
   }
 
   enum class Tone : uint8_t { Chime, Forecast, Warning, TsunamiWarning, TsunamiAdvisory };
@@ -48,20 +50,27 @@ class D1001Chime {
   bool customWarningAvailable() { return validatePersonalWarning(); }
   uint32_t customWarningSamples() const { return warningSampleCount_; }
   bool lastWarningWasCustom() const { return lastWarningWasCustom_; }
-  template<typename Continue>
-  bool play(uint8_t volumePct, Tone tone, Continue keepPlaying) {
-    if (!opened_ || !codec_ || volumePct > 100) return false;
-    if (!volumePct) return true;
-    if (esp_codec_dev_set_out_vol(codec_, volumePct) != ESP_CODEC_DEV_OK) return false;
+  enum class Result { Completed, Interrupted, Failed };
+  template<typename Continue, typename Started>
+  Result playTracked(uint8_t volumePct, Tone tone, Continue keepPlaying, Started onStarted) {
+    if (!opened_ || !codec_ || volumePct > 100) return Result::Failed;
+    if (!volumePct || !keepPlaying()) return Result::Interrupted;
+    if (esp_codec_dev_set_out_vol(codec_, volumePct) != ESP_CODEC_DEV_OK) return Result::Failed;
+    bool started=false;
+    auto write=[&](void* data,size_t size){
+      if(esp_codec_dev_write(codec_,data,size)!=ESP_CODEC_DEV_OK)return false;
+      if(!started){started=true;onStarted();}
+      return true;
+    };
     lastWarningWasCustom_ = false;
     if (tone == Tone::Warning && validatePersonalWarning()) {
-      const auto result = playPersonalWarning(keepPlaying);
+      const auto result = playPersonalWarning(keepPlaying,write);
       if (result == PersonalWarningResult::Completed) {
         lastWarningWasCustom_ = true;
-        return true;
+        return Result::Completed;
       }
-      if (result == PersonalWarningResult::Interrupted) return true;
-      if (result == PersonalWarningResult::CodecFailed) return false;
+      if (result == PersonalWarningResult::Interrupted) return Result::Interrupted;
+      if (result == PersonalWarningResult::CodecFailed || started) return Result::Failed;
       warningAssetValid_ = false;
       warningSampleCount_ = 0;
     }
@@ -77,18 +86,22 @@ class D1001Chime {
     std::array<int16_t,chunk> pcm{};
     for(size_t note=0;note<count;++note){
       for(int offset=0;offset<frames;offset+=chunk){
-        if(!keepPlaying())return true;
+        if(!keepPlaying())return Result::Interrupted;
         for(int i=0;i<chunk;++i){
           int frame=offset+i;int envelope=std::min({frame+1,frames-frame,fade});
           float phase=2.0f*3.14159265358979323846f*notes[note]*frame/kSampleRate;
           pcm[i]=static_cast<int16_t>(std::lround(std::sin(phase)*7200.f*envelope/fade));
         }
-        if(esp_codec_dev_write(codec_,pcm.data(),sizeof(pcm))!=ESP_CODEC_DEV_OK)return false;
+        if(!write(pcm.data(),sizeof(pcm)))return Result::Failed;
       }
-      if(!keepPlaying())return true;
-      pcm.fill(0);if(esp_codec_dev_write(codec_,pcm.data(),sizeof(pcm))!=ESP_CODEC_DEV_OK)return false;
+      if(!keepPlaying())return Result::Interrupted;
+      pcm.fill(0);if(!write(pcm.data(),sizeof(pcm)))return Result::Failed;
     }
-    return true;
+    return Result::Completed;
+  }
+  template<typename Continue>
+  bool play(uint8_t volumePct,Tone tone,Continue keepPlaying) {
+    return playTracked(volumePct,tone,keepPlaying,[](){})!=Result::Failed;
   }
   bool play(uint8_t volumePct) { return play(volumePct,Tone::Chime,[](){return true;}); }
 
@@ -122,8 +135,8 @@ class D1001Chime {
     warningSampleCount_ = sampleCount;
     return true;
   }
-  template<typename Continue>
-  PersonalWarningResult playPersonalWarning(Continue keepPlaying) {
+  template<typename Continue,typename Write>
+  PersonalWarningResult playPersonalWarning(Continue keepPlaying,Write write) {
     const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
         ESP_PARTITION_SUBTYPE_ANY, "alert_audio");
     if (!partition || partition->size < 20) return PersonalWarningResult::ReadFailed;
@@ -133,12 +146,12 @@ class D1001Chime {
       if(!keepPlaying())return PersonalWarningResult::Interrupted;
       const size_t samples=std::min<size_t>(pcm.size(),sampleCount-frame);
       if(esp_partition_read(partition,20+frame*2,pcm.data(),samples*2)!=ESP_OK)return PersonalWarningResult::ReadFailed;
-      if(esp_codec_dev_write(codec_,pcm.data(),samples*2)!=ESP_CODEC_DEV_OK)return PersonalWarningResult::CodecFailed;
+      if(!write(pcm.data(),samples*2))return PersonalWarningResult::CodecFailed;
     }
     return PersonalWarningResult::Completed;
   }
   esp_codec_dev_handle_t codec_ = nullptr;
-  bool attempted_ = false, opened_ = false;
+  bool opened_ = false;
   bool warningAssetValid_ = false;
   bool warningValidated_ = false, lastWarningWasCustom_ = false;
   uint32_t warningSampleCount_ = 0;

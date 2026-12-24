@@ -22,6 +22,7 @@ struct EewNotice {
   bool canceled = false;
   int64_t reportedAt = 0;
   uint32_t received = 0;
+  size_t activeCount = 0;
 };
 
 inline void actionButton(Canvas& c, int x, int y, int w, int h, std::string_view label,
@@ -96,7 +97,7 @@ inline void renderQuakeMap(Canvas& c,const history::Entry& e,const history::Deta
   }
 
 inline void renderEewDetail(Canvas& c, int height, const EewNotice& e, bool connected,
-                          bool majorTsunami, const std::string& reportedAt) {
+                          bool majorTsunami, const std::string& reportedAt, bool gap=false) {
   home::background(c,home::Tone::Blue,true);c.rect(0,0,12,height,rgb(0xf07768));
   c.rect(40,66,1200,138,rgb(0x6b2734));
   warningTriangle(c,93,135,74,rgb(0xffa196));
@@ -105,9 +106,11 @@ inline void renderEewDetail(Canvas& c, int height, const EewNotice& e, bool conn
   c.text(70,365,42,e.hypocenter[0]?std::string("震央　")+e.hypocenter:"震央情報　未確認",home::ink);
   if(e.kind==eew::Kind::Forecast&&e.intensity[0])c.text(70,442,36,std::string("予想震度　")+e.intensity,home::caution);
   c.text(70,490,30,"気象庁発表　"+reportedAt,home::muted);
-  c.text(70,550,26,"受信　"+std::string(connected?"接続中":"切断・復旧待ち"),home::muted);
+  c.text(70,550,26,"受信　"+std::string(connected?(gap?"接続中・未受信区間あり":"接続中"):"切断・復旧待ち"),home::muted);
+  if(e.activeCount>1)c.text(1210,550,26,std::to_string(e.activeCount)+" 件の速報",home::caution,true);
   if(majorTsunami){c.rect(40,582,1200,72,rgb(0x71353f));c.text(60,629,30,"津波情報発表中　海岸・河川の周辺では公式情報を確認",rgb(0xffe4ce));}
   actionButton(c,40,682,720,94,"音を止める",home::ink,rgb(0x86404a),43);
+  if(e.activeCount>1)actionButton(c,780,682,208,94,"次の速報",home::ink,rgb(0x3a3039),29);
   actionButton(c,1008,682,232,94,"閉じる ×",home::ink,rgb(0x3a3039),32);
 }
 
@@ -156,10 +159,13 @@ template <typename HistoryTime>
 inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const unsigned (&counts)[4],
                              const std::vector<disaster_map::Coast>& coasts, const disaster_map::Viewport& viewport,
                              const disaster_map::GeoPoint* local, bool resolved, bool connected,
-                             bool evacuate, HistoryTime historyTime) {
+                             bool evacuate, HistoryTime historyTime,bool confirmed=false) {
   const auto ink=home::ink,sub=home::muted,accent=home::normal,panel=rgb(0x172a3b);
   home::background(c,home::Tone::Blue,true);
-  c.text(42,87,38,"津波情報",ink);if(selected)c.text(1220,87,20,std::string("発表 ")+historyTime(selected->reportedAt),sub,true);c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
+  c.text(42,87,38,"津波情報",ink);
+  if(selected)c.text(1220,87,20,std::string(confirmed?"発表 ":"一部未確認　発表 ")+historyTime(selected->reportedAt),sub,true);
+  else c.text(1220,87,20,confirmed?"確認済み":"確認中・一部未確認",sub,true);
+  c.rect(30,107,1220,74,selected?rgb(0x532335):panel);
   paragraph(c,50,156,34,evacuate?700:1150,1,selected?std::string(selected->kind)+"　"+selected->name:"津波の発表状況　確認中",ink);
   if(evacuate)c.text(1225,152,27,"海岸や川から離れ、高い所へ避難",rgb(0xffc1b2),true);
   constexpr auto map=seismicMap;
@@ -168,7 +174,7 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   c.rect(30,194,466,465,panel);c.text(53,233,24,"第1波到達予想 / 予報区",sub);
   c.text(53,284,38,selected&&selected->arrival[0]?selected->arrival:"未確認",ink);c.text(53,332,24,"予想される最大の波の高さ",sub);c.text(53,384,40,selected&&selected->wave[0]?selected->wave:"未確認",rgb(0xffb2a2));
   c.text(53,432,23,"観測情報 / 観測地点",sub);c.text(53,475,30,selected&&selected->stationWave[0]?selected->stationWave:"未発表または未確認",ink);
-  c.text(53,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved?"対応予報区に発表なし":"当地との対応未判定",sub);
+  c.text(53,522,24,selected&&selected->local?"監視地域の関連沿岸":resolved&&confirmed?"地域との対応確認済み":"当地との対応未確認",sub);
   actionButton(c,kTsunamiAreasButton.x,kTsunamiAreasButton.y,kTsunamiAreasButton.w,kTsunamiAreasButton.h,"全国の発表情報一覧",accent,rgb(0x263546),23);
   c.text(53,635,20,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+"区　注意報 "+std::to_string(counts[1])+"区",ink);
   actionButton(c,kTsunamiNationalButton.x,kTsunamiNationalButton.y,kTsunamiNationalButton.w,kTsunamiNationalButton.h,"全国",accent,panel,25);

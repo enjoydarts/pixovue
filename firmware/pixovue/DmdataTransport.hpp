@@ -49,6 +49,7 @@ class DmdataTransport {
     int64_t until=0;
     if (!validTicket(url) || strcmp(protocol,"dmdata.v2") || !pixovue::ambient::isoEpoch(expiry,until) ||
         until<=now || until>now+300 || !expectedSubscription(doc.as<JsonObjectConst>())) return false;
+    firstFailure_="none";latestFailure_="none";lastAppPong_=lastData_=0;
     url_=strdup(url);
     buffer_=static_cast<char*>(heap_caps_malloc(maxFrame+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if (!url_ || !buffer_) { cleanup(); return false; }
@@ -66,6 +67,27 @@ class DmdataTransport {
   }
   bool subscribed() const { return subscribed_; }
   bool failed() const { return failed_; }
+  const char* firstFailure() const { return firstFailure_.load(); }
+  const char* latestFailure() const { return latestFailure_.load(); }
+  uint32_t lastAppPong() const { return lastAppPong_.load(); }
+  uint32_t lastData() const { return lastData_.load(); }
+  void poll(uint32_t now) {
+    clock_=now;
+    if (!subscribed_ || failed_) return;
+    const uint32_t outstanding=pingOutstanding_.load();
+    if (outstanding) {
+      if (now-pingSent_>=60000) fail("app_pong_timeout");
+      return;
+    }
+    if (now-lastPing_ < 30000) return;
+    uint32_t sequence=++pingSequence_;
+    if (!sequence) sequence=++pingSequence_;
+    char payload[96];
+    const int n=snprintf(payload,sizeof(payload),"{\"type\":\"ping\",\"pingId\":\"pixovue-%lu\"}",static_cast<unsigned long>(sequence));
+    pingSent_=lastPing_=now;
+    pingOutstanding_=sequence;
+    if (esp_websocket_client_send_text(client_,payload,n,pdMS_TO_TICKS(500))!=n) fail("app_ping_failed");
+  }
   void stop() {
     if (client_) {
       if (esp_websocket_client_is_connected(client_)) esp_websocket_client_close(client_,pdMS_TO_TICKS(500));
@@ -84,7 +106,12 @@ class DmdataTransport {
     };
     return matches(doc["classifications"].as<JsonArrayConst>(),classes,3)&&matches(doc["types"].as<JsonArrayConst>(),types,9);
   }
-  void fail(const char* why) { failed_=true; subscribed_=false; if(state_)state_(context_,false,why); }
+  void fail(const char* why) {
+    latestFailure_=why;
+    if (failureClaimed_.exchange(true)) return;
+    firstFailure_=why; subscribed_=false;failed_=true;
+    if(state_)state_(context_,false,why);
+  }
   static void event(void* arg,esp_event_base_t,int32_t id,void* data) {
     auto& self=*static_cast<DmdataTransport*>(arg);
     if(id==WEBSOCKET_EVENT_CONNECTED){if(self.state_)self.state_(self.context_,false,"subscribing");return;}
@@ -125,9 +152,20 @@ class DmdataTransport {
       if(esp_websocket_client_send_text(client_,bytes,n,pdMS_TO_TICKS(500))!=int(n))fail("pong_failed");
       return;
     }
+    if(!strcmp(type,"pong")){
+      const uint32_t outstanding=pingOutstanding_.load();
+      char expected[32];snprintf(expected,sizeof(expected),"pixovue-%lu",static_cast<unsigned long>(outstanding));
+      if(outstanding&&!strcmp(doc["pingId"]|"",expected)){
+        lastAppPong_=clock_.load();pingOutstanding_=0;
+      }
+      return;
+    }
     if(!strcmp(type,"start")){
-      if(strcmp(doc["test"]|"","no")||!expectedSubscription(doc.as<JsonObjectConst>())){fail("subscription_incomplete");return;}
-      subscribed_=true;if(state_)state_(context_,true,"receiving");return;
+      const auto formats=doc["formats"].as<JsonArrayConst>();
+      bool xml=false, validFormats=!formats.isNull();
+      for(auto f:formats){const char* value=f|"";xml|=!strcmp(value,"xml");validFormats&=!strcmp(value,"xml")||!strcmp(value,"a/n")||!strcmp(value,"binary");}
+      if(subscribed_||!xml||!validFormats||strcmp(doc["test"]|"","no")||!expectedSubscription(doc.as<JsonObjectConst>())){fail("subscription_incomplete");return;}
+      lastPing_=clock_.load();subscribed_=true;if(state_)state_(context_,true,"receiving");return;
     }
     if(!strcmp(type,"error")){fail("upstream_error");return;}
     if(strcmp(type,"data")||!subscribed_)return;
@@ -135,27 +173,31 @@ class DmdataTransport {
     if(!doc["head"]["test"].is<bool>()||doc["head"]["test"].as<bool>()||strcmp(doc["format"]|"","xml")||!*id||strlen(id)>128)return;
     const bool warning=!strcmp(telegram,"VXSE43")&&!strcmp(classification,"eew.warning");
     const bool forecast=!strcmp(telegram,"VXSE45")&&!strcmp(classification,"eew.forecast");
-    const bool seismic=(!strncmp(telegram,"VXSE",4)||!strncmp(telegram,"VTSE",4))&&!strcmp(classification,"telegram.earthquake");
+    const bool seismic=(!strcmp(telegram,"VXSE51")||!strcmp(telegram,"VXSE52")||!strcmp(telegram,"VXSE53")||!strcmp(telegram,"VXSE61")||!strcmp(telegram,"VTSE41")||!strcmp(telegram,"VTSE51")||!strcmp(telegram,"VTSE52"))&&!strcmp(classification,"telegram.earthquake");
     if(!warning&&!forecast&&!seismic)return;
     const char* encoding=doc["encoding"]|"",*compression=doc["compression"]|"",*body=doc["body"]|"";
     size_t n=strlen(body);if(!n)return;
-    if(!strcmp(encoding,"utf-8")&&doc["compression"].isNull()){if(data_)data_(context_,telegram,id,reinterpret_cast<const uint8_t*>(body),n);return;}
+    if(!strcmp(encoding,"utf-8")&&doc["compression"].isNull()){if(data_){lastData_=clock_.load();data_(context_,telegram,id,reinterpret_cast<const uint8_t*>(body),n);}return;}
     if(strcmp(encoding,"base64")){fail("unsupported_encoding");return;}
     auto* compressed=static_cast<uint8_t*>(heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!compressed){fail("memory");return;}
     size_t decoded=0;
     if(mbedtls_base64_decode(compressed,n,&decoded,reinterpret_cast<const unsigned char*>(body),n)!=0){heap_caps_free(compressed);fail("invalid_base64");return;}
-    if(doc["compression"].isNull()){if(data_)data_(context_,telegram,id,compressed,decoded);}
+    if(doc["compression"].isNull()){if(data_){lastData_=clock_.load();data_(context_,telegram,id,compressed,decoded);}}
     else if(!strcmp(compression,"gzip")){
       auto* xml=static_cast<uint8_t*>(heap_caps_malloc(maxXml,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));size_t size=0;
-      if(xml&&gzip(compressed,decoded,xml,size)){if(data_)data_(context_,telegram,id,xml,size);}else fail("invalid_gzip");heap_caps_free(xml);
+      if(xml&&gzip(compressed,decoded,xml,size)){if(data_){lastData_=clock_.load();data_(context_,telegram,id,xml,size);}}else fail("invalid_gzip");heap_caps_free(xml);
     }else fail("unsupported_compression");
     heap_caps_free(compressed);
   }
-  void cleanup(){free(url_);url_=nullptr;heap_caps_free(buffer_);buffer_=nullptr;used_=fragmentLength_=fragmentOffset_=0;fragmented_=false;failed_=subscribed_=false;}
+  void cleanup(){free(url_);url_=nullptr;heap_caps_free(buffer_);buffer_=nullptr;used_=fragmentLength_=fragmentOffset_=0;fragmented_=false;failed_=subscribed_=failureClaimed_=false;pingOutstanding_=0;}
   void* context_;DataCallback data_;StateCallback state_;
   esp_websocket_client_handle_t client_=nullptr;
-  std::atomic<bool> subscribed_{false},failed_{false};
+  std::atomic<bool> subscribed_{false},failed_{false},failureClaimed_{false};
+  std::atomic<const char*> firstFailure_{"none"},latestFailure_{"none"};
+  std::atomic<uint32_t> clock_{0},lastAppPong_{0},lastData_{0},pingOutstanding_{0};
+  uint32_t pingSequence_=0,pingSent_=0;
+  std::atomic<uint32_t> lastPing_{0};
   char* url_=nullptr;char* buffer_=nullptr;size_t used_=0,fragmentOffset_=0,fragmentLength_=0;bool fragmented_=false;
 };
 }

@@ -3,7 +3,7 @@ import { type Envelope, type Availability, unavailable, SourceError } from './ty
 
 type Row = {json: string | null; expires_at: number; lease_until: number};
 const staleLimits: Record<string, number> = {
-  indoor:3600,news:3600,journey:3600,astronomy:86400,cost:3600,weather:10800,'seismic-snapshot':86400,
+  indoor:3600,news:3600,journey:3600,astronomy:86400,cost:3600,weather:10800,'seismic-snapshot':86400,'seismic-snapshot-v2':86400,
   earth:86400,space_weather:12*3600,'space-weather:kp':6*3600,'space-weather:forecast':24*3600,
   'space-weather:xray':3600,'space-weather:wind':3600,'space-weather:magnetic':3600,'space-weather:aurora':3*3600,
   'daily-cost':3*86400,

@@ -228,7 +228,7 @@ async function cachedSceneResponse(request:Request,data:Envelope<unknown>|null):
   return json(data,200,headers);
 }
 
-const disasterPaths=new Set(['/v1/pixovue/disaster-area','/v1/pixovue/weather-alerts','/v1/pixovue/typhoons','/v1/pixovue/seismic-snapshot']);
+const disasterPaths=new Set(['/v1/pixovue/disaster-area','/v1/pixovue/weather-alerts','/v1/pixovue/typhoons','/v1/pixovue/seismic-snapshot','/v2/pixovue/seismic-snapshot']);
 const socketPath='/v1/pixovue/dmdata/socket';
 const unavailableReason=(source:string,now:Date,reason:string)=>json({...unavailable(source,now),reason});
 
@@ -298,11 +298,13 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
     return unavailableReason('dmdata',now,'fixture_no_live_seismic');
   }
   try{
-    if(url.pathname==='/v1/pixovue/seismic-snapshot'){
+    if(url.pathname==='/v1/pixovue/seismic-snapshot'||url.pathname==='/v2/pixovue/seismic-snapshot'){
       if(!await ownerPermitted(request,env))return json({error:'unauthorized'},401);
       if(env.DMDATA_ENABLED!=='true'||env.DMDATA_CONTRACT_CONFIRMED!=='true'||!env.DMDATA_API_KEY)return unavailableReason('dmdata',now,'disabled');
       if(!env.DB)return json({error:'cache_not_configured'},503);
-      return json(await readScene(env.DB,'seismic-snapshot','dmdata',now,()=>readSeismicSnapshot(env,now,fetcher)));
+      const version=url.pathname.startsWith('/v2/')?2:1;
+      const cacheKey=version===2?'seismic-snapshot-v2':'seismic-snapshot';
+      return json(await readScene(env.DB,cacheKey,'dmdata',now,()=>readSeismicSnapshot(env,now,fetcher,version)));
     }
     if(url.pathname==='/v1/pixovue/typhoons'){
       if(env.PIXOVUE_TYPHOONS_ENABLED!=='true')return unavailableReason('jma',now,'disabled');
@@ -321,7 +323,7 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
       (next,previous)=>acceptsJmaUpdate(next.payload as JmaAlertPayload,previous.payload as JmaAlertPayload));
     if(result.payload){const payload=result.payload as JmaAlertPayload;return json({...result,payload:{...payload,area:{...payload.area,name:area.name,mode:area.mode,locationObservedAt:area.locationObservedAt,locationBasis:area.locationBasis},alerts:payload.alerts.map(alert=>({...alert,targetName:area.name}))}});}
     return json({...result,reason:'upstream_unavailable'});
-  }catch{return unavailableReason(url.pathname==='/v1/pixovue/seismic-snapshot'?'dmdata':'jma',now,'upstream_unavailable');}
+  }catch{return unavailableReason(url.pathname.endsWith('/seismic-snapshot')?'dmdata':'jma',now,'upstream_unavailable');}
 }
 
 export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {

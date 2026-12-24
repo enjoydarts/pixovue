@@ -8,6 +8,8 @@ test: test-pixovue
 test-pixovue:
 	mkdir -p build/host
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/eew_state_test.cpp -o build/host/eew-state
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/chime -Ifirmware/platform/d1001 tests/chime_delivery_test.cpp -o build/host/chime-delivery
+	build/host/chime-delivery
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_layout_test.cpp -o build/host/home-layout
@@ -62,6 +64,8 @@ test-settings:
 	build/host/ota-update
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/dmdata -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/dmdata_transport_test.cpp -o build/host/dmdata-transport
+	build/host/dmdata-transport
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/scene_data_test.cpp -o build/host/scene-data

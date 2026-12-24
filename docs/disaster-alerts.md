@@ -40,6 +40,12 @@ Open device Settings using a long press. The disaster-information settings inclu
 
 The EEW state machine rejects duplicate or out-of-order updates, ignores training/test/history telegrams as live alarms, and uses a trusted time and freshness checks for alert sounds. Warnings, forecasts and observations have distinct meanings. A working network connection and valid provider authorization are prerequisites for live receipt.
 
+The device manages up to 32 recent earthquake events and keeps a separate bounded cancellation registry. The alert view prioritizes eligible warnings and offers navigation between concurrent events. A local NVS record tracks recent alert reservations, starts and cancellations across planned restarts. Unexpected power loss between a flash checkpoint and speaker output can leave delivery uncertain.
+
+The connection monitors both WebSocket control frames and DMDATA JSON ping/pong responses. A successful reconnection establishes a new subscription; the display identifies gaps in EEW reception history. Tsunami recovery uses the authenticated `/v2/pixovue/seismic-snapshot` endpoint for current area states, coverage counters and cancellation tombstones. Older firmware can continue using `/v1/pixovue/seismic-snapshot`. Incomplete recovery preserves known active areas and displays an unconfirmed coverage status.
+
+For device diagnostics, the USB serial command `SEISMICSTATUS` reports subscription, recovery, queue, notification and ledger counters. `DISASTERSTATUS`, `AUDIOSTATUS` and `OTASTATUS` remain available.
+
 ### Monitoring region
 
 A deployment can use a fixed configured region or an authorized measured location. When the latest successful fix is older than one hour, Pixovue uses its municipality as the monitoring area for weather warnings, earthquake observations and tsunami information, and displays the measurement time. A new eligible fix automatically updates the monitoring area. The displayed information retains its own independent freshness state. The stale fix does not establish current EEW applicability, so the existing unknown-region warning handling applies until a fresh fix is available.

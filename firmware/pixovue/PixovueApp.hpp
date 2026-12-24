@@ -7,6 +7,7 @@
 #include <esp_sntp.h>
 #include <freertos/idf_additions.h>
 #include <mbedtls/sha256.h>
+#include <nvs.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +26,8 @@
 #include "DisasterRender.hpp"
 #include "DmdataTransport.hpp"
 #include "DisasterTelegram.hpp"
+#include "EewLedger.hpp"
+#include "EewNotification.hpp"
 #include "DisasterSnapshot.hpp"
 #include "LiveSeismic.hpp"
 #include "DisasterHistory.hpp"
@@ -158,9 +161,34 @@ class App {
   DisasterConfig disasterAudio_{};
   bool tsunamiMuted_=false;
 
-  std::atomic<bool> seismicPending_{false};
-  struct SeismicMessage {char type[8]{};uint8_t* body=nullptr;size_t size=0;uint32_t generation=0;};
-  QueueHandle_t seismicQueue_=nullptr;
+  std::atomic<uint32_t> seismicRequested_{1},seismicApplied_{0};
+  std::atomic<uint32_t> seismicRequiredEpoch_{0};
+  std::atomic<bool> seismicGap_{true},eewGap_{false};
+  std::atomic<uint32_t> seismicInput_[8]{},seismicQueued_[8]{},seismicProcessed_[8]{},seismicDropped_[8]{};
+  std::atomic<uint32_t> seismicAllocFailed_{0},seismicOldGeneration_{0},seismicRecoveryFailed_{0};
+  std::atomic<size_t> seismicBytes_{0},criticalBytes_{0},seismicHighWater_{0},criticalHighWater_{0};
+  static constexpr size_t seismicByteLimit=2*1024*1024,criticalByteLimit=4*1024*1024;
+  static int seismicType(const char* type){
+    const char* types[]={"VXSE51","VXSE52","VXSE53","VXSE61","VTSE41","VTSE51","VTSE52"};
+    for(int i=0;i<7;++i)if(!strcmp(type,types[i]))return i;
+    return 7;
+  }
+  void requestSeismicRecovery(){
+    if(trusted_){
+      const auto now=static_cast<uint32_t>(time(nullptr));
+      auto prior=seismicRequiredEpoch_.load();
+      while(now>prior&&!seismicRequiredEpoch_.compare_exchange_weak(prior,now)){}
+    }
+    ++seismicRequested_;
+  }
+  static bool reserveBytes(std::atomic<size_t>& bytes,std::atomic<size_t>& high,size_t count,size_t limit){
+    size_t previous=bytes.load();
+    do{if(count>limit-previous)return false;}while(!bytes.compare_exchange_weak(previous,previous+count));
+    size_t watermark=high.load();while(watermark<previous+count&&!high.compare_exchange_weak(watermark,previous+count)){}
+    return true;
+  }
+  struct SeismicMessage {char type[8]{};uint8_t* body=nullptr;size_t size=0;uint32_t generation=0,socketGeneration=0,receivedMs=0;};
+  QueueHandle_t seismicQueue_=nullptr,criticalSeismicQueue_=nullptr;
   int disasterTab_=0;
   ambient::Region displayedRegion_{};
   std::shared_ptr<const history::Page> historyPage_,shownHistoryPage_;
@@ -191,11 +219,25 @@ class App {
   disaster_render::EewNotice eewNotice_{}, displayedEew_{};
   std::atomic<uint32_t> eewGeneration_{0}, audioGeneration_{0};
   std::atomic<bool> eewConnected_{false};
-  bool eewDetail_=false, displayedEewConnected_=false;
+  std::atomic<uint32_t> eewAccepted_{0},eewDuplicate_{0},eewStale_{0},eewInvalid_{0},eewCancel_{0},eewConflict_{0};
+  std::atomic<uint32_t> socketGeneration_{0},socketAttempt_{0},socketRetryMs_{0},socketLastPong_{0},socketLastData_{0};
+  std::atomic<bool> socketHeartbeatIndependent_{false};
+  std::atomic<const char*> socketFirstFailure_{"none"},socketLatestFailure_{"none"};
+  bool eewDetail_=false, displayedEewConnected_=false,displayedEewGap_=false,displayedSeismicGap_=true,manualEewSelection_=false;
   const char* renderedView_="boot";
-  uint32_t shownEew_=0;
-  struct AudioCommand { uint8_t volume=0; d1001::D1001Chime::Tone tone=d1001::D1001Chime::Tone::Warning; uint32_t generation=0, deadline=0; bool preview=false; char event[41]{}; };
-  QueueHandle_t alarmQueue_=nullptr;
+  uint32_t shownEew_=0,eewUiSelectAt_=0;
+  struct AudioCommand { uint8_t volume=0; d1001::D1001Chime::Tone tone=d1001::D1001Chime::Tone::Warning; uint32_t generation=0, deadline=0; bool preview=false; char event[41]{}; uint64_t notification=0, serial=0,logicalId=0; int64_t reportEpoch=0; eew::Target target=eew::Target::Unknown; int rank=0; uint32_t sequence=0; };
+  QueueHandle_t alarmQueue_=nullptr,previewQueue_=nullptr;
+  uint32_t audioSequence_=0;
+  eew::NotificationState notificationState_{};
+  eew::LedgerImage notificationLedger_{};
+  std::atomic<uint32_t> ledgerVersion_{0},ledgerSaved_{0},ledgerWrites_{0},ledgerFailures_{0},ledgerUnknown_{0};
+  std::atomic<bool> ledgerLoaded_{false},ledgerCorrupt_{false},ledgerFull_{false};
+  uint32_t ledgerRetryAt_=0,ledgerRetryDelay_=1000;
+  std::atomic<uint32_t> audioRequested_{0},audioQueued_{0},audioQueueFailed_{0},audioStarted_{0},audioCompleted_{0},audioInterrupted_{0},audioExpired_{0},audioFailed_{0},audioInitAttempts_{0},audioSuppressed_{0},audioLateStart_{0};
+  std::atomic<uint32_t> audioLastId_{0};
+  std::array<AudioCommand,16> retryAlarms_{};
+  size_t retryAlarmCount_=0;
 
 
   AmbientEndpoint ambientEndpoint_{};
@@ -524,6 +566,107 @@ class App {
     static_cast<App*>(context)->eewNetwork();
     vTaskDelete(nullptr);
   }
+  static uint8_t ledgerKind(d1001::D1001Chime::Tone tone){
+    using Tone=d1001::D1001Chime::Tone;
+    return tone==Tone::Warning?0:tone==Tone::Forecast?1:tone==Tone::TsunamiWarning?2:3;
+  }
+  static uint64_t audioKey(const char* event,uint8_t kind,uint64_t serial){
+    uint64_t h=1469598103934665603ULL;
+    for(const char* p=event;*p;++p){h^=static_cast<unsigned char>(*p);h*=1099511628211ULL;}
+    h^=kind;h*=1099511628211ULL;h^=serial;return h?h:1;
+  }
+  void loadNotificationLedger(){
+    nvs_handle_t handle{};
+    const esp_err_t open=nvs_open("pxseismic",NVS_READWRITE,&handle);
+    if(open!=ESP_OK){++ledgerFailures_;eew::sealLedger(notificationLedger_);return;}
+    size_t length=sizeof(notificationLedger_);
+    const esp_err_t result=nvs_get_blob(handle,"notices",&notificationLedger_,&length);
+    if(result==ESP_ERR_NVS_NOT_FOUND){eew::sealLedger(notificationLedger_);ledgerLoaded_=true;}
+    else if(result==ESP_OK&&length==sizeof(notificationLedger_)&&eew::validLedger(notificationLedger_)){
+      ledgerLoaded_=true;
+      for(size_t i=0;i<notificationLedger_.count;++i){
+        const auto delivery=static_cast<eew::Delivery>(notificationLedger_.records[i].delivery);
+        if(delivery==eew::Delivery::Requested||delivery==eew::Delivery::Queued||delivery==eew::Delivery::Starting||delivery==eew::Delivery::Started)++ledgerUnknown_;
+      }
+    }else{ledgerCorrupt_=true;notificationLedger_={};eew::sealLedger(notificationLedger_);}
+    nvs_close(handle);
+  }
+  // Callers hold lock_. NVS I/O is exclusively performed by the audio task.
+  void recordNoticeLocked(const AudioCommand& cmd,eew::Delivery delivery,bool canceled=false){
+    if(cmd.preview||!cmd.event[0]||!trusted_)return;
+    eew::LedgerRecord record{};
+    strlcpy(record.eventId,cmd.event,sizeof(record.eventId));record.kind=ledgerKind(cmd.tone);
+    record.serial=cmd.serial;record.reportEpoch=cmd.reportEpoch;
+    record.expiresEpoch=cmd.reportEpoch+(record.kind>=2?7*86400:1800);
+    record.delivery=static_cast<uint8_t>(delivery);record.canceled=canceled;record.target=static_cast<uint8_t>(cmd.target);record.intensityRank=std::max(0,cmd.rank);
+    const auto now=time(nullptr);
+    bool existing=false;for(size_t i=0;i<notificationLedger_.count;++i){const auto& old=notificationLedger_.records[i];if(old.kind==record.kind&&!strcmp(old.eventId,record.eventId)&&old.expiresEpoch>=now){existing=true;break;}}
+    if(eew::upsertLedger(notificationLedger_,record,now))++ledgerVersion_;
+    else if(!existing&&notificationLedger_.count>=eew::LedgerCapacity){ledgerFull_=true;++ledgerFailures_;}
+  }
+  bool suppressNoticeLocked(const AudioCommand& cmd)const{
+    if(cmd.preview||!trusted_)return false;
+    return eew::suppressesReplay(notificationLedger_,cmd.event,static_cast<eew::Kind>(ledgerKind(cmd.tone)),cmd.serial,time(nullptr),cmd.target,cmd.rank,cmd.reportEpoch);
+  }
+  bool durableCanceledLocked(const char* event,uint8_t kind,int64_t reported)const{
+    if(!trusted_||!eew::validLedger(notificationLedger_))return false;
+    for(size_t i=0;i<notificationLedger_.count;++i){
+      const auto& record=notificationLedger_.records[i];
+      if(record.canceled&&record.kind==kind&&!strcmp(record.eventId,event)&&record.reportEpoch>=reported&&record.expiresEpoch>=time(nullptr))return true;
+    }
+    return false;
+  }
+  void cancelNoticeLocked(const char* event,uint8_t kind,uint64_t serial,int64_t reported){
+    AudioCommand command{};
+    command.tone=kind==0?d1001::D1001Chime::Tone::Warning:kind==1?d1001::D1001Chime::Tone::Forecast:kind==2?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory;
+    strlcpy(command.event,event,sizeof(command.event));command.serial=serial;command.reportEpoch=reported;
+    recordNoticeLocked(command,eew::Delivery::Canceled,true);
+  }
+  void flushNotificationLedger(){
+    if(!trusted_||ledgerVersion_==ledgerSaved_)return;
+    if(ledgerRetryAt_&&static_cast<int32_t>(millis()-ledgerRetryAt_)<0)return;
+    eew::LedgerImage copy;uint32_t revision;
+    xSemaphoreTake(lock_,portMAX_DELAY);copy=notificationLedger_;revision=ledgerVersion_;xSemaphoreGive(lock_);
+    nvs_handle_t handle{};
+    esp_err_t result=nvs_open("pxseismic",NVS_READWRITE,&handle);
+    if(result==ESP_OK){
+      result=nvs_set_blob(handle,"notices",&copy,sizeof(copy));
+      if(result==ESP_OK)result=nvs_commit(handle);
+      nvs_close(handle);
+    }
+    if(result==ESP_OK){ledgerSaved_=revision;++ledgerWrites_;ledgerLoaded_=true;ledgerRetryAt_=0;ledgerRetryDelay_=1000;}
+    else{++ledgerFailures_;if(result==ESP_ERR_NVS_NOT_ENOUGH_SPACE)ledgerFull_=true;ledgerRetryAt_=millis()+ledgerRetryDelay_;ledgerRetryDelay_=std::min<uint32_t>(60000,ledgerRetryDelay_*2);}
+  }
+  bool enqueueAlarmLocked(AudioCommand command){
+    ++audioRequested_;
+    const auto queue=command.preview?previewQueue_:alarmQueue_;
+    if(!command.volume||!queue){++audioQueueFailed_;return false;}
+    command.sequence=++audioSequence_;
+    if(static_cast<int32_t>(millis()-command.deadline)>=0){++audioExpired_;return false;}
+    if(!command.preview){
+      if(suppressNoticeLocked(command)){++audioSuppressed_;return false;}
+      if(!command.notification)command.notification=audioKey(command.event,ledgerKind(command.tone),command.serial);
+      command.logicalId=command.notification;
+      command.notification^=uint64_t(command.generation)*0x9e3779b97f4a7c15ULL;
+      if(!command.notification)command.notification=1;
+      if(!notificationState_.request(command.notification,command.serial,command.deadline-1000,d1001::D1001Chime::priority(command.tone))){++audioQueueFailed_;return false;}
+      if(!d1001::D1001Chime::tsunami(command.tone))eewState_.markRequested(command.event,static_cast<eew::Kind>(ledgerKind(command.tone)),command.serial,command.logicalId);
+    }
+    if(xQueueSend(queue,&command,0)!=pdTRUE){
+      ++audioQueueFailed_;if(command.notification)notificationState_.failed(command.notification);
+      if(command.notification&&retryAlarmCount_<retryAlarms_.size())retryAlarms_[retryAlarmCount_++]=command;
+      else clearAudioPendingLocked(command);
+      return false;
+    }
+    ++audioQueued_;if(command.notification)notificationState_.queued(command.notification,millis());
+    return true;
+  }
+  bool enqueuePreview(AudioCommand command){
+    xSemaphoreTake(lock_,portMAX_DELAY);const bool ok=enqueueAlarmLocked(command);xSemaphoreGive(lock_);return ok;
+  }
+  void clearAudioPendingLocked(const AudioCommand& cmd){
+    if(cmd.notification&&cmd.generation==audioGeneration_&&!d1001::D1001Chime::tsunami(cmd.tone))eewState_.clearPending(cmd.event,static_cast<eew::Kind>(ledgerKind(cmd.tone)),cmd.serial,cmd.logicalId);
+  }
   bool audioAllowed(const AudioCommand& cmd) {
     if(!trusted_||cmd.generation!=audioGeneration_)return false;
     if(cmd.preview)return true;
@@ -542,7 +685,11 @@ class App {
     for(const auto& event:eewState_.events)if(event.used&&event.id==cmd.event){
       const bool warning=cmd.tone==d1001::D1001Chime::Tone::Warning;
       const auto& version=warning?event.warning:event.forecast;
-      active=version.active&&!version.muted&&(warning||!event.warning.active);break;
+      const bool permitted=warning?(eewPrefs_.warning&&(!nightSchedule_||eewPrefs_.nightWarning)&&
+          (version.target==eew::Target::In||(version.target==eew::Target::Unknown&&eewPrefs_.unknownWarning)||(version.target==eew::Target::Out&&eewPrefs_.nationwideWarning))):
+          (eewPrefs_.forecast&&(!nightSchedule_||eewPrefs_.nightForecast)&&version.target==eew::Target::In&&version.reliable&&eew::intensityRank(version.forecastIntensity)>=eewPrefs_.forecastThreshold);
+      active=permitted&&version.active&&!version.muted&&(warning||!event.warning.active)&&
+          ((version.pending&&version.pendingSerial==cmd.serial&&version.pendingNotificationId==cmd.logicalId)||(version.notified&&version.notifiedSerial==cmd.serial&&version.notifiedNotificationId==cmd.logicalId));break;
     }
     xSemaphoreGive(lock_);
     return active;
@@ -552,37 +699,102 @@ class App {
     using Player=d1001::D1001Chime;
     Player player;
     if (player.customWarningAvailable()) app.customWarningSamples_ = player.customWarningSamples();
-    std::vector<AudioCommand> pending;
+    std::array<AudioCommand,65> pending{};
+    size_t pendingCount=0;
     auto priority=[](const AudioCommand& c){return Player::priority(c.tone,c.preview);};
     auto collect=[&](){
       AudioCommand next{};
-      while(app.alarmQueue_&&xQueueReceive(app.alarmQueue_,&next,0)==pdTRUE)pending.push_back(next);
-      pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const AudioCommand& c){
-        return !c.volume||static_cast<int32_t>(millis()-c.deadline)>=0||!app.audioAllowed(c);
-      }),pending.end());
-      std::stable_sort(pending.begin(),pending.end(),[&](const AudioCommand& a,const AudioCommand& b){return priority(a)>priority(b);});
-      if(pending.size()>6)pending.resize(6);
+      while(pendingCount<pending.size()&&app.alarmQueue_&&xQueueReceive(app.alarmQueue_,&next,0)==pdTRUE)pending[pendingCount++]=next;
+      xSemaphoreTake(app.lock_,portMAX_DELAY);
+      for(size_t i=0;i<app.retryAlarmCount_;){
+        const auto command=app.retryAlarms_[i];
+        if(static_cast<int32_t>(millis()-command.deadline)>=0){
+          ++app.audioExpired_;app.notificationState_.expire(command.notification,millis());app.clearAudioPendingLocked(command);
+        }else if(pendingCount<pending.size()&&app.notificationState_.retry(command.notification,millis())){
+          app.notificationState_.queued(command.notification,millis());++app.audioQueued_;pending[pendingCount++]=command;
+        }else{++i;continue;}
+        app.retryAlarms_[i]=app.retryAlarms_[--app.retryAlarmCount_];
+      }
+      xSemaphoreGive(app.lock_);
+      if(!pendingCount&&app.previewQueue_&&xQueueReceive(app.previewQueue_,&next,0)==pdTRUE)pending[pendingCount++]=next;
+      const auto end=std::remove_if(pending.begin(),pending.begin()+pendingCount,[&](const AudioCommand& c){
+        const bool expired=static_cast<int32_t>(millis()-c.deadline)>=0;
+        const bool invalid=!c.volume||!app.audioAllowed(c);
+        if(!expired&&!invalid)return false;
+        xSemaphoreTake(app.lock_,portMAX_DELAY);
+        if(expired){++app.audioExpired_;if(c.notification)app.notificationState_.expire(c.notification,millis());}
+        else {++app.audioInterrupted_;if(c.notification)app.notificationState_.canceled(c.notification);}
+        app.clearAudioPendingLocked(c);xSemaphoreGive(app.lock_);return true;
+      });
+      pendingCount=end-pending.begin();
+      std::sort(pending.begin(),pending.begin()+pendingCount,[&](const AudioCommand& a,const AudioCommand& b){
+        return priority(a)!=priority(b)?priority(a)>priority(b):static_cast<int32_t>(a.sequence-b.sequence)<0;
+      });
     };
+    uint32_t flushAt=0;
     for (;;) {
       collect();
-      if(!pending.empty()){
-        AudioCommand alarm=pending.front();pending.erase(pending.begin());
-        const bool played=player.begin()&&player.play(alarm.volume,alarm.tone,[&](){
+      if(pendingCount){
+        AudioCommand alarm=pending.front();
+        std::move(pending.begin()+1,pending.begin()+pendingCount,pending.begin());--pendingCount;
+        if(alarm.notification){
+          xSemaphoreTake(app.lock_,portMAX_DELAY);const bool canStart=app.notificationState_.starting(alarm.notification,millis());
+          if(!canStart){++app.audioExpired_;app.clearAudioPendingLocked(alarm);}
+          xSemaphoreGive(app.lock_);if(!canStart)continue;
+        }
+        bool started=false;
+        ++app.audioInitAttempts_;
+        const bool initialized=player.begin();
+        if(initialized&&alarm.notification){
+          xSemaphoreTake(app.lock_,portMAX_DELAY);app.recordNoticeLocked(alarm,eew::Delivery::Starting);xSemaphoreGive(app.lock_);
+          app.flushNotificationLedger();
+        }
+        auto result=initialized?player.playTracked(alarm.volume,alarm.tone,[&](){
+          if(!started&&static_cast<int32_t>(millis()-alarm.deadline)>=0)return false;
           if(!app.audioAllowed(alarm))return false;
           collect();
-          return pending.empty()||priority(pending.front())<=priority(alarm);
-        });
-        if(!played)app.chimeFailed_=true;
+          return !pendingCount||priority(pending.front())<=priority(alarm);
+        },[&](){
+          started=true;++app.audioStarted_;app.audioLastId_=static_cast<uint32_t>(alarm.notification);
+          if(static_cast<int32_t>(millis()-alarm.deadline)>=0)++app.audioLateStart_;
+          if(alarm.notification){
+            xSemaphoreTake(app.lock_,portMAX_DELAY);
+            app.notificationState_.started(alarm.notification,millis());
+            if(alarm.generation==app.audioGeneration_&&!Player::tsunami(alarm.tone))app.eewState_.markStarted(alarm.event,alarm.tone==Player::Tone::Warning?eew::Kind::Warning:eew::Kind::Forecast,alarm.serial,alarm.logicalId);
+            app.recordNoticeLocked(alarm,eew::Delivery::Started);
+            xSemaphoreGive(app.lock_);
+          }
+        }):Player::Result::Failed;
+        const bool canRetryBeforeStart=!started&&result==Player::Result::Interrupted&&
+          static_cast<int32_t>(millis()-alarm.deadline)<0&&app.audioAllowed(alarm)&&pendingCount&&priority(pending.front())>priority(alarm);
+        xSemaphoreTake(app.lock_,portMAX_DELAY);
+        if(result==Player::Result::Completed){++app.audioCompleted_;if(alarm.notification){app.notificationState_.completed(alarm.notification);app.recordNoticeLocked(alarm,eew::Delivery::Completed);}}
+        else if(result==Player::Result::Failed){
+          ++app.audioFailed_;app.chimeFailed_=true;
+          if(alarm.notification){app.notificationState_.failed(alarm.notification);
+            if(!started&&static_cast<int32_t>(millis()-alarm.deadline)<0&&app.retryAlarmCount_<app.retryAlarms_.size())app.retryAlarms_[app.retryAlarmCount_++]=alarm;
+            else {app.recordNoticeLocked(alarm,started?eew::Delivery::Unknown:eew::Delivery::Failed);app.clearAudioPendingLocked(alarm);}}
+        }else if(!started&&static_cast<int32_t>(millis()-alarm.deadline)>=0){
+          ++app.audioExpired_;if(alarm.notification){app.notificationState_.expire(alarm.notification,millis());app.clearAudioPendingLocked(alarm);}
+        }else if(canRetryBeforeStart&&alarm.notification&&app.retryAlarmCount_<app.retryAlarms_.size()){
+          ++app.audioInterrupted_;app.notificationState_.failed(alarm.notification);app.retryAlarms_[app.retryAlarmCount_++]=alarm;
+        }else{
+          ++app.audioInterrupted_;if(alarm.notification){app.notificationState_.interrupted(alarm.notification);if(started)app.recordNoticeLocked(alarm,eew::Delivery::Interrupted);app.clearAudioPendingLocked(alarm);}
+        }
+        xSemaphoreGive(app.lock_);
+        if(started&&result!=Player::Result::Failed)app.chimeFailed_=false;
         if (alarm.tone == Player::Tone::Warning) {
           app.customWarningSamples_ = player.customWarningAvailable() ? player.customWarningSamples() : 0;
-          if (played && player.lastWarningWasCustom()) ++app.customWarningPlays_;
+          if (result==Player::Result::Completed && player.lastWarningWasCustom()) ++app.customWarningPlays_;
         }
+        if(result==Player::Result::Failed){player.recover();vTaskDelay(pdMS_TO_TICKS(20));}
         continue;
       }
+      if(static_cast<int32_t>(millis()-flushAt)>=0){app.flushNotificationLedger();flushAt=millis()+1000;}
       uint8_t volume=0;
       if(xQueueReceive(app.chimeQueue_,&volume,pdMS_TO_TICKS(20))!=pdTRUE)continue;
       if(!app.chimeEnabled_||!app.trusted_||app.nightSchedule_||!volume)continue;
-      if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return pending.empty();}))app.chimeFailed_=true;
+      if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return !pendingCount;})){app.chimeFailed_=true;player.recover();}
     }
   }
   void refreshSceneSettings() {
@@ -1419,7 +1631,10 @@ class App {
         if(endpoint.configured()){
           auto regionResult=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
           ambient::Region region{};bool regionOk=regionResult.status==200&&regionResult.error==miruba::FetchError::None&&ambient::decodeRegion(body,regionResult.length,time(nullptr),region);
-          if(regionOk){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_){ambient::reduceRegion(disaster_,region);++disasterRevision_;}xSemaphoreGive(lock_);}
+          if(regionOk){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_){
+            if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicGap_=true;requestSeismicRecovery();if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}
+            ambient::reduceRegion(disaster_,region);++disasterRevision_;
+          }xSemaphoreGive(lock_);}
           std::string path="/v1/pixovue/seismic-history";
           if(request.detail){path+="/";path+=request.id;if(request.cursor[0])path+="?cursor="+std::string(request.cursor);}
           else if(request.tsunami){path+="?kind=tsunami&days=30&region=all";if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
@@ -1450,46 +1665,75 @@ class App {
       vTaskDelay(pdMS_TO_TICKS(250));
     }
   }
-  void mergeTsunami(const ambient::Tsunami* areas,size_t count,const ambient::Region& region,bool allowInterrupt,int64_t now,const char* cancelEvent=nullptr,int64_t cancelAt=0){
-    auto ledger=disasterStorage<ambient::LiveSeismic>();if(!ledger)return;
+  bool mergeTsunami(const ambient::Tsunami* areas,size_t count,const ambient::Region& region,bool allowInterrupt,int64_t now,const char* cancelEvent=nullptr,const char* cancelAt=nullptr,const ambient::SeismicSnapshot* snapshot=nullptr,uint32_t receivedMs=0){
+    auto ledger=disasterStorage<ambient::LiveSeismic>();if(!ledger){++seismicAllocFailed_;seismicGap_=true;requestSeismicRecovery();return false;}
     if(liveTsunami_)*ledger=*liveTsunami_;
+    if(trusted_)ambient::compactTsunamiLedger(*ledger,now);
+    const bool confirmedRecovery=snapshot&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->meta.stale;
+    if(snapshot){
+      if(confirmedRecovery){ledger->coveragePartial=false;ledger->tombstoneOverflow=false;}
+      else ledger->coveragePartial=true;
+      for(size_t i=0;i<snapshot->tombstoneCount;++i){
+        const auto& tomb=snapshot->tombstones[i];const auto at=ambient::tsunamiTime(tomb.reportedAt);
+        ambient::mergeTsunamiTombstone(*ledger,tomb.id,tomb.reportedAt,tomb.reportType,confirmedRecovery);ledger->reported=std::max(ledger->reported,at);
+        if(at>0&&now>=at&&now-at<=1800&&!durableCanceledLocked(tomb.id,2,at))cancelNoticeLocked(tomb.id,2,at,at);
+      }
+    }
+    if(cancelEvent&&*cancelEvent){
+      const bool changed=ambient::mergeTsunamiTombstone(*ledger,cancelEvent,cancelAt);
+      ledger->reported=std::max(ledger->reported,ambient::tsunamiTime(cancelAt));
+      const int64_t at=ambient::tsunamiTime(cancelAt);
+      if(at>0&&(changed||!durableCanceledLocked(cancelEvent,2,at)))cancelNoticeLocked(cancelEvent,2,at,at);
+    }
     bool newMajor=false;
-    int soundSeverity=0;char soundEvent[41]{};
+    int soundSeverity=0;char soundEvent[41]{};int64_t soundReported=0;
     for(size_t i=0;i<count;++i){
       auto area=areas[i];int before=0;bool previousLocal=false;bool sameEvent=false;
-      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)){
+      bool previouslyLive=false;
+      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)&&!strcmp(ledger->areas[j].id,area.id)){
         before=ambient::tsunamiSeverity(ledger->areas[j]);previousLocal=ledger->areas[j].local;sameEvent=!strcmp(ledger->areas[j].id,area.id);break;
       }
       int64_t validUntil=0;
       area.local=region.meta.available&&ambient::isoEpoch(region.validUntil,validUntil)&&now<validUntil&&ambient::matchesRegion(area.code,region.tsunamiCode,region.tsunamiCount);
       const int severity=ambient::tsunamiSeverity(area);
       const int64_t reported=ambient::tsunamiTime(area);
+      if(allowInterrupt&&trusted_&&reported<now-7*86400)continue;
+      if(durableCanceledLocked(area.id,2,reported)||durableCanceledLocked(area.id,3,reported))continue;
       const bool fresh=reported>0&&now>=reported&&now-reported<=15;
-      const bool change=severity>0&&(!sameEvent||severity>before||(area.local&&!previousLocal));
-      if(ambient::mergeTsunamiArea(*ledger,area)&&fresh&&change){
+      for(size_t j=0;j<ledger->areaCount;++j)if(!strcmp(ledger->areas[j].code,area.code)&&!strcmp(ledger->areas[j].id,area.id))previouslyLive=ledger->areas[j].liveReceived;
+      const bool change=severity>0&&(!sameEvent||!previouslyLive||severity>before||(area.local&&!previousLocal));
+      const bool merged=allowInterrupt?ambient::mergeTsunamiLiveArea(*ledger,area):ambient::mergeTsunamiArea(*ledger,area,confirmedRecovery);
+      if(merged&&fresh&&change){
         newMajor=true;
-        if((severity>=2||area.local)&&severity>soundSeverity){soundSeverity=severity;strlcpy(soundEvent,area.id,sizeof(soundEvent));}
+        if((severity>=2||area.local)&&severity>soundSeverity){soundSeverity=severity;soundReported=reported;strlcpy(soundEvent,area.id,sizeof(soundEvent));}
       }
       ledger->reported=std::max(ledger->reported,reported);
     }
-    if(cancelEvent&&*cancelEvent){for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!strcmp(a.id,cancelEvent)&&ambient::tsunamiTime(a)<cancelAt){a.active=false;a.cancel=true;}}}
+    if(snapshot)ledger->recoveryWatermark=std::max(ledger->recoveryWatermark,snapshot->recoveryWatermark);
+    for(size_t i=0;i<ledger->areaCount;++i)if(ledger->areas[i].conflict)ledger->coveragePartial=true;
+    if(ledger->tombstoneOverflow)ledger->coveragePartial=true;
     ambient::normalizeTsunamiLedger(*ledger,region,now);liveTsunami_=ledger;++disasterRevision_;
     if(allowInterrupt&&newMajor&&ledger->major){
       tsunamiMuted_=false;seismicInterrupt_=true;seismicTab_=3;
       const auto& d=disasterAudio_;
       uint8_t volume=soundSeverity>=2&&d.tsunamiWarningSound?(nightSchedule_?d.tsunamiWarningNight:d.tsunamiWarningDay):soundSeverity==1&&d.tsunamiAdvisorySound?(nightSchedule_?d.tsunamiAdvisoryNight:d.tsunamiAdvisoryDay):0;
-      if(volume&&alarmQueue_){AudioCommand command{volume,soundSeverity>=2?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000};strlcpy(command.event,soundEvent,sizeof(command.event));xQueueSend(alarmQueue_,&command,0);}
+      if(volume&&alarmQueue_){AudioCommand command{volume,soundSeverity>=2?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),receivedMs+1000};strlcpy(command.event,soundEvent,sizeof(command.event));command.serial=soundReported;command.reportEpoch=soundReported;command.rank=soundSeverity;enqueueAlarmLocked(command);}
     }
+    if(ledger->coveragePartial){seismicGap_=true;return false;}
+    return true;
   }
   static void processSeismic(App& app,const SeismicMessage& message){
       ambient::Region region{};const auto generation=message.generation;
       xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;xSemaphoreGive(app.lock_);
-      auto live=disasterStorage<ambient::LiveSeismic>();if(!live)return;
-      const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(message.body,message.size,message.type,region,now,*live))return;
+      auto live=disasterStorage<ambient::LiveSeismic>();if(!live){++app.seismicAllocFailed_;app.seismicGap_=true;app.requestSeismicRecovery();return;}
+      const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(message.body,message.size,message.type,region,now,*live)){app.seismicGap_=true;app.requestSeismicRecovery();return;}
       xSemaphoreTake(app.lock_,portMAX_DELAY);
-      if(app.eewEnabled_&&generation==app.ambientGeneration_){
+      if(app.eewEnabled_&&generation==app.ambientGeneration_&&message.socketGeneration==app.socketGeneration_){
+        if(strcmp(region.revision,app.disaster_.region.revision))live->quake.localObserved=false;
+        region=app.disaster_.region;
+        if(live->coveragePartial){app.seismicGap_=true;app.requestSeismicRecovery();}
         if(live->tsunami){
-          if(live->forecastAuthoritative)app.mergeTsunami(live->areas.data(),live->areaCount,region,app.trusted_,now,live->canceled?live->quake.id:nullptr,live->reported);
+          if(live->forecastAuthoritative)app.mergeTsunami(live->areas.data(),live->areaCount,region,app.trusted_,now,live->canceled?live->quake.id:nullptr,live->quake.reportedAt,nullptr,message.receivedMs);
           else if(app.liveTsunami_&&!live->canceled){
             auto updated=disasterStorage<ambient::LiveSeismic>();if(updated){*updated=*app.liveTsunami_;bool changed=false;
               for(size_t i=0;i<live->areaCount;++i)changed|=ambient::mergeTsunamiObservation(*updated,live->areas[i]);
@@ -1515,100 +1759,172 @@ class App {
   }
   static void seismicTask(void* context){
     auto& app=*static_cast<App*>(context);SeismicMessage message{};
-    for(;;)if(xQueueReceive(app.seismicQueue_,&message,portMAX_DELAY)==pdTRUE){processSeismic(app,message);heap_caps_free(message.body);}
+    for(;;){
+      const bool critical=xQueueReceive(app.criticalSeismicQueue_,&message,0)==pdTRUE;
+      if(!critical&&xQueueReceive(app.seismicQueue_,&message,pdMS_TO_TICKS(20))!=pdTRUE)continue;
+      if(message.generation==app.ambientGeneration_&&message.socketGeneration==app.socketGeneration_){processSeismic(app,message);++app.seismicProcessed_[seismicType(message.type)];}
+      else {++app.seismicOldGeneration_;app.seismicGap_=true;app.requestSeismicRecovery();}
+      heap_caps_free(message.body);
+      (critical?app.criticalBytes_:app.seismicBytes_).fetch_sub(message.size);
+    }
   }
   static void receiveEew(void* context,const char* type,const char* id,const uint8_t* bytes,size_t size) {
     auto& app=*static_cast<App*>(context);
+    const uint32_t received=millis(),socketGeneration=app.socketGeneration_.load();
     if(strcmp(type,"VXSE43")&&strcmp(type,"VXSE45")){
-      app.seismicPending_=true;
-      if(!app.seismicQueue_||!bytes||!size||size>2*1024*1024)return;
-      auto* copy=static_cast<uint8_t*>(heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!copy)return;
-      memcpy(copy,bytes,size);SeismicMessage message{};strlcpy(message.type,type,sizeof(message.type));message.body=copy;message.size=size;message.generation=app.ambientGeneration_;
-      const auto queued=!strcmp(type,"VTSE41")?xQueueSendToFront(app.seismicQueue_,&message,0):xQueueSend(app.seismicQueue_,&message,0);
-      if(queued!=pdTRUE)heap_caps_free(copy);
+      app.requestSeismicRecovery();
+      const int index=seismicType(type);++app.seismicInput_[index];
+      const bool critical=!strcmp(type,"VTSE41");
+      auto queue=critical?app.criticalSeismicQueue_:app.seismicQueue_;
+      auto& used=critical?app.criticalBytes_:app.seismicBytes_;
+      auto& high=critical?app.criticalHighWater_:app.seismicHighWater_;
+      auto drop=[&](){++app.seismicDropped_[index];app.seismicGap_=true;};
+      if(!queue||!bytes||!size||size>miruba::DmdataTransport::maxXml||!reserveBytes(used,high,size,critical?criticalByteLimit:seismicByteLimit)){drop();return;}
+      auto* copy=static_cast<uint8_t*>(heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+      if(!copy){++app.seismicAllocFailed_;used.fetch_sub(size);drop();return;}
+      memcpy(copy,bytes,size);SeismicMessage message{};strlcpy(message.type,type,sizeof(message.type));message.body=copy;message.size=size;message.generation=app.ambientGeneration_;message.socketGeneration=socketGeneration;message.receivedMs=received;
+      if(xQueueSend(queue,&message,0)!=pdTRUE){heap_caps_free(copy);used.fetch_sub(size);drop();}
+      else ++app.seismicQueued_[index];
       return;
     }
-    const uint32_t received=millis(); const int64_t now=time(nullptr);
+    const int64_t now=time(nullptr);
     std::vector<std::string> codes;
+    char regionRevision[160]{};
     xSemaphoreTake(app.lock_,portMAX_DELAY);
     const auto& r=app.disaster_.region; int64_t until=0;
+    strlcpy(regionRevision,r.revision,sizeof(regionRevision));
     const uint32_t generation=app.ambientGeneration_;
     if (app.disaster_.hasRegion && r.meta.available && !strcmp(r.eew,"resolved") && ambient::isoEpoch(r.validUntil,until) && now<until)
       for(size_t i=0;i<r.eewCount;++i)codes.emplace_back(r.eewCode[i]);
     xSemaphoreGive(app.lock_);
     auto parsed=eew::parseTelegram(bytes,size,type,id,codes,now);
-    if(!parsed.valid)return;
-    auto& update=parsed.update;update.receivedMs=received;update.trusted=app.trusted_;
+    if(!parsed.valid){++app.eewInvalid_;return;}
+    auto& update=parsed.update;update.receivedMs=received;update.trusted=app.trusted_;update.hypocenter=parsed.hypocenter;
     xSemaphoreTake(app.lock_,portMAX_DELAY);
-    if(app.eewEnabled_ && generation==app.ambientGeneration_){
+    if(app.eewEnabled_ && generation==app.ambientGeneration_&&socketGeneration==app.socketGeneration_){
+      if(strcmp(regionRevision,app.disaster_.region.revision))update.target=eew::Target::Unknown;
       auto prefs=app.eewPrefs_;prefs.night=app.nightSchedule_;
+      if(!update.cancel&&app.durableCanceledLocked(update.eventId.c_str(),static_cast<uint8_t>(update.kind),update.reportEpoch)){++app.eewStale_;xSemaphoreGive(app.lock_);return;}
       const auto decision=app.eewState_.apply(update,millis(),now,prefs);
+      if(decision.code==eew::ApplyCode::Duplicate)++app.eewDuplicate_;
+      else if(decision.code==eew::ApplyCode::Stale)++app.eewStale_;
+      else if(decision.code==eew::ApplyCode::Conflict){++app.eewConflict_;app.eewGap_=true;}
+      else if(decision.code==eew::ApplyCode::Capacity)app.eewGap_=true;
+      else if(decision.code==eew::ApplyCode::Rejected)++app.eewInvalid_;
       if(decision.accepted){
-        const bool warning=update.kind==eew::Kind::Warning;
-        if(warning || app.eewNotice_.event[0]==0 || strcmp(app.eewNotice_.event,update.eventId.c_str()) || app.eewNotice_.kind!=eew::Kind::Warning || app.eewNotice_.canceled){
-          strlcpy(app.eewNotice_.event,update.eventId.c_str(),sizeof(app.eewNotice_.event));
-          strlcpy(app.eewNotice_.hypocenter,parsed.hypocenter.c_str(),sizeof(app.eewNotice_.hypocenter));
-          strlcpy(app.eewNotice_.intensity,update.forecastIntensity.c_str(),sizeof(app.eewNotice_.intensity));
-          app.eewNotice_.kind=update.kind;app.eewNotice_.target=update.target;app.eewNotice_.canceled=update.cancel;
-          app.eewNotice_.reportedAt=update.reportEpoch;app.eewNotice_.received=received;++app.eewGeneration_;
-        }
+        ++app.eewAccepted_;
+        if(update.cancel){++app.eewCancel_;app.cancelNoticeLocked(update.eventId.c_str(),static_cast<uint8_t>(update.kind),update.serial,update.reportEpoch);}
+        else if(update.kind==eew::Kind::Warning&&update.trusted&&now>=update.reportEpoch&&now-update.reportEpoch<=15)app.manualEewSelection_=false;
+        app.selectEewLocked(now,millis());
         if(decision.sound!=eew::Sound::None&&app.alarmQueue_){
           AudioCommand command{decision.volume,decision.sound==eew::Sound::Warning?d1001::D1001Chime::Tone::Warning:d1001::D1001Chime::Tone::Forecast,app.audioGeneration_.load(),received+1000};
           strlcpy(command.event,update.eventId.c_str(),sizeof(command.event));
-          if(decision.sound==eew::Sound::Warning)xQueueSendToFront(app.alarmQueue_,&command,0);else xQueueSend(app.alarmQueue_,&command,0);
+          command.notification=decision.notificationId;command.serial=update.serial;command.reportEpoch=update.reportEpoch;
+          command.target=update.target;command.rank=eew::intensityRank(update.forecastIntensity);
+          app.enqueueAlarmLocked(command);
         }
       }
     }
     xSemaphoreGive(app.lock_);
   }
+  void selectEewLocked(int64_t now,uint32_t mono,bool next=false){
+    if(next)manualEewSelection_=true;
+    auto selected=trusted_&&eewEnabled_?(next?eewState_.selectNext(now,mono,eewNotice_.event,eewNotice_.kind):eewState_.select(now,mono,eewNotice_.event,eewNotice_.kind,manualEewSelection_)):eew::Selection{};
+    if(!selected.valid){
+      manualEewSelection_=false;
+      if(eewNotice_.event[0]){eewNotice_={};++eewGeneration_;}
+      return;
+    }
+    if(selected.eventId==eewNotice_.event&&selected.kind==eewNotice_.kind&&selected.receivedMs==eewNotice_.received&&selected.activeCount==eewNotice_.activeCount)return;
+    strlcpy(eewNotice_.event,selected.eventId.c_str(),sizeof(eewNotice_.event));
+    strlcpy(eewNotice_.hypocenter,selected.hypocenter.c_str(),sizeof(eewNotice_.hypocenter));
+    strlcpy(eewNotice_.intensity,selected.intensity.c_str(),sizeof(eewNotice_.intensity));
+    eewNotice_.kind=selected.kind;eewNotice_.target=selected.target;eewNotice_.canceled=false;
+    eewNotice_.reportedAt=selected.reportEpoch;eewNotice_.received=selected.receivedMs;eewNotice_.activeCount=selected.activeCount;++eewGeneration_;
+  }
   static void eewConnection(void* context,bool connected,const char* reason) {
     auto& app=*static_cast<App*>(context);app.eewConnected_=connected;
     const char* value=reason?reason:(connected?"receiving":"unknown");
-    app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:7;
-    if(connected)app.seismicPending_=true;
+    app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:!strcmp(value,"app_pong_timeout")?16:7;
+    if(connected)app.requestSeismicRecovery();
+    else if(strcmp(value,"subscribing")){app.eewGap_=true;app.seismicGap_=true;app.requestSeismicRecovery();}
+  }
+  struct SocketHeartbeat { miruba::DmdataTransport* socket;SemaphoreHandle_t control; };
+  static void socketHeartbeatTask(void* context){
+    auto& heartbeat=*static_cast<SocketHeartbeat*>(context);
+    for(;;){
+      if(xSemaphoreTake(heartbeat.control,pdMS_TO_TICKS(50))==pdTRUE){
+        heartbeat.socket->poll(millis());xSemaphoreGive(heartbeat.control);
+      }
+      vTaskDelay(pdMS_TO_TICKS(250));
+    }
   }
   void eewNetwork() {
     miruba::DmdataTransport socket(this,receiveEew,eewConnection);
     auto* body=static_cast<uint8_t*>(heap_caps_malloc(32769,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
-    AmbientEndpoint endpoint{};uint32_t generation=0,next=0,regionAt=0,failures=0,started=0,snapshotAt=0;
+    SocketHeartbeat heartbeat{&socket,xSemaphoreCreateMutex()};
+    const bool heartbeatTask=heartbeat.control&&xTaskCreatePinnedToCore(socketHeartbeatTask,"pixovue-ws-beat",6144,&heartbeat,2,nullptr,tskNO_AFFINITY)==pdPASS;
+    socketHeartbeatIndependent_=heartbeatTask;
+    if(!heartbeatTask&&heartbeat.control){vSemaphoreDelete(heartbeat.control);heartbeat.control=nullptr;}
+    auto stopSocket=[&](){if(heartbeatTask)xSemaphoreTake(heartbeat.control,portMAX_DELAY);socket.stop();if(heartbeatTask)xSemaphoreGive(heartbeat.control);};
+    auto startSocket=[&](const char* ticket){if(heartbeatTask)xSemaphoreTake(heartbeat.control,portMAX_DELAY);const bool ok=socket.start(ticket,time(nullptr));if(heartbeatTask)xSemaphoreGive(heartbeat.control);return ok;};
+    AmbientEndpoint endpoint{};uint32_t generation=0,next=0,regionAt=0,failures=0,started=0,snapshotAt=0,snapshotQuietAt=0,regionFailures=0,snapshotFailures=0;
     bool connecting=false,eligibleBefore=false;
     for(;;){
       uint32_t now=millis();
-      if(generation!=ambientGeneration_){socket.stop();connecting=false;eewApiPriority_=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
+      if(generation!=ambientGeneration_){stopSocket();connecting=false;eewConnected_=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
       bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
-      if(!eligible){if(connecting){socket.stop();connecting=false;}eewApiPriority_=false;eewConnected_=false;
+      if(!eligible){if(connecting){stopSocket();connecting=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();}eewApiPriority_=false;eewConnected_=false;
         if(!eewEnabled_)eewReasonCode_=10;else if(!trusted_)eewReasonCode_=11;else if(!endpoint.configured())eewReasonCode_=12;else if(ambientAuthBlocked_)eewReasonCode_=13;else eewReasonCode_=14;}
       if(eligible&&!eligibleBefore){next=regionAt=now;}
       eligibleBefore=eligible;
       if(eligible){
-        if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){socket.stop();connecting=false;eewConnected_=false;eewApiPriority_=false;next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;}
+        if(!heartbeatTask)socket.poll(now);
+        socketLastPong_=socket.lastAppPong();socketLastData_=socket.lastData();
+        if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){
+          socketFirstFailure_=socket.failed()?socket.firstFailure():"start_timeout";socketLatestFailure_=socket.failed()?socket.latestFailure():"start_timeout";
+          stopSocket();socketLatestFailure_=socket.latestFailure();connecting=false;eewConnected_=false;eewApiPriority_=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();
+          next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;
+        }
+        socketRetryMs_=static_cast<int32_t>(next-now)>0?next-now:0;
         if(!connecting&&static_cast<int32_t>(now-next)>=0){
+          ++socketAttempt_;
           eewApiPriority_=true;
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000,miruba::transport::ContentMode::Json,nullptr,true);
           eewTicketStatus_=result.status;eewTicketError_=result.error;
-          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;connecting=socket.start(reinterpret_cast<char*>(body),time(nullptr));memset(body,0,result.length);started=millis();if(!connecting){eewReasonCode_=8;eewApiPriority_=false;}}
-          else {eewReasonCode_=9;eewApiPriority_=false;}
-          if(!connecting)next=millis()+std::max<uint32_t>(30000, backoff(result,failures,60000));
+          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){eewReasonCode_=8;eewApiPriority_=false;}}
+          else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;}
+          if(!connecting)next=millis()+std::max({30000u,backoff(result,failures,60000),result.retryAfter*1000u});
         }
         if(socket.subscribed()){failures=0;eewApiPriority_=false;}
         if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
           xSemaphoreTake(lock_,portMAX_DELAY);
-          if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicPending_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();++disasterRevision_;}}
-          xSemaphoreGive(lock_);regionAt=millis()+std::max<uint32_t>(ok?240000:30000,result.retryAfter*1000u);
+          if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();requestSeismicRecovery();seismicGap_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();requestSeismicRecovery();seismicGap_=true;++disasterRevision_;}}
+          xSemaphoreGive(lock_);
+          if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
+          regionAt=millis()+std::max({ok?240000u:30000u,backoff(result,regionFailures,240000),result.retryAfter*1000u});
         }
-        if(socket.subscribed() && seismicPending_ && static_cast<int32_t>(now-snapshotAt)>=0){
-          seismicPending_=false;
+        if(!eewApiPriority_ && (seismicRequested_!=seismicApplied_||static_cast<int32_t>(now-snapshotQuietAt)>=0) && static_cast<int32_t>(now-snapshotAt)>=0){
+          const uint32_t request=seismicRequested_.load();
+          const uint32_t requiredEpoch=seismicRequiredEpoch_.load();
           ambient::Region region{};xSemaphoreTake(lock_,portMAX_DELAY);region=disaster_.region;xSemaphoreGive(lock_);
-          auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
+          auto result=fetchApiGated(endpoint.transportConfig(),"/v2/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
+          if(!heartbeatTask)socket.poll(millis());
+          const bool legacy=result.status==404;
+          if(legacy)result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
           auto snapshot=disasterStorage<ambient::SeismicSnapshot>();
           bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeSeismic(body,result.length,time(nullptr),region,*snapshot);
           xSemaphoreTake(lock_,portMAX_DELAY);
-          if(ok&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){seismic_=snapshot;++disasterRevision_;mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr));}
+          if(ok&&snapshot->meta.available&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){
+            seismic_=snapshot;++disasterRevision_;const bool merged=mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr),nullptr,nullptr,snapshot.get());
+            if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){seismicApplied_=request;seismicGap_=seismicRequested_!=request;}else seismicGap_=true;
+          }else {++seismicRecoveryFailed_;seismicGap_=true;}
           xSemaphoreGive(lock_);
-          if(!ok)seismicPending_=true;
-          snapshotAt=millis()+std::max<uint32_t>(60000,result.retryAfter*1000u);
+          if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
+          snapshotAt=millis()+std::max({legacy?300000u:60000u,backoff(result,snapshotFailures,60000),result.retryAfter*1000u});
+          snapshotQuietAt=millis()+300000;
         }
       }
       vTaskDelay(pdMS_TO_TICKS(250));
@@ -1871,7 +2187,7 @@ class App {
     if(!strcmp(mode,"EEW")||!strncmp(mode,"AUDIO",5)){displayedEew_={};displayedEew_.kind=eew::Kind::Warning;displayedEew_.target=eew::Target::In;strlcpy(displayedEew_.hypocenter,"合成震央",sizeof(displayedEew_.hypocenter));displayedEew_.reportedAt=now;displayedEew_.received=millis();eewDetail_=true;disasterDetail_=false;
       if(!strncmp(mode,"AUDIO",5)&&alarmQueue_){
         int volume=8;if(mode[5]==' ')volume=std::clamp(atoi(mode+6),0,40);
-        AudioCommand alarm{static_cast<uint8_t>(volume),d1001::D1001Chime::Tone::Warning,audioGeneration_.load(),millis()+1000,true};xQueueSend(alarmQueue_,&alarm,0);
+        AudioCommand alarm{static_cast<uint8_t>(volume),d1001::D1001Chime::Tone::Warning,audioGeneration_.load(),millis()+1000,true};enqueuePreview(alarm);
       }
     }
     if(!strcmp(mode,"EXIT")){disasterDetail_=eewDetail_=false;disaster_.hasAlerts=false;a.count=a.total=0;liveQuake_.reset();liveTsunami_.reset();typhoons_.reset();}
@@ -2041,6 +2357,30 @@ class App {
             static_cast<unsigned long>(customWarningSamples_.load()),
             static_cast<unsigned long>(customWarningPlays_.load()), unsigned(chimeFailed_.load()));
       }
+      else if (!overflow_ && !strcmp(serialLine_,"SEISMICSTATUS")) {
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        const auto snapshot=seismic_;const auto live=liveTsunami_;
+        const size_t active=eewNotice_.activeCount;
+        const auto tombs=std::count_if(eewState_.tombstones.begin(),eewState_.tombstones.end(),[](const auto& t){return t.used;});
+        const unsigned overflow=eewState_.overflowCount;
+        const uint32_t selected=eewNotice_.event[0]?static_cast<uint32_t>(audioKey(eewNotice_.event,static_cast<uint8_t>(eewNotice_.kind),0)):0;
+        const int64_t report=eewNotice_.reportedAt;const uint32_t receive=eewNotice_.received;
+        const unsigned ledgerRecords=notificationLedger_.count;
+        const auto deliveryCounts=notificationState_.counts;
+        xSemaphoreGive(lock_);
+        unsigned activeAreas=0;if(live)for(size_t i=0;i<live->areaCount;++i)if(ambient::tsunamiSeverity(live->areas[i]))++activeAreas;
+        platform_.serial().printf("PIXOVUE SEISMIC clock=%u subscribed=%u generation=%u attempt=%u retry_ms=%u first=%s latest=%s pong_ms=%u data_ms=%u ticket_http=%d eew_gap=%u heartbeat_task=%u\n",unsigned(trusted_.load()),unsigned(eewConnected_.load()),socketGeneration_.load(),socketAttempt_.load(),socketRetryMs_.load(),socketFirstFailure_.load(),socketLatestFailure_.load(),socketLastPong_.load(),socketLastData_.load(),eewTicketStatus_.load(),unsigned(eewGap_.load()),unsigned(socketHeartbeatIndependent_.load()));
+        platform_.serial().printf("PIXOVUE EEW accepted=%u duplicate=%u stale=%u invalid=%u cancel=%u conflict=%u active=%u tombstones=%u overflow=%u selected=%08x report=%lld receive_ms=%u\n",eewAccepted_.load(),eewDuplicate_.load(),eewStale_.load(),eewInvalid_.load(),eewCancel_.load(),eewConflict_.load(),unsigned(active),unsigned(tombs),overflow,selected,static_cast<long long>(report),receive);
+        const bool confirmed=snapshot&&snapshot->tsunamiComplete&&!snapshot->meta.stale&&time(nullptr)<=snapshot->meta.expiresAt&&!seismicGap_&&(!live||!live->coveragePartial);
+        platform_.serial().printf("PIXOVUE TSUNAMI active=%u held=%u expected=%u decoded=%u unknown=%u omitted=%u tombstones=%u conflict=%u coverage=%s request=%u applied=%u recovery_failed=%u gap=%u checked_at=%lld\n",activeAreas,unsigned(live?live->areaCount:0),unsigned(snapshot?snapshot->expectedAreas:0),unsigned(snapshot?snapshot->decodedAreas:0),unsigned(snapshot?snapshot->unknownAreas:0),unsigned(snapshot?snapshot->overflowAreas:0),unsigned(live?live->tombstoneCount:0),unsigned(live?live->conflicts:0),confirmed?"complete":snapshot?"partial":"unknown",seismicRequested_.load(),seismicApplied_.load(),seismicRecoveryFailed_.load(),unsigned(seismicGap_.load()),static_cast<long long>(snapshot?snapshot->tsunamiLastSuccessfulAt:0));
+        for(int i=0;i<8;++i)platform_.serial().printf("PIXOVUE SEISMIC_QUEUE type=%d input=%u queued=%u processed=%u drop=%u\n",i,seismicInput_[i].load(),seismicQueued_[i].load(),seismicProcessed_[i].load(),seismicDropped_[i].load());
+        platform_.serial().printf("PIXOVUE QUEUE bytes=%u critical_bytes=%u high=%u critical_high=%u alloc_fail=%u discarded_generation=%u\n",unsigned(seismicBytes_.load()),unsigned(criticalBytes_.load()),unsigned(seismicHighWater_.load()),unsigned(criticalHighWater_.load()),seismicAllocFailed_.load(),seismicOldGeneration_.load());
+        platform_.serial().printf("PIXOVUE NOTIFICATION requested=%u queued=%u enqueue_fail=%u started=%u completed=%u interrupted=%u expired=%u failed=%u init_attempts=%u last=%08x\n",audioRequested_.load(),audioQueued_.load(),audioQueueFailed_.load(),audioStarted_.load(),audioCompleted_.load(),audioInterrupted_.load(),audioExpired_.load(),audioFailed_.load(),audioInitAttempts_.load(),audioLastId_.load());
+        platform_.serial().printf("PIXOVUE NOTIFICATION_EXTRA suppressed=%u late_start=%u\n",audioSuppressed_.load(),audioLateStart_.load());
+        platform_.serial().printf("PIXOVUE NOTIFICATION_LOGICAL requested=%u queued=%u starting=%u started=%u completed=%u interrupted=%u expired=%u failed=%u canceled=%u unknown=%u coalesced=%u\n",deliveryCounts.requested,deliveryCounts.queued,deliveryCounts.starting,deliveryCounts.started,deliveryCounts.completed,deliveryCounts.interrupted,deliveryCounts.expired,deliveryCounts.failed,deliveryCounts.canceled,deliveryCounts.unknown,deliveryCounts.coalesced);
+        nvs_stats_t stats{};const bool statsOk=nvs_get_stats(nullptr,&stats)==ESP_OK;
+        platform_.serial().printf("PIXOVUE LEDGER version=%u loaded=%u corrupt=%u full=%u writes=%u fail=%u unknown=%u bytes=%u records=%u pending=%u free_entries=%d boot_valid=%u uptime_ms=%u\n",eew::LedgerVersion,unsigned(ledgerLoaded_.load()),unsigned(ledgerCorrupt_.load()),unsigned(ledgerFull_.load()),ledgerWrites_.load(),ledgerFailures_.load(),ledgerUnknown_.load(),unsigned(sizeof(notificationLedger_)),ledgerRecords,unsigned(ledgerVersion_!=ledgerSaved_),statsOk?int(stats.free_entries):-1,unsigned(!ota::bootPendingVerification()),millis());
+      }
       else if (!overflow_ && !strcmp(serialLine_,"DISASTERSTATUS")) {
         unsigned landPaths=0, observationCount=0;
         if(disasterDetail_&&disasterTab_==2&&historyMap_&&quakeViewportReady_){
@@ -2050,7 +2390,7 @@ class App {
           if(shownHistoryDetail_&&!strcmp(shownHistoryDetail_->event.id,selectedHistory_.id))
             observationCount=unsigned(shownHistoryDetail_->count);
         }
-        const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":reason==15?"server-closed":"starting";
+        const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":reason==15?"server-closed":reason==16?"app-pong-timeout":"starting";
         platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_reason=%s eew_http=%d eew_error=%u eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),disasterDetail_,disasterTab_,eewConnected_?"connected":"offline",reasonText,eewTicketStatus_.load(),unsigned(eewTicketError_.load()),unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
         xSemaphoreTake(lock_, portMAX_DELAY);
@@ -2803,7 +3143,7 @@ class App {
       xSemaphoreGive(lock_);
       settings_style::content(c,settingsPage_,draft_,available_,{
         chimeFailed_,bool(customWarningSamples_.load()),bool(eewEnabled_),bool(eewConnected_),
-        int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight()});
+        int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight(),bool(eewGap_.load()),eewReasonCode_==2});
     }
     settings_style::footer(c,settingsPage_,editNotice_);
   }
@@ -2922,7 +3262,7 @@ class App {
       else if(y<365){const auto hit=audio_controls::hitAt(x,y);if(hit){auto& v=hit.row==0?(hit.column==0?d.tsunamiWarningDay:d.tsunamiAdvisoryDay):(hit.column==0?d.tsunamiWarningNight:d.tsunamiAdvisoryNight);v=audio_controls::adjustPercent(v,hit.delta);}}
       else if(y>=528&&y<596&&((x>=80&&x<590)||(x>=640&&x<1170))&&alarmQueue_&&!eewDetail_){
         AudioCommand test{x<600?d.tsunamiWarningDay:d.tsunamiAdvisoryDay,x<600?d1001::D1001Chime::Tone::TsunamiWarning:d1001::D1001Chime::Tone::TsunamiAdvisory,audioGeneration_.load(),millis()+1000,true};
-        xQueueSend(alarmQueue_,&test,0);editNotice_="テスト音を再生中";
+        editNotice_=enqueuePreview(test)?"テスト音を再生中":"音声キューが満杯です";
       }
       return;
     }
@@ -2934,7 +3274,7 @@ class App {
       else if (y < 525) { if(x<600)d.forecastThreshold=3+(d.forecastThreshold-3+1)%7;else d.nationwideWarning=!d.nationwideWarning; }
       else if (y>=528 && y<596 && ((x>=80&&x<590)||(x>=640&&x<1170)) && alarmQueue_ && !eewDetail_) {
         AudioCommand test{x<600?d.warningDay:d.forecastDay,x<600?d1001::D1001Chime::Tone::Warning:d1001::D1001Chime::Tone::Forecast,audioGeneration_.load(),millis()+1000,true};
-        xQueueSend(alarmQueue_,&test,0);editNotice_="テスト音を再生中";
+        editNotice_=enqueuePreview(test)?"テスト音を再生中":"音声キューが満杯です";
       }
       return;
     }
@@ -2997,6 +3337,7 @@ class App {
       displayedEewConnected_ = eewConnected;
       dirty_ = true;
     }
+    if(displayedEewGap_!=eewGap_||displayedSeismicGap_!=seismicGap_){displayedEewGap_=eewGap_;displayedSeismicGap_=seismicGap_;dirty_=true;}
     xSemaphoreTake(lock_, portMAX_DELAY);
     if (displayedDisasterRevision_ != disasterRevision_) {
       displayedAlerts_ = disaster_.alerts;
@@ -3006,7 +3347,11 @@ class App {
       dirty_ = true;
     }
 #ifndef PIXOVUE_FIXTURE
-    if(shownEew_!=eewGeneration_){displayedEew_=eewNotice_;shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;}
+    if(now-eewUiSelectAt_>=250){selectEewLocked(epoch,now);eewUiSelectAt_=now;}
+    if(shownEew_!=eewGeneration_){
+      const bool wasOpen=eewDetail_;displayedEew_=eewNotice_;shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;
+      if(wasOpen&&!eewDetail_&&displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}
+    }
     if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}dirty_=true;}
 #endif
     if(historyArrival_.exchange(false)&&disasterDetail_&&disasterTab_==2)historyNew_=true;
@@ -3055,7 +3400,11 @@ class App {
     const auto color = eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled ? rgb(0xb64c40) : a.count && disasterFresh_ ? (a.alerts[0].severity >= 2 ? rgb(0xb64c40) : rgb(0xb4a25b)) : rgb(0x657c8b);
     c.rect(0, y, c.width(), 45, rgb(0x101a26));
     c.rect(0, y, 6, 45, color);
-    c.text(24, y + 32, 25, disasterSummary(), rgb(0xe6edf4));
+    if(eewEnabled_){
+      home::label(c,24,y+32,c.width()-440,disasterSummary(),25,rgb(0xe6edf4));
+      const char* connection=eewConnected_?(eewGap_?"速報 接続中・未受信区間あり":"速報 受信中"):eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
+      c.text(c.width()-20,y+31,22,connection,home::muted,true);
+    }else c.text(24,y+32,25,disasterSummary(),rgb(0xe6edf4));
 
   }
   void drawHomeDetailClose(DisplayCanvas& c) {
@@ -3064,7 +3413,7 @@ class App {
   }
   void drawEewDetail(DisplayCanvas& c) {
     disaster_render::renderEewDetail(c, c.height(), displayedEew_, eewConnected_,
-        displayedLiveTsunami_ && displayedLiveTsunami_->major, marketTimestamp(displayedEew_.reportedAt));
+        displayedLiveTsunami_ && displayedLiveTsunami_->major, marketTimestamp(displayedEew_.reportedAt),eewGap_);
   }
   void disasterNavigation(DisplayCanvas& c) {
     disaster_render::navigation(c, disasterTab_);
@@ -3113,7 +3462,14 @@ class App {
   }
   void drawTsunamiMap(DisplayCanvas& c){
     auto ledger=displayedLiveTsunami_;std::vector<disaster_map::Coast> coasts;const ambient::Tsunami* selected=nullptr;unsigned counts[4]{};
-    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){const auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;int severity=!strcmp(a.kindCode,"52")||!strcmp(a.kindCode,"53")?3:!strcmp(a.kindCode,"51")?2:1;counts[severity]++;coasts.push_back({static_cast<uint32_t>(strtoul(a.code,nullptr,10)),severity});if(!selected||(!selected->local&&a.local))selected=&a;if(tsunamiSelectedCode_[0]&&!strcmp(tsunamiSelectedCode_,a.code))selected=&a;}
+    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){
+      const auto& a=ledger->areas[i];const int severity=ambient::tsunamiSeverity(a);if(!severity)continue;
+      const auto code=static_cast<uint32_t>(strtoul(a.code,nullptr,10));
+      auto existing=std::find_if(coasts.begin(),coasts.end(),[&](const auto& coast){return coast.code==code;});
+      if(existing==coasts.end())coasts.push_back({code,severity});else existing->severity=std::max(existing->severity,severity);
+      if(!selected||(!selected->local&&a.local))selected=&a;
+    }
+    for(const auto& coast:coasts)++counts[coast.severity];
     if(ledger&&tsunamiSelectedCode_[0])for(size_t i=0;i<ledger->areaCount;++i)if(ledger->areas[i].active&&!ledger->areas[i].cancel&&!strcmp(tsunamiSelectedCode_,ledger->areas[i].code)){selected=&ledger->areas[i];break;}
     if(!tsunamiViewportReady_){tsunamiViewport_.bounds={20,122,46,154};tsunamiViewport_.zoom=1;tsunamiViewport_.panX=tsunamiViewport_.panY=0;tsunamiViewport_.mode=disaster_map::Mode::Automatic;
       if(selected&&(selected->local||tsunamiSelectedCode_[0])){std::vector<disaster_map::GeoPoint> bounds;uint32_t code=strtoul(selected->code,nullptr,10);for(const auto& path:disaster_map::assets::paths)if(path.kind==2&&path.code==code){bounds.push_back({path.south/10000.,path.west/10000.});bounds.push_back({path.north/10000.,path.east/10000.});}if(!bounds.empty())tsunamiViewport_.bounds=disaster_map::boundsOf(bounds,.3);}
@@ -3122,9 +3478,11 @@ class App {
     int64_t validUntil=0;const bool resolved=displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,validUntil)&&time(nullptr)<validUntil&&displayedRegion_.tsunamiCount;
     disaster_map::GeoPoint local;
     const bool localValid=mapRepresentative(local);
+    const auto& snapshot=displayedSeismic_;
+    const bool confirmed=trusted_&&!seismicGap_&&snapshot&&snapshot->tsunamiComplete&&!snapshot->meta.stale&&time(nullptr)<=snapshot->meta.expiresAt&&(!ledger||!ledger->coveragePartial);
     disaster_render::renderTsunamiMap(c, selected, counts, coasts, tsunamiViewport_,
         localValid?&local:nullptr, resolved, eewConnected_, selected&&ambient::tsunamiSeverity(*selected)>=2,
-        [this](const char* value){return historyTime(value);});
+        [this](const char* value){return historyTime(value);},confirmed);
   }
   void drawTsunamiHistory(DisplayCanvas& c){
     const auto ink=home::ink,sub=home::muted,accent=home::normal;
@@ -3499,8 +3857,10 @@ class App {
     infraFixture();
 #endif
     chimeQueue_ = xQueueCreate(1, sizeof(uint8_t));
-    alarmQueue_ = xQueueCreate(6, sizeof(AudioCommand));
-    if (!chimeQueue_ || xTaskCreatePinnedToCore(chimeTask, "pixovue-chime", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
+    loadNotificationLedger();
+    alarmQueue_ = xQueueCreate(64, sizeof(AudioCommand));
+    previewQueue_ = xQueueCreate(4, sizeof(AudioCommand));
+    if (!chimeQueue_ || !alarmQueue_ || !previewQueue_ || xTaskCreatePinnedToCore(chimeTask, "pixovue-chime", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
       chimeFailed_ = true;
     active_ = this;
     sntp_set_time_sync_notification_cb(onTime);
@@ -3515,7 +3875,12 @@ class App {
 #else
     if (xTaskCreatePinnedToCoreWithCaps(historyTask,"pixovue-history",24576,this,1,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)status("履歴データ取得タスク起動失敗");
     seismicQueue_=xQueueCreate(4,sizeof(SeismicMessage));
-    if(!seismicQueue_||xTaskCreatePinnedToCoreWithCaps(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){if(seismicQueue_)vQueueDelete(seismicQueue_);seismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");}
+    criticalSeismicQueue_=xQueueCreate(8,sizeof(SeismicMessage));
+    if(!seismicQueue_||!criticalSeismicQueue_||xTaskCreatePinnedToCoreWithCaps(seismicTask,"pixovue-seismic",24576,this,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){
+      if(seismicQueue_)vQueueDelete(seismicQueue_);
+      if(criticalSeismicQueue_)vQueueDelete(criticalSeismicQueue_);
+      seismicQueue_=criticalSeismicQueue_=nullptr;status("地震・津波解析タスク起動失敗");
+    }
     if (xTaskCreatePinnedToCore(eewTask, "pixovue-eew", 32768, this, 2, nullptr, tskNO_AFFINITY) != pdPASS)
       status("緊急地震速報タスク起動失敗");
     if (xTaskCreatePinnedToCore(disasterTask, "pixovue-alerts", 49152, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
@@ -3551,7 +3916,10 @@ class App {
     serviceSerial(now);
     const uint32_t restartAt = otaRestartAt_.load();
     if (restartAt && static_cast<int32_t>(now - restartAt) >= 0) {
-      ESP.restart();
+      // The audio task owns the flash checkpoint. Wait for a consistent image
+      // before a planned reboot, including changes made while downloading OTA.
+      if(ledgerVersion_==ledgerSaved_)ESP.restart();
+      else if(now-restartAt>5000){otaRestartAt_=0;otaInstallScreen_=false;otaBusy_=false;otaSetResult(ota::Status::UpdateError);status("防災通知台帳の保存に失敗");}
     }
     serviceWifi();
     const time_t epoch = time(nullptr);
@@ -3685,9 +4053,11 @@ class App {
         clockTapCandidate_ = false;
       }
       if(eewDetail_){
-        if(touch.y>platform_.display().height()-140 && touch.x<platform_.display().width()/2){
+        if(touch.y>=682&&touch.y<776&&touch.x>=40&&touch.x<760){
           xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
-        }else if(touch.y>platform_.display().height()-140){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
+        }else if(touch.y>=682&&touch.y<776&&touch.x>=780&&touch.x<988&&displayedEew_.activeCount>1){
+          xSemaphoreTake(lock_,portMAX_DELAY);selectEewLocked(time(nullptr),now,true);xSemaphoreGive(lock_);
+        }else if(touch.y>=682&&touch.y<776&&touch.x>=1008&&touch.x<1240){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && touchTravel_ < 24 && now - downAt_ < 800 &&
                  home::closeRegion.contains(touch.x,touch.y) && !settingsOpen_ && !diagnosticOpen_ &&

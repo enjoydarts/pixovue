@@ -114,7 +114,7 @@ inline ParsedTelegram parseTelegram(const uint8_t* data,size_t length,const char
      (x.kind!="発表"&&x.kind!="訂正"&&x.kind!="取消"))return invalid;
   auto& u=x.out.update;u.eventId=x.event;u.telegramId=telegramId;u.serial=strtoul(x.serial.c_str(),nullptr,10);if(!u.serial)return invalid;
   u.reportEpoch=ep;u.live=true;u.trusted=true;u.training=x.status!="通常";u.kind=warning?Kind::Warning:Kind::Forecast;
-  u.cancel=x.kind=="取消";u.final=x.nextAdvisory.find("最終報")!=std::string::npos;u.target=Target::Unknown;u.reliable=false;
+  u.cancel=x.kind=="取消";u.correction=x.kind=="訂正";u.final=x.nextAdvisory.find("最終報")!=std::string::npos;u.target=Target::Unknown;u.reliable=false;
   if(x.hypothetical)x.out.hypocenter.clear();
   if(warning&&x.warningAreas&&!x.out.regions.empty()&&!subscribed.empty()){
     u.target=Target::Out;for(auto& code:x.out.regions)for(auto& want:subscribed)if(code==want)u.target=Target::In;

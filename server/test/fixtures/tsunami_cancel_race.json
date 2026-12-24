@@ -1,0 +1,39 @@
+{
+  "fixture": "synthetic-tsunami-cancel-race-v1",
+  "cases": [
+    {
+      "name": "late-report-after-regionless-cancel",
+      "reports": [
+        { "id": "20261224010000", "reportedAt": "2026-12-24T01:00:00Z", "type": "VTSE41", "cancel": false, "areas": [{ "code": "310", "name": "合成沿岸A", "kind": "津波警報", "kindCode": "52", "arrival": null, "wave": null, "observations": [] }] },
+        { "id": "20261224010000", "reportedAt": "2026-12-24T01:03:00Z", "type": "VTSE41", "cancel": true, "areas": [] },
+        { "id": "20261224010000", "reportedAt": "2026-12-24T01:02:00Z", "type": "VTSE41", "cancel": false, "areas": [{ "code": "310", "name": "合成沿岸A", "kind": "津波警報", "kindCode": "52", "arrival": null, "wave": null, "observations": [] }] }
+      ],
+      "expected": { "eventId": "20261224010000", "areaCode": "310", "active": false, "canceled": true, "reportedAt": "2026-12-24T01:03:00Z", "tombstone": true }
+    },
+    {
+      "name": "cancel-arrives-before-initial-report",
+      "reports": [
+        { "id": "20261224020000", "reportedAt": "2026-12-24T02:03:00Z", "type": "VTSE41", "cancel": true, "areas": [] },
+        { "id": "20261224020000", "reportedAt": "2026-12-24T02:01:00Z", "type": "VTSE41", "cancel": false, "areas": [{ "code": "310", "name": "合成沿岸B", "kind": "津波警報", "kindCode": "52", "arrival": null, "wave": null, "observations": [] }] }
+      ],
+      "expected": { "eventId": "20261224020000", "areaCode": "310", "active": false, "canceled": true, "reportedAt": "2026-12-24T02:03:00Z", "tombstone": true }
+    },
+    {
+      "name": "older-cancel-does-not-regress-newer-area-version",
+      "reports": [
+        { "id": "20261224030000", "reportedAt": "2026-12-24T03:04:00Z", "type": "VTSE41", "cancel": false, "areas": [{ "code": "310", "name": "合成沿岸C", "kind": "津波警報", "kindCode": "52", "arrival": null, "wave": null, "observations": [] }] },
+        { "id": "20261224030000", "reportedAt": "2026-12-24T03:03:00Z", "type": "VTSE41", "cancel": true, "areas": [] }
+      ],
+      "expected": { "eventId": "20261224030000", "areaCode": "310", "active": true, "canceled": false, "reportedAt": "2026-12-24T03:04:00Z", "tombstone": true, "conflict": true }
+    },
+    {
+      "name": "newer-cancel-resolves-contradiction",
+      "reports": [
+        { "id": "20261224030000", "reportedAt": "2026-12-24T03:04:00Z", "type": "VTSE41", "cancel": false, "areas": [{ "code": "310", "name": "合成沿岸C", "kind": "津波警報", "kindCode": "52", "arrival": null, "wave": null, "observations": [] }] },
+        { "id": "20261224030000", "reportedAt": "2026-12-24T03:03:00Z", "type": "VTSE41", "cancel": true, "areas": [] },
+        { "id": "20261224030000", "reportedAt": "2026-12-24T03:05:00Z", "type": "VTSE41", "cancel": true, "areas": [] }
+      ],
+      "expected": { "eventId": "20261224030000", "areaCode": "310", "active": false, "canceled": true, "reportedAt": "2026-12-24T03:05:00Z", "tombstone": true, "conflict": true }
+    }
+  ]
+}

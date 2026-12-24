@@ -85,6 +85,7 @@ struct State {
   const char* api="未接続";
   const char* status="";
   bool scheduledNight=false;
+  bool eewGap=false,eewSubscribing=false;
 };
 
 inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const bool* available_,State state) {
@@ -170,7 +171,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       row(c,360,"夜間の警報取得",enabledText(d.alertNightPolling));
       row(c,450,"緊急地震速報",enabledText(d.eewEnabled));
       c.text(80,550,26,"気象庁の公式情報を確認してください",sub);
-      c.text(1200,550,26,!d.eewEnabled?"停止中":!state.eewEnabled?"保存後に接続":state.eewConnected?"受信中":"未接続",sub,true);
+      c.text(1200,550,26,!d.eewEnabled?"停止中":!state.eewEnabled?"保存後に接続":state.eewConnected?(state.eewGap?"受信中・未受信区間あり":"受信中"):state.eewSubscribing?"購読中":"未接続・復旧待ち",sub,true);
     }
     else if(settingsPage_==5){
       const auto& d=draft_.disaster;
