@@ -166,6 +166,8 @@ class App {
   std::atomic<bool> seismicGap_{true},eewGap_{false};
   std::atomic<uint32_t> seismicInput_[8]{},seismicQueued_[8]{},seismicProcessed_[8]{},seismicDropped_[8]{};
   std::atomic<uint32_t> seismicAllocFailed_{0},seismicOldGeneration_{0},seismicRecoveryFailed_{0};
+  std::atomic<uint32_t> seismicUnknownAreas_{0},seismicParserOverflow_{0},seismicParserConflict_{0},seismicParserDuplicate_{0};
+  std::atomic<uint32_t> seismicAppliedAt_{0};
   std::atomic<size_t> seismicBytes_{0},criticalBytes_{0},seismicHighWater_{0},criticalHighWater_{0};
   static constexpr size_t seismicByteLimit=2*1024*1024,criticalByteLimit=4*1024*1024;
   static int seismicType(const char* type){
@@ -1727,6 +1729,10 @@ class App {
       xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;xSemaphoreGive(app.lock_);
       auto live=disasterStorage<ambient::LiveSeismic>();if(!live){++app.seismicAllocFailed_;app.seismicGap_=true;app.requestSeismicRecovery();return;}
       const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(message.body,message.size,message.type,region,now,*live)){app.seismicGap_=true;app.requestSeismicRecovery();return;}
+      if(live->tsunami){
+        app.seismicUnknownAreas_.fetch_add(live->unknownAreas);app.seismicParserOverflow_.fetch_add(live->overflowAreas);
+        app.seismicParserConflict_.fetch_add(live->conflicts);app.seismicParserDuplicate_.fetch_add(live->duplicateAreas);
+      }
       xSemaphoreTake(app.lock_,portMAX_DELAY);
       if(app.eewEnabled_&&generation==app.ambientGeneration_&&message.socketGeneration==app.socketGeneration_){
         if(strcmp(region.revision,app.disaster_.region.revision))live->quake.localObserved=false;
@@ -1804,7 +1810,9 @@ class App {
     if(app.eewEnabled_ && generation==app.ambientGeneration_&&socketGeneration==app.socketGeneration_){
       if(strcmp(regionRevision,app.disaster_.region.revision))update.target=eew::Target::Unknown;
       auto prefs=app.eewPrefs_;prefs.night=app.nightSchedule_;
-      if(!update.cancel&&app.durableCanceledLocked(update.eventId.c_str(),static_cast<uint8_t>(update.kind),update.reportEpoch)){++app.eewStale_;xSemaphoreGive(app.lock_);return;}
+      if(!update.cancel&&update.trusted&&eew::olderPersistedVersion(app.notificationLedger_,update.eventId.c_str(),update.kind,update.serial,update.reportEpoch,now)){
+        ++app.eewStale_;xSemaphoreGive(app.lock_);return;
+      }
       const auto decision=app.eewState_.apply(update,millis(),now,prefs);
       if(decision.code==eew::ApplyCode::Duplicate)++app.eewDuplicate_;
       else if(decision.code==eew::ApplyCode::Stale)++app.eewStale_;
@@ -1919,7 +1927,7 @@ class App {
           xSemaphoreTake(lock_,portMAX_DELAY);
           if(ok&&snapshot->meta.available&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){
             seismic_=snapshot;++disasterRevision_;const bool merged=mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr),nullptr,nullptr,snapshot.get());
-            if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){seismicApplied_=request;seismicGap_=seismicRequested_!=request;}else seismicGap_=true;
+            if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){seismicApplied_=request;seismicAppliedAt_=millis();seismicGap_=seismicRequested_!=request;}else seismicGap_=true;
           }else {++seismicRecoveryFailed_;seismicGap_=true;}
           xSemaphoreGive(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
@@ -2373,6 +2381,7 @@ class App {
         platform_.serial().printf("PIXOVUE EEW accepted=%u duplicate=%u stale=%u invalid=%u cancel=%u conflict=%u active=%u tombstones=%u overflow=%u selected=%08x report=%lld receive_ms=%u\n",eewAccepted_.load(),eewDuplicate_.load(),eewStale_.load(),eewInvalid_.load(),eewCancel_.load(),eewConflict_.load(),unsigned(active),unsigned(tombs),overflow,selected,static_cast<long long>(report),receive);
         const bool confirmed=snapshot&&snapshot->tsunamiComplete&&!snapshot->meta.stale&&time(nullptr)<=snapshot->meta.expiresAt&&!seismicGap_&&(!live||!live->coveragePartial);
         platform_.serial().printf("PIXOVUE TSUNAMI active=%u held=%u expected=%u decoded=%u unknown=%u omitted=%u tombstones=%u conflict=%u coverage=%s request=%u applied=%u recovery_failed=%u gap=%u checked_at=%lld\n",activeAreas,unsigned(live?live->areaCount:0),unsigned(snapshot?snapshot->expectedAreas:0),unsigned(snapshot?snapshot->decodedAreas:0),unsigned(snapshot?snapshot->unknownAreas:0),unsigned(snapshot?snapshot->overflowAreas:0),unsigned(live?live->tombstoneCount:0),unsigned(live?live->conflicts:0),confirmed?"complete":snapshot?"partial":"unknown",seismicRequested_.load(),seismicApplied_.load(),seismicRecoveryFailed_.load(),unsigned(seismicGap_.load()),static_cast<long long>(snapshot?snapshot->tsunamiLastSuccessfulAt:0));
+        platform_.serial().printf("PIXOVUE TSUNAMI_LIVE unknown=%u overflow=%u duplicate=%u conflict=%u report=%lld applied_ms=%u\n",seismicUnknownAreas_.load(),seismicParserOverflow_.load(),seismicParserDuplicate_.load(),seismicParserConflict_.load(),static_cast<long long>(live?live->reported:0),seismicAppliedAt_.load());
         for(int i=0;i<8;++i)platform_.serial().printf("PIXOVUE SEISMIC_QUEUE type=%d input=%u queued=%u processed=%u drop=%u\n",i,seismicInput_[i].load(),seismicQueued_[i].load(),seismicProcessed_[i].load(),seismicDropped_[i].load());
         platform_.serial().printf("PIXOVUE QUEUE bytes=%u critical_bytes=%u high=%u critical_high=%u alloc_fail=%u discarded_generation=%u\n",unsigned(seismicBytes_.load()),unsigned(criticalBytes_.load()),unsigned(seismicHighWater_.load()),unsigned(criticalHighWater_.load()),seismicAllocFailed_.load(),seismicOldGeneration_.load());
         platform_.serial().printf("PIXOVUE NOTIFICATION requested=%u queued=%u enqueue_fail=%u started=%u completed=%u interrupted=%u expired=%u failed=%u init_attempts=%u last=%08x\n",audioRequested_.load(),audioQueued_.load(),audioQueueFailed_.load(),audioStarted_.load(),audioCompleted_.load(),audioInterrupted_.load(),audioExpired_.load(),audioFailed_.load(),audioInitAttempts_.load(),audioLastId_.load());

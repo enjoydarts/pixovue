@@ -18,6 +18,19 @@ inline int ledgerTargetRank(uint8_t target){return target==static_cast<uint8_t>(
 inline void sealLedger(LedgerImage& image){image.magic=LedgerMagic;image.version=LedgerVersion;image.crc=0;image.crc=ledgerCrc32(reinterpret_cast<const uint8_t*>(&image),sizeof(image));}
 inline bool validLedger(const LedgerImage& image){if(image.magic!=LedgerMagic||image.version!=LedgerVersion||image.count>LedgerCapacity)return false;LedgerImage copy=image;auto expected=copy.crc;copy.crc=0;return ledgerCrc32(reinterpret_cast<const uint8_t*>(&copy),sizeof(copy))==expected;}
 inline bool recordExpired(const LedgerRecord& r,int64_t trustedNow){return trustedNow<=0||trustedNow>r.expiresEpoch;}
+// The persisted version also protects the display when a restarted device
+// receives an old telegram after its trusted UTC clock has moved backwards.
+inline bool olderPersistedVersion(const LedgerImage& image,const char* id,Kind kind,
+                                  uint64_t serial,int64_t reportedAt,int64_t trustedNow){
+ if(!validLedger(image)||!id||reportedAt<=0||trustedNow<=0)return false;
+ for(size_t i=0;i<image.count;++i){
+  const auto& record=image.records[i];
+  if(std::strncmp(record.eventId,id,sizeof(record.eventId))||record.kind!=static_cast<uint8_t>(kind)||recordExpired(record,trustedNow))continue;
+  if(record.canceled)return reportedAt<=record.reportEpoch;
+  return serial<record.serial||reportedAt<record.reportEpoch;
+ }
+ return false;
+}
 inline bool suppressesReplay(const LedgerImage& image,const char* id,Kind kind,uint64_t serial,int64_t trustedNow,Target target=Target::Unknown,int rank=-1,int64_t reportEpoch=0){if(!validLedger(image)||!id)return false;for(size_t n=0;n<image.count;++n){const auto& r=image.records[n];if(std::strncmp(r.eventId,id,sizeof(r.eventId))!=0||r.kind!=static_cast<uint8_t>(kind)||recordExpired(r,trustedNow))continue;if(r.canceled)return reportEpoch>0?reportEpoch<=r.reportEpoch:serial<=r.serial;if(static_cast<Delivery>(r.delivery)==Delivery::Failed&&trustedNow>=r.reportEpoch&&trustedNow-r.reportEpoch<=16)return false;if(reportEpoch>0&&reportEpoch<r.reportEpoch)return true;const bool escalation=kind==Kind::Warning?(r.target!=static_cast<uint8_t>(Target::In)&&target==Target::In):rank>r.intensityRank;if(serial<r.serial)return true;if(serial==r.serial)return !escalation;if(reportEpoch>0&&reportEpoch==r.reportEpoch&&!escalation)return true;if(kind==Kind::Warning)return r.target==static_cast<uint8_t>(Target::In)||target!=Target::In;return rank<=r.intensityRank;}return false;}
 inline bool upsertLedger(LedgerImage& image,const LedgerRecord& record,int64_t trustedNow){
  if(image.magic!=LedgerMagic||image.version!=LedgerVersion||image.count>LedgerCapacity)return false;

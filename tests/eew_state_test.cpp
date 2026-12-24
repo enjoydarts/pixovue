@@ -63,4 +63,13 @@ int main(){
  LedgerImage escalationLedger;LedgerRecord prior{};std::strncpy(prior.eventId,"expand",sizeof(prior.eventId)-1);prior.kind=static_cast<uint8_t>(Kind::Warning);prior.serial=5;prior.reportEpoch=500;prior.expiresEpoch=2300;prior.delivery=static_cast<uint8_t>(Delivery::Started);prior.target=static_cast<uint8_t>(Target::Unknown);assert(upsertLedger(escalationLedger,prior,500));assert(!suppressesReplay(escalationLedger,"expand",Kind::Warning,5,501,Target::In,0,500));assert(suppressesReplay(escalationLedger,"expand",Kind::Warning,5,501,Target::Unknown,0,500));
  LedgerRecord expandedRecord=prior;expandedRecord.target=static_cast<uint8_t>(Target::In);expandedRecord.delivery=static_cast<uint8_t>(Delivery::Requested);assert(upsertLedger(escalationLedger,expandedRecord,501));LedgerRecord staleCompletion=prior;staleCompletion.delivery=static_cast<uint8_t>(Delivery::Completed);assert(!upsertLedger(escalationLedger,staleCompletion,502));assert(escalationLedger.records[0].target==static_cast<uint8_t>(Target::In));
  LedgerRecord lowerTimestampCancel{};std::strncpy(lowerTimestampCancel.eventId,"expand",sizeof(lowerTimestampCancel.eventId)-1);lowerTimestampCancel.kind=static_cast<uint8_t>(Kind::Warning);lowerTimestampCancel.serial=4;lowerTimestampCancel.reportEpoch=490;lowerTimestampCancel.expiresEpoch=2290;lowerTimestampCancel.delivery=static_cast<uint8_t>(Delivery::Canceled);lowerTimestampCancel.canceled=1;assert(upsertLedger(escalationLedger,lowerTimestampCancel,502));assert(escalationLedger.records[0].canceled&&escalationLedger.records[0].reportEpoch==500&&escalationLedger.records[0].serial==5);
+  LedgerImage rebootVersion;assert(reserveNotification(rebootVersion,"reboot-version",Kind::Warning,9,1000,1001));
+  assert(olderPersistedVersion(rebootVersion,"reboot-version",Kind::Warning,9,990,991));
+  assert(olderPersistedVersion(rebootVersion,"reboot-version",Kind::Warning,8,1002,1002));
+  assert(!olderPersistedVersion(rebootVersion,"reboot-version",Kind::Warning,9,1000,1001));
+  assert(!olderPersistedVersion(rebootVersion,"reboot-version",Kind::Warning,10,1002,1002));
+  assert(!olderPersistedVersion(rebootVersion,"another-event",Kind::Warning,1,990,991));
+  assert(!olderPersistedVersion(rebootVersion,"reboot-version",Kind::Forecast,1,990,991));
+  assert(olderPersistedVersion(escalationLedger,"expand",Kind::Warning,99,500,501));
+  assert(!olderPersistedVersion(escalationLedger,"expand",Kind::Warning,99,501,501));
 }
