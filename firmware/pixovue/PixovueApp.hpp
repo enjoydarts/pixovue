@@ -1871,7 +1871,8 @@ class App {
     miruba::DmdataTransport socket(this,receiveEew,eewConnection);
     auto* body=static_cast<uint8_t*>(heap_caps_malloc(32769,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
     SocketHeartbeat heartbeat{&socket,xSemaphoreCreateMutex()};
-    const bool heartbeatTask=heartbeat.control&&xTaskCreatePinnedToCore(socketHeartbeatTask,"pixovue-ws-beat",6144,&heartbeat,2,nullptr,tskNO_AFFINITY)==pdPASS;
+    // Keep internal RAM available for the ESP WebSocket client's task stack.
+    const bool heartbeatTask=heartbeat.control&&xTaskCreatePinnedToCoreWithCaps(socketHeartbeatTask,"pixovue-ws-beat",6144,&heartbeat,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS;
     socketHeartbeatIndependent_=heartbeatTask;
     if(!heartbeatTask&&heartbeat.control){vSemaphoreDelete(heartbeat.control);heartbeat.control=nullptr;}
     auto stopSocket=[&](){if(heartbeatTask)xSemaphoreTake(heartbeat.control,portMAX_DELAY);socket.stop();if(heartbeatTask)xSemaphoreGive(heartbeat.control);};
@@ -1900,7 +1901,7 @@ class App {
           eewApiPriority_=true;
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000,miruba::transport::ContentMode::Json,nullptr,true);
           eewTicketStatus_=result.status;eewTicketError_=result.error;
-          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){eewReasonCode_=8;eewApiPriority_=false;}}
+          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){socketFirstFailure_=socket.firstFailure();socketLatestFailure_=socket.latestFailure();eewReasonCode_=8;eewApiPriority_=false;}}
           else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;}
           if(!connecting)next=millis()+std::max<uint32_t>({30000u,backoff(result,failures,60000),result.retryAfter*1000u});
         }

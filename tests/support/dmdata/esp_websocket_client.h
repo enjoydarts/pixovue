@@ -37,7 +37,10 @@ inline Client* ws_last_client = nullptr;
 inline unsigned ws_client_create_count = 0;
 inline std::string ws_last_sent;
 inline int ws_send_override = 2147483647;
+inline bool ws_init_fail = false;
+inline bool ws_start_fail = false;
 inline esp_websocket_client_handle_t esp_websocket_client_init(esp_websocket_client_config_t*) {
+  if (ws_init_fail) return nullptr;
   ws_last_client = new Client;
   ++ws_client_create_count;
   return ws_last_client;
@@ -48,7 +51,11 @@ inline int esp_websocket_register_events(Client* client, int,
   client->arg = arg;
   return 0;
 }
-inline int esp_websocket_client_start(Client* client) { client->connected = true; return ESP_OK; }
+inline int esp_websocket_client_start(Client* client) {
+  if (ws_start_fail) return -1;
+  client->connected = true;
+  return ESP_OK;
+}
 inline int esp_websocket_client_is_connected(Client* client) { return client->connected; }
 inline int esp_websocket_client_close(Client* client, int) { client->connected = false; return ESP_OK; }
 inline int esp_websocket_client_stop(Client* client) { client->connected = false; return ESP_OK; }

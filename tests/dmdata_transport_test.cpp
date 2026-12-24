@@ -93,6 +93,59 @@ int main() {
   {
     Run run;
     miruba::DmdataTransport transport(&run, onData, onState);
+    const unsigned priorClients = ws_client_create_count;
+    assert(!transport.start("{malformed", 1798041000));
+    assert(!strcmp(transport.firstFailure(), "ticket_json"));
+    assert(!strcmp(transport.latestFailure(), "ticket_json"));
+    assert(run.states.empty());
+
+    std::string invalidUrl = ticket();
+    const size_t host = invalidUrl.find("ws003.api.dmdata.jp");
+    assert(host != std::string::npos);
+    invalidUrl.replace(host, strlen("ws003.api.dmdata.jp"), "invalid.example.jp");
+    assert(!transport.start(invalidUrl.c_str(), 1798041000));
+    assert(!strcmp(transport.firstFailure(), "ticket_url"));
+    assert(run.states.empty());
+
+    assert(!transport.start(ticket(1798041301).c_str(), 1798041000));
+    assert(!strcmp(transport.firstFailure(), "ticket_expiry"));
+    assert(!strcmp(transport.latestFailure(), "ticket_expiry"));
+    assert(run.states.empty() && ws_client_create_count == priorClients);
+    ++checks;
+  }
+  {
+    Run run;
+    miruba::DmdataTransport transport(&run, onData, onState);
+    ws_init_fail = true;
+    assert(!transport.start(ticket().c_str(), 1798041000));
+    ws_init_fail = false;
+    assert(!strcmp(transport.firstFailure(), "websocket_init"));
+    assert(!strcmp(transport.latestFailure(), "websocket_init"));
+    assert(run.states.empty());
+    ++checks;
+  }
+  {
+    Run run;
+    miruba::DmdataTransport transport(&run, onData, onState);
+    const unsigned priorClients = ws_client_create_count;
+    ws_start_fail = true;
+    assert(!transport.start(ticket().c_str(), 1798041000));
+    ws_start_fail = false;
+    assert(!strcmp(transport.firstFailure(), "websocket_start"));
+    assert(!strcmp(transport.latestFailure(), "websocket_start"));
+    assert(!transport.failed() && !transport.subscribed());
+    assert(run.states.empty());
+    assert(ws_client_create_count == priorClients + 1);
+
+    assert(transport.start(ticket().c_str(), 1798041000));
+    assert(!strcmp(transport.firstFailure(), "none"));
+    assert(!strcmp(transport.latestFailure(), "none"));
+    assert(ws_client_create_count == priorClients + 2);
+    ++checks;
+  }
+  {
+    Run run;
+    miruba::DmdataTransport transport(&run, onData, onState);
     Client* client = nullptr;
     connectAndStart(transport, client);
     transport.poll(30000);

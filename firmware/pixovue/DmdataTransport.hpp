@@ -43,16 +43,21 @@ class DmdataTransport {
   }
   bool start(const char* ticketJson, int64_t now) {
     stop();
+    firstFailure_="none";latestFailure_="none";
+    lastAppPong_=lastData_=0;
+    pingSequence_=pingSent_=0;
     JsonDocument doc;
-    if (!ticketJson || deserializeJson(doc,ticketJson)) return false;
+    if (!ticketJson || deserializeJson(doc,ticketJson)) return rejectStart("ticket_json");
     const char* url = doc["url"]|"", *protocol=doc["protocol"]|"", *expiry=doc["expiresAt"]|"";
     int64_t until=0;
-    if (!validTicket(url) || strcmp(protocol,"dmdata.v2") || !pixovue::ambient::isoEpoch(expiry,until) ||
-        until<=now || until>now+300 || !expectedSubscription(doc.as<JsonObjectConst>())) return false;
-    firstFailure_="none";latestFailure_="none";lastAppPong_=lastData_=0;
+    if (!validTicket(url)) return rejectStart("ticket_url");
+    if (strcmp(protocol,"dmdata.v2")) return rejectStart("ticket_protocol");
+    if (!pixovue::ambient::isoEpoch(expiry,until) || until<=now || until>now+300)
+      return rejectStart("ticket_expiry");
+    if (!expectedSubscription(doc.as<JsonObjectConst>())) return rejectStart("ticket_scope");
     url_=strdup(url);
     buffer_=static_cast<char*>(heap_caps_malloc(maxFrame+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    if (!url_ || !buffer_) { cleanup(); return false; }
+    if (!url_ || !buffer_) { cleanup(); return rejectStart("ticket_memory"); }
     esp_log_level_set("esp_websocket_client", ESP_LOG_NONE);
     esp_websocket_client_config_t cfg{};
     cfg.uri=url_; cfg.subprotocol="dmdata.v2"; cfg.crt_bundle_attach=esp_crt_bundle_attach;
@@ -60,9 +65,12 @@ class DmdataTransport {
     cfg.ping_interval_sec=10; cfg.pingpong_timeout_sec=60;
     cfg.buffer_size=4096; cfg.task_stack=32768; cfg.network_timeout_ms=8000;
     client_=esp_websocket_client_init(&cfg);
-    if (!client_) { cleanup(); return false; }
+    if (!client_) { cleanup(); return rejectStart("websocket_init"); }
     esp_websocket_register_events(client_,WEBSOCKET_EVENT_ANY,event,this);
-    if (esp_websocket_client_start(client_)!=ESP_OK) { stop(); return false; }
+    if (esp_websocket_client_start(client_)!=ESP_OK) {
+      stop();
+      return rejectStart("websocket_start");
+    }
     return true;
   }
   bool subscribed() const { return subscribed_; }
@@ -96,6 +104,11 @@ class DmdataTransport {
     cleanup();
   }
  private:
+  bool rejectStart(const char* reason) {
+    firstFailure_=reason;
+    latestFailure_=reason;
+    return false;
+  }
   static bool expectedSubscription(JsonObjectConst doc) {
     constexpr const char* classes[]={"eew.warning","eew.forecast","telegram.earthquake"};
     constexpr const char* types[]={"VXSE43","VXSE45","VXSE51","VXSE52","VXSE53","VXSE61","VTSE41","VTSE51","VTSE52"};
