@@ -1881,7 +1881,13 @@ class App {
     bool connecting=false,eligibleBefore=false;
     for(;;){
       uint32_t now=millis();
-      if(generation!=ambientGeneration_){stopSocket();connecting=false;eewConnected_=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false; xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);next=regionAt=snapshotAt=now;failures=0;}
+      if(generation!=ambientGeneration_){
+        // Initial configuration has no subscription to interrupt.
+        if(connecting)eewGap_=true;
+        stopSocket();connecting=false;eewConnected_=false;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false;
+        xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);
+        next=regionAt=snapshotAt=now;failures=0;
+      }
       bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
       if(!eligible){if(connecting){stopSocket();connecting=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();}eewApiPriority_=false;eewConnected_=false;
         if(!eewEnabled_)eewReasonCode_=10;else if(!trusted_)eewReasonCode_=11;else if(!endpoint.configured())eewReasonCode_=12;else if(ambientAuthBlocked_)eewReasonCode_=13;else eewReasonCode_=14;}
@@ -3412,7 +3418,7 @@ class App {
     c.rect(0, y, 6, 45, color);
     if(eewEnabled_){
       home::label(c,24,y+32,c.width()-440,disasterSummary(),25,rgb(0xe6edf4));
-      const char* connection=eewConnected_?(eewGap_?"速報 接続中・未受信区間あり":"速報 受信中"):eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
+      const char* connection=eewConnected_?"速報 受信中":eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
       c.text(c.width()-20,y+31,22,connection,home::muted,true);
     }else c.text(24,y+32,25,disasterSummary(),rgb(0xe6edf4));
 

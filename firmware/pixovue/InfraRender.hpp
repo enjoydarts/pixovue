@@ -4,6 +4,7 @@
 #include "InfraWorldMap.hpp"
 #include "InfraBrandLogos.hpp"
 #include "HomeRender.hpp"
+#include <cstdlib>
 #include <ctime>
 
 
@@ -312,10 +313,14 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     header(c,"サービス稼働","進行中の障害　"+std::to_string(page)+" / "+std::to_string(incidents));
     home::label(c,64,304,690,incident->name,90,ink);
     home::label(c,64,423,690,severityLabel(incident->severity),64,tone);
-    ring(tone);
-    if(!logo)if(const auto* brand=logos::find(incident->id)){logo=brand->png;logoBytes=brand->size;}
-    if(logo&&logoBytes)c.rect(884,216,152,152,rgb(0xe8eef1));
+    if(!logo||!logoBytes)if(const auto* brand=logos::find(incident->id)){
+      logo=brand->png;logoBytes=brand->size;
+      const auto color=rgb(std::strtoul(brand->hex,nullptr,16));
+      // Dark built-in marks need contrast against the navy background.
+      if(54*color.r+183*color.g+19*color.b < 64*256)c.circle({960,292},76,rgb(0x6b8298));
+    }
     if(!logo||!logoBytes||!c.logoPng(896,228,128,logo,logoBytes)){
+      ring(tone);
       c.circle({960,292},118,rgb(0x263b4a));
       c.text(960,333,108,"!",tone,false,true);
     }
