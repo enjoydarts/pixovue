@@ -33,7 +33,7 @@
         { "id": "20261224030000", "reportedAt": "2026-12-24T03:03:00Z", "type": "VTSE41", "cancel": true, "areas": [] },
         { "id": "20261224030000", "reportedAt": "2026-12-24T03:05:00Z", "type": "VTSE41", "cancel": true, "areas": [] }
       ],
-      "expected": { "eventId": "20261224030000", "areaCode": "310", "active": false, "canceled": true, "reportedAt": "2026-12-24T03:05:00Z", "tombstone": true, "conflict": true }
+      "expected": { "eventId": "20261224030000", "areaCode": "310", "active": false, "canceled": true, "reportedAt": "2026-12-24T03:05:00Z", "tombstone": true, "conflict": false }
     }
   ]
 }

@@ -1894,7 +1894,7 @@ class App {
           eewTicketStatus_=result.status;eewTicketError_=result.error;
           if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){eewReasonCode_=8;eewApiPriority_=false;}}
           else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;}
-          if(!connecting)next=millis()+std::max({30000u,backoff(result,failures,60000),result.retryAfter*1000u});
+          if(!connecting)next=millis()+std::max<uint32_t>({30000u,backoff(result,failures,60000),result.retryAfter*1000u});
         }
         if(socket.subscribed()){failures=0;eewApiPriority_=false;}
         if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
@@ -1904,7 +1904,7 @@ class App {
           if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();requestSeismicRecovery();seismicGap_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();requestSeismicRecovery();seismicGap_=true;++disasterRevision_;}}
           xSemaphoreGive(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
-          regionAt=millis()+std::max({ok?240000u:30000u,backoff(result,regionFailures,240000),result.retryAfter*1000u});
+          regionAt=millis()+std::max<uint32_t>({ok?240000u:30000u,backoff(result,regionFailures,240000),result.retryAfter*1000u});
         }
         if(!eewApiPriority_ && (seismicRequested_!=seismicApplied_||static_cast<int32_t>(now-snapshotQuietAt)>=0) && static_cast<int32_t>(now-snapshotAt)>=0){
           const uint32_t request=seismicRequested_.load();
@@ -1923,7 +1923,7 @@ class App {
           }else {++seismicRecoveryFailed_;seismicGap_=true;}
           xSemaphoreGive(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
-          snapshotAt=millis()+std::max({legacy?300000u:60000u,backoff(result,snapshotFailures,60000),result.retryAfter*1000u});
+          snapshotAt=millis()+std::max<uint32_t>({legacy?300000u:60000u,backoff(result,snapshotFailures,60000),result.retryAfter*1000u});
           snapshotQuietAt=millis()+300000;
         }
       }

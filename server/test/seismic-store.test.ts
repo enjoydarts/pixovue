@@ -6,7 +6,7 @@ import { compactTsunamiSnapshotV2, projectLegacyTsunamiCurrent, readGroup, readS
 import { makeEnvelope } from '../src/types.ts';
 import type { TsunamiReport } from '../src/providers/seismic.ts';
 
-const fixture=JSON.parse(readFileSync(new URL('./fixtures/tsunami_cancel_race.json',import.meta.url),'utf8')) as {cases:{name:string;reports:TsunamiReport[];expected:{eventId:string;areaCode:string;active:boolean;canceled:boolean;reportedAt:string;tombstone:boolean}}[]};
+const fixture=JSON.parse(readFileSync(new URL('./fixtures/tsunami_cancel_race.json',import.meta.url),'utf8')) as {cases:{name:string;reports:TsunamiReport[];expected:{eventId:string;areaCode:string;active:boolean;canceled:boolean;reportedAt:string;tombstone:boolean;conflict?:boolean}}[]};
 const now=new Date('2026-12-24T06:00:00Z');
 
 test('shared TS-03 fixtures keep regionless cancellations terminal in either arrival order',()=>{
@@ -14,7 +14,7 @@ test('shared TS-03 fixtures keep regionless cancellations terminal in either arr
     const state=emptySeismicRecovery();for(const report of scenario.reports)mergeTsunami(state,report,now);
     const expected=scenario.expected,area=state.areas.find(item=>item.eventId===expected.eventId&&item.code===expected.areaCode);
     assert.ok(area,scenario.name);assert.equal(area.active,expected.active,scenario.name);assert.equal(area.canceled,expected.canceled,scenario.name);
-    assert.equal(area.reportedAt,expected.reportedAt,scenario.name);assert.equal(state.tombstones.some(item=>item.eventId===expected.eventId),expected.tombstone,scenario.name);
+    assert.equal(area.reportedAt,expected.reportedAt,scenario.name);assert.equal(Boolean(area.conflict),expected.conflict??false,scenario.name);assert.equal(state.tombstones.some(item=>item.eventId===expected.eventId),expected.tombstone,scenario.name);
   }
 });
 
