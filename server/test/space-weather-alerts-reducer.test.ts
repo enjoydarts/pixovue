@@ -111,3 +111,16 @@ test('explicit cancellation remains in bounded recent history after the bulletin
   const rolled=reduceSpaceWeatherAlerts({revision:3,now,feeds:feeds(now),previous:canceled});
   assert.ok(rolled.recent.some(event=>event.lifecycle==='canceled'));
 });
+
+test('NOAA forecast bulletins remain official and display-only', () => {
+  const watch: Bulletin = {
+    id: 'noaa:WATA50:9:1800000000', code: 'WATA50', serial: '9', issuedAt: BASE,
+    family: 'geomagnetic', kind: 'watch', level: 5, summary: 'Synthetic geomagnetic watch',
+  };
+  const snapshot = reduceSpaceWeatherAlerts({revision: 1, now: BASE, feeds: feeds(BASE, [], [], [watch])});
+  assert.equal(snapshot.active.length, 0);
+  const event = snapshot.recent.find((item) => item.lifecycle === 'watch');
+  assert.equal(event?.origin, 'official');
+  assert.equal(event?.kind, 'forecast');
+  assert.equal(event?.notificationEligibleUntil, undefined);
+});

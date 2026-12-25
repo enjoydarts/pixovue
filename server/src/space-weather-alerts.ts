@@ -42,7 +42,8 @@ function officialEvents(rows:Bulletin[],revision:number,now:number):SpaceWeather
     if(!usableTime(item.issuedAt,now))return [];
     const lifecycle:SpaceWeatherLifecycle=item.kind==='cancel'?'canceled':item.kind==='watch'?'watch':item.kind==='warning'?'warning':item.kind==='summary'?'observed':'alert';
     const expired=item.validTo!==undefined&&item.validTo<now;
-    return [{id:eventId('noaa',item.id),revision,family:bulletinFamily(item.family),origin:'official',kind:'published',
+    const kind:SpaceWeatherKind=item.kind==='watch'||item.kind==='warning'?'forecast':'published';
+    return [{id:eventId('noaa',item.id),revision,family:bulletinFamily(item.family),origin:'official',kind,
       lifecycle:expired&&lifecycle!=='canceled'?'expired':lifecycle,level:Math.max(0,Math.min(5,Math.trunc(item.level))),
       eventAt:usableTime(item.eventAt,now)?item.eventAt:item.issuedAt,issuedAt:item.issuedAt,
       ...(usableTime(item.eventAt,now)?{evidenceAt:item.eventAt}:{}),summaryJa:clean(item.summary,220),

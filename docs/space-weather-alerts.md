@@ -70,7 +70,7 @@ On a Workers Paid account with spare included quotas, these request and row coun
 
 ### Validation and release gates
 
-The candidate has passed the Worker type check, 314 server tests, two local D1 tests, and the firmware host tests. The D1 replay covers competing collectors, an expired lease, stale reads, 304 handling and 429 backoff. Firmware screenshots use synthetic data in both RGB888 and RGB565. The reTerminal serial command `SPACEWEATHERSTATUS` reports the snapshot and chime status.
+The candidate has passed the Worker type check, server tests, two local D1 tests, and the firmware host tests. The D1 replay covers competing collectors, an expired lease, stale reads, 304 handling and 429 backoff. Firmware screenshots use synthetic data in both RGB888 and RGB565. The reTerminal serial command `SPACEWEATHERSTATUS` reports the snapshot and chime status.
 
 Before enabling the feature on a device, compare the same synthetic earthquake and tsunami sequences on baseline and candidate firmware. The 24-hour device soak, 7-day shadow run or equivalent recurrence replay, end-to-end timing, and measured production cost remain release gates. The initial version uses a short synthesized cue. Japanese spoken notices need a distributable voice asset and hardware validation. Per-family notification settings and a full correction archive remain follow-up work.
 
