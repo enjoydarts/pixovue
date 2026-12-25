@@ -28,8 +28,8 @@ function normalizeFeed(feed:AlertFeed,value:unknown,now:number):{rows:Bulletin[]
   const normalized=normalizeObservations(feed,value,now);if(!normalized)return null;
   const rows=normalized.slice(-280);
   const observedAt=rows.filter(row=>row.kind==='observed'||row.kind==='published').reduce<number|null>((latest,row)=>latest===null?row.at:Math.max(latest,row.at),null);
-  const issuedAt=rows.filter(row=>row.kind==='forecast'||row.kind==='estimated').reduce<number|null>((latest,row)=>latest===null?row.at:Math.max(latest,row.at),null);
-  return {rows,complete:true,observedAt,issuedAt};
+  // The observation products provide forecast validity times, not issuance times.
+  return {rows,complete:true,observedAt,issuedAt:null};
 }
 
 async function boundedBody(response:Response,cap:number):Promise<string>{

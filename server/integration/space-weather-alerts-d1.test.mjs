@@ -31,9 +31,14 @@ const bodies = {
   scales: {
     0: { DateStamp: '2026-12-25', TimeStamp: '11:59:00',
       R: { Scale: '3' }, S: { Scale: '0' }, G: { Scale: '3' } },
+    1: { DateStamp: '2026-12-27', TimeStamp: '12:00:00',
+      R: { MinorProb: '20', MajorProb: '5' }, S: { Prob: '10' }, G: { Scale: '4' } },
   },
   protons: [{ time_tag: '2026-12-25T11:59:00Z', energy: '>=10 MeV', flux: 2 }],
-  kp: [{ time_tag: '2026-12-25T11:00:00Z', kp: 7, observed: 'observed' }],
+  kp: [
+    { time_tag: '2026-12-25T11:00:00Z', kp: 7, observed: 'observed' },
+    { time_tag: '2026-12-27T11:00:00Z', kp: 6, observed: 'predicted' },
+  ],
 };
 
 test('fixture and disabled responses use the existing device authentication', async () => {
@@ -108,6 +113,11 @@ test('D1 leases, conditional polling and stale authenticated snapshots use the r
     assert.equal(snapshot.revision, 1);
     assert.equal(snapshot.synthetic, false);
     assert.ok(snapshot.active.some((event) => event.family === 'geomagnetic' && event.origin === 'official'));
+    for (const source of ['noaa-scales', 'noaa-kp']) {
+      const health = snapshot.sourceHealth.find((item) => item.source === source);
+      assert.ok(health, source);
+      assert.equal(Object.hasOwn(health, 'issueAt'), false, `${source} forecast validity is not an issue time`);
+    }
     assert.equal((await handle(request({ 'If-None-Match': etag }), env, later(1))).status, 304);
     assert.deepEqual(await readControl(), afterFirst);
 
