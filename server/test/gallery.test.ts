@@ -96,6 +96,33 @@ test('deduplicates equivalent works across providers, balances providers, valida
   });
 });
 
+test('selects fine art first and uses available provider diversity before repeating a source',()=>{
+  const candidates=[
+    candidate('met','painting-a','Landscape at Dusk'),
+    candidate('met','painting-b','Portrait in Blue'),
+    candidate('met','painting-c','Garden with a Bridge'),
+    {...candidate('aic','history-a','Railway Station'),category:'time-travel' as const},
+    {...candidate('cleveland','nature-a','Botanical Study'),category:'natural-history' as const},
+    {...candidate('europeana','map-a','Chart of the Coast'),category:'historical-atlas' as const},
+  ];
+  const selected=selectArtwork(candidates,'provider-diversity',5,2);
+  assert.equal(selected[0]?.category,'fine-art');
+  assert.equal(selected.filter(work=>work.category==='fine-art').length,2);
+  assert.deepEqual(new Set(selected.map(work=>work.provider)),new Set(['met','aic','cleveland','europeana']));
+  assert.equal(selected.length,5);
+});
+
+test('does not force a fine-art quota when no eligible fine-art candidates exist',()=>{
+  const candidates=[
+    {...candidate('met','history-a','Old Station'),category:'time-travel' as const},
+    {...candidate('aic','history-b','Historic Square'),category:'time-travel' as const},
+  ];
+  const selected=selectArtwork(candidates,'no-fine-art',5,2);
+  assert.equal(selected.length,2);
+  assert.ok(selected.every(work=>work.category==='time-travel'));
+  assert.deepEqual(new Set(selected.map(work=>work.provider)),new Set(['met','aic']));
+});
+
 test('encodes only bounded public source links into a QR module stream',()=>{
   const url='https://github.com/enjoydarts/pixovue';
   const qr=gallerySourceQr(url);
@@ -169,7 +196,7 @@ test('imports eligible work, caches catalog and pinned lookup, and isolates prov
     calls++;
     const url=new URL(String(input));
     if(url.hostname==='api.artic.edu')return Response.json({data:[
-      {id:101,title:'Synthetic artwork',image_id:'12345678-abcd',is_public_domain:true,artist_title:'Synthetic Artist',date_display:'1890'},
+      {id:101,title:'Synthetic artwork',image_id:'12345678-abcd',is_public_domain:true,artwork_type_title:'Painting',artist_title:'Synthetic Artist',date_display:'1890'},
       {id:102,title:'Closed rights',image_id:'12345678-abce',is_public_domain:false},
     ]});
     if(url.hostname==='www.artic.edu')return new Response(bytes,{headers:{'content-type':'image/jpeg'}});
@@ -220,6 +247,41 @@ test('imports eligible work, caches catalog and pinned lookup, and isolates prov
   assert.equal(calls,callsBeforeRestore+1);
   assert.ok((await readGallery(env,detail,expired,fetcher)).payload);
   assert.equal(calls,callsBeforeRestore+1);
+});
+
+test('mixed catalog keeps works from multiple valid providers when one provider image fails',async()=>{
+  const {db,bucket}=storage();
+  const [metBytes,clevelandBytes]=await Promise.all([sample(0),sample(1)]);
+  const fetcher:typeof fetch=async input=>{
+    const url=new URL(String(input));
+    if(url.hostname==='api.artic.edu')return Response.json({data:[{
+      id:701,title:'AIC painting fixture',image_id:'aic-image',is_public_domain:true,
+      artwork_type_title:'Painting',artist_title:'AIC Artist',date_display:'1890',
+    }]});
+    if(url.hostname==='www.artic.edu')return new Response('image unavailable',{status:503});
+    if(url.hostname==='collectionapi.metmuseum.org'&&url.pathname.endsWith('/search'))
+      return Response.json({objectIDs:[702]});
+    if(url.hostname==='collectionapi.metmuseum.org')return Response.json({
+      objectID:702,title:'Met painting fixture',objectName:'Painting',classification:'Paintings',
+      medium:'Oil on canvas',isPublicDomain:true,artistDisplayName:'Met Artist',objectDate:'1891',
+      primaryImageSmall:'https://images.metmuseum.org/CRDImages/aa/web-large/met-fixture.jpg',
+    });
+    if(url.hostname==='images.metmuseum.org')return new Response(metBytes,{headers:{'content-type':'image/jpeg'}});
+    if(url.hostname==='openaccess-api.clevelandart.org')return Response.json({data:[{
+      id:703,title:'Cleveland painting fixture',type:'Painting',creation_date:'1892',share_license_status:'CC0',
+      creators:[{description:'Cleveland Artist'}],images:{web:{url:'https://openaccess-cdn.clevelandart.org/703/web.jpg',width:400,height:250}},
+    }]});
+    if(url.hostname==='openaccess-cdn.clevelandart.org')return new Response(clevelandBytes,{headers:{'content-type':'image/jpeg'}});
+    return new Response(null,{status:503});
+  };
+  const selection=gallerySelection(new URLSearchParams('theme=mixed&providers=aic,met,cleveland'))!;
+  const result=await readGallery({DB:db,GALLERY_IMAGES:bucket,PIXOVUE_GALLERY_ENABLED:'true'},selection,now,fetcher);
+  const payload=result.payload as typeof fixture.payload;
+  assert.ok(payload);
+  assert.ok(payload.artworks.length>=2);
+  assert.ok(payload.artworks.some(work=>work.provider==='met'));
+  assert.ok(payload.artworks.some(work=>work.provider==='cleveland'));
+  assert.ok(payload.artworks.every(work=>work.provider!=='aic'));
 });
 
 test('backs off recovery, rejects a changed image, and prunes older work sources',async()=>{

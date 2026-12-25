@@ -24,14 +24,40 @@ test("AIC includes only records affirmatively marked public domain", async () =>
   const aic = provider("aic");
   const candidate = {
     id: 17, title: "Synthetic painting", image_id: "synthetic-image", is_public_domain: true,
-    artist_title: "Synthetic artist", date_display: "1890",
+    artist_title: "Synthetic artist", date_display: "1890", artwork_type_title: "Painting",
   };
-  const fetcher: typeof fetch = async () => response({ data: [candidate, { ...candidate, id: 18, is_public_domain: false }] });
+  const fetcher: typeof fetch = async () => response({ data: [candidate, { ...candidate, id: 18, is_public_domain: false },
+    { ...candidate, id: 19, title: "The Art of Painting", artwork_type_title: "Ceramic" },
+    { ...candidate, id: 20, title: "Painting catalogue", artwork_type_title: "Book" }] });
   const works = await aic.search(query, fetcher);
   assert.equal(works.length, 1);
   assert.equal(works[0]?.provider, "aic");
   assert.equal(works[0]?.rights?.identifier, "PD");
   assert.equal(works[0]?.image.url, "https://www.artic.edu/iiif/2/synthetic-image/full/843,/0/default.jpg");
+});
+
+test("AIC Fine Art accepts controlled visual-art types and rejects non-artwork media", async () => {
+  const aic = provider("aic");
+  let requestedUrl = "";
+  const base = { image_id: "fixture-image", is_public_domain: true, date_display: "1900" };
+  const fetcher: typeof fetch = async (input) => {
+    requestedUrl = String(input);
+    return response({ data: [
+      { ...base, id: 1, title: "Painting", artwork_type_title: "Painting" },
+      { ...base, id: 2, title: "Etching", artwork_type_title: "Print" },
+      { ...base, id: 3, title: "The Art of Painting", artwork_type_title: "Ceramic" },
+      { ...base, id: 4, title: "Painting catalogue", artwork_type_title: "Book" },
+      { ...base, id: 5, title: "Watercolor study", artwork_type_title: null, classification_titles: ["Watercolors"],
+        thumbnail: { width: 4800, height: 6400 } },
+      { ...base, id: 6, title: "Ceramic painting plaque", artwork_type_title: null, classification_title: "Ceramics" },
+    ] });
+  };
+  const works = await aic.search(query, fetcher);
+  assert.deepEqual(works.map((work) => work.providerId), ["1", "2", "5"]);
+  assert.equal(works[2]?.image.url, "https://www.artic.edu/iiif/2/fixture-image/full/600,/0/default.jpg");
+  const fields = new URL(requestedUrl).searchParams.get("fields") ?? "";
+  assert.equal(fields.includes("artwork_type_title"), true);
+  assert.equal(fields.includes("classification_titles"), true);
 });
 
 test("Met skips failed individual objects and requires explicit public domain plus approved image host", async () => {
@@ -41,15 +67,42 @@ test("Met skips failed individual objects and requires explicit public domain pl
     request += 1;
     if (request === 1) return response({ objectIDs: [101, 102, 103] });
     if (request === 2) return new Response("unavailable", { status: 503 });
-    if (request === 3) return response({ objectID: 102, title: "Synthetic work", isPublicDomain: true,
+    if (request === 3) return response({ objectID: 102, title: "Synthetic work", isPublicDomain: true, objectName: "Painting",
       primaryImageSmall: "https://images.metmuseum.org/CRDImages/aa/web-large/synthetic.jpg", objectURL: "ignored" });
-    return response({ objectID: 103, title: "Bad host", isPublicDomain: true,
+    return response({ objectID: 103, title: "Bad host", isPublicDomain: true, objectName: "Painting",
       primaryImageSmall: "https://evil.example/synthetic.jpg" });
   };
   const works = await met.search(query, fetcher);
   assert.equal(works.length, 1);
   assert.equal(works[0]?.providerId, "102");
   assert.equal(works[0]?.rights?.identifier, "PD");
+});
+
+test("Met Fine Art searches the painting department and rejects title-only matches and facsimiles", async () => {
+  const met = provider("met");
+  const requested: string[] = [];
+  const fixtures: Record<number, unknown> = {
+    201: { objectID: 201, title: "The Art of Painting", isPublicDomain: true,
+      objectName: "Figurine", classification: "Ceramics-Porcelain", medium: "Hard-paste porcelain",
+      primaryImageSmall: "https://images.metmuseum.org/CRDImages/aa/web-large/porcelain.jpg" },
+    202: { objectID: 202, title: "Facsimile painting of an ancient tomb", isPublicDomain: true,
+      objectName: "Facsimile", classification: "Egyptian Art", medium: "Paper",
+      primaryImageSmall: "https://images.metmuseum.org/CRDImages/aa/web-large/facsimile.jpg" },
+    203: { objectID: 203, title: "Scroll Painting of Horse", isPublicDomain: true,
+      objectName: "Scroll painting", classification: "Asian Art", medium: "Ink on paper",
+      primaryImageSmall: "https://images.metmuseum.org/CRDImages/aa/web-large/scroll.jpg" },
+  };
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    requested.push(url.href);
+    if (url.pathname.endsWith("/search")) return response({ objectIDs: [201, 202, 203] });
+    return response(fixtures[Number(url.pathname.split("/").pop())]);
+  };
+  const works = await met.search(query, fetcher);
+  assert.deepEqual(works.map((work) => work.providerId), ["203"]);
+  const search = new URL(requested[0]!);
+  assert.equal(search.searchParams.has("medium"), false);
+  assert.equal(search.searchParams.get("departmentId"), "11");
 });
 
 test("Met propagates throttling instead of hiding a provider-level 429", async () => {

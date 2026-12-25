@@ -73,7 +73,9 @@ export function normalizeArtwork(raw:GalleryCandidate,provider:GalleryProvider):
   };
 }
 const identity=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
-export function workKey(work:GalleryCandidate):string {
+type ArtworkIdentity=Pick<GalleryCandidate,'provider'|'providerId'|'title'|'creator'|'creatorJa'|'creationDateStart'|'creationDate'>;
+type RankableArtwork=ArtworkIdentity&Pick<GalleryCandidate,'titleJa'|'institution'|'country'|'category'>;
+export function workKey(work:ArtworkIdentity):string {
   const title=identity(work.title), creator=identity(work.creator??work.creatorJa??'');
   const year=work.creationDateStart??work.creationDate?.match(/\b\d{3,4}\b/u)?.[0];
   return title.length>=5&&creator.length>=3&&year!==undefined ? [title,creator,year].join('/') : work.provider+'/'+work.providerId;
@@ -83,23 +85,30 @@ const scatter=(text:string)=>{
   for(const c of text)hash=Math.imul(hash^c.codePointAt(0)!,16777619);
   return hash>>>0;
 };
-export function selectArtwork(candidates:GalleryCandidate[],seed:string,count:number):GalleryCandidate[] {
+export function selectArtwork<T extends RankableArtwork>(candidates:readonly T[],seed:string,count:number,minimumFineArt=0):T[] {
   const pool=candidates.map(work=>({
     work,key:workKey(work),tie:scatter(seed+'/'+work.provider+'/'+work.providerId),
     score:Number(Boolean(work.creator))+Number(Boolean(work.creationDate))+Number(Boolean(work.institution))+Number(Boolean(work.titleJa)),
   }));
-  const seen=new Set<string>(),weights=new Map<string,number>(),out:GalleryCandidate[]=[];
-  const features=(w:GalleryCandidate)=>[
+  const artTarget=Math.min(count,minimumFineArt,
+    new Set(pool.filter(item=>item.work.category==='fine-art').map(item=>item.key)).size);
+  const seen=new Set<string>(),weights=new Map<string,number>(),out:T[]=[];
+  let fineArtCount=0;
+  const providerCount=(work:T)=>weights.get('p:'+work.provider)??0;
+  const features=(w:T)=>[
     'p:'+w.provider,'t:'+w.category,...(w.creator?['a:'+identity(w.creator)]:[]),
     ...(w.country?['c:'+identity(w.country)]:[]),...(w.creationDateStart!==undefined?['d:'+Math.floor(w.creationDateStart/50)]:[]),
   ];
   const score=(item:typeof pool[number])=>features(item.work).reduce((s,k)=>s-(weights.get(k)??0)*(k.startsWith('p:')?5:2),item.score);
   while(out.length<count&&pool.length){
-    pool.sort((a,b)=>score(b)-score(a)||a.tie-b.tie);
+    const artDue=fineArtCount<artTarget&&(out.length===0||count-out.length<=artTarget-fineArtCount);
+    pool.sort((a,b)=>(artDue?Number(b.work.category==='fine-art')-Number(a.work.category==='fine-art'):0)
+      ||providerCount(a.work)-providerCount(b.work)||score(b)-score(a)||a.tie-b.tie);
     const entry=pool.shift()!;
     if(seen.has(entry.key))continue;
     seen.add(entry.key);
     out.push(entry.work);
+    if(entry.work.category==='fine-art')fineArtCount++;
     for(const key of features(entry.work))weights.set(key,(weights.get(key)??0)+1);
   }
   return out;

@@ -95,6 +95,30 @@ function getYearFilter(query: GalleryQuery, start?: number, end?: number): boole
     && (query.dateTo === undefined || start === undefined || start <= query.dateTo);
 }
 
+// Fine Art is a visual-art theme, so matching the word "painting" in a title or
+// description is insufficient. Keep this deliberately based on each museum's
+// controlled object/work type rather than free-text metadata.
+function fineArtType(value: unknown): boolean {
+  const type = string(value)?.toLowerCase().replace(/[._-]+/gu, " ").trim();
+  if (!type) return false;
+  return /\b(?:paintings?|drawings?|prints?|sculptures?|watercolou?rs?|etchings?|lithographs?|engravings?|woodcuts?|reliefs?)\b/u.test(type);
+}
+
+function metFineArtObject(object: JsonObject): boolean {
+  const objectName = string(object.objectName);
+  const classification = string(object.classification);
+  const medium = string(object.medium);
+  const kind = objectName?.toLowerCase() ?? "";
+  const classText = classification?.toLowerCase() ?? "";
+  const mediumText = medium?.toLowerCase() ?? "";
+  // The API's objectName describes physical object type. Require a supported
+  // type and reject facsimiles/reproductions even when their title says painting.
+  if (/\b(?:facsimile|reproduction|replica|ceramic|porcelain|pottery)\b/u.test(`${kind} ${classText} ${mediumText}`)) return false;
+  return fineArtType(objectName)
+    || /\b(?:paintings?|drawings?|prints?|sculpture|etchings?|lithographs?|engravings?|woodcuts?)\b/u.test(kind)
+    || /\b(?:paintings?|drawings?|prints?|sculpture|etchings?|lithographs?|engravings?|woodcuts?)\b/u.test(classText);
+}
+
 function EuropeanaProvider(apiKey: string): GalleryProvider {
   const imageHosts = ["api.europeana.eu"] as const;
   return {
@@ -171,7 +195,7 @@ const articProvider: GalleryProvider = {
     url.searchParams.set("limit", String(limit));
     const term = queryText(query, AIC_THEME_TERMS[query.theme]);
     url.searchParams.set("q", term);
-    url.searchParams.set("fields", "id,title,image_id,artist_title,date_display,place_of_origin,artwork_type_title,classification_title,department_title,is_public_domain,thumbnail");
+    url.searchParams.set("fields", "id,title,image_id,artist_title,date_display,place_of_origin,artwork_type_title,classification_title,classification_titles,department_title,is_public_domain,thumbnail");
     const root = record(await json(fetcher, url, {
       "AIC-User-Agent": "Pixovue Gallery (https://github.com/enjoydarts/pixovue)",
     }));
@@ -179,17 +203,24 @@ const articProvider: GalleryProvider = {
     const result: GalleryCandidate[] = [];
     for (const value of data) {
       const item = record(value);
-      if (!item || item.is_public_domain !== true) continue;
+      const artworkClassifications = [...strings(item?.classification_title), ...strings(item?.classification_titles)];
+      if (!item || item.is_public_domain !== true
+        || (query.theme === "fine-art" && !fineArtType(item.artwork_type_title) && !artworkClassifications.some(fineArtType))) continue;
       const imageId = string(item.image_id);
       const id = Number(item.id);
       const title = string(item.title);
       if (!imageId || !Number.isSafeInteger(id) || !title) continue;
-      const thumbnail = record(item.thumbnail);
-      if (thumbnail && !withinDeviceLimits(thumbnail.width, thumbnail.height)) continue;
       const date = string(item.date_display);
       const range = years(date);
       if (!getYearFilter(query, range.start, range.end)) continue;
-      const imageUrl = safeImageUrl(`https://www.artic.edu/iiif/2/${encodeURIComponent(imageId)}/full/843,/0/default.jpg`, this.imageHosts);
+      // The thumbnail metadata describes the source image, not its resized IIIF
+      // rendition. Bound the requested width for tall images as well.
+      const thumbnail = record(item.thumbnail);
+      const sourceWidth = Number(thumbnail?.width), sourceHeight = Number(thumbnail?.height);
+      const displayWidth = sourceWidth > 0 && sourceHeight > 0
+        ? Math.max(1, Math.min(843, Math.floor(800 * sourceWidth / sourceHeight)))
+        : 843;
+      const imageUrl = safeImageUrl(`https://www.artic.edu/iiif/2/${encodeURIComponent(imageId)}/full/${displayWidth},/0/default.jpg`, this.imageHosts);
       if (!imageUrl) continue;
       result.push({
         provider: "aic", providerId: String(id), title, creator: string(item.artist_title),
@@ -225,6 +256,13 @@ const metProvider: GalleryProvider = {
     const scanLimit = Math.min(25, limit * 5);
     const url = new URL(MET_SEARCH);
     url.searchParams.set("q", queryText(query, MET_THEME_TERMS[query.theme]));
+    // "Painting" alone also matches the subject of objects in other departments.
+    // Use European Paintings for the general Fine Art search and keep exhibition
+    // queries broad so artist, date and topic constraints still apply.
+    if (query.theme === "fine-art" && !query.search && !query.author
+        && query.dateFrom === undefined && query.dateTo === undefined) {
+      url.searchParams.set("departmentId", "11");
+    }
     url.searchParams.set("hasImages", "true");
     url.searchParams.set("offset", String((positiveInt(query.page, 1, 100) - 1) * scanLimit));
     url.searchParams.set("limit", String(scanLimit));
@@ -241,7 +279,7 @@ const metProvider: GalleryProvider = {
         if (error instanceof SourceError && error.status === 429) throw error;
         continue;
       }
-      if (!object || object.isPublicDomain !== true) continue;
+      if (!object || object.isPublicDomain !== true || (query.theme === "fine-art" && !metFineArtObject(object))) continue;
       const title = string(object.title);
       const imageUrl = safeImageUrl(object.primaryImageSmall || object.primaryImage, this.imageHosts);
       if (!title || !imageUrl) continue;
