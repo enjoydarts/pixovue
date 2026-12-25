@@ -6,6 +6,7 @@ namespace {
 using namespace pixovue;
 using namespace pixovue::spacehome;
 constexpr int64_t now = 1'800'000'000;
+const scenedata::SpaceWeather emptySpaceWeather{};
 void feed(spacealert::Snapshot& s, const char* name) {
   auto& h=s.sources[s.sourceCount++]; std::strncpy(h.source,name,sizeof(h.source)-1);
   std::strcpy(h.state,"fresh"); h.lastSuccessAt=now; h.observedAt=now;
@@ -35,7 +36,7 @@ int main() {
     assert(m.primary.family==Family::Geomagnetic && m.primary.origin==Origin::Observed && m.primary.tier==0); }
   // H02: capped recent history does not invalidate a fresh active official alert.
   { spacealert::Snapshot s{}; setup(s,false,true); event(s,"flare-x2","flare",2,spacealert::Origin::Official);
-    Focus f{}; auto m=run({},&s,f); assert(m.primary.family==Family::Flare && m.primary.origin==Origin::Official);
+    Focus f{}; auto m=run(emptySpaceWeather,&s,f); assert(m.primary.family==Family::Flare && m.primary.origin==Origin::Official);
     assert(m.primary.tier==2 && std::strstr(m.footerRight,"一部未確認")); }
   // H03: forecast-only entries are ignored as active evidence.
   { spacealert::Snapshot s{}; setup(s); event(s,"future-g4","geomagnetic",4,spacealert::Origin::Official,spacealert::Kind::Forecast);
@@ -51,18 +52,18 @@ int main() {
   // The other official family at the same tier does not displace valid focus.
   { spacealert::Snapshot s{}; setup(s);
     event(s,"radiation-a","radiation",2,spacealert::Origin::Derived,spacealert::Kind::Observed,spacealert::Lifecycle::Observed);
-    Focus f{}; assert(run({},&s,f,1000).primary.family==Family::Radiation);
+    Focus f{}; assert(run(emptySpaceWeather,&s,f,1000).primary.family==Family::Radiation);
     event(s,"geomagnetic-a","geomagnetic",2,spacealert::Origin::Official);
-    assert(run({},&s,f,2000).primary.family==Family::Radiation);
-    assert(run({},&s,f,62'000).primary.family==Family::Geomagnetic);
+    assert(run(emptySpaceWeather,&s,f,2000).primary.family==Family::Radiation);
+    assert(run(emptySpaceWeather,&s,f,62'000).primary.family==Family::Geomagnetic);
     event(s,"radio-a","radio",2,spacealert::Origin::Official);
-    assert(run({},&s,f,125'000).primary.family==Family::Geomagnetic);
+    assert(run(emptySpaceWeather,&s,f,125'000).primary.family==Family::Geomagnetic);
     event(s,"radio-b","radio",4,spacealert::Origin::Official);
-    const auto raised=run({},&s,f,126'000);
+    const auto raised=run(emptySpaceWeather,&s,f,126'000);
     assert(raised.primary.family==Family::Radio&&raised.primary.tier==4); }
   // H06: highest event in a family wins and keeps the event key.
   { spacealert::Snapshot s{}; setup(s); event(s,"low","flare",1,spacealert::Origin::Official);
-    event(s,"high","flare",3,spacealert::Origin::Official); Focus f{}; auto m=run({},&s,f);
+    event(s,"high","flare",3,spacealert::Origin::Official); Focus f{}; auto m=run(emptySpaceWeather,&s,f);
     assert(m.primary.tier==3 && !std::strcmp(m.primary.eventKey,"high")); }
   { spacealert::Snapshot s{}; setup(s); event(s,"gen-a","geomagnetic",3,spacealert::Origin::Official);
     auto& live=s.active[0];
@@ -76,7 +77,7 @@ int main() {
     auto& unmatched=s.active[2];
     event(s,"unverified-ionosphere","ionosphere",5,spacealert::Origin::Official);
     std::strcpy(unmatched.summaryJa,"未確認の国内参考値");
-    Focus f{}; const auto m=run({},&s,f);
+    Focus f{}; const auto m=run(emptySpaceWeather,&s,f);
     assert(m.primary.family==Family::Radiation&&m.primary.level==4);
     assert(m.rows[4].state==ValueState::Unknown); }
   { spacealert::Snapshot s{}; setup(s);
@@ -84,7 +85,7 @@ int main() {
     event(s,"radio","radio",3,spacealert::Origin::Official);
     std::strcpy(s.active[0].correlationId,"same-episode");
     std::strcpy(s.active[1].correlationId,"same-episode");
-    Focus f{}; const auto m=run({},&s,f);
+    Focus f{}; const auto m=run(emptySpaceWeather,&s,f);
     assert(m.rows[0].state==ValueState::Current&&m.rows[2].state==ValueState::Current);
     assert(std::strstr(m.footerRight,"1件")); }
   // H07: negative Bz stays signed; Kp chart filters old points and masks forecast points.
