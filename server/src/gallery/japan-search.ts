@@ -122,7 +122,8 @@ function candidate(value: unknown, theme: GalleryTheme): GalleryCandidate | unde
 export function japanSearchProvider(): GalleryProvider {
   return {
     id: "japan-search",
-    imageHosts: [IMAGE_HOST],
+    // TFAM's API links redirect to the same museum's canonical host.
+    imageHosts: [IMAGE_HOST, "fujibi.or.jp"],
     async search(query: GalleryQuery, fetcher: typeof fetch): Promise<GalleryCandidate[]> {
       const limit = boundedInt(query.limit, 5, 8);
       const page = boundedInt(query.page, 1, 50);

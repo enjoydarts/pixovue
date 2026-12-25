@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { downloadGalleryImage } from "../src/gallery/assets.ts";
+import { galleryFixture, galleryFixtureImage } from "../src/gallery/fixture.ts";
 import { japanSearchProvider } from "../src/gallery/japan-search.ts";
 import type { GalleryQuery } from "../src/gallery/model.ts";
 
@@ -94,4 +96,19 @@ test("Japan Search validates optional year and author filters", async () => {
   const work = cc0Item({ temporal: ["1890年"] });
   const works = await provider.search({ ...query, author: "unrelated", dateFrom: 1900 }, async () => response([work]));
   assert.deepEqual(works, []);
+});
+
+test("TFAM image retrieval follows the canonical museum host only", async () => {
+  const provider=japanSearchProvider();
+  const path="/assets/images/artwork/500x500/01232.jpg";
+  const id=galleryFixture(new Date("2026-12-25T00:00:00Z")).payload!.artworks[0]!.image.id;
+  const image=await downloadGalleryImage(`https://www.fujibi.or.jp${path}`,provider.imageHosts,async input=>{
+    const url=new URL(String(input));
+    if(url.hostname==="www.fujibi.or.jp")return new Response(null,{status:301,headers:{Location:`https://fujibi.or.jp${path}`}});
+    assert.equal(url.href,`https://fujibi.or.jp${path}`);
+    return galleryFixtureImage(id)!;
+  });
+  assert.equal(image?.width,400);
+  assert.equal(await downloadGalleryImage(`https://www.fujibi.or.jp${path}`,provider.imageHosts,async()=>
+    new Response(null,{status:301,headers:{Location:`https://fujibi.or.jp.evil.example${path}`}})),null);
 });
