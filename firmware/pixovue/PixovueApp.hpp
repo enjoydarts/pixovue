@@ -5397,7 +5397,18 @@ class App {
             }
           }
           else if(scene==SceneId::AirQuality){static const scenedata::AirQuality empty{};if(homeDetail_.activeFor(scene))scenerender::air(canvas,air?*air:empty,airUi_,epoch,dark);else scenerender::airHome(canvas,air?*air:empty,airUi_,epoch,dark,disasterBanner_);}
-          else {static const scenedata::SpaceWeather empty{};static const spacealert::Snapshot emptyAlerts{};spacealert::Snapshot alertView=alerts?*alerts:emptyAlerts;if(!alertSettings.pollingEnabled){alertView.valid=true;alertView.coverage=spacealert::Coverage::Disabled;}else if(!spaceAlertsDecoded_)alertView.coverage=spacealert::Coverage::Unknown;if(homeDetail_.activeFor(scene))scenerender::space(canvas,space?*space:empty,spaceUi_,epoch,dark,&alertView);else scenerender::spaceHome(canvas,space?*space:empty,spaceUi_,epoch,dark,disasterBanner_,&alertView);}
+          else {
+            static const scenedata::SpaceWeather emptySpace{};
+            static const spacealert::Snapshot emptyAlerts{};
+            const auto& dataSpace=space?*space:emptySpace;
+            const auto* alertView=alertSettings.pollingEnabled&&alerts?alerts.get():&emptyAlerts;
+            // The immutable snapshot lives in PSRAM. Carry only presentation state on the UI stack.
+            auto coverage=alertView->coverage;
+            if(!alertSettings.pollingEnabled)coverage=spacealert::Coverage::Disabled;
+            else if(!spaceAlertsDecoded_)coverage=spacealert::Coverage::Unknown;
+            if(homeDetail_.activeFor(scene))scenerender::space(canvas,dataSpace,spaceUi_,epoch,dark,alertView,coverage);
+            else scenerender::spaceHome(canvas,dataSpace,spaceUi_,epoch,dark,disasterBanner_,alertView,coverage);
+          }
           lastSolarBucket_=epoch/300;
           renderedView_=sceneName(scene);
 

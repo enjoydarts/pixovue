@@ -108,7 +108,20 @@ if [ "$phase" = after ]; then
   mkdir -p "$root/settings" "$root/quake" "$root/$phase/artwork"
   if [ -f "$source/SpaceAlertRender.hpp" ]; then
     mkdir -p "$root/$phase/space-alerts"
-    "$preview" tests/fixtures/space-weather "$root/$phase/space-alerts" --space-alerts
+    space_fixture=tests/fixtures/space-weather
+    if [ -f "$source/NictPublicData.hpp" ]; then
+      space_fixture="$root/fixtures/space-alerts"
+      mkdir -p "$space_fixture"
+      node --input-type=module - "$space_fixture" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+import { nictPublicSnapshot } from './server/src/nict-public-sources.ts';
+const fixture = JSON.parse(readFileSync('tests/fixtures/space-weather/alerts.json', 'utf8'));
+if (!fixture.synthetic) throw new Error('Expected a synthetic space weather snapshot');
+fixture.nict = nictPublicSnapshot(true, fixture.snapshotAt);
+writeFileSync(process.argv[2] + '/alerts.json', JSON.stringify(fixture));
+JS
+    fi
+    "$preview" "$space_fixture" "$root/$phase/space-alerts" --space-alerts
   fi
   "$preview" - "$root/quake" --quake
   python3 tools/ui-audit-trace.py "$root/quake" "$root/quake-candidates.csv"

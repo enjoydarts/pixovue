@@ -26,5 +26,6 @@ if [ -d "$src/space-alerts" ]; then
   cp "$src/space-alerts/space-weather-alerts-light-rgb888.png" "$dest/space-weather-alerts.png"
   cp "$src/space-alerts/space-weather-history-light-rgb888.png" "$dest/space-weather-history.png"
   cp "$src/space-alerts/space-weather-interrupt-light-rgb888.png" "$dest/space-weather-interrupt.png"
+  cp "$src/space-alerts/space-weather-nict-light-rgb888.png" "$dest/space-weather-nict.png"
 fi
 cp build/ui-audit/settings/12.png "$dest/settings.png"

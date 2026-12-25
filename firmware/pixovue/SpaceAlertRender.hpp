@@ -54,11 +54,11 @@ inline const char* lifecycleLabel(Lifecycle s) {
   }
   return "未確認";
 }
-inline void header(Canvas& c, const controls::Palette& p, const Snapshot& s, const char* title) {
+inline void header(Canvas& c, const controls::Palette& p, const Snapshot& s, Coverage coverage, const char* title) {
   c.rect(48, 132, 1184, 54, p.panel);
   c.text(72, 167, 26, title, p.ink);
-  c.text(1208, 165, 20, coverageLabel(s.valid ? s.coverage : Coverage::Unknown),
-         s.valid && s.coverage == Coverage::Fresh ? home::info : home::caution, true);
+  c.text(1208, 165, 20, coverageLabel(s.valid ? coverage : Coverage::Unknown),
+         s.valid && coverage == Coverage::Fresh ? home::info : home::caution, true);
   c.text(72, 206, 17, "最終取得 " + localTime(s.revision ? s.snapshotAt : 0), p.muted);
   if (s.synthetic) c.text(1208, 206, 17, "合成データ", home::caution, true);
 }
@@ -88,12 +88,12 @@ inline void eventCard(Canvas& c, const controls::Palette& p, const Event& e, int
   home::label(c, x + 18, y + 88, w - 36,
               provenance + (e.origin == Origin::Official ? "発表 " : "観測 ") + localTime(at), 16, p.muted);
 }
-inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, bool history) {
-  header(c, p, s, history ? "速報履歴" : "宇宙天気速報");
-  if (s.valid && s.coverage == Coverage::Unknown)
+inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, Coverage coverage, bool history) {
+  header(c, p, s, coverage, history ? "速報履歴" : "宇宙天気速報");
+  if (s.valid && coverage == Coverage::Unknown)
     c.text(1208, 230, 17, "保存済み情報 / 現況未確認", home::caution, true);
-  if (!s.valid || s.coverage == Coverage::Disabled) {
-    c.text(640, 410, 34, s.coverage == Coverage::Disabled ? "速報配信を停止中" : "現在の状態を未確認",
+  if (!s.valid || coverage == Coverage::Disabled) {
+    c.text(640, 410, 34, coverage == Coverage::Disabled ? "速報配信を停止中" : "現在の状態を未確認",
            p.muted, false, true);
     return;
   }
@@ -106,7 +106,7 @@ inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, boo
   }
   if (!count) {
     c.text(640, 390, 36, history ? "履歴はありません" : "有効な速報はありません", p.ink, false, true);
-    c.text(640, 438, 21, s.coverage == Coverage::Fresh ? "取得できた範囲の情報です" : "現在の状態を未確認",
+    c.text(640, 438, 21, coverage == Coverage::Fresh ? "取得できた範囲の情報です" : "現在の状態を未確認",
            p.muted, false, true);
     return;
   }
@@ -114,19 +114,109 @@ inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, boo
     eventCard(c, p, *rows[i], 56 + int(i % 2) * 596, 245 + int(i / 2) * 128, 568);
   if (s.truncated) c.text(1208, 690, 18, "一部のみ表示", p.accent, true);
 }
-inline void domestic(Canvas& c, const controls::Palette& p, const Snapshot& s) {
-  header(c, p, s, "国内電離圏");
-  c.text(80, 300, 42, "NICT データ連携は未許諾", home::caution);
-  c.text(80, 360, 25, "国内の電離圏嵐は未確認", p.ink);
-  c.text(80, 410, 21, "観測状況はNICT宇宙天気予報で確認できます", p.muted);
+inline const char* nictStationName(const char* stationId) {
+  if (!std::strcmp(stationId, "WK546")) return "稚内 WK546";
+  if (!std::strcmp(stationId, "TO536")) return "国分寺 TO536";
+  if (!std::strcmp(stationId, "YG431")) return "山川 YG431";
+  if (!std::strcmp(stationId, "OK426")) return "大宜味 OK426";
+  return stationId;
 }
-inline void page(Canvas& c, const Snapshot& s, bool dark, int mode = 2) {
+inline void stationCard(Canvas& c, const controls::Palette& p, const NictStation* station, const char* stationId,
+                        int x, int y) {
+  c.alphaRect(x, y, 568, 126, p.panel, 230);
+  c.rect(x, y, 4, 126, station && station->hasFoF2 ? home::info : home::caution);
+  c.text(x + 20, y + 30, 21, nictStationName(station ? station->station : stationId), p.ink);
+  if (!station || !station->hasFoF2) {
+    c.text(x + 20, y + 72, 26, "観測値 未取得", p.muted);
+    c.text(x + 20, y + 101, 16, "観測点の値を確認できていません", home::caution);
+    return;
+  }
+  char value[32]{};
+  std::snprintf(value, sizeof(value), "%.1f MHz", station->foF2MHz);
+  c.text(x + 20, y + 73, 31, value, p.ink);
+  c.text(x + 20, y + 103, 15, std::string("観測 ") + localTime(station->observedAt), p.muted);
+  c.text(x + 544, y + 29, 15, "NICT WDC / foF2 24時間", p.muted, true);
+  if (station->pointCount < 2) return;
+  float minimum = 100.f, maximum = 0.f;
+  bool any = false;
+  for (size_t i = 0; i < station->pointCount; ++i)
+    if (station->points[i].hasValue) {
+      minimum = std::min(minimum, station->points[i].value);
+      maximum = std::max(maximum, station->points[i].value);
+      any = true;
+    }
+  if (!any) return;
+  const float span = std::max(0.5f, maximum - minimum);
+  const int left = x + 382, top = y + 55, width = 150, height = 48;
+  c.rect(left, top + height, width, 1, p.grid);
+  const float step = float(width) / std::max(1, int(station->pointCount) - 1);
+  bool hasPrevious = false;
+  Point previous{};
+  for (size_t i = 0; i < station->pointCount; ++i) {
+    const auto& point = station->points[i];
+    if (!point.hasValue) {
+      hasPrevious = false;
+      continue;
+    }
+    const Point current{left + int(std::lround(i * step)),
+                        top + height - int(std::lround((point.value - minimum) / span * height))};
+    if (hasPrevious) c.line(previous, current, home::info, 3);
+    c.circle(current, 3, home::info);
+    previous = current;
+    hasPrevious = true;
+  }
+}
+inline void domestic(Canvas& c, const controls::Palette& p, const Snapshot& s, Coverage coverage) {
+  header(c, p, s, coverage, "国内電離圏・宇宙天気");
+  const NictPublicSnapshot* nict = s.valid && s.nict.valid ? &s.nict : nullptr;
+  c.text(72, 230, 16, nict && nict->synthetic
+                           ? "テスト用の合成データを表示しています"
+                           : "観測ファイル未確認 / WDC 自動取得条件確認中 / 公式 I-scale 未連携",
+         home::caution);
+  static constexpr const char* stationIds[] = {"WK546", "TO536", "YG431", "OK426"};
+  for (int i = 0; i < 4; ++i) {
+    const NictStation* station = nullptr;
+    if (nict)
+      for (size_t j = 0; j < nict->stationCount; ++j)
+        if (!std::strcmp(nict->stations[j].station, stationIds[i])) station = &nict->stations[j];
+    stationCard(c, p, station, stationIds[i], 56 + (i % 2) * 596, 248 + (i / 2) * 136);
+  }
+  c.alphaRect(56, 528, 568, 150, p.panel, 230);
+  c.text(76, 557, 20, "放射線観測（SEDA）", p.ink);
+  if (nict && nict->radiationCount) {
+    for (size_t i = 0; i < nict->radiationCount; ++i) {
+      const auto& row = nict->radiation[i];
+      char radiationValue[44]{};
+      std::snprintf(radiationValue, sizeof(radiationValue), "%+.3g %s", row.value, row.unit);
+      const int y = 592 + int(i) * 38;
+      c.text(76, y, 19, !std::strcmp(row.particle, "electron") ? "電子" : "プロトン", home::info);
+      c.text(184, y, 19, radiationValue, p.ink);
+      c.text(592, y, 14, std::string(row.channel) + (nict->synthetic ? " / 合成試験値" : " / " + std::string(row.quality)), p.muted, true);
+    }
+  } else {
+    c.text(76, 600, 18, "SEDA 配信ファイル未確認", home::caution);
+  }
+  c.alphaRect(652, 528, 572, 150, p.panel, 230);
+  c.text(672, 557, 20, "宇宙天気レポート", p.ink);
+  if (nict && nict->reportCount) {
+    for (size_t i = 0; i < nict->reportCount; ++i) {
+      const auto& report = nict->reports[i];
+      const int y = 596 + int(i) * 36;
+      c.text(672, y, 16, std::string("受信 ") + localTime(report.receivedAt), p.muted);
+      home::label(c, 842, y, 360, report.label, 18, p.ink);
+    }
+  } else {
+    c.text(672, 600, 18, "メール購読未確認", home::caution);
+  }
+}
+inline void page(Canvas& c, const Snapshot& s, bool dark, int mode, Coverage coverage) {
   const auto p = controls::palette(dark);
   if (mode == 4)
-    domestic(c, p, s);
+    domestic(c, p, s, coverage);
   else
-    alerts(c, p, s, mode == 3);
+    alerts(c, p, s, coverage, mode == 3);
 }
+inline void page(Canvas& c, const Snapshot& s, bool dark, int mode = 2) { page(c, s, dark, mode, s.coverage); }
 inline void interrupt(Canvas& c, const Event& e) {
   c.rect(100, 120, 1080, 142, rgb(0x17293a));
   c.rect(100, 120, 6, 142, home::info);

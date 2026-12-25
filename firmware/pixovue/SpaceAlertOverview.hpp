@@ -48,7 +48,7 @@ inline Color severity(uint8_t level) {
 }
 
 inline void strip(Canvas& canvas, const Snapshot& snapshot, const scenedata::SpaceWeather& observations,
-                  int64_t now, bool dark) {
+                  int64_t now, bool dark, Coverage coverage) {
   struct Panel {
     const char* title;
     const char* family;
@@ -68,8 +68,7 @@ inline void strip(Canvas& canvas, const Snapshot& snapshot, const scenedata::Spa
     const auto& panel = panels[i];
     const int x = left + int(i) * (width + gap);
     const auto* event = currentEvent(snapshot, panel.family);
-    const bool known =
-        snapshot.valid && snapshot.coverage != Coverage::Unknown && snapshot.coverage != Coverage::Disabled;
+    const bool known = snapshot.valid && coverage != Coverage::Unknown && coverage != Coverage::Disabled;
     const bool fresh = known && sourceFresh(snapshot, panel.source, now, panel.maxAge);
     const bool official = event && event->origin == Origin::Official && known && event->issuedAt > 0 &&
                           event->issuedAt <= now && now - event->issuedAt <= 600 &&
@@ -81,7 +80,7 @@ inline void strip(Canvas& canvas, const Snapshot& snapshot, const scenedata::Spa
     const bool measured = event && event->origin == Origin::Derived && evidenceFresh &&
                           event->evidenceAt > 0 && event->evidenceAt <= now &&
                           now - event->evidenceAt <= evidenceAge;
-    std::string value = i == panels.size() - 1 ? "連携未許諾" : "未確認";
+    std::string value = i == panels.size() - 1 ? "NICT観測未取得" : "未確認";
     Color ink = home::muted;
     if (i == 0 && observations.xrayValid && observations.xrayAt > 0 && observations.xrayAt <= now &&
         now - observations.xrayAt <= 300) {

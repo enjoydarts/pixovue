@@ -49,6 +49,7 @@ import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
 import { emptySpaceWeatherAlertSnapshot, snapshotForResponse, spaceWeatherAlertFixture, SPACE_WEATHER_ALERTS_MAX_BYTES } from './space-weather-alerts.ts';
 import { pollSpaceWeatherAlerts, readSpaceWeatherAlertSnapshot, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
+import { nictPublicSnapshot } from './nict-public-sources.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -369,12 +370,16 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       catch{return json({error:'temporarily_unavailable'},503);}
       snapshot=snapshotForResponse(snapshot,Math.floor(now.getTime()/1000));
     }
-    const body=JSON.stringify(snapshot);
-    if(new TextEncoder().encode(body).byteLength>SPACE_WEATHER_ALERTS_MAX_BYTES)return json({error:'response_too_large'},502);
+    const nict=nictPublicSnapshot(snapshot.synthetic,Math.floor(now.getTime()/1000));
+    const encoder=new TextEncoder();
+    const withNict=JSON.stringify({...snapshot,nict});
+    const body=encoder.encode(withNict).byteLength<=SPACE_WEATHER_ALERTS_MAX_BYTES?withNict:JSON.stringify(snapshot);
+    const contentLength=encoder.encode(body).byteLength;
+    if(contentLength>SPACE_WEATHER_ALERTS_MAX_BYTES)return json({error:'response_too_large'},502);
     const etag='"'+await hashToken(body)+'"';
     const headers={ETag:etag,'Cache-Control':'private, no-cache, no-transform',Vary:'Authorization'};
     if(request.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
-    return new Response(body,{status:200,headers:{...headers,'Content-Type':'application/json','Content-Length':String(new TextEncoder().encode(body).byteLength),'X-Content-Type-Options':'nosniff'}});
+    return new Response(body,{status:200,headers:{...headers,'Content-Type':'application/json','Content-Length':String(contentLength),'X-Content-Type-Options':'nosniff'}});
   }
   const galleryAsset=/^\/v1\/pixovue\/gallery\/assets\/([a-f0-9]{64})\.jpg$/.exec(url.pathname);
   if(galleryAsset){

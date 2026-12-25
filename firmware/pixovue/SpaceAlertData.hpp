@@ -1,7 +1,9 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "NictPublicData.hpp"
 namespace pixovue::spacealert {
 inline constexpr size_t kMaxResponseBytes = 12 * 1024, kMaxActiveEvents = 16, kMaxRecentEvents = 8,
                         kMaxSources = 8;
@@ -42,6 +44,7 @@ struct Snapshot {
   uint8_t sourceCount = 0;
   Event active[kMaxActiveEvents]{}, recent[kMaxRecentEvents]{};
   uint8_t activeCount = 0, recentCount = 0;
+  NictPublicSnapshot nict{};
 };
 inline bool validUtf8(const char* s, size_t n) {
   size_t i = 0;
@@ -143,8 +146,146 @@ inline bool sourceStateValid(const char* state) {
   return !std::strcmp(state, "fresh") || !std::strcmp(state, "partial") || !std::strcmp(state, "stale") ||
          !std::strcmp(state, "unavailable") || !std::strcmp(state, "disabled");
 }
+inline bool nictEpoch(JsonVariantConst value, int64_t now, int64_t& out, bool nullable) {
+  if (value.isNull()) {
+    out = 0;
+    return nullable;
+  }
+  if (!(value.is<uint32_t>() || value.is<uint64_t>())) return false;
+  const uint64_t epoch = value.as<uint64_t>();
+  if (epoch < static_cast<uint64_t>(now > 604800 ? now - 604800 : 1) || epoch > static_cast<uint64_t>(now + 60))
+    return false;
+  out = static_cast<int64_t>(epoch);
+  return true;
+}
+inline bool nictStateValid(const char* state) {
+  static constexpr const char* states[] = {"fixture", "verification_pending", "link_only", "subscription_pending", "disabled"};
+  for (const char* candidate : states)
+    if (!std::strcmp(state, candidate)) return true;
+  return false;
+}
+inline bool nictCategoryValid(const char* category) {
+  static constexpr const char* categories[] = {"flare-start", "flare-report", "proton", "belt-electron", "daily", "weekly"};
+  for (const char* candidate : categories)
+    if (!std::strcmp(category, candidate)) return true;
+  return false;
+}
+inline bool nictCopyNumber(JsonVariantConst value, double minimum, double maximum, double& out) {
+  if (!(value.is<double>() || value.is<int64_t>() || value.is<uint64_t>())) return false;
+  const double number = value.as<double>();
+  if (!std::isfinite(number) || number < minimum || number > maximum) return false;
+  out = number;
+  return true;
+}
+inline bool decodeNictPublicData(JsonVariantConst value, int64_t now, bool enclosingSynthetic, NictPublicSnapshot& output) {
+  output = NictPublicSnapshot{};
+  if (!value.is<JsonObjectConst>()) return false;
+  const JsonObjectConst root = value.as<JsonObjectConst>();
+  if (!root["schemaVersion"].is<uint8_t>() || root["schemaVersion"].as<uint8_t>() != 1 ||
+      !root["synthetic"].is<bool>() || root["synthetic"].as<bool>() != enclosingSynthetic)
+    return false;
+  NictPublicSnapshot parsed{};
+  parsed.synthetic = enclosingSynthetic;
+  const JsonArrayConst sources = root["sources"].as<JsonArrayConst>();
+  const JsonArrayConst stations = root["stations"].as<JsonArrayConst>();
+  const JsonArrayConst radiation = root["radiation"].as<JsonArrayConst>();
+  const JsonArrayConst reports = root["reports"].as<JsonArrayConst>();
+  if (sources.isNull() || sources.size() > kNictMaxSources || stations.isNull() || stations.size() > kNictMaxStations ||
+      radiation.isNull() || radiation.size() > kNictMaxRadiation || reports.isNull() || reports.size() > kNictMaxReports)
+    return false;
+  // Until official endpoint/schema conditions are verified, live snapshots may
+  // expose source status only. Measurement arrays are fixture-only.
+  if (!parsed.synthetic && (stations.size() || radiation.size() || reports.size())) return false;
+  for (JsonVariantConst item : sources) {
+    if (!item.is<JsonObjectConst>()) return false;
+    NictSource& source = parsed.sources[parsed.sourceCount];
+    const JsonObjectConst obj = item.as<JsonObjectConst>();
+    if (!copyText(obj["id"], source.id, sizeof(source.id), true) ||
+        !copyText(obj["state"], source.state, sizeof(source.state), true) || !nictStateValid(source.state)) return false;
+    for (size_t i = 0; i < parsed.sourceCount; ++i)
+      if (!std::strcmp(parsed.sources[i].id, source.id)) return false;
+    ++parsed.sourceCount;
+  }
+  for (JsonVariantConst item : stations) {
+    if (!item.is<JsonObjectConst>()) return false;
+    NictStation& station = parsed.stations[parsed.stationCount];
+    const JsonObjectConst obj = item.as<JsonObjectConst>();
+    if (!copyText(obj["station"], station.station, sizeof(station.station), true) ||
+        !copyText(obj["quality"], station.quality, sizeof(station.quality), true) ||
+        (std::strcmp(station.quality, "valid") && std::strcmp(station.quality, "missing")) ||
+        !nictEpoch(obj["observedAt"], now, station.observedAt, true)) return false;
+    static constexpr const char* stationIds[] = {"WK546", "TO536", "YG431", "OK426"};
+    bool known = false;
+    for (const char* id : stationIds) known = known || !std::strcmp(station.station, id);
+    if (!known) return false;
+    for (size_t i = 0; i < parsed.stationCount; ++i)
+      if (!std::strcmp(parsed.stations[i].station, station.station)) return false;
+    const JsonVariantConst foF2 = obj["foF2MHz"];
+    if (foF2.isNull()) {
+      if (std::strcmp(station.quality, "missing") || station.observedAt) return false;
+    } else {
+      double valueMHz = 0;
+      if (!nictCopyNumber(foF2, 0.0, 100.0, valueMHz) || std::strcmp(station.quality, "valid") || !station.observedAt)
+        return false;
+      station.foF2MHz = static_cast<float>(valueMHz);
+      station.hasFoF2 = true;
+    }
+    const JsonArrayConst points = obj["points"].as<JsonArrayConst>();
+    if (points.isNull() || points.size() > kNictMaxPoints * 2 || points.size() % 2) return false;
+    int64_t previous = 0;
+    for (size_t i = 0; i < points.size(); i += 2) {
+      NictPoint& point = station.points[station.pointCount];
+      if (!nictEpoch(points[i], now, point.epoch, false) || (previous && point.epoch <= previous)) return false;
+      previous = point.epoch;
+      if (!points[i + 1].isNull()) {
+        double sample = 0;
+        if (!nictCopyNumber(points[i + 1], 0.0, 100.0, sample)) return false;
+        point.value = static_cast<float>(sample);
+        point.hasValue = true;
+      }
+      ++station.pointCount;
+    }
+    if (!station.hasFoF2 && station.pointCount) return false;
+    ++parsed.stationCount;
+  }
+  for (JsonVariantConst item : radiation) {
+    if (!item.is<JsonObjectConst>()) return false;
+    NictRadiation& row = parsed.radiation[parsed.radiationCount];
+    const JsonObjectConst obj = item.as<JsonObjectConst>();
+    if (!copyText(obj["particle"], row.particle, sizeof(row.particle), true) ||
+        (std::strcmp(row.particle, "electron") && std::strcmp(row.particle, "proton")) ||
+        !nictEpoch(obj["observedAt"], now, row.observedAt, false) ||
+        !nictCopyNumber(obj["value"], -1.0e9, 1.0e9, row.value) ||
+        !copyText(obj["channel"], row.channel, sizeof(row.channel), true) ||
+        !copyText(obj["unit"], row.unit, sizeof(row.unit), true) ||
+        !copyText(obj["quality"], row.quality, sizeof(row.quality), true)) return false;
+    if (parsed.synthetic) {
+      if (std::strcmp(row.quality, "synthetic_fixture")) return false;
+    } else if (std::strcmp(row.quality, "valid") && std::strcmp(row.quality, "quality_warning")) {
+      return false;
+    }
+    for (size_t i = 0; i < parsed.radiationCount; ++i)
+      if (!std::strcmp(parsed.radiation[i].particle, row.particle)) return false;
+    ++parsed.radiationCount;
+  }
+  for (JsonVariantConst item : reports) {
+    if (!item.is<JsonObjectConst>()) return false;
+    NictReport& report = parsed.reports[parsed.reportCount];
+    const JsonObjectConst obj = item.as<JsonObjectConst>();
+    if (!copyText(obj["label"], report.label, sizeof(report.label), true) ||
+        !copyText(obj["category"], report.category, sizeof(report.category), true) || !nictCategoryValid(report.category) ||
+        !nictEpoch(obj["issuedAt"], now, report.issuedAt, true) ||
+        !nictEpoch(obj["receivedAt"], now, report.receivedAt, false) ||
+        (report.issuedAt && report.issuedAt > report.receivedAt + 60)) return false;
+    ++parsed.reportCount;
+  }
+  parsed.valid = true;
+  output = parsed;
+  return true;
+}
 inline bool decodeSpaceAlerts(const uint8_t* bytes, size_t length, int64_t now, Snapshot& out) {
-  out = Snapshot{};
+  static constexpr Snapshot empty{};
+  out = empty;
   if (!bytes || !length || length > kMaxResponseBytes || now <= 0) return false;
   JsonDocument d;
   if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
@@ -194,6 +335,7 @@ inline bool decodeSpaceAlerts(const uint8_t* bytes, size_t length, int64_t now, 
     if (c.recent[c.recentCount].revision > c.revision) return false;
     ++c.recentCount;
   }
+  if (!root["nict"].isNull()) decodeNictPublicData(root["nict"], now, c.synthetic, c.nict);
   c.valid = true;
   return true;
 }
