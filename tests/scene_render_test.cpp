@@ -207,20 +207,22 @@ int main() {
   spacealert::Snapshot spaceAlerts{};
   spaceAlerts.valid=true;
   spaceAlerts.synthetic=true;
-  spaceAlerts.coverage=spacealert::Coverage::Unknown;
+  spaceAlerts.coverage=spacealert::Coverage::Partial;
   spaceAlerts.snapshotAt=now-120;
   spaceAlerts.activeCount=1;
   spaceAlerts.active[0].family[0]='f';
   std::strcpy(spaceAlerts.active[0].summaryJa,"合成フレア");
   assert(touchSpace(spaceUi,640,725)&&spaceUi.view==2);
   RecordingCanvas staleSpace;
-  space(staleSpace,sw,spaceUi,now,false,&spaceAlerts);
+  space(staleSpace,sw,spaceUi,now,false,&spaceAlerts,spacealert::Coverage::Unknown);
   assert(staleSpace.contains("合成フレア")&&staleSpace.contains("現況未確認"));
+  assert(spaceAlerts.coverage==spacealert::Coverage::Partial);
   assert(touchSpace(spaceUi,890,725)&&spaceUi.view==3);
   assert(touchSpace(spaceUi,1120,725)&&spaceUi.view==4);
   RecordingCanvas domesticSpace;
   space(domesticSpace,sw,spaceUi,now,false,&spaceAlerts);
-  assert(domesticSpace.contains("NICT データ連携は未許諾"));
+  assert(domesticSpace.contains("WDC 自動取得条件確認中")&&domesticSpace.contains("大宜味 OK426")&&
+         domesticSpace.contains("SEDA 配信ファイル未確認")&&domesticSpace.contains("メール購読未確認"));
   assert(polarPoint({320,320},200,true,90,0).x==320);
   assert(polarPoint({320,320},200,false,-90,0).y==320);
 

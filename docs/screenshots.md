@@ -62,6 +62,8 @@ The gallery uses the native home renderer with synthetic world and country data.
 
 [Space weather alert history with synthetic forecast and observed entries](screenshots/space-weather-history.png)
 
+[Domestic ionosonde trends, SEDA observations and report receipts using synthetic values](screenshots/space-weather-nict.png)
+
 ### Daily life monitors
 
 | Railway Monitor | Fuel Prices |
