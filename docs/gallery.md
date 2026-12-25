@@ -4,6 +4,14 @@ Gallery is an optional digital-museum scene for the Seeed reTerminal D1001. It p
 
 The scene supports Museum, Immersive, Curator and Historical views. Device settings include theme, provider selection, image change interval, Japanese translation, optional AI descriptions and clock visibility. The interval applies to the artwork while the separate scene rotation controls when Pixovue leaves Gallery. Previous/next, favorites and a pinned work are available on the device. The [Gallery mockup](gallery-ui.html) previews all four views with synthetic artwork.
 
+## Screenshots
+
+| Artwork | Artwork details |
+| --- | --- |
+| ![Gallery artwork view rendered using synthetic data](screenshots/gallery.png) | ![Gallery detail view rendered using synthetic data](screenshots/gallery-detail.png) |
+
+These host renders show the development Gallery layout with synthetic artwork.
+
 ## Data sources and rights
 
 Gallery uses the image feeds and reuse controls supported by each source. When a feed already selects reusable images, a missing record-level rights label can be left blank. Explicit exclusions from the source remain in force. Metadata and image rights are recorded separately when available. Each accepted image URL is restricted to a provider host and checked again after redirects.

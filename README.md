@@ -13,6 +13,14 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
+## Gallery preview
+
+| Artwork | Artwork details |
+| --- | --- |
+| ![Gallery displaying synthetic artwork with a compact caption](docs/screenshots/gallery.png) | ![Gallery artwork details with navigation, favorites, and pin controls](docs/screenshots/gallery-detail.png) |
+
+These screenshots use synthetic artwork and show the development layout. [Gallery guide](docs/gallery.md)
+
 ## At a glance
 
 | Weather | Forecast |

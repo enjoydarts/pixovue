@@ -4,6 +4,14 @@ The README screenshots are 1280 × 800 host-side renders using the same scene re
 
 ## Screenshot gallery
 
+### Gallery development preview
+
+| Artwork | Artwork details |
+| --- | --- |
+| ![Gallery displaying a synthetic artwork](screenshots/gallery.png) | ![Artwork metadata and controls](screenshots/gallery-detail.png) |
+
+The Gallery images depict the development layout. The regeneration steps below cover the standard scene screenshots.
+
 | Clock | Current weather |
 | --- | --- |
 | ![Clock](screenshots/clock.png) | ![Weather](screenshots/weather.png) |
