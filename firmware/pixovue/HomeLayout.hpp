@@ -31,7 +31,7 @@ constexpr bool hasDetail(SceneId scene){
 constexpr int detailColumns(SceneId scene){
   switch(scene){
     case SceneId::Transit:case SceneId::CostOfLiving:case SceneId::AirQuality:
-    case SceneId::Earth:case SceneId::SpaceWeather:case SceneId::OutdoorConditions:return 3;
+    case SceneId::Earth:case SceneId::OutdoorConditions:return 3;
     case SceneId::FuelPrices:case SceneId::InternetHealth:return 4;
     default:return 0;
   }
@@ -42,12 +42,12 @@ constexpr Rect columnRect(int index,int count){
   return {edge+index*width,lowerRegion.y,width,lowerRegion.h};
 }
 constexpr int detailRegionAt(SceneId scene,int x,int y){
-  if(!hasDetail(scene))return -1;
+  // Space Weather uses its own fixed rows and currently displayed family.
+  if(!hasDetail(scene)||scene==SceneId::SpaceWeather)return -1;
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){
-    // No O3 series or solar wind / magnetic time series are available.
-    if((scene==SceneId::AirQuality&&i==2)||(scene==SceneId::SpaceWeather&&i!=2))continue;
+    if(scene==SceneId::AirQuality&&i==2)continue;
     const auto cell=columnRect(i,count);
     if(Rect{cell.x,cell.y,cell.w-8,cell.h}.contains(x,y))return i+1;
   }

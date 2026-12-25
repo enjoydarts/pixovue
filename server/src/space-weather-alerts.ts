@@ -10,6 +10,8 @@ export type SpaceWeatherEvent = {
   lifecycle: SpaceWeatherLifecycle; level: number; eventAt: number; issuedAt?: number; evidenceAt?: number;
   summaryJa: string; sourceRef?: string; correlationId?: string; notificationEligibleUntil?: number;
 };
+export type ProtonSample={at:number;pfu:number};
+export type ProtonSummary={observedAt:number;pfu:number;history:ProtonSample[]};
 export type FeedState = 'fresh' | 'partial' | 'stale' | 'unavailable' | 'disabled';
 export type SourceHealth = {source:string;state:FeedState;lastSuccessAt:number|null;observedAt?:number;issueAt?:number;reason?:string};
 export type SpaceWeatherAlertSnapshot = {

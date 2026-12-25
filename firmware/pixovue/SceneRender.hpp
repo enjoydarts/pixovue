@@ -3,7 +3,7 @@
 #include "SceneData.hpp"
 #include "SpaceAlertData.hpp"
 #include "SpaceAlertRender.hpp"
-#include "SpaceAlertOverview.hpp"
+#include "SpaceWeatherHomeRender.hpp"
 #include "InfraWorldData.hpp"
 #include "DisasterMap.hpp"
 #include "SolarTerminator.hpp"
@@ -21,7 +21,8 @@
 namespace pixovue::scenerender {
 struct EarthUi { int view = 0, category = 0, selected = -1, page = 0; };
 struct AirUi { int metric = 0; };
-struct SpaceUi { int view = 0; };
+enum class SpaceObservation { Overview, Solar, Geomagnetic, Radiation };
+struct SpaceUi { int view = 0; SpaceObservation observation = SpaceObservation::Overview; };
 
 using controls::Palette;
 using controls::palette;
@@ -394,7 +395,7 @@ inline Color aqiColor(float value) {
 }
 struct ChartPoint { int64_t time=0; float value=0; bool valid=false; bool forecast=false; };
 inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,size_t count,int64_t now,
-                  float minimum,float maximum,Color color,bool logarithmic=false) {
+                  float minimum,float maximum,Color color,bool logarithmic=false,int64_t maxGap=0) {
   if(maximum<=minimum) maximum=minimum+1;
   int64_t start=0,end=0;
   for(size_t i=0;i<count;++i) if(values[i].time>0) {if(!start||values[i].time<start)start=values[i].time;end=std::max(end,values[i].time);}
@@ -413,20 +414,20 @@ inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,
     c.line({x,y0+24},{x,y1},p.muted,2);
     c.text(std::clamp(x,x0+26,x1-26),y0+19,20,"現在",p.ink,false,true);
   }
-  Point previous{};bool prior=false;
+  Point previous{};bool prior=false;int64_t previousTime=0;
   for(size_t i=0;i<count;++i) {
     const auto& row=values[i];
     if(!row.valid||!std::isfinite(row.value)||(logarithmic&&row.value<=0)) {prior=false;continue;}
     const float value=logarithmic?std::log10(row.value):row.value;
     const Point pt{xAt(row.time),y1-int((y1-y0)*std::clamp((value-minimum)/(maximum-minimum),0.0f,1.0f))};
-    if(prior) {
+    if(prior&&row.time>previousTime&&(!maxGap||row.time-previousTime<=maxGap)) {
       if(row.forecast) {
         const float length=std::hypot(float(pt.x-previous.x),float(pt.y-previous.y));
         const auto at=[&](float t){return Point{previous.x+int((pt.x-previous.x)*t),previous.y+int((pt.y-previous.y)*t)};};
         for(float d=0;d<length;d+=12) c.line(at(d/length),at(std::min(1.0f,(d+7)/length)),color,2);
       } else c.line(previous,pt,color,4);
     }
-    c.circle(pt,4,color);previous=pt;prior=true;
+    c.circle(pt,4,color);previous=pt;previousTime=row.time;prior=true;
   }
   c.text(x0,y1+30,20,timeText(start),p.muted);
   c.text(x1,y1+30,20,timeText(end),p.muted,true);
@@ -511,6 +512,31 @@ inline bool within(int64_t now,int64_t at,int64_t seconds) {return at>0&&now>=at
 inline std::string observedText(int64_t now,int64_t at,int64_t stale) {
   return timeText(at)+(within(now,at,stale)?"":" / 古い / 未確認");
 }
+inline void spaceKpChart(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,Rect area,int64_t now) {
+  std::array<ChartPoint,2*scenedata::kSpaceSeries> series{};
+  size_t count=0;
+  for(size_t i=0;i<s.historyCount;++i) {
+    const auto& point=s.history[i];
+    if(within(now,point.time,172800)&&
+       (point.kind==scenedata::KpKind::Observed||point.kind==scenedata::KpKind::Estimated))
+      series[count++]={point.time,point.value,point.valid,false};
+  }
+  for(size_t i=0;i<s.forecastCount;++i) {
+    const auto& point=s.forecast[i];
+    if(point.time>now&&point.kind==scenedata::KpKind::Forecast)
+      series[count++]={point.time,point.value,point.valid,true};
+  }
+  chart(c,p,area,series.data(),count,now,0,9,p.accent,false,3*3600+60);
+}
+inline void spaceXrayChart(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,Rect area,int64_t now) {
+  std::array<ChartPoint,24> series{};
+  size_t count=0;
+  for(size_t i=0;i<s.xrayHistoryCount;++i) {
+    const auto& point=s.xrayHistory[i];
+    if(within(now,point.time,86400))series[count++]={point.time,point.flux,point.valid,false};
+  }
+  chart(c,p,area,series.data(),count,now,-9,-3,home::caution,true,90*60);
+}
 inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);
   const bool xray=s.xrayValid&&within(now,s.xrayAt,43200);
@@ -519,23 +545,94 @@ inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeath
   c.text(48,258,64,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?home::caution:p.accent);
   c.text(48,308,21,kp?kpKind(s.kp.kind):"未取得",p.ink);
   c.text(48,345,18,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
-  std::array<ChartPoint,2*scenedata::kSpaceSeries> kpSeries{};
-  size_t count=0;
-  for(size_t i=0;i<s.historyCount;++i) if(s.history[i].time>=now-172800&&s.history[i].time<=now)
-    kpSeries[count++]={s.history[i].time,s.history[i].value,s.history[i].valid,false};
-  for(size_t i=0;i<s.forecastCount;++i) if(s.forecast[i].time>now)
-    kpSeries[count++]={s.forecast[i].time,s.forecast[i].value,s.forecast[i].valid,true};
-  chart(c,p,{414,148,824,224},kpSeries.data(),count,now,0,9,p.accent);
+  spaceKpChart(c,p,s,{414,148,824,224},now);
   c.text(48,438,25,"GOES X線 / 0.1-0.8 nm",p.ink);
   home::label(c,48,530,320,xray?s.xrayClass:"--",54,home::caution);
   c.text(48,570,xray?21:20,xray?"相当クラス":"未取得",p.ink);
   c.text(48,606,18,observedText(now,s.xrayAt,3600),p.muted);
-  std::array<ChartPoint,24> xrays{};
-  size_t xcount=0;
-  for(size_t i=0;i<s.xrayHistoryCount;++i) if(within(now,s.xrayHistory[i].time,43200))
-    xrays[xcount++]={s.xrayHistory[i].time,s.xrayHistory[i].flux,s.xrayHistory[i].valid,false};
-  chart(c,p,{414,414,824,224},xrays.data(),xcount,now,-9,-3,home::caution,true);
+  spaceXrayChart(c,p,s,{414,414,824,224},now);
   c.text(414,670,19,"Kp 実線 観測・推定 / 点線 予報　　X線 W/m2 / 発表フレアとは区別",p.muted);
+}
+inline void spaceSolarDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
+  const bool xray=s.xrayValid&&within(now,s.xrayAt,300);
+  const bool wind=s.solarWindValid&&within(now,s.solarWindAt,3600);
+  c.rect(390,132,2,523,p.grid);
+  c.text(48,172,25,"GOES X線 / 0.1-0.8 nm",p.ink);
+  home::label(c,48,278,320,xray?s.xrayClass:"--",70,xray?home::caution:p.muted);
+  c.text(48,324,20,xray?"長波長X線の相当クラス":"現況未確認",p.muted);
+  c.text(48,361,19,observedText(now,s.xrayAt,300),p.muted);
+  c.text(48,456,25,"太陽風速度",p.ink);
+  home::metric(c,wind?number(s.solarWindSpeed):"--","km/s",48,535,314,52,wind?p.ink:p.muted);
+  c.text(48,592,19,observedText(now,s.solarWindAt,3600),p.muted);
+  c.text(414,174,25,"GOES X線 / 過去24時間",p.ink);
+  spaceXrayChart(c,p,s,{414,190,824,380},now);
+  c.text(414,615,19,"X線強度（W/m2・対数軸） / 観測のみ",p.muted);
+  home::label(c,414,650,790,"電波障害の公式発表は「速報」「履歴」で確認できます",19,p.muted);
+}
+inline void spaceGeomagneticDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
+  const bool observed=s.kp.kind==scenedata::KpKind::Observed;
+  const int64_t kpAge=observed?14400:5400;
+  const bool kp=s.kp.valid&&(observed||s.kp.kind==scenedata::KpKind::Estimated)&&within(now,s.kp.time,kpAge);
+  const bool magneticFresh=within(now,s.magneticAt,3600);
+  c.rect(390,132,2,523,p.grid);
+  c.text(48,172,25,"地磁気活動",p.ink);
+  home::metric(c,kp?number(s.kp.value,1):"--","Kp",48,278,318,70,kp?p.ink:p.muted);
+  c.text(48,324,20,kp?kpKind(s.kp.kind):"現況未確認",p.muted);
+  c.text(48,361,19,observedText(now,s.kp.time,kpAge),p.muted);
+  c.text(48,456,25,"惑星間磁場",p.ink);
+  c.text(48,510,24,std::string("Bz  ")+(magneticFresh&&s.magneticBzValid?number(s.magneticBz,1)+" nT":"未取得"),p.ink);
+  c.text(48,548,24,std::string("Bt  ")+(magneticFresh&&s.magneticBtValid?number(s.magneticBt,1)+" nT":"未取得"),p.ink);
+  c.text(48,592,19,observedText(now,s.magneticAt,3600),p.muted);
+  c.text(414,174,25,"Kp / 過去48時間・予報",p.ink);
+  spaceKpChart(c,p,s,{414,190,824,380},now);
+  c.text(414,615,19,"実線 観測・推定 / 点線 予報",p.muted);
+  home::label(c,414,650,790,"磁気嵐の公式発表は「速報」「履歴」で確認できます",19,p.muted);
+}
+inline void spaceRadiationDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& space,
+                                 const spacealert::Snapshot& snapshot,
+                                 spacealert::Coverage coverage,int64_t now) {
+  c.rect(390,132,2,523,p.grid);
+  c.text(48,172,25,"陽子フラックス",p.ink);
+  const bool protonCurrent=space.meta.available&&!space.meta.stale&&space.protonValid&&space.protonObservedAt>0&&
+      space.protonObservedAt<=now&&now-space.protonObservedAt<=1200;
+  const bool protonKnown=space.protonValid&&space.protonObservedAt>0&&space.protonObservedAt<=now;
+  home::metric(c,protonKnown?number(space.protonPfu,1):"--","PFU",48,278,318,70,protonCurrent?p.ink:p.muted);
+  c.text(48,324,20,protonCurrent?">=10 MeV / NOAA 観測":">=10 MeV / 現況未確認",p.muted);
+  c.text(48,365,19,protonKnown?observedText(now,space.protonObservedAt,1200):"観測時刻未取得",p.muted);
+  c.text(48,420,20,"過去24時間 / 対数表示",p.ink);
+  constexpr int left=54,right=350,top=444,bottom=565;
+  c.line({left,top},{right,top},p.grid,1);c.line({left,bottom},{right,bottom},p.grid,1);
+  c.text(left,top-4,15,"100k",p.muted);c.text(left,bottom-4,15,"0.01",p.muted);
+  bool plotted=false;Point previous{};int64_t previousAt=0;
+  for(size_t i=0;i<space.protonHistoryCount&&i<scenedata::kProtonSeries;++i){
+    const auto& point=space.protonHistory[i];
+    if(!point.valid||point.pfu<=0||point.at<now-24*3600||point.at>now){previousAt=0;continue;}
+    const double x=left+std::clamp(double(point.at-(now-24*3600))/86400.0,0.0,1.0)*(right-left);
+    const double y=bottom-std::clamp((std::log10(double(point.pfu))+2.0)/7.0,0.0,1.0)*(bottom-top);
+    const Point current{int(std::lround(x)),int(std::lround(y))};
+    if(previousAt&&point.at>previousAt&&point.at-previousAt<=3600)c.line(previous,current,p.accent,2);
+    c.circle(current,2,p.accent);previous=current;previousAt=point.at;plotted=true;
+  }
+  if(!plotted)c.text(100,510,18,"観測履歴未取得",p.muted);
+  home::label(c,48,610,312,"ひまわりSEDAは「国内電離圏」",18,p.muted);
+  c.text(414,169,25,"放射線嵐 / 速報・履歴",p.ink);
+  const auto context=coverage!=spacealert::Coverage::Disabled&&!within(now,snapshot.snapshotAt,180)
+      ?spacealert::Coverage::Unknown:coverage;
+  c.text(414,202,19,spacealert::render::coverageLabel(context),p.muted);
+  int count=0;
+  const auto append=[&](const spacealert::Event& e){
+    if(count>=3||std::strcmp(e.family,"radiation"))return;
+    if(count==0)c.text(414,230,17,"最後に受信した発表・観測判定",p.muted);
+    spacealert::render::eventCard(c,p,e,414,242+count*128,792);
+    ++count;
+  };
+  if(snapshot.valid&&context!=spacealert::Coverage::Disabled){
+    if(context==spacealert::Coverage::Fresh||context==spacealert::Coverage::Partial)
+      for(size_t i=0;i<snapshot.activeCount;++i)append(snapshot.active[i]);
+    for(size_t i=snapshot.recentCount;i>0;--i)append(snapshot.recent[i-1]);
+  }
+  if(!count)c.text(414,300,22,"表示できる記録がありません",p.muted);
+  if(snapshot.revision)c.text(414,653,17,"速報最終取得 "+observedText(now,snapshot.snapshotAt,180),p.muted);
 }
 inline Point polarPoint(Point centre,int radius,bool north,double lat,double lon) {
   const double fraction=std::clamp((90-(north?lat:-lat))/45.0,0.0,1.0);
@@ -598,47 +695,56 @@ inline void aurora(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,i
 }
 inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,
                   const spacealert::Snapshot* alerts=nullptr,std::optional<spacealert::Coverage> coverage=std::nullopt) {
-  const auto p=palette(dark);heading(c,p,"宇宙天気 / SPACE WEATHER","NOAA SWPC / 観測・公式速報・オーロラ予測");
+  const auto p=palette(dark);
+  const char* title="宇宙天気";
+  const char* subtitle="NOAA SWPC / 観測・公式速報・オーロラ予測";
+  if(ui.view==4){title="国内電離圏";subtitle="NICT WDC / foF2 観測値・公式I-scaleとは別の情報";}
+  if(ui.view==0) {
+    if(ui.observation==SpaceObservation::Solar)title="太陽活動・電波環境";
+    if(ui.observation==SpaceObservation::Geomagnetic)title="地磁気・磁気嵐";
+    if(ui.observation==SpaceObservation::Radiation)title="放射線嵐";
+  }
+  heading(c,p,title,subtitle);
+  static const spacealert::Snapshot empty{};
+  const auto& snapshot=alerts?*alerts:empty;
+  const auto currentCoverage=coverage.value_or(snapshot.coverage);
   if(ui.view==1)aurora(c,p,s,now);
-  else if(ui.view>=2&&alerts)spacealert::render::page(c,*alerts,dark,ui.view,coverage.value_or(alerts->coverage));
+  else if(ui.view==4)spacealert::render::domestic(c,p,s.nict.valid?&s.nict:nullptr,now);
+  else if(ui.view>=2)spacealert::render::page(c,snapshot,dark,ui.view,currentCoverage);
+  else if(ui.observation==SpaceObservation::Solar)spaceSolarDetail(c,p,s,now);
+  else if(ui.observation==SpaceObservation::Geomagnetic)spaceGeomagneticDetail(c,p,s,now);
+  else if(ui.observation==SpaceObservation::Radiation)spaceRadiationDetail(c,p,s,snapshot,currentCoverage,now);
   else spaceOverview(c,p,s,now);
-  constexpr const char* labels[]={"Kp・X線","オーロラ","速報","履歴","国内電離圏"};tabBar(c,p,labels,ui.view);
+  constexpr const char* labels[]={"Kp・X線","オーロラ","速報","履歴","国内電離圏"};
+  tabBar(c,p,labels,ui.view);
 }
-inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,
+inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi&,int64_t now,bool dark,
                       bool notificationVisible=false,const spacealert::Snapshot* alerts=nullptr,
                       std::optional<spacealert::Coverage> coverage=std::nullopt){
-  home::background(c,home::Tone::Blue,dark);
-  const bool kp=s.kp.valid&&within(now,s.kp.time,43200);home::header(c,"宇宙天気",ui.view==1?"オーロラ予測 / NOAA SWPC":"地磁気・太陽風・X線 / NOAA SWPC");
-  home::metric(c,kp?number(s.kp.value,1):"--","Kp",64,370,560,200,kp&&s.kp.value>=5?home::caution:home::ink);
-  home::label(c,64,434,560,kp?kpKind(s.kp.kind)+std::string(" / ")+timeText(s.kp.time):"Kp 指数未取得",25,home::muted);
-  c.text(744,179,24,"Kp　過去48時間",home::ink);
-  // Future estimates have a separate dashed series in the detail chart.
-  constexpr int left=744,right=1208,top=210,bottom=408;
-  Point previous{};
-  int64_t previousAt=0;
-  bool plotted=false;
-  for(size_t i=0;i<s.historyCount;++i) {
-    const auto& item=s.history[i];
-    if(!item.valid || !within(now,item.time,172800)) {
-      previousAt=0;
-      continue;
-    }
-    const Point at{left+int((item.time-(now-172800))*(right-left)/172800),
-                   bottom-int(std::clamp(item.value,0.0f,9.0f)*(bottom-top)/9)};
-    if(previousAt && item.time>previousAt && item.time-previousAt<=21600)
-      c.line(previous,at,home::info,3);
-    c.circle(at,3,home::info);
-    previous=at;
-    previousAt=item.time;
-    plotted=true;
-  }
-  if(!plotted)home::label(c,left,312,right-left,"Kp 推移データ未取得",26);
-  if(alerts)spacealert::overview::strip(c,*alerts,s,now,dark,coverage.value_or(alerts->coverage));
-  home::divider(c);home::column(c,0,3,"太陽風",s.solarWindValid&&within(now,s.solarWindAt,43200)?number(s.solarWindSpeed,0)+" km/s":"未確認",observedText(now,s.solarWindAt,3600),home::info);
-  home::column(c,1,3,"磁場 Bt / Bz",s.magneticBtValid&&within(now,s.magneticAt,43200)?number(s.magneticBt,1)+" nT":"未確認",s.magneticBzValid?"Bz "+number(s.magneticBz,1)+" nT":"Bz 未確認",home::normal);
-  home::column(c,2,3,"GOES X線",s.xrayValid&&within(now,s.xrayAt,43200)?s.xrayClass:"未確認",s.xrayValid?"0.1-0.8 nm":"観測未取得",home::caution);
-  home::footer(c,"NOAA SWPC / "+observedText(now,s.kp.time,43200),notificationVisible);
+  spacehome::Focus focus{};
+  spacehome::render(c,spacehome::select(s,alerts,
+      coverage.value_or(alerts?alerts->coverage:spacealert::Coverage::Unknown),now,0,focus,
+      alerts&&alerts->synthetic),dark,notificationVisible);
 }
-inline bool touchSpace(SpaceUi& ui,int x,int y){const int tab=tabAt(x,y,5);if(tab<0)return false;ui.view=tab;return true;}
+inline bool setSpaceDetail(SpaceUi& ui,spacehome::DetailTarget target) {
+  using Target=spacehome::DetailTarget;
+  switch(target) {
+    case Target::Flare:case Target::Radio:case Target::Wind:
+      ui={0,SpaceObservation::Solar};return true;
+    case Target::Geomagnetic:case Target::Magnetic:
+      ui={0,SpaceObservation::Geomagnetic};return true;
+    case Target::Radiation:ui={0,SpaceObservation::Radiation};return true;
+    case Target::Ionosphere:ui={4,SpaceObservation::Overview};return true;
+    case Target::AlertsHistory:ui={3,SpaceObservation::Overview};return true;
+    case Target::None:return false;
+  }
+  return false;
+}
+inline bool touchSpace(SpaceUi& ui,int x,int y) {
+  const int tab=tabAt(x,y,5);
+  if(tab<0)return false;
+  ui={tab,SpaceObservation::Overview};
+  return true;
+}
 
 } // namespace pixovue::scenerender

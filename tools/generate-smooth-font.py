@@ -23,7 +23,7 @@ def japanese_subset() -> list[int]:
     chars.update(range(0xff61, 0xffa0))  # Half-width kana
     chars.update(map(ord, "、。・「」『』【】〔〕〈〉《》…‥ー〜〜々〆〇〒※☆★○●◎△▲▽▼□■◆◇♪→←↑↓℃％￥"
                          "年月日時分秒週間予報天気晴曇雨雪雷風気温湿度室内現在東京大阪京都北海道沖縄日本"
-                         "午前午後夜朝夕地図ニュース市場為替ドル円今日明日昨日取得できません表示なし待機停止"))
+                         "午前午後夜朝夕地図ニュース市場為替ドル円今日明日昨日取得できません表示なし待機停止閾"))
     # JIS X 0208 level 1 (rows 16..47 in EUC-JP), plus symbols and kana rows.
     for row in range(0xA1, 0xD0):
         for cell in range(0xA1, 0xFF):
@@ -72,7 +72,7 @@ def main() -> None:
     args = parser.parse_args()
     source_hash = hashlib.sha256(args.font.read_bytes()).hexdigest()
     ui = japanese_subset()
-    clock = sorted(set(map(ord, "0123456789:.-+?°%")))
+    clock = sorted(set(map(ord, "0123456789:.-+?°%ABCGIMNPRSX")))
     font_blobs: list[int] = []
     glyphs: list[tuple[int, int, int, int, int, int, int, int]] = []
     for size, weight, codepoints in ((args.ui_size, 400, ui), (args.clock_size, 500, clock)):

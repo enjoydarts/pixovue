@@ -70,14 +70,14 @@ int main() {
     assert(state.activeFor(scene)==hasDetail(scene));
     for(int x:{63,64,640,1215,1216}) for(int y:{144,145,300,484,485}) {
       const bool hit = x>=64 && x<1216 && y>=145 && y<485;
-      assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene)?0:-1));
+      assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene) && scene!=SceneId::SpaceWeather?0:-1));
     }
     const int n=detailColumns(scene);
     if(!n) assert(detailRegionAt(scene,64,600)==-1);
     for(int j=0;j<n;++j){
       auto box=columnRect(j,n);
       for(int y:{525,600,702}){
-        const bool supported=!(scene==SceneId::AirQuality&&j==2)&&!(scene==SceneId::SpaceWeather&&j!=2);
+        const bool supported=!(scene==SceneId::AirQuality&&j==2);
         for(int x:{box.x,box.x+box.w/2,box.x+box.w-9})assert(detailRegionAt(scene,x,y)==(supported?j+1:-1));
         assert(detailRegionAt(scene,box.x+box.w-8,y)==-1);
         assert(detailRegionAt(scene,box.x+box.w-1,y)==-1);

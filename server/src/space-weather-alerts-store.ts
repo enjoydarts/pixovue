@@ -1,8 +1,10 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { normalizeBulletins, type Bulletin } from './providers/space-weather-alerts.ts';
 import { normalizeObservations, type Observation } from './providers/space-weather-observations.ts';
+import type { NictPublicSnapshot } from './nict-public-sources.ts';
+import { NICT_WDC_STATIONS } from './providers/nict-wdc-ionosonde.ts';
 import { ALERT_FEEDS, FEED_INTERVAL, reduceSpaceWeatherAlerts, validateSpaceWeatherAlertSnapshot, type AlertFeed,
-  type SpaceWeatherAlertSnapshot, type StoredFeed } from './space-weather-alerts.ts';
+  type ProtonSummary, type SpaceWeatherAlertSnapshot, type StoredFeed } from './space-weather-alerts.ts';
 
 const BASE='https://services.swpc.noaa.gov';
 const LEASE_SECONDS=45;
@@ -81,6 +83,73 @@ function decodeFeed(row:FeedRow):StoredFeed{
 }
 async function readControl(db:D1Database):Promise<ControlRow|null>{return db.prepare('SELECT revision,snapshot_json,owner,lease_until FROM space_weather_alerts_control WHERE id=1').first<ControlRow>();}
 async function readFeedRows(db:D1Database):Promise<FeedRow[]>{return (await db.prepare('SELECT * FROM space_weather_alerts_feed').all<FeedRow>()).results;}
+/** Read already-normalized GOES ≥10 MeV samples for the main scene. This is
+ * intentionally optional and never makes an upstream request or migration. */
+export async function readSpaceWeatherProton(db:D1Database,now:number):Promise<ProtonSummary|null>{
+  try{
+    const row=await db.prepare("SELECT data_json,observed_at FROM space_weather_alerts_feed WHERE feed='protons'")
+      .first<{data_json:string|null;observed_at:number|null}>();
+    if(!row?.data_json||row.observed_at===null||row.observed_at===undefined||now-row.observed_at>1200)return null;
+    const parsed:unknown=JSON.parse(row.data_json);if(!Array.isArray(parsed))return null;
+    const samples=parsed.filter((item):item is Observation=>!!item&&typeof item==='object'&&
+      Number.isSafeInteger((item as Observation).at)&&(item as Observation).at<=now&&
+      (item as Observation).family==='radiation'&&(item as Observation).kind==='observed'&&
+      typeof (item as Observation).value==='number'&&Number.isFinite((item as Observation).value)&&
+      (item as Observation).value>=0&&(item as Observation).value<=1e9).sort((a,b)=>a.at-b.at);
+    const latest=samples.at(-1);if(!latest||now-latest.at>1200)return null;
+    const from=now-24*3600;const bins=new Map<number,Observation>();
+    for(const sample of samples)if(sample.at>=from)bins.set(Math.floor(sample.at/1800),sample);
+    const history=[...bins.values()].sort((a,b)=>a.at-b.at).slice(-48).map(sample=>({at:sample.at,pfu:sample.value}));
+    if(history.at(-1)?.at!==latest.at)history.push({at:latest.at,pfu:latest.value});
+    return {observedAt:latest.at,pfu:latest.value,history:history.slice(-48)};
+  }catch{return null;}
+}
+/** Read the explicit owner-imported archive only; this performs no fetch. */
+export async function readNictWdcManualSnapshot(db:D1Database,now:number):Promise<NictPublicSnapshot|null>{
+  try{
+    const row=await db.prepare("SELECT json,expires_at FROM scene_cache WHERE scene='space-weather:nict-wdc'")
+      .first<{json:string|null;expires_at:number}>();
+    if(!row?.json||!Number.isSafeInteger(row.expires_at)||row.expires_at<=now)return null;
+    const envelope:unknown=JSON.parse(row.json);
+    if(!envelope||typeof envelope!=='object'||Array.isArray(envelope))return null;
+    const item=envelope as Record<string,unknown>;
+    const envelopeExpiry=typeof item.expiresAt==='string'?Date.parse(item.expiresAt):NaN;
+    const newestAt=typeof item.observedAt==='string'?Date.parse(item.observedAt)/1000:NaN;
+    if(item.source!=='nict-wdc-archive-manual'||!Number.isFinite(envelopeExpiry)||envelopeExpiry<=now*1000
+      ||!Number.isFinite(newestAt)||newestAt>now+60||Math.floor(envelopeExpiry/1000)!==row.expires_at
+      ||!item.payload||typeof item.payload!=='object'||Array.isArray(item.payload))return null;
+    const payload=item.payload as Record<string,unknown>;
+    if(payload.schemaVersion!==1||payload.synthetic!==false||!Array.isArray(payload.sources)||payload.sources.length!==1
+      ||!Array.isArray(payload.stations)||payload.stations.length!==NICT_WDC_STATIONS.length
+      ||!Array.isArray(payload.radiation)||payload.radiation.length!==0||!Array.isArray(payload.reports)||payload.reports.length!==0)return null;
+    const source=payload.sources[0] as Record<string,unknown>;
+    if(!source||source.id!=='nict_wdc_archive'||source.state!=='imported')return null;
+    const stations=new Set<string>();
+    for(const station of payload.stations){
+      if(!station||typeof station!=='object'||Array.isArray(station))return null;
+      const value=station as Record<string,unknown>;
+      if(typeof value.station!=='string'||!NICT_WDC_STATIONS.includes(value.station as typeof NICT_WDC_STATIONS[number])||stations.has(value.station)
+        ||(value.quality!=='valid'&&value.quality!=='missing')||!Array.isArray(value.points)||value.points.length>24||value.points.length%2)return null;
+      stations.add(value.station);
+      const windowEnd=value.points.length?Number(value.points.at(-2)):NaN;
+      if(!Number.isSafeInteger(windowEnd)||windowEnd>newestAt+60||windowEnd<newestAt-26*3600-60)return null;
+      const hasCurrent=value.quality==='valid';
+      if(hasCurrent){
+        if(!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||Number(value.observedAt)>now+60
+          ||Number(value.observedAt)<windowEnd-24*3600-60||Number(value.observedAt)>windowEnd
+          ||typeof value.foF2MHz!=='number'||!Number.isFinite(value.foF2MHz)||value.foF2MHz<=0||value.foF2MHz>100)return null;
+      }else if(value.observedAt!==null||value.foF2MHz!==null)return null;
+      let previous=0;
+      for(let index=0;index<value.points.length;index+=2){
+        const at=value.points[index],measurement=value.points[index+1];
+        if(!Number.isSafeInteger(at)||Number(at)<=previous||Number(at)>windowEnd||Number(at)<windowEnd-24*3600-60
+          ||measurement!==null&&(typeof measurement!=='number'||!Number.isFinite(measurement)||measurement<=0||measurement>100))return null;
+        previous=Number(at);
+      }
+    }
+    return payload as unknown as NictPublicSnapshot;
+  }catch{return null;}
+}
 export async function readSpaceWeatherAlertSnapshot(db:D1Database):Promise<SpaceWeatherAlertSnapshot|null>{
   const row=await readControl(db);if(!row?.snapshot_json)return null;
   try{const snapshot=JSON.parse(row.snapshot_json);return validateSpaceWeatherAlertSnapshot(snapshot)?snapshot:null;}catch{return null;}

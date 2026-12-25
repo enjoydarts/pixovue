@@ -122,19 +122,28 @@ inline const char* nictStationName(const char* stationId) {
   return stationId;
 }
 inline void stationCard(Canvas& c, const controls::Palette& p, const NictStation* station, const char* stationId,
-                        int x, int y) {
+                        int x, int y,int64_t now) {
   c.alphaRect(x, y, 568, 126, p.panel, 230);
   c.rect(x, y, 4, 126, station && station->hasFoF2 ? home::info : home::caution);
   c.text(x + 20, y + 30, 21, nictStationName(station ? station->station : stationId), p.ink);
-  if (!station || !station->hasFoF2) {
+  if (!station) {
     c.text(x + 20, y + 72, 26, "観測値 未取得", p.muted);
     c.text(x + 20, y + 101, 16, "観測点の値を確認できていません", home::caution);
     return;
   }
-  char value[32]{};
-  std::snprintf(value, sizeof(value), "%.1f MHz", station->foF2MHz);
-  c.text(x + 20, y + 73, 31, value, p.ink);
-  c.text(x + 20, y + 103, 15, std::string("観測 ") + localTime(station->observedAt), p.muted);
+  const NictPoint* previousValue=nullptr;
+  if(!station->hasFoF2)for(size_t i=station->pointCount;i>0;--i)
+    if(station->points[i-1].hasValue){previousValue=&station->points[i-1];break;}
+  const bool hasDisplayValue=station->hasFoF2||previousValue;
+  const int64_t displayedAt=station->hasFoF2?station->observedAt:previousValue?previousValue->epoch:station->observedAt;
+  const float displayedValue=station->hasFoF2?station->foF2MHz:previousValue?previousValue->value:0;
+  if(hasDisplayValue){
+    char value[32]{};
+    std::snprintf(value, sizeof(value), station->hasFoF2?"%.2f MHz":"前回 %.2f MHz", displayedValue);
+    c.text(x + 20, y + 73, 31, value, p.ink);
+  }else c.text(x + 20, y + 73, 22, "最新 foF2 未取得", p.muted);
+  const bool archived=displayedAt<=0||displayedAt>now||now-displayedAt>3*3600;
+  c.text(x + 20, y + 103, 15, std::string(archived?"アーカイブ / 前回 ":"観測 ")+localTime(displayedAt), p.muted);
   c.text(x + 544, y + 29, 15, "NICT WDC / foF2 24時間", p.muted, true);
   if (station->pointCount < 2) return;
   float minimum = 100.f, maximum = 0.f;
@@ -166,20 +175,28 @@ inline void stationCard(Canvas& c, const controls::Palette& p, const NictStation
     hasPrevious = true;
   }
 }
-inline void domestic(Canvas& c, const controls::Palette& p, const Snapshot& s, Coverage coverage) {
-  header(c, p, s, coverage, "国内電離圏・宇宙天気");
-  const NictPublicSnapshot* nict = s.valid && s.nict.valid ? &s.nict : nullptr;
-  c.text(72, 230, 16, nict && nict->synthetic
-                           ? "テスト用の合成データを表示しています"
-                           : "観測ファイル未確認 / WDC 自動取得条件確認中 / 公式 I-scale 未連携",
-         home::caution);
+inline bool importedWdc(const NictPublicSnapshot* nict) {
+  if(!nict||!nict->valid||nict->synthetic)return false;
+  for(size_t i=0;i<nict->sourceCount;++i)
+    if(!std::strcmp(nict->sources[i].id,"nict_wdc_archive")&&
+       !std::strcmp(nict->sources[i].state,"imported"))return true;
+  return false;
+}
+inline void domestic(Canvas& c, const controls::Palette& p, const NictPublicSnapshot* nict,int64_t now) {
+  c.rect(48,132,1184,54,p.panel);
+  c.text(72,167,26,"国内電離圏 / NICT WDC",p.ink);
+  const bool imported=importedWdc(nict);
+  const bool showStations=imported||(nict&&nict->valid&&nict->synthetic);
+  const unsigned count=imported?unsigned(nict->stationCount):0;
+  c.text(1208,165,20,imported?std::string("手動取り込み / ")+std::to_string(count)+"観測点":nict&&nict->synthetic?"合成データ":"観測データ未取得",imported?home::info:home::caution,true);
+  c.text(72,206,17,imported?"公式WDC観測値 / I-scaleの公式速報とは別の観測データ":nict&&nict->synthetic?"テスト用の合成観測値":"公式I-scale未連携 / NICT WDC観測データ未取得",p.muted);
   static constexpr const char* stationIds[] = {"WK546", "TO536", "YG431", "OK426"};
   for (int i = 0; i < 4; ++i) {
     const NictStation* station = nullptr;
-    if (nict)
+    if (showStations)
       for (size_t j = 0; j < nict->stationCount; ++j)
         if (!std::strcmp(nict->stations[j].station, stationIds[i])) station = &nict->stations[j];
-    stationCard(c, p, station, stationIds[i], 56 + (i % 2) * 596, 248 + (i / 2) * 136);
+    stationCard(c, p, station, stationIds[i], 56 + (i % 2) * 596, 248 + (i / 2) * 136,now);
   }
   c.alphaRect(56, 528, 568, 150, p.panel, 230);
   c.text(76, 557, 20, "放射線観測（SEDA）", p.ink);
@@ -194,7 +211,7 @@ inline void domestic(Canvas& c, const controls::Palette& p, const Snapshot& s, C
       c.text(592, y, 14, std::string(row.channel) + (nict->synthetic ? " / 合成試験値" : " / " + std::string(row.quality)), p.muted, true);
     }
   } else {
-    c.text(76, 600, 18, "SEDA 配信ファイル未確認", home::caution);
+    c.text(76, 600, 18, "SEDA の観測値は未取得", home::caution);
   }
   c.alphaRect(652, 528, 572, 150, p.panel, 230);
   c.text(672, 557, 20, "宇宙天気レポート", p.ink);
@@ -206,13 +223,13 @@ inline void domestic(Canvas& c, const controls::Palette& p, const Snapshot& s, C
       home::label(c, 842, y, 360, report.label, 18, p.ink);
     }
   } else {
-    c.text(672, 600, 18, "メール購読未確認", home::caution);
+    c.text(672, 600, 18, "メール配信データは未取得", home::caution);
   }
 }
 inline void page(Canvas& c, const Snapshot& s, bool dark, int mode, Coverage coverage) {
   const auto p = controls::palette(dark);
   if (mode == 4)
-    domestic(c, p, s, coverage);
+    domestic(c, p, s.valid&&s.nict.valid?&s.nict:nullptr,s.snapshotAt);
   else
     alerts(c, p, s, coverage, mode == 3);
 }

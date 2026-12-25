@@ -2,7 +2,6 @@
 #include "DailyRender.hpp"
 #include "DisasterRender.hpp"
 #include "SmoothFont.hpp"
-#include <array>
 #include <cassert>
 #include <array>
 #include <cstring>
@@ -19,7 +18,7 @@ class RecordingCanvas final : public Canvas {
   std::vector<TextRecord> texts;
   std::vector<std::array<int,4>> rectangles;
   bool mapPngSucceeds=false;
-  int mapPngCalls=0;
+  int mapPngCalls=0,lineCount=0;
   std::array<int,4> cache{};
   void captureCachedRegion(uint64_t,int x,int y,int w,int h) override {cache={x,y,w,h};}
   void fill(Color) override {}
@@ -31,7 +30,7 @@ class RecordingCanvas final : public Canvas {
   bool hasButton(int x,int y,int w,int h) const {
     return hasRect(x+8,y,w-16,h)&&hasRect(x,y+8,w,h-16);
   }
-  void line(Point,Point,Color,int) override {}
+  void line(Point,Point,Color,int) override {++lineCount;}
   void circle(Point,int,Color) override {}
   void text(int x,int y,int size,std::string_view value,Color color,bool,bool) override {
     labels.emplace_back(value);texts.push_back({x,y,size,color,std::string(value)});
@@ -203,7 +202,62 @@ int main() {
   RecordingCanvas missingCells;space(missingCells,sw,spaceUi,now,false);
   assert(missingCells.contains("予測データなし"));
   RecordingCanvas spaceHomeCanvas;spaceHome(spaceHomeCanvas,sw,spaceUi,now,false);
-  assert(spaceHomeCanvas.contains("Kp 指数未取得")&&spaceHomeCanvas.contains("太陽風")&&spaceHomeCanvas.contains("GOES X線"));
+  assert(spaceHomeCanvas.contains("現況未確認")&&spaceHomeCanvas.contains("太陽風速度")&&
+         spaceHomeCanvas.contains("磁場 Bz")&&spaceHomeCanvas.contains("陽子フラックス")&&
+         spaceHomeCanvas.contains("履歴未取得"));
+  using spacehome::DetailTarget;
+  using spacehome::Family;
+  const DetailTarget rowTargets[]={DetailTarget::Flare,DetailTarget::Geomagnetic,DetailTarget::Radio,
+                                   DetailTarget::Radiation,DetailTarget::Ionosphere};
+  for(int i=0;i<5;++i) {
+    assert(spacehome::detailAt(Family::Flare,900,165+70*i)==rowTargets[i]);
+    assert(spacehome::detailAt(Family::Radiation,900,165+70*i)==rowTargets[i]);
+  }
+  assert(spacehome::detailAt(Family::Radio,120,460)==DetailTarget::Radio);
+  assert(spacehome::detailAt(Family::Geomagnetic,200,600)==DetailTarget::Wind);
+  assert(spacehome::detailAt(Family::Geomagnetic,575,600)==DetailTarget::Magnetic);
+  assert(spacehome::detailAt(Family::Geomagnetic,960,600)==DetailTarget::None);
+  assert(spacehome::detailAt(Family::Geomagnetic,1090,742)==DetailTarget::AlertsHistory);
+  assert(spacehome::detailAt(Family::Geomagnetic,1100,70)==DetailTarget::None);
+  assert(spacehome::detailAt(Family::Geomagnetic,false,120,460)==DetailTarget::None);
+  assert(spacehome::detailAt(Family::Geomagnetic,true,true,900,600)==DetailTarget::Radiation);
+  assert(spacehome::detailAt(Family::Geomagnetic,true,false,900,600)==DetailTarget::None);
+  spacehome::Focus spaceFocus{};
+  const auto missingHome=spacehome::select(sw,nullptr,spacealert::Coverage::Unknown,now,0,spaceFocus);
+  RecordingCanvas spaceBody;
+  spacehome::renderContent(spaceBody,missingHome,false,true);
+  assert(!spaceBody.contains("宇宙天気")&&spaceBody.hasTextAt("NOAA SWPC",739));
+  for(const auto& record:spaceBody.texts)assert(record.y>=spacehome::bodyRegion.y&&record.y<=739);
+  auto xrayHome=missingHome;
+  xrayHome.primary.family=Family::Flare;
+  xrayHome.trendCount=5;
+  xrayHome.trend[0]={now-8*3600,2e-6f,true,false};
+  xrayHome.trend[1]={now-7*3600,3e-6f,true,false};
+  xrayHome.trend[2]={now-3*3600,1e-5f,true,false};
+  xrayHome.trend[3]={now-2*3600,0,true,false};
+  xrayHome.trend[4]={now-3600,2e-5f,true,false};
+  RecordingCanvas xrayTrend;
+  spacehome::trend(xrayTrend,xrayHome);
+  assert(xrayTrend.lineCount==1);
+  assert(setSpaceDetail(spaceUi,DetailTarget::Wind)&&spaceUi.observation==SpaceObservation::Solar);
+  RecordingCanvas solarDetail;space(solarDetail,sw,spaceUi,now,false);
+  assert(solarDetail.contains("過去24時間")&&solarDetail.contains("太陽風速度"));
+  assert(setSpaceDetail(spaceUi,DetailTarget::Magnetic)&&spaceUi.observation==SpaceObservation::Geomagnetic);
+  RecordingCanvas magneticDetail;space(magneticDetail,sw,spaceUi,now,false);
+  assert(magneticDetail.contains("過去48時間")&&magneticDetail.contains("惑星間磁場"));
+  assert(setSpaceDetail(spaceUi,DetailTarget::Radiation)&&spaceUi.observation==SpaceObservation::Radiation);
+  RecordingCanvas radiationDetail;space(radiationDetail,sw,spaceUi,now,false);
+  assert(radiationDetail.contains("観測履歴未取得")&&radiationDetail.contains("速報・履歴"));
+  auto protonSpace=sw;protonSpace.meta.available=true;protonSpace.meta.stale=false;protonSpace.protonValid=true;
+  protonSpace.protonPfu=0;protonSpace.protonObservedAt=now;protonSpace.protonHistoryCount=3;
+  protonSpace.protonHistory[0]={now-7200,0,true};protonSpace.protonHistory[1]={now-3600,2.5f,true};
+  protonSpace.protonHistory[2]={now,5.0f,true};
+  RecordingCanvas measuredRadiation;space(measuredRadiation,protonSpace,spaceUi,now,false);
+  assert(!measuredRadiation.contains("観測履歴未取得"));
+  assert(measuredRadiation.contains("0.0"));
+  assert(measuredRadiation.lineCount==3);  // two grid rules plus one valid positive-PFU segment
+  assert(setSpaceDetail(spaceUi,DetailTarget::Ionosphere)&&spaceUi.view==4);
+  assert(setSpaceDetail(spaceUi,DetailTarget::AlertsHistory)&&spaceUi.view==3);
   spacealert::Snapshot spaceAlerts{};
   spaceAlerts.valid=true;
   spaceAlerts.synthetic=true;
@@ -219,10 +273,23 @@ int main() {
   assert(spaceAlerts.coverage==spacealert::Coverage::Partial);
   assert(touchSpace(spaceUi,890,725)&&spaceUi.view==3);
   assert(touchSpace(spaceUi,1120,725)&&spaceUi.view==4);
+  auto nictSpace=sw;nictSpace.nict.valid=true;nictSpace.nict.sourceCount=1;
+  std::strcpy(nictSpace.nict.sources[0].id,"nict_wdc_archive");std::strcpy(nictSpace.nict.sources[0].state,"imported");
+  nictSpace.nict.stationCount=4;
+  const char* stationIds[]={"WK546","TO536","YG431","OK426"};
+  for(size_t i=0;i<4;++i){auto& station=nictSpace.nict.stations[i];std::strcpy(station.station,stationIds[i]);
+    std::strcpy(station.quality,"valid");station.observedAt=now-10*3600;station.hasFoF2=true;station.foF2MHz=2.54f;
+    station.pointCount=3;station.points[0]={now-32*3600,2.4f,true};station.points[1]={now-30*3600,0,false};
+    station.points[2]={now-10*3600,2.54f,true};}
   RecordingCanvas domesticSpace;
-  space(domesticSpace,sw,spaceUi,now,false,&spaceAlerts);
-  assert(domesticSpace.contains("WDC 自動取得条件確認中")&&domesticSpace.contains("大宜味 OK426")&&
-         domesticSpace.contains("SEDA 配信ファイル未確認")&&domesticSpace.contains("メール購読未確認"));
+  space(domesticSpace,nictSpace,spaceUi,now,false,&spaceAlerts);
+  assert(domesticSpace.contains("手動取り込み / 4観測点")&&domesticSpace.contains("大宜味 OK426")&&
+         domesticSpace.contains("2.54 MHz")&&domesticSpace.contains("アーカイブ / 前回")&&
+         domesticSpace.contains("12/23")&&domesticSpace.contains("SEDA の観測値は未取得")&&
+         domesticSpace.contains("メール配信データは未取得"));
+  auto syntheticNictSpace=nictSpace;syntheticNictSpace.nict.synthetic=true;
+  RecordingCanvas syntheticDomestic;space(syntheticDomestic,syntheticNictSpace,spaceUi,now,false,&spaceAlerts);
+  assert(syntheticDomestic.contains("合成データ")&&syntheticDomestic.contains("2.54 MHz"));
   assert(polarPoint({320,320},200,true,90,0).x==320);
   assert(polarPoint({320,320},200,false,-90,0).y==320);
 

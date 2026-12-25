@@ -58,7 +58,7 @@ The gallery uses the native home renderer with synthetic world and country data.
 
 | Space weather overview | Space weather alerts |
 | --- | --- |
-| ![Synthetic observations and five space weather status cards](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and Pixovue detections](screenshots/space-weather-alerts.png) |
+| ![Space weather home with a synthetic geomagnetic storm, five status rows and observation values](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and Pixovue detections](screenshots/space-weather-alerts.png) |
 
 [Space weather alert history with synthetic forecast and observed entries](screenshots/space-weather-history.png)
 

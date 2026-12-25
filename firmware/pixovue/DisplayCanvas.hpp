@@ -111,6 +111,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   int width() const override { return display_.width(); }
   int height() const override { return display_.height(); }
+  bool restoreGradientRegion(int x,int y,int w,int h) {
+    return copyFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),resources_.gradient,
+                                 width(),height(),platform_.bytesPerPixel(),x,y,w,h);
+  }
   void renderCheckpoint() override {
     const uint32_t now = millis();
     if (uint32_t(now - checkpointAt_) >= 12) {

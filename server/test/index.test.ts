@@ -29,6 +29,13 @@ test('serves fixture scenes only to an allowlisted bearer and does not need upst
     if (scene === 'journey') assert.equal(body.payload.date, '2026-12-20');
     if(scene==='earth')assert.equal((body.payload as {total:number}).total,7);
     if(scene==='air_quality')assert.equal((body as unknown as {observedAt:string|null}).observedAt,null);
+    if(scene==='space_weather'){
+      const proton=(body.payload as {proton?:{observedAt:number;pfu:number;history:Array<{at:number;pfu:number}>}}).proton;
+      assert.ok(proton);
+      assert.equal(proton.history.length,48);
+      assert.equal(proton.history.at(-1)?.at,proton.observedAt);
+      assert.equal(proton.pfu,3.4);
+    }
     assert.equal(called, false);
     if(['earth','air_quality','space_weather'].includes(scene)){
       const conditional=req(`/v1/pixovue/scenes/${scene}`,deviceToken);

@@ -76,4 +76,17 @@ inline bool restoreFramebufferRegion(std::uint8_t* framebuffer, int width,
   return true;
 }
 
+inline bool copyFramebufferRegion(std::uint8_t* target, const std::uint8_t* source,
+                                  int width, int height, int bytesPerPixel,
+                                  int x, int y, int w, int h) {
+  std::size_t required=0;
+  if(!target||!source||!framebuffer_region_detail::validRegion(width,height,bytesPerPixel,
+      x,y,w,h,std::numeric_limits<std::size_t>::max(),required))return false;
+  const auto stride=static_cast<std::size_t>(height)*bytesPerPixel;
+  const auto rowBytes=required/static_cast<std::size_t>(w);
+  auto offset=static_cast<std::size_t>(width-x-w)*stride+static_cast<std::size_t>(y)*bytesPerPixel;
+  for(int row=0;row<w;++row,offset+=stride)std::memcpy(target+offset,source+offset,rowBytes);
+  return true;
+}
+
 }  // namespace pixovue

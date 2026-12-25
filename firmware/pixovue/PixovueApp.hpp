@@ -324,6 +324,13 @@ class App {
   scenerender::EarthUi earthUi_{};
   scenerender::AirUi airUi_{};
   scenerender::SpaceUi spaceUi_{};
+  spacehome::Focus spaceHomeFocus_{};
+  spacehome::Model spaceHomeModel_{};
+  spacehome::Family spaceHomeDrawnFamily_=spacehome::Family::Geomagnetic;
+  uint64_t spaceHomeDrawnKey_=0;
+  int64_t spaceHomeReviewEpoch_=-1;
+  uint32_t spaceHomeReviewedSceneRevision_=0,spaceHomeReviewedAlertsRevision_=0,spaceDetailDrawnAlertsRevision_=0;
+  bool spaceHomeCanPatch_=false,spaceHomeDrawnPrimary_=false,spaceHomeDrawnProton_=false;
   std::shared_ptr<const uint8_t> earthImage_{};
   size_t earthImageSize_ = 0;
   char earthImageId_[65]{};
@@ -1932,7 +1939,7 @@ class App {
                                     "/v1/pixovue/scenes/fuel_prices", "/v1/pixovue/scenes/cost_of_living",
                                     "/v1/pixovue/scenes/outdoor_conditions"};
     constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
-                                      1800000, 1800000, 3600000, 900000,
+                                      1800000, 1800000, 300000, 900000,
                                       600000, 86400000, 86400000, 1800000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     constexpr unsigned trafficIndex = 6;
@@ -3134,10 +3141,11 @@ class App {
           unsigned(enabled(SceneId::Satellite)),unsigned(enabled(SceneId::DayNight)),unsigned(imageBytes));
         platform_.serial().printf("PIXOVUE SCENES hourly=%u daily=%u markets=%u charts=%u indoor=%d history=%u news=%u traffic_enabled=%d routes=%u\n",
                                   hourly, daily, markets, charts, indoor, history, news, trafficEnabled_.load(), trafficRoutes);
-        platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld\n",
+        platform_.serial().printf("PIXOVUE MONITORS earth=%d events=%u earth_at=%lld air=%d air_points=%u air_at=%lld space=%d kp=%d xray=%d solar_wind=%d aurora=%d space_at=%lld proton_valid=%u proton_pfu=%.6g proton_observed_at=%lld proton_history=%u nict_stations=%u\n",
           unsigned(earth&&earth->meta.available),unsigned(earth?earth->count:0),static_cast<long long>(earth?earth->meta.fetchedAt:0),
           unsigned(air&&air->meta.available),unsigned(air?air->count:0),static_cast<long long>(air?air->meta.fetchedAt:0),
-          unsigned(space&&space->meta.available),unsigned(space&&space->kp.valid),unsigned(space&&space->xrayValid),unsigned(space&&space->solarWindValid),unsigned(space&&space->auroraValid),static_cast<long long>(space?space->meta.fetchedAt:0));
+          unsigned(space&&space->meta.available),unsigned(space&&space->kp.valid),unsigned(space&&space->xrayValid),unsigned(space&&space->solarWindValid),unsigned(space&&space->auroraValid),static_cast<long long>(space?space->meta.fetchedAt:0),
+          unsigned(space&&space->protonValid),double(space&&space->protonValid?space->protonPfu:0),static_cast<long long>(space?space->protonObservedAt:0),unsigned(space?space->protonHistoryCount:0),unsigned(space&&space->nict.valid?space->nict.stationCount:0));
         platform_.serial().printf("PIXOVUE GALLERY enabled=%u available=%u works=%u selected=%u detail=%u image=%u image_bytes=%u next_pixels_bytes=%u next_jpeg_bytes=%u fetches=%u decodes=%u cache_hits=%u failures=%u\n",
           unsigned(settings_.gallery.enabled),unsigned(available_[static_cast<size_t>(SceneId::Gallery)]),galleryCount,
           unsigned(galleryIndex_),unsigned(galleryDetailOpen),unsigned(galleryImageReady),static_cast<unsigned>(galleryBytes),
@@ -4669,6 +4677,43 @@ class App {
     otaBootStableTicks_ = 0;
     platform_.serial().println("PIXOVUE READY 2");
   }
+  void reviewSpaceHome(int64_t epoch,uint32_t now) {
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const auto observations=spaceWeatherPublished_;
+    const auto alerts=spaceAlertsPublished_;
+    const bool enabled=settings_.spaceWeatherAlerts.pollingEnabled;
+    const bool decoded=spaceAlertsDecoded_;
+    xSemaphoreGive(lock_);
+    static const scenedata::SpaceWeather empty{};
+    const auto coverage=!enabled?spacealert::Coverage::Disabled:
+        (decoded&&alerts)?alerts->coverage:spacealert::Coverage::Unknown;
+#ifdef PIXOVUE_FIXTURE
+    constexpr bool synthetic=true;
+#else
+    constexpr bool synthetic=false;
+#endif
+    spacehome::select(spaceHomeModel_,observations?*observations:empty,enabled?alerts.get():nullptr,
+                      coverage,epoch,now,spaceHomeFocus_,synthetic);
+  }
+
+  bool drawSpaceHomePatch(uint64_t started,uint32_t now,int minute) {
+    DisplayCanvas canvas(platform_,renderResources_,settings_.renderQuality,settings_.dithering,SceneId::SpaceWeather);
+    constexpr auto region=spacehome::bodyRegion;
+    if(!canvas.restoreGradientRegion(region.x,region.y,region.w,region.h))return false;
+    const bool dark=settings_.theme==Theme::Dark||(settings_.theme==Theme::Auto&&(minute<360||minute>=1200));
+    spacehome::renderContent(canvas,spaceHomeModel_,dark,false);
+    spaceHomeDrawnKey_=spaceHomeModel_.visualKey;
+    spaceHomeDrawnFamily_=spaceHomeModel_.primary.family;
+    spaceHomeDrawnPrimary_=spaceHomeModel_.primary.state!=spacehome::ValueState::Unknown;
+    spaceHomeDrawnProton_=spaceHomeModel_.auxiliary[2].state!=spacehome::ValueState::Unknown;
+    resetDiagnostics_.setStage(static_cast<uint32_t>(SceneId::SpaceWeather),16);
+    // The large body band would require a second packed DMA buffer on D1001.
+    // Redraw only the body, then scan out from the existing framebuffer.
+    platform_.update();
+    recordFrame(started,now);
+    return true;
+  }
+
   void tick(uint32_t now) {
     if (!ready_) return;
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 8);
@@ -4846,7 +4891,11 @@ class App {
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
                  !(disasterBanner_ && touch.y >= platform_.display().height() - 45)) {
-        const int homeRegion=home::detailRegionAt(touchScene,touch.x,touch.y);
+        const auto spaceTarget=touchScene==SceneId::SpaceWeather
+            ?spacehome::detailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):spacehome::DetailTarget::None;
+        const int homeRegion=touchScene==SceneId::SpaceWeather
+            ?(spaceTarget==spacehome::DetailTarget::None?-1:0)
+            :home::detailRegionAt(touchScene,touch.x,touch.y);
         bool homeTargetValid=true;
         if(homeRegion>0&&touchScene==SceneId::FuelPrices){
           std::shared_ptr<const dailydata::FuelPrices> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;xSemaphoreGive(lock_);
@@ -4877,7 +4926,7 @@ class App {
           }
         }else if(homeRegion>0&&touchScene==SceneId::OutdoorConditions){dailyOutdoorUi_.metric=homeRegion-1;}
         else if(homeRegion>=0&&touchScene==SceneId::AirQuality){airUi_.metric=homeRegion;}
-        else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){spaceUi_.view=0;}
+        else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){homeTargetValid=scenerender::setSpaceDetail(spaceUi_,spaceTarget);}
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=earthPublished_;xSemaphoreGive(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
         else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
@@ -5258,9 +5307,10 @@ class App {
     }
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
-    uint32_t revision, monitorRevision;
+    uint32_t revision, monitorRevision,spaceViewRevision;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    revision = shared_.revision + internetHealthRevision_ + spaceAlertsRevision_.load();
+    spaceViewRevision=spaceAlertsRevision_.load();
+    revision = shared_.revision + internetHealthRevision_ + spaceViewRevision;
     monitorRevision=monitorSceneRevision_;
     xSemaphoreGive(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
@@ -5293,15 +5343,32 @@ class App {
     const bool timed = scene == SceneId::Clock || scene == SceneId::Night;
     const bool galleryClockDue = galleryView && settings_.gallery.showClock && minute != lastMinute_;
     const bool phaseChanged = themePhase(minute) != lastPhase_;
-    const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
+    const bool spaceHomeView=homeView&&scene==SceneId::SpaceWeather;
+    const bool spaceDetailView=homeDetail_.activeFor(SceneId::SpaceWeather)&&!ui;
+    const auto spaceEpoch=trusted_?static_cast<int64_t>(epoch):0;
+    if(spaceHomeView&&(dirty_||scene!=lastScene_||spaceHomeReviewEpoch_!=spaceEpoch||
+       spaceHomeReviewedSceneRevision_!=monitorRevision||spaceHomeReviewedAlertsRevision_!=spaceViewRevision)){
+      reviewSpaceHome(spaceEpoch,now);
+      spaceHomeReviewEpoch_=spaceEpoch;
+      spaceHomeReviewedSceneRevision_=monitorRevision;
+      spaceHomeReviewedAlertsRevision_=spaceViewRevision;
+    }
+    const bool spaceHomeChanged=spaceHomeView&&spaceHomeModel_.visualKey!=spaceHomeDrawnKey_;
+    const bool spaceDetailChanged=spaceDetailView&&spaceDetailDrawnAlertsRevision_!=spaceViewRevision;
+    const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||spaceDetailView;
     const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
-    bool spaceVisualExpired=false;
+    bool spaceVisualExpired=false,spaceVisualPending=false;
     xSemaphoreTake(lock_,portMAX_DELAY);
     if(spaceAlertsVisualPending_&&((trusted_&&epoch>=spaceAlertsVisualExpiresAt_)||(spaceAlertsVisualShown_&&now-spaceAlertsVisualShownAt_>=8000))){spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;spaceVisualExpired=true;}
+    spaceVisualPending=spaceAlertsVisualPending_;
     xSemaphoreGive(lock_);
     if(spaceVisualExpired)dirty_=true;
+    const bool patchSpaceHome=spaceHomeChanged&&spaceHomeCanPatch_&&scene==lastScene_&&!dirty_&&!phaseChanged&&
+        lastTrusted_==trusted_&&!spaceVisualPending&&!disasterBanner_&&!otaBusy_&&!otaInstallScreen_&&!eewApiPriority_;
+    const bool spaceVisualNeedsFrame=spaceHomeView&&spaceVisualPending&&revision!=lastRevision_;
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
-                         revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue;
+                         revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue ||
+                         spaceHomeChanged || spaceDetailChanged;
     if (request) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
@@ -5330,7 +5397,10 @@ class App {
                            renderResources_.patchH);
           recordFrame(start, now);
         }
-      } else if (!unchanged || (timed && minute != lastMinute_) || earthSolarDue || galleryClockDue) {
+      } else if ((!unchanged || (timed && minute != lastMinute_) || earthSolarDue || galleryClockDue ||
+                  spaceHomeChanged || spaceDetailChanged || spaceVisualNeedsFrame) &&
+                 !(patchSpaceHome&&drawSpaceHomePatch(start,now,minute))) {
+        spaceHomeCanPatch_=false;
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 15);
         renderResources_.invalidateClock();
         auto& display = platform_.display();
@@ -5406,8 +5476,17 @@ class App {
             auto coverage=alertView->coverage;
             if(!alertSettings.pollingEnabled)coverage=spacealert::Coverage::Disabled;
             else if(!spaceAlertsDecoded_)coverage=spacealert::Coverage::Unknown;
-            if(homeDetail_.activeFor(scene))scenerender::space(canvas,dataSpace,spaceUi_,epoch,dark,alertView,coverage);
-            else scenerender::spaceHome(canvas,dataSpace,spaceUi_,epoch,dark,disasterBanner_,alertView,coverage);
+            if(homeDetail_.activeFor(scene)){
+              scenerender::space(canvas,dataSpace,spaceUi_,spaceEpoch,dark,alertView,coverage);
+              spaceDetailDrawnAlertsRevision_=spaceViewRevision;
+            }else{
+              spacehome::render(canvas,spaceHomeModel_,dark,disasterBanner_);
+              spaceHomeDrawnKey_=spaceHomeModel_.visualKey;
+              spaceHomeDrawnFamily_=spaceHomeModel_.primary.family;
+              spaceHomeDrawnPrimary_=spaceHomeModel_.primary.state!=spacehome::ValueState::Unknown;
+              spaceHomeDrawnProton_=spaceHomeModel_.auxiliary[2].state!=spacehome::ValueState::Unknown;
+              spaceHomeCanPatch_=!disasterBanner_&&!spaceVisualPending;
+            }
           }
           lastSolarBucket_=epoch/300;
           renderedView_=sceneName(scene);
@@ -5470,7 +5549,7 @@ class App {
               !(displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)&&
               !otaBusy_.load()&&!otaInstallScreen_.load()&&!settingsOpen_&&!diagnosticOpen_&&!touchDown_&&now-downAt_>=30000&&
               (!visualShown||now-visualShownAt<8000);
-          if(visualSafe){spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;xSemaphoreGive(lock_);}}
+          if(visualSafe){spaceHomeCanPatch_=false;spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;xSemaphoreGive(lock_);}}
           if(disasterBanner_)drawDisasterBanner(canvas);
 
           if(!galleryView&&!controller_.night()) {
@@ -5486,9 +5565,9 @@ class App {
         }
 #ifdef PIXOVUE_FIXTURE
         if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
-        else if(homeView && scene!=SceneId::InternetHealth)
+        else if(homeView && scene!=SceneId::InternetHealth && scene!=SceneId::SpaceWeather)
           canvas.text(1216,disasterBanner_?739:757,20,"合成データ",home::caution,true);
-        else if(!ui && !controller_.night() && scene!=SceneId::InternetHealth)
+        else if(!ui && !homeView && !controller_.night() && scene!=SceneId::InternetHealth)
           canvas.text(840,72,18,"合成データ",home::caution,true);
 #endif
         deviceStatus_.home = homeView;

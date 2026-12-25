@@ -62,14 +62,53 @@ int main() {
       "xray":{"flux_w_m2":0.00002,"class":"M2","observed_at":"2026-12-23T05:00:00Z","history":[]},
       "solar_wind":{"speed_km_s":500,"observed_at":"2026-12-23T05:00:00Z"},
       "magnetic_field":{"bt_nt":8,"bz_nt":-4,"observed_at":"2026-12-23T05:00:00Z"},
+      "proton":{"observedAt":1798005600,"pfu":0,"history":[{"at":1797919200,"pfu":0},{"at":1798005600,"pfu":2.5}]},
       "aurora":{"status":"fresh","model_at":"2026-12-23T05:00:00Z","grid":{"rows":2,"columns":2,
         "south":50,"north":90,"west":-180,"east":180,"row_order":"north_to_south","values":[0,10,70,100]}}}})";
   JsonDocument spaceDoc;
   assert(!deserializeJson(spaceDoc, spaceJson));
+  auto nict=spaceDoc["payload"]["nict"].to<JsonObject>();
+  nict["schemaVersion"]=1;nict["synthetic"]=false;
+  auto nictSources=nict["sources"].to<JsonArray>();auto wdc=nictSources.add<JsonObject>();
+  wdc["id"]="nict_wdc_archive";wdc["state"]="imported";
+  auto stations=nict["stations"].to<JsonArray>();
+  const char* stationIds[]={"WK546","TO536","YG431","OK426"};
+  for(const char* stationId:stationIds){
+    auto station=stations.add<JsonObject>();station["station"]=stationId;station["quality"]="missing";
+    station["observedAt"]=now-12*3600;station["foF2MHz"]=nullptr;
+    auto points=station["points"].to<JsonArray>();
+    for(int i=0;i<12;++i){points.add(i==0?now-8*86400:now-32*3600+i*2*3600);
+      if(i==4||i==11)points.add(nullptr);else points.add(2.4+i*.01);}
+  }
+  nict["radiation"].to<JsonArray>();nict["reports"].to<JsonArray>();
   scenedata::SpaceWeather space;
   assert(scenedata::decodeSpaceWeather(spaceDoc.as<JsonObjectConst>(), now, space));
   assert(space.kp.valid && space.kp.kind == scenedata::KpKind::Estimated && space.forecastCount == 1);
   assert(space.solarWindValid && space.magneticBzValid && space.auroraValid && space.aurora[0] == 0 && space.aurora[3] == 100);
+  assert(space.protonValid&&space.protonPfu==0&&space.protonHistoryCount==2&&space.protonHistory[0].valid);
+  assert(space.nict.valid&&!space.nict.synthetic&&space.nict.stationCount==4);
+  assert(!space.nict.stations[1].hasFoF2&&space.nict.stations[1].observedAt==now-12*3600&&
+         space.nict.stations[1].pointCount==12&&!space.nict.stations[1].points[4].hasValue&&
+         space.nict.stations[1].points[10].hasValue&&!space.nict.stations[1].points[11].hasValue);
+  auto oldProton=spaceDoc;
+  oldProton["payload"]["proton"]["history"][0]["at"]=1797912000;
+  assert(scenedata::decodeSpaceWeather(oldProton.as<JsonObjectConst>(),now,space));
+  assert(space.protonValid&&space.protonHistoryCount==1&&space.protonHistory[0].at==now);
+  auto invalidProton=spaceDoc;
+  invalidProton["payload"]["proton"]["pfu"]=-1;
+  assert(scenedata::decodeSpaceWeather(invalidProton.as<JsonObjectConst>(),now,space));
+  assert(space.kp.valid&&space.xrayValid&&!space.protonValid);
+  auto unverifiedNict=spaceDoc;
+  auto liveRadiation=unverifiedNict["payload"]["nict"]["radiation"].add<JsonObject>();
+  liveRadiation["particle"]="proton";liveRadiation["observedAt"]=now;liveRadiation["value"]=1;
+  liveRadiation["channel"]="unverified";liveRadiation["unit"]="fixture";liveRadiation["quality"]="valid";
+  assert(scenedata::decodeSpaceWeather(unverifiedNict.as<JsonObjectConst>(),now,space));
+  assert(space.kp.valid&&!space.nict.valid);
+  auto oversizedProton=spaceDoc;
+  oversizedProton["payload"]["proton"]["history"].add(JsonObject());
+  for(unsigned i=2;i<49;++i){auto point=oversizedProton["payload"]["proton"]["history"].add<JsonObject>();point["at"]=1798005600+i;point["pfu"]=1;}
+  assert(scenedata::decodeSpaceWeather(oversizedProton.as<JsonObjectConst>(),now,space));
+  assert(space.kp.valid&&!space.protonValid);
 
   auto invalid = earthDoc;
   invalid["payload"]["events"][0]["latitude"] = 91;

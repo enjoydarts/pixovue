@@ -1,9 +1,9 @@
 import { nictMailFixture } from './providers/nict-mail.ts';
 import { nictSedaFixture } from './providers/nict-seda.ts';
-import { NICT_WDC_STATIONS, nictWdcFixture } from './providers/nict-wdc-ionosonde.ts';
+import { NICT_WDC_STATIONS, nictWdcFixture, type NictWdcArchiveObservation, type NictWdcStation } from './providers/nict-wdc-ionosonde.ts';
 
 export type NictAutomation = 'confirmed' | 'conditional' | 'not_confirmed';
-export type NictSourceStatus = 'fixture' | 'verification_pending' | 'link_only' | 'subscription_pending' | 'disabled';
+export type NictSourceStatus = 'fixture' | 'verification_pending' | 'link_only' | 'subscription_pending' | 'disabled' | 'imported';
 
 export interface NictPublicSource {
   id: string;
@@ -105,6 +105,41 @@ export interface NictPublicSnapshot {
   stations: NictStationSnapshot[];
   radiation: NictRadiationSnapshot[];
   reports: NictReportSnapshot[];
+}
+
+/** Build a compact manual WDC view. Each station receives its last numeric
+ * reading in each two-hour bin over the 24 hours ending at its latest row. */
+export function nictWdcManualSnapshot(
+  byStation: ReadonlyMap<NictWdcStation, readonly NictWdcArchiveObservation[]>, now: number,
+): NictPublicSnapshot | null {
+  if (!Number.isSafeInteger(now) || NICT_WDC_STATIONS.some((station) => !byStation.has(station))) return null;
+  const stations: NictStationSnapshot[] = [];
+  let anyMeasurement = false;
+  for (const station of NICT_WDC_STATIONS) {
+    const rows = [...(byStation.get(station) ?? [])].filter((row) => row.station === station && Number.isSafeInteger(row.at)
+      && row.at <= now + 60 && (row.valueMHz === null || Number.isFinite(row.valueMHz) && row.valueMHz > 0 && row.valueMHz <= 100))
+      .sort((a, b) => a.at - b.at);
+    const latest = rows.at(-1);
+    if (!latest || now - latest.at > 24 * 3600) return null;
+    const start = latest.at - 24 * 3600;
+    const current = [...rows].reverse().find((row) => row.at >= start && row.valueMHz !== null);
+    if (current) anyMeasurement = true;
+    const bins = new Map<number, NictWdcArchiveObservation>();
+    for (const row of rows) {
+      if (row.at < start || row.at > latest.at || row.valueMHz === null) continue;
+      bins.set(Math.min(11, Math.floor((row.at - start) / 7200)), row);
+    }
+    const points: NictStationSnapshot['points'] = [];
+    for (let index = 0; index < 12; index++) {
+      const point = bins.get(index);
+      points.push(point?.at ?? start + (index + 1) * 7200, point?.valueMHz ?? null);
+    }
+    stations.push({ station, observedAt: current?.at ?? null, foF2MHz: current?.valueMHz ?? null,
+      quality: current ? 'valid' : 'missing', points });
+  }
+  if (!anyMeasurement) return null;
+  return { schemaVersion: 1, synthetic: false, sources: [{ id: 'nict_wdc_archive', state: 'imported' }],
+    stations, radiation: [], reports: [] };
 }
 
 export function nictPublicSnapshot(synthetic: boolean, now: number): NictPublicSnapshot {

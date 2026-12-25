@@ -62,6 +62,7 @@ test-settings:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ambient_data_test.cpp -o build/host/ambient-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/ota_update_test.cpp -o build/host/ota-update
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/space_alert_data_test.cpp -o build/host/space-alert-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/space_weather_home_model_test.cpp -o build/host/space-weather-home-model
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/space_alert_audio_test.cpp -o build/host/space-alert-audio
 	build/host/settings
 	build/host/gallery-data
@@ -69,6 +70,7 @@ test-settings:
 	build/host/ambient-data
 	build/host/ota-update
 	build/host/space-alert-data
+	build/host/space-weather-home-model
 	build/host/space-alert-audio
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data

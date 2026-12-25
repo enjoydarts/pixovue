@@ -57,6 +57,10 @@ void exercise(int bytesPerPixel) {
   assert(pixovue::restoreFramebufferRegion(
       frame.data(), width, height, bytesPerPixel, x, y, regionWidth,
       regionHeight, saved.data(), saved.size()));
+  auto patched=beforeRestore;
+  assert(pixovue::copyFramebufferRegion(patched.data(),original.data(),width,height,
+                                       bytesPerPixel,x,y,regionWidth,regionHeight));
+  assert(patched==frame);
   for (int logicalX = 0; logicalX < width; ++logicalX) {
     for (int logicalY = 0; logicalY < height; ++logicalY) {
       const std::size_t offset =
@@ -84,6 +88,7 @@ void rejectsInvalidInputs() {
   assert(!captureFramebufferRegion(frame, 4, 4, 2, 3, 0, 2, 1, saved, sizeof(saved)));
   assert(!captureFramebufferRegion(frame, 4, 4, 2, 0, 0, 1, 1, saved, 1));
   assert(!restoreFramebufferRegion(frame, 4, 4, 3, 0, 0, 2, 2, saved, 11));
+  assert(!pixovue::copyFramebufferRegion(frame,saved,4,4,3,0,3,2,2));
 }
 
 }  // namespace

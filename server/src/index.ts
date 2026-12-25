@@ -48,7 +48,7 @@ import { pruneGalleryWorkSources } from './gallery/work-sources.ts';
 import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
 import { emptySpaceWeatherAlertSnapshot, snapshotForResponse, spaceWeatherAlertFixture, SPACE_WEATHER_ALERTS_MAX_BYTES } from './space-weather-alerts.ts';
-import { pollSpaceWeatherAlerts, readSpaceWeatherAlertSnapshot, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
+import { pollSpaceWeatherAlerts, readNictWdcManualSnapshot, readSpaceWeatherAlertSnapshot, readSpaceWeatherProton, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
 import { nictPublicSnapshot } from './nict-public-sources.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
@@ -583,8 +583,15 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   };
   try {
     const cacheKey=(scene==='weather'||scene==='astronomy')&&env.PIXOVUE_LOCATION_SOURCE==='geologkit'?`${scene}:geologkit`:scene;
-    const data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
-    if(scene==='earth'||scene==='space_weather')return await cachedSceneResponse(request,data);
+    let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
+    if(scene==='space_weather'){
+      const epoch=Math.floor(now.getTime()/1000);
+      const [proton,nict]=await Promise.all([readSpaceWeatherProton(env.DB,epoch),readNictWdcManualSnapshot(env.DB,epoch)]);
+      if((proton||nict)&&data?.payload&&typeof data.payload==='object'&&!Array.isArray(data.payload))
+        data={...data,payload:{...(data.payload as Record<string,unknown>),...(proton?{proton}:{}),...(nict?{nict}:{})}};
+      return await cachedSceneResponse(request,data);
+    }
+    if(scene==='earth')return await cachedSceneResponse(request,data);
     if(scene==='weather'&&data.payload&&typeof data.payload==='object'){
       const {outdoor:_outdoor,...payload}=data.payload as Record<string,unknown>;
       return sceneResponse({...data,payload},legacyWeather);
@@ -625,6 +632,8 @@ export default {
     if(fiveMinuteTick&&env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
     if(spaceWeatherAlertsEnabled(env))ambientJobs.push(pollSpaceWeatherAlerts(env.DB!,now,fetch));
     if(dailyTick){
+      ambientJobs.push(env.DB.prepare("DELETE FROM scene_cache WHERE scene='space-weather:nict-wdc' AND expires_at<=?1")
+        .bind(Math.floor(now.getTime()/1000)).run());
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
         ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));

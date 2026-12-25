@@ -1,4 +1,5 @@
 import {makeEnvelope, isoSeconds, type Envelope} from './types.ts';
+import { nictPublicSnapshot } from './nict-public-sources.ts';
 export function fixture(scene:string,now:Date):Envelope<unknown>|null {
   const at=isoSeconds(now),date=new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
   switch(scene){
@@ -35,6 +36,10 @@ export function fixture(scene:string,now:Date):Envelope<unknown>|null {
     }};
     case 'space_weather':return makeEnvelope('noaa-swpc',at,now,900,{
       version:1,status:'ok',attribution:'NOAA Space Weather Prediction Center',source_url:'https://www.swpc.noaa.gov/',
+      nict:nictPublicSnapshot(true,Math.floor(now.getTime()/1000)),
+      proton:{observedAt:Math.floor(now.getTime()/1000),pfu:3.4,history:Array.from({length:48},(_,i)=>({
+        at:Math.floor(now.getTime()/1000)-(47-i)*1800,pfu:Math.round((2.2+1.5*Math.abs(Math.sin(i/5)))*10)/10,
+      }))},
       kp:{status:'fresh',value:2.3,kind:'observed',observed_at:at,history:Array.from({length:24},(_,i)=>({time:new Date(now.getTime()-(23-i)*3600000).toISOString().replace('.000Z','Z'),value:Math.round((1.2+1.4*Math.abs(Math.sin(i/4)))*10)/10,kind:'observed'})),forecast:Array.from({length:24},(_,i)=>({time:new Date(now.getTime()+(i+1)*3600000).toISOString().replace('.000Z','Z'),value:Math.round((1.8+1.2*Math.abs(Math.sin(i/5)))*10)/10,kind:'forecast'}))},
       xray:{status:'fresh',flux_w_m2:2.1e-6,class:'C2.1',observed_at:at,history:Array.from({length:24},(_,i)=>({time:new Date(now.getTime()-(23-i)*3600000).toISOString().replace('.000Z','Z'),flux_w_m2:(1.2+Math.abs(Math.sin(i/3))*2.2)*1e-6,class:`C${(1.2+Math.abs(Math.sin(i/3))*2.2).toFixed(1)}`}))},
       solar_wind:{status:'fresh',speed_km_s:402,observed_at:at},
