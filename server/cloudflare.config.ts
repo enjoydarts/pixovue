@@ -21,10 +21,11 @@ export default defineConfig(({mode})=>{
   const dailyCpiEnabled=enabled('estat-cpi')&&process.env.ESTAT_CPI_CONFIRMED==='true'&&Boolean(process.env.ESTAT_CPI_APP_ID);
   const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
   const dailyTransitAutoEnabled=enabled('daily-transit-auto');
+  const spaceWeatherAlertsEnabled=enabled('space-weather-alerts');
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
-  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled);
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled,spaceWeatherAlertsEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
   const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||dailyFuelEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
@@ -53,6 +54,7 @@ export default defineConfig(({mode})=>{
       PIXOVUE_AIR_QUALITY_ENABLED:bindings.text(String(airQualityEnabled)),
       AIR_QUALITY_NONCOMMERCIAL_CONFIRMED:bindings.text(String(airQualityEnabled)),
       PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
+      PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED:bindings.text(String(spaceWeatherAlertsEnabled)),
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),
       PIXOVUE_DAILY_FUEL_ENABLED:bindings.text(String(dailyFuelEnabled)),

@@ -28,6 +28,8 @@ Review the [Open-Meteo API terms](https://open-meteo.com/en/terms) before enabli
 
 Every measurement group has an observation or forecast time. Missing, expired and partial product results are handled independently. See [NOAA Kp](https://www.swpc.noaa.gov/products/planetary-k-index), [OVATION forecast](https://www.spaceweather.gov/products/aurora-30-minute-forecast), and [SWPC product format changes](https://www.weather.gov/media/notification/pdf_2026/scn26-21_Data_Format_Changes_Impacting_SWPC_Products.pdf).
 
+The optional alert feed adds separately labeled NOAA bulletins and Pixovue detections to the Space Weather scene. Collection, visual interruptions and sound each require configuration. [Sources, settings and release checks](space-weather-alerts.md)
+
 ## Configuration and operation
 
 Enable the desired scenes in device Settings. In the self-hosted Worker, the new sources have separate configuration flags and require a configured D1 database. Use the normal authenticated API and avoid storing provider credentials on the device. The fixture API provides synthetic values independently of upstream access.

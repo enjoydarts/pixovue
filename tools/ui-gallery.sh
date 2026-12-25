@@ -21,4 +21,10 @@ cp "$src/daily/cost-cpi-light-rgb888.png" "$dest/cpi.png"
 cp "$src/audit-health/internet-health-ipv4-rgb888.png" "$dest/internet-health.png"
 cp "$src/artwork/gallery.png" "$dest/gallery.png"
 cp "$src/artwork/gallery-detail.png" "$dest/gallery-detail.png"
+if [ -d "$src/space-alerts" ]; then
+  cp "$src/space-alerts/space-weather-overview-light-rgb888.png" "$dest/space-weather-overview.png"
+  cp "$src/space-alerts/space-weather-alerts-light-rgb888.png" "$dest/space-weather-alerts.png"
+  cp "$src/space-alerts/space-weather-history-light-rgb888.png" "$dest/space-weather-history.png"
+  cp "$src/space-alerts/space-weather-interrupt-light-rgb888.png" "$dest/space-weather-interrupt.png"
+fi
 cp build/ui-audit/settings/12.png "$dest/settings.png"

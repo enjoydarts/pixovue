@@ -58,6 +58,7 @@ jobs:
       - run: npm run typecheck
       - run: npx tsc -p ../collector/tsconfig.json
       - run: npm test
+      - run: npm run test:space-weather-d1
       - run: node --experimental-strip-types --test ../collector/test/*.test.ts
       - run: npm run build
   d1001:

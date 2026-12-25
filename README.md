@@ -72,6 +72,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
+- Optional [space weather alerts](docs/space-weather-alerts.md) for NOAA bulletins and observation-based detections, with independent visual and sound settings.
 - Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
 - Optional digital museum with four viewing modes, collection and theme filters, Japanese localization, and on-device favorites, history and pinning. [Gallery guide](docs/gallery.md)
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.

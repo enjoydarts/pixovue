@@ -47,6 +47,8 @@ import { galleryImageResponse, pruneGalleryAssets } from './gallery/assets.ts';
 import { pruneGalleryWorkSources } from './gallery/work-sources.ts';
 import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
+import { emptySpaceWeatherAlertSnapshot, snapshotForResponse, spaceWeatherAlertFixture, SPACE_WEATHER_ALERTS_MAX_BYTES } from './space-weather-alerts.ts';
+import { pollSpaceWeatherAlerts, readSpaceWeatherAlertSnapshot, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -63,6 +65,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     PIXOVUE_AIR_QUALITY_ENABLED?: string;
     AIR_QUALITY_NONCOMMERCIAL_CONFIRMED?: string;
     PIXOVUE_SPACE_WEATHER_ENABLED?: string;
+    PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED?: string;
     PIXOVUE_DAILY_MAFF_ENABLED?: string;
     PIXOVUE_DAILY_FUEL_ENABLED?: string;
     PIXOVUE_DAILY_CPI_ENABLED?: string;
@@ -356,6 +359,23 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  if(url.pathname==='/v1/pixovue/space-weather/alerts'){
+    if(url.search)return json({error:'bad_query'},400);
+    let snapshot;
+    if(env.MODE==='fixture')snapshot=spaceWeatherAlertFixture(Math.floor(now.getTime()/1000));
+    else if(!spaceWeatherAlertsEnabled(env))snapshot=emptySpaceWeatherAlertSnapshot(1,false,'disabled');
+    else {
+      try{snapshot=await readSpaceWeatherAlertSnapshot(env.DB!)??emptySpaceWeatherAlertSnapshot(1);}
+      catch{return json({error:'temporarily_unavailable'},503);}
+      snapshot=snapshotForResponse(snapshot,Math.floor(now.getTime()/1000));
+    }
+    const body=JSON.stringify(snapshot);
+    if(new TextEncoder().encode(body).byteLength>SPACE_WEATHER_ALERTS_MAX_BYTES)return json({error:'response_too_large'},502);
+    const etag='"'+await hashToken(body)+'"';
+    const headers={ETag:etag,'Cache-Control':'private, no-cache, no-transform',Vary:'Authorization'};
+    if(request.headers.get('if-none-match')===etag)return new Response(null,{status:304,headers});
+    return new Response(body,{status:200,headers:{...headers,'Content-Type':'application/json','Content-Length':String(new TextEncoder().encode(body).byteLength),'X-Content-Type-Options':'nosniff'}});
+  }
   const galleryAsset=/^\/v1\/pixovue\/gallery\/assets\/([a-f0-9]{64})\.jpg$/.exec(url.pathname);
   if(galleryAsset){
     if(url.search)return json({error:'bad_query'},400);
@@ -589,12 +609,14 @@ export default {
     if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&controller.scheduledTime%900_000===0){
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
-    if(env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
-    if(atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
+    const fiveMinuteTick=controller.scheduledTime%300_000===0;
+    if(fiveMinuteTick&&env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
+    if(fiveMinuteTick&&atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
       await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
     const ambientJobs:Promise<unknown>[]=[];
-    if(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true')ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
-    if(env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
+    if(fiveMinuteTick&&(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true'))ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
+    if(fiveMinuteTick&&env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
+    if(spaceWeatherAlertsEnabled(env))ambientJobs.push(pollSpaceWeatherAlerts(env.DB!,now,fetch));
     if(controller.scheduledTime%86400_000===0){
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){

@@ -191,10 +191,10 @@ int main() {
   chart(graph,palette(true),{0,0,600,280},points,3,now,-9,-3,rgb(0xffffff),true);
   assert(graph.contains("10^"));
   scenedata::SpaceWeather sw{};
-  SpaceUi spaceUi;assert(touchSpace(spaceUi,1000,725)&&spaceUi.view==1);
+  SpaceUi spaceUi;assert(touchSpace(spaceUi,400,725)&&spaceUi.view==1);
   RecordingCanvas auroraMissing;
   space(auroraMissing,sw,spaceUi,now,false);
-  assert(auroraMissing.contains("予測データなし")&&auroraMissing.contains("Kp・X線の推移")&&auroraMissing.contains("オーロラ"));
+  assert(auroraMissing.contains("予測データなし")&&auroraMissing.contains("Kp・X線")&&auroraMissing.contains("オーロラ"));
   sw.auroraValid=true;sw.auroraAt=now;sw.auroraRows=1;sw.auroraColumns=2;
   sw.aurora[0]=255;sw.aurora[1]=74;
   RecordingCanvas forecast;space(forecast,sw,spaceUi,now,false);
@@ -204,6 +204,23 @@ int main() {
   assert(missingCells.contains("予測データなし"));
   RecordingCanvas spaceHomeCanvas;spaceHome(spaceHomeCanvas,sw,spaceUi,now,false);
   assert(spaceHomeCanvas.contains("Kp 指数未取得")&&spaceHomeCanvas.contains("太陽風")&&spaceHomeCanvas.contains("GOES X線"));
+  spacealert::Snapshot spaceAlerts{};
+  spaceAlerts.valid=true;
+  spaceAlerts.synthetic=true;
+  spaceAlerts.coverage=spacealert::Coverage::Unknown;
+  spaceAlerts.snapshotAt=now-120;
+  spaceAlerts.activeCount=1;
+  spaceAlerts.active[0].family[0]='f';
+  std::strcpy(spaceAlerts.active[0].summaryJa,"合成フレア");
+  assert(touchSpace(spaceUi,640,725)&&spaceUi.view==2);
+  RecordingCanvas staleSpace;
+  space(staleSpace,sw,spaceUi,now,false,&spaceAlerts);
+  assert(staleSpace.contains("合成フレア")&&staleSpace.contains("現況未確認"));
+  assert(touchSpace(spaceUi,890,725)&&spaceUi.view==3);
+  assert(touchSpace(spaceUi,1120,725)&&spaceUi.view==4);
+  RecordingCanvas domesticSpace;
+  space(domesticSpace,sw,spaceUi,now,false,&spaceAlerts);
+  assert(domesticSpace.contains("NICT データ連携は未許諾"));
   assert(polarPoint({320,320},200,true,90,0).x==320);
   assert(polarPoint({320,320},200,false,-90,0).y==320);
 

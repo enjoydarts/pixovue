@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "revision": 42,
+  "snapshotAt": 1798200000,
+  "coverage": "partial",
+  "synthetic": true,
+  "sourceHealth": [
+    { "source": "noaa-alerts", "state": "fresh", "lastSuccessAt": 1798199980, "issueAt": 1798199880 },
+    { "source": "noaa-xray", "state": "fresh", "lastSuccessAt": 1798199980, "observedAt": 1798199940 },
+    { "source": "noaa-scales", "state": "fresh", "lastSuccessAt": 1798199850, "observedAt": 1798199700 },
+    { "source": "noaa-protons", "state": "fresh", "lastSuccessAt": 1798199850, "observedAt": 1798199700 },
+    { "source": "nict", "state": "disabled", "lastSuccessAt": null, "reason": "permission_pending" }
+  ],
+  "active": [
+    {
+      "id": "fixture-flare", "revision": 42, "family": "flare", "origin": "derived",
+      "kind": "observed", "lifecycle": "observed", "level": 3, "eventAt": 1798199760,
+      "evidenceAt": 1798199940, "summaryJa": "太陽フレア X1.2（GOES長波長の観測）",
+      "correlationId": "fixture-flare"
+    },
+    {
+      "id": "fixture-geomagnetic", "revision": 42, "family": "geomagnetic", "origin": "official",
+      "kind": "published", "lifecycle": "alert", "level": 3, "eventAt": 1798199760,
+      "issuedAt": 1798199880, "evidenceAt": 1798199760, "summaryJa": "磁気嵐 G3 が発表されました",
+      "sourceRef": "ALTK07"
+    },
+    {
+      "id": "fixture-radiation", "revision": 42, "family": "radiation", "origin": "derived",
+      "kind": "observed", "lifecycle": "observed", "level": 2, "eventAt": 1798199100,
+      "evidenceAt": 1798199700, "summaryJa": "太陽放射線嵐 S2 相当（陽子観測）"
+    },
+    {
+      "id": "fixture-radio", "revision": 42, "family": "radio", "origin": "derived",
+      "kind": "published", "lifecycle": "observed", "level": 3, "eventAt": 1798199940,
+      "evidenceAt": 1798199940, "summaryJa": "電波障害 R3（NOAA公表値）"
+    }
+  ],
+  "recent": [
+    {
+      "id": "fixture-watch", "revision": 41, "family": "geomagnetic", "origin": "official",
+      "kind": "forecast", "lifecycle": "watch", "level": 4, "eventAt": 1798196200,
+      "issuedAt": 1798196200, "summaryJa": "磁気嵐 G4 の可能性（NOAAの予報）",
+      "sourceRef": "WATA50"
+    },
+    {
+      "id": "fixture-ended", "revision": 40, "family": "flare", "origin": "derived",
+      "kind": "observed", "lifecycle": "ended", "level": 1, "eventAt": 1798189800,
+      "evidenceAt": 1798190100, "summaryJa": "太陽フレア M1 の観測判定を終了しました"
+    }
+  ],
+  "truncated": false
+}

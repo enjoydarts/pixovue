@@ -85,6 +85,10 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   gallery["aiDescription"]=s.gallery.aiDescription;
   gallery["showClock"]=s.gallery.showClock;
   gallery["providerMask"]=s.gallery.providerMask;
+  auto alerts=d["spaceWeatherAlerts"].to<JsonObject>();
+  alerts["pollingEnabled"]=s.spaceWeatherAlerts.pollingEnabled;alerts["visualInterruptEnabled"]=s.spaceWeatherAlerts.visualInterruptEnabled;
+  alerts["nightPolling"]=s.spaceWeatherAlerts.nightPolling;alerts["soundEnabled"]=s.spaceWeatherAlerts.soundEnabled;
+  alerts["soundVolumePct"]=s.spaceWeatherAlerts.soundVolumePct;alerts["nightVolumePct"]=s.spaceWeatherAlerts.nightVolumePct;
   auto smart = d["smartRotation"].to<JsonObject>();
   smart["enabled"] = s.smartRotation.enabled;
   smart["nightPolicy"] = s.smartRotation.quietAtNight ? "quiet" : "normal";
@@ -435,6 +439,15 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     s.gallery.translateJapanese=gallery["translateJapanese"].as<bool>();s.gallery.aiDescription=gallery["aiDescription"].as<bool>();
     s.gallery.showClock=gallery["showClock"].as<bool>();s.gallery.providerMask=gallery["providerMask"].as<uint8_t>();
   }
+  auto spaceAlerts=d["spaceWeatherAlerts"];
+  if(!spaceAlerts.isNull()){
+    if(!spaceAlerts.is<JsonObjectConst>()||!spaceAlerts["pollingEnabled"].is<bool>()||!spaceAlerts["visualInterruptEnabled"].is<bool>()||
+       !spaceAlerts["nightPolling"].is<bool>()||!spaceAlerts["soundEnabled"].is<bool>()||!spaceAlerts["soundVolumePct"].is<uint8_t>()||
+       !spaceAlerts["nightVolumePct"].is<uint8_t>()||spaceAlerts["soundVolumePct"].as<uint8_t>()>100||spaceAlerts["nightVolumePct"].as<uint8_t>()>100)return false;
+    s.spaceWeatherAlerts.pollingEnabled=spaceAlerts["pollingEnabled"].as<bool>();s.spaceWeatherAlerts.visualInterruptEnabled=spaceAlerts["visualInterruptEnabled"].as<bool>();
+    s.spaceWeatherAlerts.nightPolling=spaceAlerts["nightPolling"].as<bool>();s.spaceWeatherAlerts.soundEnabled=spaceAlerts["soundEnabled"].as<bool>();
+    s.spaceWeatherAlerts.soundVolumePct=spaceAlerts["soundVolumePct"].as<uint8_t>();s.spaceWeatherAlerts.nightVolumePct=spaceAlerts["nightVolumePct"].as<uint8_t>();
+  }
   auto n = d["night"];
   auto c = d["chime"];
   auto p = d["privacy"];
@@ -536,6 +549,7 @@ class SettingsStore {
     destination.smartRotation=source.smartRotation;
     destination.daily=source.daily;
     destination.gallery=source.gallery;
+    destination.spaceWeatherAlerts=source.spaceWeatherAlerts;
     std::array<RotationEntry,kRotationCount> ordered{};
     for(size_t i=0;i<source.rotation.size();++i){
       const auto& sourceRow=source.rotation[i];

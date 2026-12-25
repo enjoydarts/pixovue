@@ -56,6 +56,12 @@ The gallery uses the native home renderer with synthetic world and country data.
 | --- | --- |
 | ![Synthetic satellite test pattern](screenshots/earth-satellite.png) | ![Synthetic OVATION aurora model](screenshots/space-aurora.png) |
 
+| Space weather overview | Space weather alerts |
+| --- | --- |
+| ![Synthetic observations and five space weather status cards](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and Pixovue detections](screenshots/space-weather-alerts.png) |
+
+[Space weather alert history with synthetic forecast and observed entries](screenshots/space-weather-history.png)
+
 ### Daily life monitors
 
 | Railway Monitor | Fuel Prices |

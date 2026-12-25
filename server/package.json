@@ -10,13 +10,15 @@
     "dev": "cf dev",
     "build": "cf build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:space-weather-d1": "node --test integration/space-weather-alerts-d1.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",
     "@cloudflare/workers-types": "5.20261210.1",
     "@types/node": "24.19.5",
     "cf": "1.1.0",
+    "miniflare": "5.20261216.0",
     "typescript": "7.0.2",
     "vite": "8.4.2"
   },

@@ -10,6 +10,7 @@
 #include <esp_http_client.h>
 #include <esp_timer.h>
 #include <strings.h>
+#include <array>
 #include <atomic>
 
 #if __has_include("TrustAnchor.local.hpp")
@@ -19,6 +20,12 @@
 namespace miruba {
 
 enum class FetchError { None, Network, TLS, Timeout, Protocol };
+
+using EntityTag = std::array<char, 67>;
+struct ConditionalFetch {
+  const EntityTag* previous = nullptr;
+  EntityTag* received = nullptr;
+};
 
 struct FetchResult {
   FetchError error = FetchError::Network;
@@ -56,9 +63,21 @@ struct Transfer {
   bool jpeg = false;
   ContentMode contentMode = ContentMode::Json;
   char observedAt[21]{};
+  EntityTag entityTag{};
+  bool readEntityTag = false;
+  bool entityTagPresent = false;
   bool connected = false;
   bool invalid = false;
 };
+
+inline bool validEntityTag(const char* text) {
+  if(!text||std::strlen(text)!=66||text[0]!='"'||text[65]!='"')return false;
+  for(size_t i=1;i<65;++i){
+    const char ch=text[i];
+    if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')))return false;
+  }
+  return true;
+}
 
 inline bool decimal(const char* text, size_t limit, size_t& value) {
   value = 0;
@@ -98,6 +117,10 @@ inline void header(Transfer& transfer, const char* name, const char* value) {
         value[13] == ':' && value[16] == ':' && value[19] == 'Z')
       std::strncpy(transfer.observedAt, value, sizeof(transfer.observedAt) - 1);
     else transfer.invalid = true;
+  } else if (transfer.readEntityTag && strcasecmp(name, "ETag") == 0) {
+    if(transfer.entityTagPresent||!validEntityTag(value))transfer.entityTag.fill('\0');
+    else std::memcpy(transfer.entityTag.data(),value,transfer.entityTag.size());
+    transfer.entityTagPresent=true;
   } else if (strcasecmp(name, "Retry-After") == 0) {
     size_t seconds;
     transfer.retryAfter = !transfer.retryPresent && decimal(value, 86400, seconds)
@@ -137,7 +160,12 @@ inline esp_err_t receive(esp_http_client_event_t* event) {
 inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_http_client_method_t method,
                             uint8_t* buffer, size_t capacity, int timeoutMs = 5000,
                             transport::ContentMode contentMode = transport::ContentMode::Json,
-                            char* observedAt = nullptr,const std::atomic<bool>* cancelled = nullptr) {
+                            char* observedAt = nullptr,const std::atomic<bool>* cancelled = nullptr,
+                            ConditionalFetch conditional = {}) {
+  if(conditional.received)conditional.received->fill('\0');
+  const auto* previous=conditional.previous&&conditional.previous->front()?conditional.previous:nullptr;
+  if(previous&&(!conditional.received||method!=HTTP_METHOD_GET||
+    previous->back()||!transport::validEntityTag(previous->data())))return {FetchError::Protocol,0,0,0};
   const size_t maxCapacity = contentMode == transport::ContentMode::GalleryJpeg ? transport::maxGalleryImageBytes :
                              (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                ? transport::maxJourneyMapBytes :
@@ -152,6 +180,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
   snprintf(url, sizeof url, "%s%s", config.origin, path);
   transport::Transfer transfer{buffer, capacity};
   transfer.contentMode = contentMode;
+  transfer.readEntityTag = conditional.received != nullptr;
   esp_http_client_config_t options{};
   options.url = url;
   options.method = method;
@@ -180,7 +209,8 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
                               contentMode == transport::ContentMode::GalleryJpeg ? "image/jpeg" :
                               (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                 ? "image/png" : "application/json") == ESP_OK &&
-                          esp_http_client_set_header(client, "X-Tab5-Firmware", firmwareVersion) == ESP_OK;
+                          esp_http_client_set_header(client, "X-Tab5-Firmware", firmwareVersion) == ESP_OK &&
+                          (!previous||esp_http_client_set_header(client,"If-None-Match",previous->data())==ESP_OK);
   volatile char* sensitive = authorization;
   for (size_t i = 0; i < sizeof authorization; ++i) sensitive[i] = '\0';
 
@@ -212,7 +242,13 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
 
     result.status = esp_http_client_get_status_code(client);
     result.retryAfter = transfer.retryAfter;
-    if (result.status >= 300 && result.status < 400) {
+    if(result.status==304&&conditional.received){
+      if(previous&&!transfer.invalid&&code==ESP_OK&&result.error!=FetchError::Timeout&&
+         transfer.entityTag==*previous){
+        *conditional.received=transfer.entityTag;
+        result.error=FetchError::None;
+      }else result.error=FetchError::Protocol;
+    } else if (result.status >= 300 && result.status < 400) {
       result.error = FetchError::TLS;
     } else if (result.status == 200 && (transfer.invalid ||
                (contentMode == transport::ContentMode::GalleryJpeg ? !transfer.jpeg :
@@ -233,6 +269,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
         result.error = FetchError::None;
         result.length = transfer.length;
         if (observedAt) std::strncpy(observedAt, transfer.observedAt, 21);
+        if (conditional.received) *conditional.received=transfer.entityTag;
       } else {
         result.error = FetchError::Protocol;
       }

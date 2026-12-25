@@ -9,6 +9,11 @@
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
 #include "InternetHealthRender.hpp"
+#if __has_include("SpaceAlertRender.hpp")
+#define PIXOVUE_SPACE_ALERT_PREVIEW 1
+#else
+#define PIXOVUE_SPACE_ALERT_PREVIEW 0
+#endif
 #if __has_include("GalleryRender.hpp")
 #include "GalleryRender.hpp"
 #define PIXOVUE_GALLERY_PREVIEW 1
@@ -806,7 +811,60 @@ static bool auditHealthScreenshots(const std::string& input,const std::string& o
   }
   return true;
 }
+#if PIXOVUE_SPACE_ALERT_PREVIEW
+static bool spaceAlertScreenshots(const std::string& input,const std::string& output){
+  constexpr int64_t now=1798200000;
+  const auto json=readFile(input+"/alerts.json");
+  spacealert::Snapshot snapshot{};
+  if(!spacealert::decodeSpaceAlerts(reinterpret_cast<const uint8_t*>(json.data()),json.size(),now,snapshot)||
+      !snapshot.synthetic)return false;
+  scenedata::SpaceWeather observations{};
+  observations.kp={now-3600,6.7f,scenedata::KpKind::Observed,true};
+  constexpr float kpSamples[]={1.0f,2.7f,2.0f,3.3f,3.7f,2.7f,3.3f,5.0f,5.3f,6.7f};
+  observations.historyCount=std::size(kpSamples);
+  for(size_t i=0;i<observations.historyCount;++i)
+    observations.history[i]={now-3600-14400*int64_t(observations.historyCount-1-i),
+      kpSamples[i],scenedata::KpKind::Observed,true};
+  observations.xrayValid=observations.solarWindValid=observations.magneticBtValid=observations.magneticBzValid=true;
+  observations.xrayAt=observations.solarWindAt=observations.magneticAt=now-60;
+  std::strcpy(observations.xrayClass,"X1.2");
+  observations.solarWindSpeed=510.0f;
+  observations.magneticBt=10.8f;
+  observations.magneticBz=-4.7f;
+  for(bool low:{false,true}){
+    for(bool dark:{false,true}){
+      const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
+      Preview overview(low);
+      scenerender::spaceHome(overview,observations,{},now,dark,false,&snapshot);
+      overview.synthetic();
+      if(!overview.save(output+"/space-weather-overview"+suffix))return false;
+      Preview interrupt(low);
+      scenerender::spaceHome(interrupt,observations,{},now,dark,false,&snapshot);
+      spacealert::render::interrupt(interrupt,snapshot.active[1]);
+      interrupt.synthetic();
+      if(!interrupt.save(output+"/space-weather-interrupt"+suffix))return false;
+      const auto draw=[&](const char* name,int mode,const spacealert::Snapshot& value){
+        Preview c(low);
+        scenerender::SpaceUi ui;
+        ui.view=mode;
+        scenerender::space(c,scenedata::SpaceWeather{},ui,now,dark,&value);
+        c.detailNav();
+        return c.save(output+"/"+name+suffix);
+      };
+      auto stale=snapshot;
+      stale.coverage=spacealert::Coverage::Unknown;
+      if(!draw("space-weather-alerts",2,snapshot)||!draw("space-weather-history",3,snapshot)||
+         !draw("space-weather-nict",4,snapshot)||!draw("space-weather-stale",2,stale))return false;
+    }
+  }
+  return true;
+}
+#endif
+
 int main(int argc,char**argv){
+#if PIXOVUE_SPACE_ALERT_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--space-alerts")return spaceAlertScreenshots(argv[1],argv[2])?0:4;
+#endif
 #if PIXOVUE_HOME_PREVIEW
  if(argc==4&&std::string(argv[3])=="--quake"){
    auto data=std::make_unique<history::Detail>();

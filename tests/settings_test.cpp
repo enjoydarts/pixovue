@@ -36,6 +36,12 @@ int main() {
   strlcpy(defaults.daily.fuelFixedPrefecture,"47",sizeof(defaults.daily.fuelFixedPrefecture));
   defaults.smartRotation.outdoorForecastThreshold=31;
   defaults.gallery.enabled=true;
+  assert(!defaults.spaceWeatherAlerts.pollingEnabled&&!defaults.spaceWeatherAlerts.visualInterruptEnabled);
+  assert(!defaults.spaceWeatherAlerts.nightPolling&&!defaults.spaceWeatherAlerts.soundEnabled);
+  assert(defaults.spaceWeatherAlerts.soundVolumePct==20&&defaults.spaceWeatherAlerts.nightVolumePct==0);
+  defaults.spaceWeatherAlerts.pollingEnabled=true;defaults.spaceWeatherAlerts.visualInterruptEnabled=true;
+  defaults.spaceWeatherAlerts.nightPolling=true;defaults.spaceWeatherAlerts.soundEnabled=true;
+  defaults.spaceWeatherAlerts.soundVolumePct=65;defaults.spaceWeatherAlerts.nightVolumePct=15;
   defaults.gallery.theme=GalleryTheme::JapaneseHeritage;
   defaults.gallery.viewMode=GalleryViewMode::Curator;
   defaults.gallery.artworkIntervalSeconds=3600;
@@ -53,6 +59,8 @@ int main() {
   assert(restored.smartRotation.outdoorForecastThreshold==31);
   assert(restored.gallery.enabled&&restored.gallery.theme==GalleryTheme::JapaneseHeritage&&restored.gallery.viewMode==GalleryViewMode::Curator);
   assert(restored.gallery.artworkIntervalSeconds==3600&&restored.gallery.providerMask==0xa5&&restored.gallery.translateJapanese&&restored.gallery.showClock);
+  assert(restored.spaceWeatherAlerts.pollingEnabled&&restored.spaceWeatherAlerts.visualInterruptEnabled&&restored.spaceWeatherAlerts.nightPolling&&restored.spaceWeatherAlerts.soundEnabled);
+  assert(restored.spaceWeatherAlerts.soundVolumePct==65&&restored.spaceWeatherAlerts.nightVolumePct==15);
   assert(restored.rotation.size() == 23 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   assert(restored.rotation[12].id==SceneId::InternetHealth&&!restored.rotation[12].enabled&&restored.rotation[12].seconds==30);
   assert(restored.rotation[13].id==SceneId::Earth&&!restored.rotation[13].enabled);

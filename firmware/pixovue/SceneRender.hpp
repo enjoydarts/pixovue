@@ -1,6 +1,9 @@
 #pragma once
 
 #include "SceneData.hpp"
+#include "SpaceAlertData.hpp"
+#include "SpaceAlertRender.hpp"
+#include "SpaceAlertOverview.hpp"
 #include "InfraWorldData.hpp"
 #include "DisasterMap.hpp"
 #include "SolarTerminator.hpp"
@@ -592,14 +595,13 @@ inline void aurora(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,i
   polar(c,p,s,{1050,376},165,false,now);
   for(int i=0;i<4;++i) {const int x=550+i*145;c.rect(x,585,32,18,auroraColor(i==0?1:i*25));c.text(x+40,602,18,i==0?"1-24":i==1?"25-49":i==2?"50-74":"75-100",p.muted);}
 }
-inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark) {
-  const auto p=palette(dark);
-  heading(c,p,"宇宙天気 / SPACE WEATHER","NOAA SWPC / 地磁気とX線の推移・オーロラモデル");
-  if(ui.view==1) aurora(c,p,s,now);else spaceOverview(c,p,s,now);
-  constexpr const char* labels[]={"Kp・X線の推移","オーロラ"};
-  tabBar(c,p,labels,ui.view);
+inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,const spacealert::Snapshot* alerts=nullptr) {
+  const auto p=palette(dark);heading(c,p,"宇宙天気 / SPACE WEATHER","NOAA SWPC / 観測・公式速報・オーロラ予測");
+  if(ui.view==1)aurora(c,p,s,now);else if(ui.view>=2&&alerts)spacealert::render::page(c,*alerts,now,dark,ui.view);else spaceOverview(c,p,s,now);
+  constexpr const char* labels[]={"Kp・X線","オーロラ","速報","履歴","国内電離圏"};tabBar(c,p,labels,ui.view);
 }
-inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,bool notificationVisible=false){
+inline void spaceAlertPage(Canvas& c,const spacealert::Snapshot& s,int64_t now,bool dark,int mode=2){spacealert::render::page(c,s,now,dark,mode);}
+inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,bool notificationVisible=false,const spacealert::Snapshot* alerts=nullptr){
   home::background(c,home::Tone::Blue,dark);
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);home::header(c,"宇宙天気",ui.view==1?"オーロラ予測 / NOAA SWPC":"地磁気・太陽風・X線 / NOAA SWPC");
   home::metric(c,kp?number(s.kp.value,1):"--","Kp",64,370,560,200,kp&&s.kp.value>=5?home::caution:home::ink);
@@ -626,11 +628,12 @@ inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& 
     plotted=true;
   }
   if(!plotted)home::label(c,left,312,right-left,"Kp 推移データ未取得",26);
+  if(alerts)spacealert::overview::strip(c,*alerts,s,now,dark);
   home::divider(c);home::column(c,0,3,"太陽風",s.solarWindValid&&within(now,s.solarWindAt,43200)?number(s.solarWindSpeed,0)+" km/s":"未確認",observedText(now,s.solarWindAt,3600),home::info);
   home::column(c,1,3,"磁場 Bt / Bz",s.magneticBtValid&&within(now,s.magneticAt,43200)?number(s.magneticBt,1)+" nT":"未確認",s.magneticBzValid?"Bz "+number(s.magneticBz,1)+" nT":"Bz 未確認",home::normal);
   home::column(c,2,3,"GOES X線",s.xrayValid&&within(now,s.xrayAt,43200)?s.xrayClass:"未確認",s.xrayValid?"0.1-0.8 nm":"観測未取得",home::caution);
   home::footer(c,"NOAA SWPC / "+observedText(now,s.kp.time,43200),notificationVisible);
 }
-inline bool touchSpace(SpaceUi& ui,int x,int y){const int tab=tabAt(x,y,2);if(tab<0)return false;ui.view=tab;return true;}
+inline bool touchSpace(SpaceUi& ui,int x,int y){const int tab=tabAt(x,y,5);if(tab<0)return false;ui.view=tab;return true;}
 
 } // namespace pixovue::scenerender

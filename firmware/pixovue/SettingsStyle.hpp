@@ -21,14 +21,14 @@ inline int pageNumber(int page) {
 inline constexpr const char* titles[]={
   "表示順・時間 1 / 2","画面・夜間・連携","描画品質","チャイム","防災情報",
   "緊急地震速報の音","津波の音","ファームウェア更新","スマートローテーション",
-  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery"};
+  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery","宇宙天気通知"};
 
 inline void header(Canvas& c,int page) {
   home::background(c,home::Tone::Blue);
   c.rect(56,48,5,36,accent);
   c.text(80,82,40,titles[page],ink);
   const int n=pageNumber(page);
-  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / 13":"Pixovue",muted,true);
+  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / 14":"Pixovue",muted,true);
   if(n)c.alphaRect(56,106,1168,2,muted,55);
 }
 
@@ -58,7 +58,7 @@ inline void footer(Canvas& c,int page,const char* notice) {
   if(page!=0&&page!=11)c.alphaRect(56,top-16,1168,2,muted,55);
   for(size_t i=0;i<kFooterX.size();++i){
     const int x=kFooterX[i];
-    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==13));
+    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==14));
     const bool current=i==2&&!n;
     panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x1a2a3c):current?selected:surface);
     if(current)c.rect(x+84,top+3,52,3,accent);
@@ -69,6 +69,8 @@ inline void footer(Canvas& c,int page,const char* notice) {
 inline constexpr int kChimeControlMinusX=620, kChimeControlPlusX=880;
 inline constexpr int kChimeControlWidth=230, kChimeControlHeight=80;
 inline constexpr int kChimeControlY[3]={230,320,410};
+inline constexpr int kSpaceVolumeControlY[2]={430,505};
+inline constexpr int kSpaceVolumeControlHeight=60;
 
 struct Adjustment {
   int x,y,delta;
@@ -140,6 +142,22 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       }
       c.text(650,510,22,"提供元ごとに選択できます",sub);
       c.text(650,550,22,"Galleryの画面切替は表示順設定で変更",sub);
+    } else if(settingsPage_==14){
+      const auto& a=draft_.spaceWeatherAlerts;
+      row(c,170,"速報データ取得",enabledText(a.pollingEnabled));
+      row(c,245,"画面割り込み",enabledText(a.visualInterruptEnabled));
+      row(c,320,"夜間も取得",enabledText(a.nightPolling));
+      row(c,395,"速報チャイム",enabledText(a.soundEnabled));
+      row(c,470,"通常時の音量",std::to_string(a.soundVolumePct)+"%",80,560);
+      row(c,545,"夜間の音量",std::to_string(a.nightVolumePct)+"%",80,560);
+      for(const int y:kSpaceVolumeControlY){
+        panel(c,kChimeControlMinusX,y,kChimeControlWidth,kSpaceVolumeControlHeight,surface);
+        c.text(kChimeControlMinusX+kChimeControlWidth/2,y+42,34,"−",ink,false,true);
+        panel(c,kChimeControlPlusX,y,kChimeControlWidth,kSpaceVolumeControlHeight,surface);
+        c.text(kChimeControlPlusX+kChimeControlWidth/2,y+42,34,"＋",ink,false,true);
+      }
+      c.text(80,625,21,"公式速報と観測閾値判定を分けて表示します。音声は合成チャイムのみ。",sub);
+      c.text(80,660,20,"宇宙天気は補助情報です。地震・津波など既存の緊急表示が優先されます。",sub);
     } else if (settingsPage_ == 0) {
       for(int i=0;i<settings_navigation::kRowsPerPage;++i)drawRotationRow(i);
     } else if(settingsPage_==11){

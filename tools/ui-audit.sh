@@ -106,6 +106,10 @@ printf '%s\n' "$revision" > "$root/$phase/source-revision.txt"
 
 if [ "$phase" = after ]; then
   mkdir -p "$root/settings" "$root/quake" "$root/$phase/artwork"
+  if [ -f "$source/SpaceAlertRender.hpp" ]; then
+    mkdir -p "$root/$phase/space-alerts"
+    "$preview" tests/fixtures/space-weather "$root/$phase/space-alerts" --space-alerts
+  fi
   "$preview" - "$root/quake" --quake
   python3 tools/ui-audit-trace.py "$root/quake" "$root/quake-candidates.csv"
   "$preview" - "$root/settings" --settings

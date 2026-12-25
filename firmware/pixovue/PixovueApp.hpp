@@ -29,6 +29,8 @@
 #include "DmdataTransport.hpp"
 #include "DisasterTelegram.hpp"
 #include "EewLedger.hpp"
+#include "SpaceAlertData.hpp"
+#include "SpaceAlertAudio.hpp"
 #include "EewNotification.hpp"
 #include "DisasterSnapshot.hpp"
 #include "LiveSeismic.hpp"
@@ -266,6 +268,17 @@ class App {
   std::atomic<uint32_t> audioLastId_{0};
   std::array<AudioCommand,16> retryAlarms_{};
   size_t retryAlarmCount_=0;
+  struct SpaceCueJob {
+    spaceaudio::Ticket ticket{};
+    uint32_t generation = 0;
+  };
+  std::array<SpaceCueJob, 4> spaceCues_{};
+  size_t spaceCueCount_ = 0;
+  std::atomic<bool> spaceCueWaiting_{false};
+  std::atomic<uint32_t> spaceCueGeneration_{0}, spaceCueRequested_{0}, spaceCueQueued_{0};
+  std::atomic<uint32_t> spaceCueStarted_{0}, spaceCueCompleted_{0}, spaceCueInterrupted_{0};
+  std::atomic<uint32_t> spaceCueFailed_{0}, spaceCueSuppressed_{0}, spaceCueExpired_{0};
+
 
 
   AmbientEndpoint ambientEndpoint_{};
@@ -276,6 +289,11 @@ class App {
   std::shared_ptr<const scenedata::Earth> earthPublished_{};
   std::shared_ptr<const scenedata::AirQuality> airQualityPublished_{};
   std::shared_ptr<const scenedata::SpaceWeather> spaceWeatherPublished_{};
+  std::shared_ptr<const spacealert::Snapshot> spaceAlertsPublished_{};
+  std::atomic<uint32_t> spaceAlertsHttp_{0},spaceAlertsDecoded_{0},spaceAlertsLastFetchAt_{0},spaceAlertsFailures_{0};
+  std::atomic<uint32_t> spaceAlertsActive_{0},spaceAlertsRevision_{0},spaceAlertConfigRevision_{0};
+  spacealert::Event spaceAlertsVisualEvent_{};uint32_t spaceAlertsVisualExpiresAt_=0,spaceAlertsVisualShownAt_=0;bool spaceAlertsVisualPending_=false,spaceAlertsVisualShown_=false;
+  std::atomic<bool> spaceAlertHigherPriority_{false};
   std::shared_ptr<const dailydata::Railway> railwayPublished_{};
   std::shared_ptr<const dailydata::FuelPrices> fuelPricesPublished_{};
   std::shared_ptr<const dailydata::CostOfLiving> costOfLivingPublished_{};
@@ -428,7 +446,8 @@ class App {
                                     int timeoutMs = 5000,
                                     miruba::transport::ContentMode contentMode = miruba::transport::ContentMode::Json,
                                     char* observedAt = nullptr, bool eewPriority = false,
-                                    const std::atomic<bool>* cancelled = nullptr) {
+                                    const std::atomic<bool>* cancelled = nullptr,
+                                    miruba::ConditionalFetch conditional = {}) {
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
     if (xSemaphoreTake(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
@@ -439,7 +458,7 @@ class App {
       xSemaphoreGive(apiMutex_);
       return {};
     }
-    const auto result = miruba::fetchApi(config, path, method, buffer, capacity, timeoutMs, contentMode, observedAt,cancelled);
+    const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional);
     apiRequestsInFlight_.fetch_sub(1);
     xSemaphoreGive(apiMutex_);
     return result;
@@ -730,6 +749,77 @@ class App {
     xSemaphoreGive(lock_);
     return active;
   }
+  void queueSpaceAlertCue(std::string_view family, std::string_view episode,
+                          uint8_t level, uint32_t expiresAt, uint8_t volume) {
+    const auto now = static_cast<uint32_t>(time(nullptr));
+    const spaceaudio::Ticket ticket{spaceaudio::key(family, episode, level), expiresAt, volume};
+    ++spaceCueRequested_;
+    if (!trusted_ || otaBusy_ || eewApiPriority_ || spaceAlertHigherPriority_ || level < 3 || !spaceaudio::eligible(ticket, now)) {
+      ++spaceCueSuppressed_;
+      return;
+    }
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    const auto end = spaceCues_.begin() + spaceCueCount_;
+    const bool queued = end != spaceCues_.end() && std::none_of(spaceCues_.begin(), end,
+        [&](const SpaceCueJob& job) { return job.ticket.key == ticket.key; });
+    if (queued) {
+      spaceCues_[spaceCueCount_++] = {ticket, spaceCueGeneration_.load()};
+      spaceCueWaiting_ = true;
+      ++spaceCueQueued_;
+    } else {
+      ++spaceCueSuppressed_;
+    }
+    xSemaphoreGive(lock_);
+  }
+
+  void cancelSpaceAlertCues() {
+    ++spaceCueGeneration_;
+    if (!spaceCueWaiting_) return;
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    spaceCueInterrupted_ += spaceCueCount_;
+    spaceCueCount_ = 0;
+    spaceCueWaiting_ = false;
+    xSemaphoreGive(lock_);
+  }
+
+  void printSpaceAlertAudioStatus() {
+    platform_.serial().printf("PIXOVUE SPACEWEATHER_AUDIO requested=%u queued=%u started=%u completed=%u interrupted=%u failed=%u suppressed=%u expired=%u\n",
+        spaceCueRequested_.load(), spaceCueQueued_.load(), spaceCueStarted_.load(),
+        spaceCueCompleted_.load(), spaceCueInterrupted_.load(), spaceCueFailed_.load(),
+        spaceCueSuppressed_.load(), spaceCueExpired_.load());
+  }
+
+  SpaceCueJob takeSpaceCue() {
+    SpaceCueJob next{};
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    if (spaceCueCount_) {
+      next = spaceCues_.front();
+      std::move(spaceCues_.begin() + 1, spaceCues_.begin() + spaceCueCount_, spaceCues_.begin());
+      --spaceCueCount_;
+    }
+    spaceCueWaiting_ = spaceCueCount_ != 0;
+    xSemaphoreGive(lock_);
+    return next;
+  }
+
+  static bool loadSpaceCueLedger(spaceaudio::Ledger& ledger) {
+    Preferences prefs;
+    if (!prefs.begin("px-space-audio", false)) return false;
+    const auto length = prefs.getBytesLength("delivery");
+    const bool ok = !length || (length == sizeof(ledger) &&
+        prefs.getBytes("delivery", &ledger, sizeof(ledger)) == sizeof(ledger) && spaceaudio::valid(ledger));
+    prefs.end();
+    return ok;
+  }
+
+  static bool saveSpaceCueLedger(const spaceaudio::Ledger& ledger) {
+    Preferences prefs;
+    if (!prefs.begin("px-space-audio", false)) return false;
+    const bool saved = prefs.putBytes("delivery", &ledger, sizeof(ledger)) == sizeof(ledger);
+    prefs.end();
+    return saved;
+  }
+
   static void chimeTask(void* context) {
     auto& app = *static_cast<App*>(context);
     using Player=d1001::D1001Chime;
@@ -767,6 +857,8 @@ class App {
         return priority(a)!=priority(b)?priority(a)>priority(b):static_cast<int32_t>(a.sequence-b.sequence)<0;
       });
     };
+    spaceaudio::Ledger spaceLedger{};
+    bool spaceLedgerLoaded = false, spaceLedgerUsable = false, spaceLedgerDirty = false;
     uint32_t flushAt=0;
     for (;;) {
       collect();
@@ -826,14 +918,83 @@ class App {
         if(result==Player::Result::Failed){player.recover();vTaskDelay(pdMS_TO_TICKS(20));}
         continue;
       }
+      if (app.spaceCueWaiting_) {
+        const SpaceCueJob job = app.takeSpaceCue();
+        const auto canPlay = [&] {
+          return app.trusted_ && !app.otaBusy_ && !app.eewApiPriority_ && !app.spaceAlertHigherPriority_ &&
+              job.generation == app.spaceCueGeneration_ &&
+              spaceaudio::eligible(job.ticket, static_cast<uint32_t>(time(nullptr)));
+        };
+        if (!canPlay()) {
+          if (job.ticket.expiresAt <= static_cast<uint32_t>(time(nullptr))) ++app.spaceCueExpired_;
+          else ++app.spaceCueInterrupted_;
+          continue;
+        }
+        if (!spaceLedgerLoaded) {
+          spaceLedgerUsable = loadSpaceCueLedger(spaceLedger);
+          spaceLedgerLoaded = true;
+        }
+        collect();
+        if (pendingCount || !canPlay()) {
+          ++app.spaceCueInterrupted_;
+          continue;
+        }
+        if (!spaceLedgerUsable) {
+          ++app.spaceCueFailed_;
+          continue;
+        }
+        if (!spaceaudio::reserve(spaceLedger, job.ticket.key, static_cast<uint32_t>(time(nullptr)))) {
+          ++app.spaceCueSuppressed_;
+          continue;
+        }
+        if (!saveSpaceCueLedger(spaceLedger)) {
+          ++app.spaceCueFailed_;
+          spaceLedgerUsable = false;
+          continue;
+        }
+        const auto keepPlaying = [&] {
+          collect();
+          return !pendingCount && canPlay();
+        };
+        Player::Result outcome = Player::Result::Interrupted;
+        if (keepPlaying()) {
+          outcome = player.begin() ? player.playTracked(job.ticket.volume, Player::Tone::SpaceWeather,
+              keepPlaying, [&] {
+                ++app.spaceCueStarted_;
+                spaceaudio::update(spaceLedger, job.ticket.key, spaceaudio::Delivery::Started);
+              }) : Player::Result::Failed;
+        }
+        if (outcome == Player::Result::Completed) {
+          ++app.spaceCueCompleted_;
+          spaceaudio::update(spaceLedger, job.ticket.key, spaceaudio::Delivery::Completed);
+        } else if (outcome == Player::Result::Interrupted) {
+          ++app.spaceCueInterrupted_;
+          spaceaudio::update(spaceLedger, job.ticket.key, spaceaudio::Delivery::Interrupted);
+        } else {
+          ++app.spaceCueFailed_;
+          spaceaudio::update(spaceLedger, job.ticket.key, spaceaudio::Delivery::Failed);
+          player.recover();
+        }
+        spaceLedgerDirty = true;
+        continue;
+      }
+      if (spaceLedgerDirty && !app.otaBusy_ && !app.eewApiPriority_) {
+        if (!saveSpaceCueLedger(spaceLedger)) {
+          ++app.spaceCueFailed_;
+          spaceLedgerUsable = false;
+        }
+        spaceLedgerDirty = false;
+      }
       if(static_cast<int32_t>(millis()-flushAt)>=0){app.flushNotificationLedger();flushAt=millis()+1000;}
       uint8_t volume=0;
       if(xQueueReceive(app.chimeQueue_,&volume,pdMS_TO_TICKS(20))!=pdTRUE)continue;
       if(!app.chimeEnabled_||!app.trusted_||app.nightSchedule_||!volume)continue;
-      if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return !pendingCount;})){app.chimeFailed_=true;player.recover();}
+      if(!player.begin()||!player.play(volume,Player::Tone::Chime,[&](){collect();return !pendingCount&&!app.spaceCueWaiting_;})){app.chimeFailed_=true;player.recover();}
     }
   }
   void refreshSceneSettings() {
+    cancelSpaceAlertCues();
+    ++spaceAlertConfigRevision_;
     uint32_t mask = 0;
     for (const auto& e : settings_.rotation)
       if (e.enabled && (e.id!=SceneId::Gallery||settings_.gallery.enabled)) mask |= 1u << static_cast<unsigned>(e.id);
@@ -844,6 +1005,7 @@ class App {
     alertNightPolling_ = settings_.disaster.alertNightPolling;
     eewEnabled_ = settings_.disaster.eewEnabled;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;
     if (!(mask & (1u << static_cast<unsigned>(SceneId::Gallery)))) {
       galleryImage_ = {};
       galleryNextImage_ = {};
@@ -1660,6 +1822,93 @@ class App {
     else galleryLibraryRetryAt_=millis();
     xSemaphoreGive(lock_);return saved;
   }
+  bool pollSpaceWeatherAlerts(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,
+                              uint32_t& failures,bool& baseline,bool& recovering,uint32_t notBefore,
+                              uint32_t generation,uint32_t configRevision,miruba::EntityTag& etag){
+    const uint32_t tick=millis();
+    SpaceWeatherAlertSettings config{};
+    xSemaphoreTake(lock_,portMAX_DELAY);config=settings_.spaceWeatherAlerts;xSemaphoreGive(lock_);
+    if(!config.pollingEnabled||!endpoint.configured())return false;
+    if(static_cast<int32_t>(tick-next)<0||static_cast<int32_t>(tick-notBefore)<0)return false;
+    if(!trusted_||(!config.nightPolling&&night_)||WiFi.status()!=WL_CONNECTED||ambientAuthBlocked_||otaBusy_||eewApiPriority_)return false;
+    miruba::EntityTag received{};
+    const auto response=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/space-weather/alerts",HTTP_METHOD_GET,body,
+                                spacealert::kMaxResponseBytes,12000,miruba::transport::ContentMode::Json,nullptr,false,
+                                &galleryRequestCancel_,{&etag,&received});
+    if(ambientGeneration_!=generation||spaceAlertConfigRevision_!=configRevision)return true;
+    spaceAlertsHttp_=response.status;spaceAlertsLastFetchAt_=static_cast<uint32_t>(time(nullptr));
+    if(response.status==401||response.status==403)ambientAuthBlocked_=true;
+    if(response.status==304&&response.error==miruba::FetchError::None){
+      next=millis()+30000;
+      return true;
+    }
+    const auto fresh=response.status==200&&response.error==miruba::FetchError::None?disasterStorage<spacealert::Snapshot>():nullptr;
+    const int64_t epoch=static_cast<int64_t>(time(nullptr));
+    std::shared_ptr<const spacealert::Snapshot> previous;
+    xSemaphoreTake(lock_,portMAX_DELAY);previous=spaceAlertsPublished_;xSemaphoreGive(lock_);
+    const bool decoded=fresh&&epoch>0&&spacealert::decodeSpaceAlerts(body,response.length,epoch,*fresh)&&fresh->snapshotAt<=epoch+60;
+    const bool rolledBack=decoded&&previous&&fresh->coverage!=spacealert::Coverage::Disabled&&
+        fresh->revision<previous->revision;
+    const bool ok=decoded&&!rolledBack;
+    spaceAlertsDecoded_=ok;
+    if(ok){
+      const bool sequential=previous&&fresh->revision>previous->revision&&fresh->revision-previous->revision==1;
+      const bool silent=!baseline||recovering||!sequential||!trusted_||spaceAlertHigherPriority_;
+      if(previous&&std::any_of(fresh->recent,fresh->recent+fresh->recentCount,[&](const auto& event){
+        if(event.lifecycle!=spacealert::Lifecycle::Canceled&&event.lifecycle!=spacealert::Lifecycle::Ended&&
+           event.lifecycle!=spacealert::Lifecycle::Expired)return false;
+        return std::any_of(previous->active,previous->active+previous->activeCount,[&](const auto& active){
+          return !strcmp(active.id,event.id)||(active.correlationId[0]&&!strcmp(active.correlationId,event.correlationId));
+        });
+      }))cancelSpaceAlertCues();
+      baseline=true;recovering=false;
+      auto newEvent=[&](const spacealert::Event& event){
+        if(!spacealert::notificationEligible(*fresh,event,epoch))return int64_t{0};
+        const int64_t reference=event.origin==spacealert::Origin::Official?event.issuedAt:event.evidenceAt;
+        if(reference<=0||epoch<reference||epoch-reference>=120)return int64_t{0};
+        for(size_t i=0;i<previous->activeCount;++i){
+          const auto& old=previous->active[i];
+          if(!strcmp(old.id,event.id)&&old.notificationEligibleUntil>0&&event.level<=old.level&&
+             event.lifecycle==old.lifecycle&&event.kind==old.kind)return int64_t{0};
+        }
+        return std::min<int64_t>(event.notificationEligibleUntil,reference+120);
+      };
+      if(!silent&&config.visualInterruptEnabled){
+        for(size_t i=0;i<fresh->activeCount;++i){const auto& event=fresh->active[i];
+          const auto expiry=newEvent(event);
+          if(expiry<=epoch)continue;
+          xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualEvent_=event;spaceAlertsVisualExpiresAt_=static_cast<uint32_t>(expiry);spaceAlertsVisualPending_=true;spaceAlertsVisualShown_=false;spaceAlertsVisualShownAt_=0;xSemaphoreGive(lock_);break;
+        }
+      }
+      if(!silent&&config.soundEnabled){
+        const uint8_t volume=night_?config.nightVolumePct:config.soundVolumePct;
+        if(volume){for(size_t i=0;i<fresh->activeCount;++i){const auto& event=fresh->active[i];
+          if(event.level<3)continue;
+          const auto expiry=newEvent(event);
+          if(expiry<=epoch)continue;
+          const char* family=(!strcmp(event.family,"radio")||!strcmp(event.family,"flare"))?"flare":event.family;
+          const char* episode=event.correlationId[0]?event.correlationId:event.id;
+          queueSpaceAlertCue(family,episode,event.level,static_cast<uint32_t>(expiry),volume);
+        }}
+      }
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      if(spaceAlertsVisualPending_&&!std::any_of(fresh->active,fresh->active+fresh->activeCount,[&](const auto& event){
+        return !strcmp(spaceAlertsVisualEvent_.id,event.id)&&event.level>=spaceAlertsVisualEvent_.level&&
+            spacealert::notificationEligible(*fresh,event,epoch);
+      }))spaceAlertsVisualPending_=spaceAlertsVisualShown_=false;
+      spaceAlertsPublished_=fresh;++spaceAlertsRevision_;
+      xSemaphoreGive(lock_);
+      etag=received;failures=0;recovering=false;next=millis()+30000;spaceAlertsFailures_=0;
+    }else{
+      etag.fill('\0');cancelSpaceAlertCues();recovering=true;failures=std::min<uint32_t>(failures+1,4);spaceAlertsFailures_=failures;
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      spaceAlertsVisualPending_=spaceAlertsVisualShown_=false;
+      ++spaceAlertsRevision_;
+      xSemaphoreGive(lock_);
+      next=millis()+std::min<uint32_t>(300000,30000u<<std::min<uint32_t>(failures-1,3));
+    }
+    return true;
+  }
   void ambientNetwork() {
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!body) return;
@@ -1697,6 +1946,9 @@ class App {
     uint32_t galleryRefillRequestedAt=0;
     constexpr uint32_t galleryRefillQueueMillis=2000;
     uint32_t galleryImageRetryAt=0,galleryImageFailures=0;
+    uint32_t spaceAlertNext=0,spaceAlertFailures=0,lastSpaceAlertConfig=spaceAlertConfigRevision_;
+    miruba::EntityTag spaceAlertTag{};
+    bool spaceAlertBaseline=false,spaceAlertRecovering=false,spaceAlertWasConnected=false;
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
@@ -1707,6 +1959,7 @@ class App {
         generation = ambientGeneration_;
         lastDailyQueryRevision=dailyQueryRevision_.load();
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
+        spaceAlertsPublished_.reset();++spaceAlertsRevision_;
         xSemaphoreGive(lock_);
         ambientAuthBlocked_ = false;
         notBefore = mapAt = earthImageAt = now;
@@ -1714,6 +1967,7 @@ class App {
         internetHealthNext=now;internetHealthFailures=0;internetHealthReadySince=0;
         galleryMetadataNext=now;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;
         lastGallerySettingsRevision=gallerySettingsRevision_.load();galleryArtworkNextAt_=now;
+        spaceAlertNext=now;spaceAlertRecovering=true;spaceAlertTag.fill('\0');cancelSpaceAlertCues();
         internetHealthHttp_=0;internetHealthDecoded_=false;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
       }
@@ -1758,7 +2012,16 @@ class App {
         }else{galleryArtworkNextAt_=now+30000;galleryRefillRequested=false;galleryRefillRequestedAt=0;}
         xSemaphoreGive(lock_);
       }
+      const bool spaceAlertConnected=WiFi.status()==WL_CONNECTED;
+      const uint32_t spaceAlertConfig=spaceAlertConfigRevision_;
+      if(spaceAlertConfig!=lastSpaceAlertConfig||spaceAlertWasConnected!=spaceAlertConnected){
+        lastSpaceAlertConfig=spaceAlertConfig;spaceAlertNext=now;spaceAlertRecovering=true;spaceAlertTag.fill('\0');
+        cancelSpaceAlertCues();
+      }
+      spaceAlertWasConnected=spaceAlertConnected;
       bool acquired=infraPollDetail(endpoint,body);
+      if(!acquired)acquired=pollSpaceWeatherAlerts(endpoint,body,spaceAlertNext,spaceAlertFailures,spaceAlertBaseline,
+          spaceAlertRecovering,notBefore,generation,spaceAlertConfig,spaceAlertTag);
       if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
           static_cast<int32_t>(now - notBefore) >= 0) {
         for (unsigned i = 0; i < count; ++i) {
@@ -2760,6 +3023,16 @@ class App {
           unsigned(enabled(SceneId::InternetHealth)),unsigned(snapshot?snapshot->count:0),unsigned(!snapshot||snapshot->unavailable),unsigned(windowEnd&&time(nullptr)-windowEnd>1800),unsigned(snapshot&&snapshot->synthetic),internetHealthCountry_,internetHealthIpv6_?6u:4u,unsigned(internetHealthRoot_),roots,unsigned(family?family->quality:internet_health::Quality::Unknown),unsigned(family?family->state:internet_health::State::Unknown),static_cast<long long>(windowEnd),static_cast<long long>(snapshot?snapshot->fetchedAt:0),internetHealthHttp_.load(),unsigned(internetHealthDecoded_.load()));
         xSemaphoreGive(lock_);
       }
+      else if(!overflow_&&!strcmp(serialLine_,"SPACEWEATHERSTATUS")){
+        xSemaphoreTake(lock_,portMAX_DELAY);const auto snapshot=spaceAlertsPublished_;const auto settings=settings_.spaceWeatherAlerts;xSemaphoreGive(lock_);
+        platform_.serial().printf("PIXOVUE SPACEWEATHER enabled=%u visual=%u sound=%u night_poll=%u http=%u decoded=%u revision=%lu coverage=%u synthetic=%u sources=%u active=%u recent=%u truncated=%u fetched=%lu failures=%lu\n",
+          unsigned(settings.pollingEnabled),unsigned(settings.visualInterruptEnabled),unsigned(settings.soundEnabled),unsigned(settings.nightPolling),
+          unsigned(spaceAlertsHttp_.load()),unsigned(spaceAlertsDecoded_.load()),static_cast<unsigned long>(snapshot?snapshot->revision:0),
+          unsigned(snapshot?snapshot->coverage:spacealert::Coverage::Unknown),unsigned(snapshot&&snapshot->synthetic),unsigned(snapshot?snapshot->sourceCount:0),
+          unsigned(snapshot?snapshot->activeCount:0),unsigned(snapshot?snapshot->recentCount:0),unsigned(snapshot&&snapshot->truncated),
+          static_cast<unsigned long>(spaceAlertsLastFetchAt_.load()),static_cast<unsigned long>(spaceAlertsFailures_.load()));
+        printSpaceAlertAudioStatus();
+      }
 #ifdef PIXOVUE_FIXTURE
       else if(!overflow_&&!strncmp(serialLine_,"INFRA ",6)){
         const char* name=serialLine_+6;
@@ -3710,6 +3983,28 @@ class App {
       applyGallerySettingAction(draft_,action);
       return;
     }
+    if(settingsPage_==14){
+      auto& a=draft_.spaceWeatherAlerts;
+      if(x<80||x>=1200||y<135)return;
+      if(y<205)a.pollingEnabled=!a.pollingEnabled;
+      else if(y<280)a.visualInterruptEnabled=!a.visualInterruptEnabled;
+      else if(y<355)a.nightPolling=!a.nightPolling;
+      else if(y<430)a.soundEnabled=!a.soundEnabled;
+      else {
+        using namespace settings_style;
+        for(int i=0;i<2;++i){
+          const auto top=kSpaceVolumeControlY[i];
+          if(y<top||y>=top+kSpaceVolumeControlHeight)continue;
+          auto& volume=i==0?a.soundVolumePct:a.nightVolumePct;
+          if(x>=kChimeControlMinusX&&x<kChimeControlMinusX+kChimeControlWidth)
+            volume=static_cast<uint8_t>(std::max(0,int(volume)-5));
+          else if(x>=kChimeControlPlusX&&x<kChimeControlPlusX+kChimeControlWidth)
+            volume=static_cast<uint8_t>(std::min(100,int(volume)+5));
+          break;
+        }
+      }
+      return;
+    }
     if (settingsPage_ == 2) {
       if (y < 220)
         draft_.renderQuality =
@@ -3847,6 +4142,9 @@ class App {
       dirty_ = true;
     }
     const bool liveTsunami=displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled&&eewEnabled_;
+    const bool higherPriority=eewApiPriority_.load()||liveTsunami||interrupt||seismicTab||(fresh&&displayedAlerts_.count>0);
+    if(higherPriority&&!spaceAlertHigherPriority_.load())cancelSpaceAlertCues();
+    spaceAlertHigherPriority_=higherPriority;
     const bool recentQuake=shownRecentQuake_&&epoch>=shownRecentQuake_->reported&&epoch-shownRecentQuake_->reported<=1800;
     const bool localNotice=localQuakeNoticeUntil_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0;
     const bool banner = liveTsunami || recentQuake || localNotice || (settings_.disaster.weatherAlertsEnabled || eewEnabled_);
@@ -4419,7 +4717,9 @@ class App {
       dirty_=true;
     }
 #endif
+    const bool wasNight=night_.load();
     night_ = controller_.night();
+    if(!wasNight&&night_)cancelSpaceAlertCues();
     nightSchedule_ = controller_.scheduledNight();
     if (controller_.chimeDue() && !chimeFailed_ && chimeQueue_) {
       const uint8_t volume = settings_.chime.volumePct;
@@ -4492,6 +4792,8 @@ class App {
           touchEewGenerationAtDown_!=eewGeneration_.load()||touchBannerAtDown_!=disasterBanner_||
           touchEewDetailAtDown_!=eewDetail_||touchDisasterDetailAtDown_!=disasterDetail_;
       if (touchCancelled_||contextChanged) { clockTapCandidate_ = false; return; }
+      bool spaceVisualShown=false;xSemaphoreTake(lock_,portMAX_DELAY);spaceVisualShown=spaceAlertsVisualPending_&&spaceAlertsVisualShown_;xSemaphoreGive(lock_);
+      if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252;if(closeTap){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;xSemaphoreGive(lock_);dirty_=true;}clockTapCandidate_=false;return;}
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
       const bool clockShortcutScene = touchScene != SceneId::Clock;
@@ -4958,7 +5260,7 @@ class App {
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision, monitorRevision;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    revision = shared_.revision + internetHealthRevision_;
+    revision = shared_.revision + internetHealthRevision_ + spaceAlertsRevision_.load();
     monitorRevision=monitorSceneRevision_;
     xSemaphoreGive(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
@@ -4993,6 +5295,11 @@ class App {
     const bool phaseChanged = themePhase(minute) != lastPhase_;
     const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
     const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
+    bool spaceVisualExpired=false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(spaceAlertsVisualPending_&&((trusted_&&epoch>=spaceAlertsVisualExpiresAt_)||(spaceAlertsVisualShown_&&now-spaceAlertsVisualShownAt_>=8000))){spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;spaceVisualExpired=true;}
+    xSemaphoreGive(lock_);
+    if(spaceVisualExpired)dirty_=true;
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
                          revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue;
     if (request) {
@@ -5073,8 +5380,9 @@ class App {
         }
         else if(scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather){
           std::shared_ptr<const scenedata::Earth> earth;std::shared_ptr<const scenedata::AirQuality> air;std::shared_ptr<const scenedata::SpaceWeather> space;
+          std::shared_ptr<const spacealert::Snapshot> alerts;SpaceWeatherAlertSettings alertSettings{};
           std::shared_ptr<const uint8_t> image;size_t imageSize=0;char imageId[65]{};
-          xSemaphoreTake(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));xSemaphoreGive(lock_);
+          xSemaphoreTake(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;alerts=spaceAlertsPublished_;alertSettings=settings_.spaceWeatherAlerts;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));xSemaphoreGive(lock_);
           const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
           if(scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight){
             static const scenedata::Earth empty{};
@@ -5089,7 +5397,7 @@ class App {
             }
           }
           else if(scene==SceneId::AirQuality){static const scenedata::AirQuality empty{};if(homeDetail_.activeFor(scene))scenerender::air(canvas,air?*air:empty,airUi_,epoch,dark);else scenerender::airHome(canvas,air?*air:empty,airUi_,epoch,dark,disasterBanner_);}
-          else {static const scenedata::SpaceWeather empty{};if(homeDetail_.activeFor(scene))scenerender::space(canvas,space?*space:empty,spaceUi_,epoch,dark);else scenerender::spaceHome(canvas,space?*space:empty,spaceUi_,epoch,dark,disasterBanner_);}
+          else {static const scenedata::SpaceWeather empty{};static const spacealert::Snapshot emptyAlerts{};spacealert::Snapshot alertView=alerts?*alerts:emptyAlerts;if(!alertSettings.pollingEnabled){alertView.valid=true;alertView.coverage=spacealert::Coverage::Disabled;}else if(!spaceAlertsDecoded_)alertView.coverage=spacealert::Coverage::Unknown;if(homeDetail_.activeFor(scene))scenerender::space(canvas,space?*space:empty,spaceUi_,epoch,dark,&alertView);else scenerender::spaceHome(canvas,space?*space:empty,spaceUi_,epoch,dark,disasterBanner_,&alertView);}
           lastSolarBucket_=epoch/300;
           renderedView_=sceneName(scene);
 
@@ -5141,7 +5449,19 @@ class App {
 
         }
         if(!ui) {
+          spacealert::Event visualEvent{};bool visualPending=false,visualShown=false;uint32_t visualShownAt=0;
+          xSemaphoreTake(lock_,portMAX_DELAY);
+          visualPending=spaceAlertsVisualPending_&&settings_.spaceWeatherAlerts.visualInterruptEnabled;
+          visualEvent=spaceAlertsVisualEvent_;visualShown=spaceAlertsVisualShown_;visualShownAt=spaceAlertsVisualShownAt_;
+          xSemaphoreGive(lock_);
+          const bool visualSafe=visualPending&&trusted_&&!controller_.night()&&!controller_.manual()&&!controller_.paused()&&
+              !homeDetail_.active&&!displayedAlerts_.count&&!disasterDetail_&&!eewDetail_&&
+              !(displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)&&
+              !otaBusy_.load()&&!otaInstallScreen_.load()&&!settingsOpen_&&!diagnosticOpen_&&!touchDown_&&now-downAt_>=30000&&
+              (!visualShown||now-visualShownAt<8000);
+          if(visualSafe){spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;xSemaphoreGive(lock_);}}
           if(disasterBanner_)drawDisasterBanner(canvas);
+
           if(!galleryView&&!controller_.night()) {
             if(controller_.paused()) {
               for(int x:{848,859})canvas.rect(x,17,6,22,home::muted);

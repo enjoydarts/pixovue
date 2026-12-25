@@ -32,5 +32,12 @@ int main() {
   assert(Player::priority(Player::Tone::Warning)>Player::priority(Player::Tone::TsunamiWarning));
   assert(Player::priority(Player::Tone::TsunamiWarning)>Player::priority(Player::Tone::Forecast));
   assert(Player::priority(Player::Tone::Forecast)>Player::priority(Player::Tone::TsunamiAdvisory));
-  assert(Player::priority(Player::Tone::TsunamiAdvisory)>Player::priority(Player::Tone::Chime));
+  assert(Player::priority(Player::Tone::TsunamiAdvisory)>Player::priority(Player::Tone::SpaceWeather));
+  assert(Player::priority(Player::Tone::SpaceWeather)>Player::priority(Player::Tone::Chime));
+  writes=0;
+  assert(player.playTracked(20,Player::Tone::SpaceWeather,[]{return writes<2;},started)==Result::Interrupted);
+  assert(writes==2&&starts==3);
+  writes=0;
+  assert(player.playTracked(20,Player::Tone::SpaceWeather,allowed,started)==Result::Completed);
+  assert(writes==14&&starts==4);
 }

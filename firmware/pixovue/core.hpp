@@ -24,7 +24,7 @@ inline constexpr size_t kRotationCount = kSceneCount - 1;
 enum class GallerySettingAction : uint8_t { None, ToggleEnabled, NextTheme, NextViewMode, NextInterval, ToggleTranslation, ToggleAiDescription, ToggleClock, ToggleProvider0, ToggleProvider1, ToggleProvider2, ToggleProvider3, ToggleProvider4, ToggleProvider5, ToggleProvider6, ToggleProvider7 };
 namespace settings_navigation {
 inline constexpr int kMenuPage=12;
-inline constexpr std::array<int,13> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,7};
+inline constexpr std::array<int,14> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,14,7};
 constexpr int menuPageAt(size_t index){return index<kPageOrder.size()?kPageOrder[index]:-1;}
 struct MenuTile {int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;}};
 constexpr MenuTile menuTile(size_t index){
@@ -107,6 +107,7 @@ constexpr int adjacent(int page,int direction){
 }
 }
 enum class Theme { Auto, Light, Dark };
+struct SpaceWeatherAlertSettings { bool pollingEnabled=false,visualInterruptEnabled=false,nightPolling=false,soundEnabled=false;uint8_t soundVolumePct=20,nightVolumePct=0; };
 enum class GalleryTheme : uint8_t { FineArt, TimeTravel, HistoricalAtlas, NaturalHistory, VintageDesign, JapaneseHeritage, Mixed };
 enum class GalleryViewMode : uint8_t { Museum, Immersive, Curator, Historical };
 struct GallerySettings {
@@ -295,6 +296,7 @@ struct Settings {
   ChimeConfig chime{};
   DisasterConfig disaster{};
   GallerySettings gallery{};
+  SpaceWeatherAlertSettings spaceWeatherAlerts{};
   bool allowHeadlines = true;
   bool hidePreciseLocation = true;
 };
@@ -335,7 +337,8 @@ inline bool valid(const Settings& s) {
       static_cast<unsigned>(s.gallery.theme)>static_cast<unsigned>(GalleryTheme::Mixed) ||
       static_cast<unsigned>(s.gallery.viewMode)>static_cast<unsigned>(GalleryViewMode::Historical) ||
       (s.gallery.artworkIntervalSeconds!=60&&s.gallery.artworkIntervalSeconds!=300&&s.gallery.artworkIntervalSeconds!=900&&s.gallery.artworkIntervalSeconds!=1800&&s.gallery.artworkIntervalSeconds!=3600&&s.gallery.artworkIntervalSeconds!=10800&&s.gallery.artworkIntervalSeconds!=86400) ||
-      static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation)
+      static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation ||
+      s.spaceWeatherAlerts.soundVolumePct>100 || s.spaceWeatherAlerts.nightVolumePct>100)
     return false;
   const auto terminated=[](const auto& text){return std::find(text,text+sizeof(text),'\0')!=text+sizeof(text);};
   if(s.daily.favoriteRouteCount>8||s.daily.fuelProduct>3||
