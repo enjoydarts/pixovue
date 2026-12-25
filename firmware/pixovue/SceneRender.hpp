@@ -597,10 +597,9 @@ inline void aurora(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,i
 }
 inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,const spacealert::Snapshot* alerts=nullptr) {
   const auto p=palette(dark);heading(c,p,"宇宙天気 / SPACE WEATHER","NOAA SWPC / 観測・公式速報・オーロラ予測");
-  if(ui.view==1)aurora(c,p,s,now);else if(ui.view>=2&&alerts)spacealert::render::page(c,*alerts,now,dark,ui.view);else spaceOverview(c,p,s,now);
+  if(ui.view==1)aurora(c,p,s,now);else if(ui.view>=2&&alerts)spacealert::render::page(c,*alerts,dark,ui.view);else spaceOverview(c,p,s,now);
   constexpr const char* labels[]={"Kp・X線","オーロラ","速報","履歴","国内電離圏"};tabBar(c,p,labels,ui.view);
 }
-inline void spaceAlertPage(Canvas& c,const spacealert::Snapshot& s,int64_t now,bool dark,int mode=2){spacealert::render::page(c,s,now,dark,mode);}
 inline void spaceHome(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,bool notificationVisible=false,const spacealert::Snapshot* alerts=nullptr){
   home::background(c,home::Tone::Blue,dark);
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);home::header(c,"宇宙天気",ui.view==1?"オーロラ予測 / NOAA SWPC":"地磁気・太陽風・X線 / NOAA SWPC");
