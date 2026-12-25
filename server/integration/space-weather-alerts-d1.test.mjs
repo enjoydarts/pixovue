@@ -88,6 +88,7 @@ test('D1 leases, conditional polling and stale authenticated snapshots use the r
     const upstream = async (input, init) => {
       const feed = Object.keys(bodies).find((key) => spaceWeatherAlertFeedUrls[key] === String(input));
       assert.ok(feed, String(input));
+      assert.equal(init?.redirect, 'manual');
       called.push(feed);
       if (new Headers(init?.headers).get('if-none-match') === '"synthetic"')
         return new Response(null, { status: 304 });
@@ -148,6 +149,22 @@ test('D1 leases, conditional polling and stale authenticated snapshots use the r
     assert.equal(afterReclaim.owner, null);
     const reclaimed = await db.prepare("SELECT fetched_at FROM space_weather_alerts_feed WHERE feed='xray'").first();
     assert.equal(reclaimed.fetched_at, later(14_460).getTime() / 1000);
+
+    const redirects = [];
+    await pollSpaceWeatherAlerts(db, later(15_000), async (input, init) => {
+      const feed = Object.keys(bodies).find((key) => spaceWeatherAlertFeedUrls[key] === String(input));
+      assert.ok(feed, String(input));
+      assert.equal(init?.redirect, 'manual');
+      redirects.push(feed);
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'https://redirect.example.invalid/noaa-feed' },
+      });
+    });
+    assert.deepEqual(redirects.sort(), Object.keys(bodies).sort());
+    const refused = await db.prepare('SELECT feed, reason FROM space_weather_alerts_feed ORDER BY feed').all();
+    assert.equal(refused.results.length, Object.keys(bodies).length);
+    assert.ok(refused.results.every((row) => row.reason === 'http'));
   } finally {
     await runtime.dispose();
   }

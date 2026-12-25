@@ -609,20 +609,22 @@ export default {
     const started=Date.now();
     const now=new Date(controller.scheduledTime);
     if(env.MODE!=='live'||!env.DB)return;
+    const tickMinute=Math.floor(controller.scheduledTime/60_000);
+    const dailyTick=tickMinute%1440===0;
     // At shared 15-minute ticks, complete the existing disaster acquisition
     // before dispatching the optional infrastructure workloads.
-    if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&controller.scheduledTime%900_000===0){
+    if(env.DMDATA_ENABLED==='true'&&env.DMDATA_CONTRACT_CONFIRMED==='true'&&tickMinute%15===0){
       await Promise.allSettled([readScene(env.DB,'seismic-snapshot','dmdata',now,async()=>{const start=performance.now();const snapshot=await readSeismicSnapshot(env,now);if(performance.now()-start<8000)await backfillSeismicHistory(env,now);return snapshot;})]);
     }
-    const fiveMinuteTick=controller.scheduledTime%300_000===0;
-    if(fiveMinuteTick&&env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&controller.scheduledTime%86400_000===0?[prunePassiveEvidence(env.DB,now)]:[])]);
+    const fiveMinuteTick=tickMinute%5===0;
+    if(fiveMinuteTick&&env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&dailyTick?[prunePassiveEvidence(env.DB,now)]:[])]);
     if(fiveMinuteTick&&atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
       await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
     const ambientJobs:Promise<unknown>[]=[];
     if(fiveMinuteTick&&(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true'))ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
     if(fiveMinuteTick&&env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
     if(spaceWeatherAlertsEnabled(env))ambientJobs.push(pollSpaceWeatherAlerts(env.DB!,now,fetch));
-    if(controller.scheduledTime%86400_000===0){
+    if(dailyTick){
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
         ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));

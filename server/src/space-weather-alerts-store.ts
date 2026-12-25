@@ -52,7 +52,7 @@ async function requestFeed(feed:AlertFeed,row:FeedRow|undefined,now:number,fetch
   const headers=new Headers({Accept:'application/json'});if(row?.etag)headers.set('If-None-Match',row.etag);if(row?.last_modified)headers.set('If-Modified-Since',row.last_modified);
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),8_000);
   try{
-    const response=await fetcher(URLS[feed],{method:'GET',headers,signal:controller.signal,redirect:'error'});
+    const response=await fetcher(URLS[feed],{method:'GET',headers,signal:controller.signal,redirect:'manual'});
     const etag=response.headers.get('etag')?.slice(0,256)??row?.etag??null;
     const lastModified=response.headers.get('last-modified')?.slice(0,128)??row?.last_modified??null;
     if(response.status===304){
