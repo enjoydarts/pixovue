@@ -119,7 +119,7 @@ export async function downloadGalleryImage(url:string,hosts:readonly string[],fe
 export async function cacheArtworkImage(db:D1Database,bucket:R2Bucket,provider:GalleryProvider,
                                         artwork:GalleryCandidate,now:Date,fetcher:typeof fetch,softwareJpeg=false):Promise<ArtImage|null>{
   const time=Math.floor(now.getTime()/1000);
-  const source=await sha256Hex(new TextEncoder().encode([provider.id,artwork.image.url,artwork.rights.url].join('\n')));
+  const source=await sha256Hex(new TextEncoder().encode([provider.id,artwork.image.url,artwork.rights?.url].join('\n')));
   const previous=await db.prepare(
     'SELECT a.id,a.object_key,a.width,a.height,a.size,a.expires_at FROM gallery_asset_sources s JOIN gallery_assets a ON a.id=s.asset_id WHERE s.source_key=?1 AND a.expires_at>?2',
   ).bind(source,time+86400).first<StoredImage>();

@@ -29,7 +29,7 @@ test("AIC includes only records affirmatively marked public domain", async () =>
   const works = await aic.search(query, fetcher);
   assert.equal(works.length, 1);
   assert.equal(works[0]?.provider, "aic");
-  assert.equal(works[0]?.rights.identifier, "PD");
+  assert.equal(works[0]?.rights?.identifier, "PD");
   assert.equal(works[0]?.image.url, "https://www.artic.edu/iiif/2/synthetic-image/full/843,/0/default.jpg");
 });
 
@@ -48,7 +48,7 @@ test("Met skips failed individual objects and requires explicit public domain pl
   const works = await met.search(query, fetcher);
   assert.equal(works.length, 1);
   assert.equal(works[0]?.providerId, "102");
-  assert.equal(works[0]?.rights.identifier, "PD");
+  assert.equal(works[0]?.rights?.identifier, "PD");
 });
 
 test("Met propagates throttling instead of hiding a provider-level 429", async () => {
@@ -73,8 +73,8 @@ test("Europeana keeps its key in the header and checks the per-record image lice
     return response({ items: [
       { id: "/2020601/fixture", title: ["Synthetic Europeana record"], rights: ["http://creativecommons.org/publicdomain/zero/1.0/"],
         edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/synthetic.jpg"], dataProvider: ["Synthetic archive"] },
-      { id: "/2020601/restricted", title: ["Restricted fixture"], rights: ["http://creativecommons.org/licenses/by/4.0/"],
-        edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/restricted.jpg"] },
+      { id: "/2020601/cc-by", title: ["CC BY fixture"], rights: ["http://creativecommons.org/licenses/by/4.0/"],
+        edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/cc-by.jpg"] },
       { id: "/2020601/hostile", title: ["Hostile fixture"], rights: ["http://creativecommons.org/publicdomain/mark/1.0/"],
         edmPreview: ["https://outside.example/image.jpg"] },
     ] });
@@ -82,12 +82,28 @@ test("Europeana keeps its key in the header and checks the per-record image lice
   const works = await europeana.search(query, fetcher);
   assert.equal(sentKey, "fixture-secret");
   assert.equal(new URL(requestedUrl).searchParams.has("api_key"), false);
-  assert.equal(works.length, 1);
-  assert.equal(works[0]?.rights.identifier, "CC0");
+  assert.equal(works.length, 2);
+  assert.equal(works[0]?.rights?.identifier, "CC0");
   assert.equal(works[0]?.providerId, "2020601/fixture");
+  assert.equal(works[1]?.providerId, "2020601/cc-by");
+  assert.equal(works[1]?.rights?.identifier, "CC BY");
+  assert.equal(works[1]?.rights?.url, "https://creativecommons.org/licenses/by/4.0/");
 });
 
-test("Smithsonian requires record and image media CC0 plus an IDS image URL", async () => {
+test("Europeana accepts a safe preview without rights metadata but rejects explicit denial", async () => {
+  const europeana = provider("europeana", { GALLERY_EUROPEANA_API_KEY: "fixture-secret" });
+  const fetcher: typeof fetch = async () => response({ items: [
+    { id: "/2020601/no-rights", title: ["Rights-missing fixture"], edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/no-rights.jpg"] },
+    { id: "/2020601/denied", title: ["Denied fixture"], rights: ["In Copyright"], edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/denied.jpg"] },
+    { id: "/2020601/no-distribute", title: ["No-distribute fixture"], previewNoDistribute: true, edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/no-distribute.jpg"] },
+  ] });
+  const works = await europeana.search(query, fetcher);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.rights?.identifier, undefined);
+  assert.equal(works[0]?.rights?.url, undefined);
+});
+
+test("Smithsonian accepts missing rights metadata but rejects explicitly closed media", async () => {
   const smithsonian = provider("smithsonian", { GALLERY_SMITHSONIAN_API_KEY: "fixture-secret" });
   let requestedUrl = "";
   const fetcher: typeof fetch = async (input) => {
@@ -100,16 +116,23 @@ test("Smithsonian requires record and image media CC0 plus an IDS image URL", as
       } },
       { id: "synthetic:restricted", title: "Restricted fixture", content: {
         descriptiveNonRepeating: { metadata_usage: { access: "Usage conditions apply" }, online_media: { media: [
-          { type: "Images", usage: { access: "CC0" }, content: "https://ids.si.edu/ids/deliveryService?id=restricted" },
+          { type: "Images", usage: { access: "Usage conditions apply" }, content: "https://ids.si.edu/ids/deliveryService?id=restricted" },
+        ] } },
+      } },
+      { id: "synthetic:missing-rights", title: "Missing rights fixture", content: {
+        descriptiveNonRepeating: { online_media: { media: [
+          { type: "Images", content: "https://ids.si.edu/ids/deliveryService?id=missing-rights" },
         ] } },
       } },
     ] } });
   };
   const works = await smithsonian.search(query, fetcher);
   assert.equal(new URL(requestedUrl).searchParams.get("api_key"), "fixture-secret");
-  assert.equal(works.length, 1);
+  assert.equal(works.length, 2);
   assert.equal(works[0]?.providerId, "synthetic:cc0");
-  assert.equal(works[0]?.rights.identifier, "CC0");
+  assert.equal(works[0]?.rights?.identifier, "CC0");
+  assert.equal(works[1]?.providerId, "synthetic:missing-rights");
+  assert.equal(works[1]?.rights, undefined);
 });
 
 test("Cleveland requires share_license_status CC0", async () => {
@@ -123,7 +146,7 @@ test("Cleveland requires share_license_status CC0", async () => {
   const works = await cleveland.search(query, fetcher);
   assert.equal(works.length, 1);
   assert.equal(works[0]?.provider, "cleveland");
-  assert.equal(works[0]?.rights.identifier, "CC0");
+  assert.equal(works[0]?.rights?.identifier, "CC0");
 });
 
 test("Rijksmuseum requires image and metadata rights on the exact linked objects", async () => {
@@ -150,7 +173,7 @@ test("Rijksmuseum requires image and metadata rights on the exact linked objects
   };
   const works = await rijksmuseum.search(query, fetcher);
   assert.equal(works.length, 1);
-  assert.equal(works[0]?.rights.identifier, "PDM");
+  assert.equal(works[0]?.rights?.identifier, "PDM");
   assert.equal(works[0]?.image.url, "https://iiif.micr.io/fixture/full/843,/0/default.jpg");
   assert.equal(works[0]?.creator, "Synthetic creator");
 });
@@ -181,7 +204,7 @@ test("Rijksmuseum follows the documented HumanMadeObject to VisualItem to Digita
   const works = await rijksmuseum.search(query, fetcher);
   assert.equal(works.length, 1, requested.join("\n"));
   assert.equal(works[0]?.providerId, "200107928");
-  assert.equal(works[0]?.rights.identifier, "PDM");
+  assert.equal(works[0]?.rights?.identifier, "PDM");
   assert.equal(works[0]?.image.url, "https://iiif.micr.io/PJEZO/full/843,/0/default.jpg");
 });
 

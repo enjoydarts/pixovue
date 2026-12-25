@@ -3,12 +3,12 @@ export type GalleryTheme = typeof galleryThemes[number];
 export type GallerySelection = GalleryTheme | 'mixed';
 export const galleryProviderIds = ['europeana','aic','met','cleveland','smithsonian','japan-search','ndl','rijksmuseum'] as const;
 export type GalleryQuery = {theme:GalleryTheme; page:number; limit:number; author?:string; dateFrom?:number; dateTo?:number; search?:string};
-export type GalleryRights = {identifier:'CC0'|'PDM'|'PD'; url:string; attribution?:string};
+export type GalleryRights = {identifier?:string; url?:string; attribution?:string};
 export type GalleryCandidate = {
   provider:string; providerId:string; title:string; titleJa?:string;
   creator?:string; creatorJa?:string; creationDate?:string; creationDateStart?:number; creationDateEnd?:number;
   description?:string; descriptionJa?:string; institution?:string; country?:string; category:GalleryTheme;
-  tags?:string[]; image:{url:string}; rights:GalleryRights; metadataRights:string; sourceUrl:string;
+  tags?:string[]; image:{url:string}; rights?:GalleryRights; metadataRights?:string; sourceUrl:string;
 };
 export type GalleryProvider = {
   id:string; imageHosts:readonly string[];
@@ -36,14 +36,19 @@ export function galleryUrl(value:unknown,hosts?:readonly string[]):URL|null {
   }catch{return null;}
 }
 
-export function openRights(value:GalleryRights|undefined):GalleryRights|null {
-  if(!value||!['CC0','PDM','PD'].includes(value.identifier))return null;
-  if(typeof value.url!=='string')return null;
+export function openRights(value:GalleryRights|undefined):GalleryRights|undefined {
+  if(!value)return undefined;
+  const identifier=galleryText(value.identifier,80)||undefined;
+  const attribution=galleryText(value.attribution,120)||undefined;
+  if(!value.url)return identifier||attribution?{identifier,attribution}:undefined;
   const url=galleryUrl(value.url.replace(/^http:\/\/creativecommons\.org\/publicdomain\//u,'https://creativecommons.org/publicdomain/'));
-  const expected='https://creativecommons.org/publicdomain/'+(value.identifier==='CC0'?'zero':'mark')+'/1.0';
+  if(!url)return identifier||attribution?{identifier,attribution}:undefined;
+  if(!identifier)return {url:url.href,attribution};
+  if(!['CC0','PDM','PD'].includes(identifier))return {identifier,url:url.href,attribution};
+  const expected='https://creativecommons.org/publicdomain/'+(identifier==='CC0'?'zero':'mark')+'/1.0';
   const policies=['https://www.artic.edu/open-access/open-access-images','https://www.metmuseum.org/about-the-met/policies-and-documents/open-access','https://www.clevelandart.org/open-access','https://www.si.edu/openaccess'];
-  if(!url||url.search||(![expected,expected+'/'].includes(url.href)&&!(value.identifier!=='PDM'&&policies.includes(url.href))))return null;
-  return {identifier:value.identifier,url:url.href,attribution:galleryText(value.attribution,120)||undefined};
+  if(url.search||(![expected,expected+'/'].includes(url.href)&&!(identifier!=='PDM'&&policies.includes(url.href))))return undefined;
+  return {identifier,url:url.href,attribution};
 }
 const unsuitable=/\b(?:explicit sexual|pornography|pornographic|graphic violence|human remains|gore|sexually explicit|erotic|erotica|nude|nudity)\b|裸体|猥褻|性的描写|人体遺骸/iu;
 const safeYear=(n:number|undefined)=>typeof n==='number'&&Number.isInteger(n)&&n>=-10000&&n<=2100?n:undefined;
@@ -51,12 +56,12 @@ const safeYear=(n:number|undefined)=>typeof n==='number'&&Number.isInteger(n)&&n
 export function normalizeArtwork(raw:GalleryCandidate,provider:GalleryProvider):GalleryCandidate|null {
   const title=galleryText(raw.title,116),titleJa=galleryText(raw.titleJa,116);
   const description=galleryText(raw.description,180),descriptionJa=galleryText(raw.descriptionJa,150);
-  const metadataRights=galleryText(raw.metadataRights,110);
+  const metadataRights=galleryText(raw.metadataRights,110)||undefined;
   const tags=(Array.isArray(raw.tags)?raw.tags:[]).slice(0,8).map(t=>galleryText(t,35)).filter(Boolean);
   const rights=openRights(raw.rights),image=galleryUrl(raw.image?.url,provider.imageHosts),source=galleryUrl(raw.sourceUrl);
   if(!title||raw.provider!==provider.id||typeof raw.providerId!=='string'||
      !/^[A-Za-z0-9._/:\-]{1,160}$/u.test(raw.providerId)||!galleryThemes.includes(raw.category)||
-     !metadataRights||!rights||!image||!source||unsuitable.test([title,titleJa,description,descriptionJa,...tags].join(' ')))return null;
+     !image||!source||unsuitable.test([title,titleJa,description,descriptionJa,...tags].join(' ')))return null;
   return {
     provider:provider.id,providerId:raw.providerId,title,titleJa:titleJa||undefined,
     creator:galleryText(raw.creator,90)||undefined,creatorJa:galleryText(raw.creatorJa,90)||undefined,

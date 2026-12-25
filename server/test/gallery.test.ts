@@ -52,8 +52,8 @@ const candidate=(provider:string,providerId:string,title='Synthetic Landscape'):
   sourceUrl:'https://example.org/work',
 });
 
-test('rejects unknown rights, nonpublic URL forms, unauthorized redirects and oversized JPEGs',async()=>{
-  assert.equal(openRights({identifier:'PDM',url:'https://creativecommons.org/licenses/by/4.0/'}),null);
+test('drops conflicting rights labels and rejects nonpublic URLs, unsafe redirects and oversized JPEGs',async()=>{
+  assert.equal(openRights({identifier:'PDM',url:'https://creativecommons.org/licenses/by/4.0/'}),undefined);
   assert.ok(openRights({identifier:'CC0',url:'http://creativecommons.org/publicdomain/zero/1.0/'}));
   for(const url of ['https://127.0.0.1/a','https://[::1]/','https://example.org@private.local/photo',
     'https://example.org.evil.com/', 'https://example.org:8443/x','http://example.org/x'])assert.equal(galleryUrl(url,['example.org']),null);
@@ -194,6 +194,12 @@ test('imports eligible work, caches catalog and pinned lookup, and isolates prov
   assert.ok(work?.artworks[0]?.qr);
   assert.equal(calls,oldCalls);
   assert.equal(sqlite.prepare("SELECT failures FROM gallery_provider_status WHERE provider='met'").get()?.failures,1);
+  const mixed=gallerySelection(new URLSearchParams('theme=mixed&providers=aic,met'))!;
+  const failedProviders:typeof fetch=async()=>new Response(null,{status:503});
+  const warm=await readGallery(env,mixed,new Date(now.getTime()+12_000),failedProviders);
+  const cached=warm.payload as typeof fixture.payload;
+  assert.equal(warm.status,'partial');
+  assert.deepEqual(cached?.artworks.map(art=>art.id),[payload!.artworks[0]!.id]);
   await pruneGalleryAssets(db,bucket,new Date(now.getTime()+16*86400_000));
   assert.equal(objects.size,0);
   assert.equal((await readGallery(env,pinned,new Date(now.getTime()+16*86400_000),fetcher)).status,'unavailable');

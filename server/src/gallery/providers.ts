@@ -52,6 +52,22 @@ function safeImageUrl(value: unknown, allowedHosts: readonly string[]): string |
   }
 }
 
+function licenseValue(value: unknown): { identifier?: string; url?: string } | undefined {
+  const url = string(value);
+  if (!url) return undefined;
+  if (url === RIGHTS_CC0 || url === "https://creativecommons.org/publicdomain/zero/1.0/") return { identifier: "CC0", url };
+  if (url === RIGHTS_PDM || url === "https://creativecommons.org/publicdomain/mark/1.0/") return { identifier: "PDM", url };
+  const creativeCommons = /^https?:\/\/creativecommons\.org\/licenses\/(by(?:-sa)?)\/\d\.\d\/?$/u.exec(url);
+  if (creativeCommons) return { identifier: `CC ${creativeCommons[1]!.toUpperCase()}`, url: url.replace(/^http:/u, "https:") };
+  return { url };
+}
+
+function explicitClosed(value: unknown): boolean {
+  const text = string(value)?.toLowerCase();
+  if (!text) return false;
+  return /(?:all rights reserved|in copyright|no reuse|not for reuse|no redistribution|no-distribute|restricted|permission required|copyright protected)/u.test(text);
+}
+
 function withinDeviceLimits(width: unknown, height: unknown, maxDimension = 1600): boolean {
   const number = (value: unknown) => typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
   const w = number(width), h = number(height);
@@ -106,8 +122,7 @@ function EuropeanaProvider(apiKey: string): GalleryProvider {
         const item = record(value);
         if (!item) continue;
         const rightsRaw = strings(item.rights)[0];
-        const rightsIdentifier = rightsRaw === RIGHTS_CC0 ? "CC0" : rightsRaw === RIGHTS_PDM ? "PDM" : undefined;
-        if (!rightsIdentifier || item.previewNoDistribute === true) continue;
+        if (item.previewNoDistribute === true || explicitClosed(rightsRaw)) continue;
         // edmPreview is the Europeana-generated thumbnail covered by the record's edm:rights.
         // edmIsShownBy is a provider URL and is intentionally not fetched by this adapter.
         const imageUrl = safeImageUrl(strings(item.edmPreview)[0], imageHosts);
@@ -125,7 +140,7 @@ function EuropeanaProvider(apiKey: string): GalleryProvider {
           creationDateStart: range.start, creationDateEnd: range.end, category: query.theme,
           institution: strings(item.dataProvider)[0], country: strings(item.country)[0],
           tags: strings(item.dcSubject).slice(0, 12), image: { url: imageUrl },
-          rights: { identifier: rightsIdentifier, url: rightsRaw, attribution: strings(item.dataProvider)[0] },
+          rights: { ...licenseValue(rightsRaw), attribution: strings(item.dataProvider)[0] },
           metadataRights: "CC0 1.0 (Europeana metadata)", sourceUrl,
         });
       }
@@ -545,13 +560,17 @@ function smithsonianProvider(apiKey: string): GalleryProvider {
         const row = record(value);
         const content = record(row?.content);
         const descriptive = record(content?.descriptiveNonRepeating);
-        if (!row || !descriptive || record(descriptive.metadata_usage)?.access !== "CC0") continue;
+        if (!row || !descriptive) continue;
+        const metadataAccess = string(record(descriptive.metadata_usage)?.access);
         const online = record(descriptive.online_media);
         const media = Array.isArray(online?.media) ? online.media : [];
-        const mediaItem = media.map(record).find((entry) =>
-          entry?.type === "Images" && record(entry.usage)?.access === "CC0"
-        );
+        const mediaItem = media.map(record).find((entry) => {
+          if (entry?.type !== "Images") return false;
+          const access = string(record(entry.usage)?.access);
+          return !access || access === "CC0" || access === "PDM" || access === "PD";
+        });
         if (!mediaItem) continue;
+        const mediaAccess = string(record(mediaItem.usage)?.access);
         const originalImage = safeImageUrl(mediaItem.content, imageHosts);
         if (!originalImage) continue;
         const rendition = new URL(originalImage);
@@ -587,8 +606,8 @@ function smithsonianProvider(apiKey: string): GalleryProvider {
           institution, category: query.theme,
           tags: [findText(["object type"]), findText(["topic"])].filter((v): v is string => Boolean(v)),
           image: { url: imageUrl.href },
-          rights: { identifier: "CC0", url: RIGHTS_CC0, attribution: institution },
-          metadataRights: "CC0 1.0 (Smithsonian Open Access)",
+          rights: mediaAccess === "CC0" ? { identifier: "CC0", url: RIGHTS_CC0, attribution: institution } : undefined,
+          metadataRights: metadataAccess === "CC0" ? "CC0 1.0 (Smithsonian Open Access)" : undefined,
           sourceUrl: `https://collections.si.edu/search/detail/${encodeURIComponent(providerId)}`,
         });
       }
