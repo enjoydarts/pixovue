@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
+#include <esp_jpeg_dec.h>
 #include <esp_app_desc.h>
 #include <esp_random.h>
 #include <esp_sntp.h>
@@ -38,6 +39,8 @@
 #include "InfraWorldData.hpp"
 #include "HomeLayout.hpp"
 #include "ClassicHome.hpp"
+#include "GalleryRender.hpp"
+#include "GalleryLibrary.hpp"
 #include "SettingsStyle.hpp"
 #include "InternetHealthData.hpp"
 #include "InternetHealthRender.hpp"
@@ -150,6 +153,26 @@ class App {
   home::DetailState homeDetail_{};
   miruba::DeviceConfig config_{};
   SharedData shared_{};
+  std::shared_ptr<const GalleryData> galleryPublished_;
+  std::shared_ptr<const GalleryData> galleryPendingData_;
+  size_t galleryPendingIndex_ = 0;
+  bool galleryHasPendingSelection_ = false;
+  gallery::Image galleryImage_{};
+  gallery::Compressed galleryNextJpeg_{};
+  GalleryLibraryStore galleryLibraryStore_;
+  GalleryLibraryState galleryLibrary_{};
+  uint32_t galleryLibraryRevision_=0,galleryLibraryRetryAt_=0;
+  bool galleryLibraryDirty_=false;
+  size_t galleryIndex_ = 0;
+  bool galleryDetailOpen_=false,galleryDetailLoaded_=false,galleryBrowsingHistory_=false;
+  bool galleryBrowseEmpty_=false;
+  std::atomic<bool> galleryRequestCancel_{false};
+  char galleryDetailRequestId_[97]{},galleryBrowseArtworkId_[97]{};
+  std::shared_ptr<const GalleryData> galleryDetailData_;
+  uint32_t galleryRevision_ = 0;
+  std::atomic<uint32_t> gallerySettingsRevision_{0};
+  std::atomic<uint32_t> galleryArtworkNextAt_{0};
+  std::atomic<uint32_t> galleryFetches_{0}, galleryImageDecodes_{0}, galleryFailures_{0};
   ambient::DisasterState disaster_{};
   ambient::WeatherAlerts displayedAlerts_{};
   std::shared_ptr<const ambient::TyphoonSnapshot> typhoons_, displayedTyphoons_;
@@ -403,7 +426,8 @@ class App {
                                     esp_http_client_method_t method, uint8_t* buffer, size_t capacity,
                                     int timeoutMs = 5000,
                                     miruba::transport::ContentMode contentMode = miruba::transport::ContentMode::Json,
-                                    char* observedAt = nullptr, bool eewPriority = false) {
+                                    char* observedAt = nullptr, bool eewPriority = false,
+                                    const std::atomic<bool>* cancelled = nullptr) {
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
     if (xSemaphoreTake(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
@@ -414,7 +438,7 @@ class App {
       xSemaphoreGive(apiMutex_);
       return {};
     }
-    const auto result = miruba::fetchApi(config, path, method, buffer, capacity, timeoutMs, contentMode, observedAt);
+    const auto result = miruba::fetchApi(config, path, method, buffer, capacity, timeoutMs, contentMode, observedAt,cancelled);
     apiRequestsInFlight_.fetch_sub(1);
     xSemaphoreGive(apiMutex_);
     return result;
@@ -473,12 +497,17 @@ class App {
     if (otaBusy_.load() || otaAction_.load() != OtaAction::None || otaRestartAt_.load()) return false;
     if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) return false;
     otaAction_ = action;
+    refreshGalleryRequestCancel();
     if (lock_) {
       xSemaphoreTake(lock_, portMAX_DELAY);
       ++shared_.revision;
       xSemaphoreGive(lock_);
     }
     return true;
+  }
+
+  void refreshGalleryRequestCancel() {
+    galleryRequestCancel_.store(eewApiPriority_.load()||otaBusy_.load()||otaAction_.load()!=OtaAction::None);
   }
 
   void otaSetResult(ota::Status status, bool clearOffer = false) {
@@ -507,6 +536,7 @@ class App {
     }
     if (apiRequestsInFlight_.load() != 0) {
       otaBusy_ = false;
+      refreshGalleryRequestCancel();
       otaSetResult(ota::Status::UpdateError);
       return;
     }
@@ -548,7 +578,7 @@ class App {
       otaSetResult(result);
     }
     if (result == ota::Status::RebootRequired) otaRestartAt_ = millis() + 1500;
-    else { otaInstallScreen_ = false; otaBusy_ = false; }
+    else { otaInstallScreen_ = false; otaBusy_ = false; refreshGalleryRequestCancel(); }
   }
 
   static void onTime(struct timeval*) {
@@ -805,7 +835,7 @@ class App {
   void refreshSceneSettings() {
     uint32_t mask = 0;
     for (const auto& e : settings_.rotation)
-      if (e.enabled) mask |= 1u << static_cast<unsigned>(e.id);
+      if (e.enabled && (e.id!=SceneId::Gallery||settings_.gallery.enabled)) mask |= 1u << static_cast<unsigned>(e.id);
     ambientEnabledMask_ = mask;
     trafficEnabled_ = enabled(SceneId::Traffic);
     chimeEnabled_ = settings_.chime.enabled;
@@ -1289,6 +1319,189 @@ class App {
     } else heap_caps_free(png);
     return backoff(result, failures, 60000);
   }
+  bool decodeGalleryImage(const uint8_t* jpeg,size_t jpegBytes,const GalleryArtwork& artwork,gallery::Image& image) {
+    if(!miruba::transport::validGalleryJpeg(jpeg,jpegBytes)||artwork.imageWidth>1280||artwork.imageHeight>800||
+       size_t(artwork.imageWidth)*artwork.imageHeight>1024000)return false;
+    uint8_t digest[32]{};if(mbedtls_sha256(jpeg,jpegBytes,digest,0)!=0)return false;
+    char actualId[65]{};for(size_t i=0;i<32;++i)snprintf(actualId+i*2,3,"%02x",digest[i]);
+    if(std::strcmp(actualId,artwork.imageId))return false;
+    jpeg_dec_config_t config=DEFAULT_JPEG_DEC_CONFIG();
+    config.output_type=JPEG_PIXEL_FORMAT_RGB565_LE;
+    jpeg_dec_handle_t decoder=nullptr;
+    if(jpeg_dec_open(&config,&decoder)!=JPEG_ERR_OK||!decoder)return false;
+    jpeg_dec_io_t io{};io.inbuf=const_cast<uint8_t*>(jpeg);io.inbuf_len=static_cast<int>(jpegBytes);
+    jpeg_dec_header_info_t header{};
+    bool ok=jpeg_dec_parse_header(decoder,&io,&header)==JPEG_ERR_OK&&header.width==artwork.imageWidth&&
+            header.height==artwork.imageHeight&&header.width<=1280&&header.height<=800&&
+            size_t(header.width)*header.height<=1024000;
+    int outputBytes=0;
+    if(ok)ok=jpeg_dec_get_outbuf_len(decoder,&outputBytes)==JPEG_ERR_OK&&outputBytes>0&&
+             size_t(outputBytes)<=2048000&&size_t(outputBytes)>=size_t(header.width)*header.height*2;
+    auto* pixels=ok?static_cast<uint8_t*>(heap_caps_aligned_alloc(16,size_t(outputBytes),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):nullptr;
+    if(ok&&!pixels)ok=false;
+    if(ok){io.inbuf=const_cast<uint8_t*>(jpeg);io.inbuf_len=static_cast<int>(jpegBytes);io.outbuf=pixels;
+      ok=jpeg_dec_process(decoder,&io)==JPEG_ERR_OK&&io.out_size>=int(size_t(header.width)*header.height*2);}
+    jpeg_dec_close(decoder);
+    if(!ok){if(pixels)heap_caps_free(pixels);return false;}
+    image.pixels=std::shared_ptr<const uint8_t>(pixels,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
+    image.bytes=size_t(header.width)*header.height*2;image.width=header.width;image.height=header.height;
+    strlcpy(image.id,artwork.imageId,sizeof(image.id));return true;
+  }
+  bool refreshGallery(const AmbientEndpoint& endpoint,uint32_t generation,uint8_t* body,uint32_t& failures,bool metadataDue,
+                      uint32_t& detailRetryAt,uint32_t& detailFailures,uint32_t& imageRetryAt,uint32_t& imageFailures,
+                      bool& emptyCatalog,bool& metadataAttempted) {
+    const uint32_t bit=1u<<static_cast<unsigned>(SceneId::Gallery);
+    if(!(ambientEnabledMask_.load()&bit))return false;
+    GallerySettings config{};std::shared_ptr<const GalleryData> current;size_t selectedIndex=0;char currentImage[65]{};
+    char detailId[97]{},browseId[97]{},exhibitionId[41]{};bool favoritesOnly=false,browseEmpty=false;uint8_t favoriteCount=0;
+    gallery::Compressed nextCache{};
+    xSemaphoreTake(lock_,portMAX_DELAY);config=settings_.gallery;current=galleryPendingData_?galleryPendingData_:galleryPublished_;
+    selectedIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;nextCache=galleryNextJpeg_;
+    strlcpy(currentImage,galleryImage_.id,sizeof(currentImage));
+    strlcpy(detailId,galleryDetailRequestId_,sizeof(detailId));strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
+    if(galleryLibrary_.favoritesOnly&&!galleryBrowseArtworkId_[0]){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}
+    strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
+    strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;xSemaphoreGive(lock_);
+    if(!config.enabled)return false;
+    if(browseEmpty||(favoritesOnly&&!favoriteCount))return false;
+    if(detailId[0]){
+      if(static_cast<int32_t>(millis()-detailRetryAt)<0)return false;
+      char detailPath[192]{};snprintf(detailPath,sizeof(detailPath),"/v1/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      auto detailResult=fetchApiGated(endpoint.transportConfig(),detailPath,HTTP_METHOD_GET,body,32768,20000,miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);++galleryFetches_;
+      auto detailCandidate=disasterStorage<GalleryData>();
+      if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate)&&detailCandidate->count){
+        xSemaphoreTake(lock_,portMAX_DELAY);const auto* visible=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++shared_.revision;}
+        xSemaphoreGive(lock_);failures=0;detailFailures=0;detailRetryAt=0;
+      }else if(galleryRequestCancel_.load()){detailRetryAt=millis()+1000;}
+      else{++galleryFailures_;detailFailures=std::min<uint32_t>(detailFailures+1,8);detailRetryAt=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(detailFailures,4));}
+      return true;
+    }
+    bool metadataFetched=false;
+    if(metadataDue){
+      char providers[96]{},path[192]{};
+      galleryProviderQuery(config.providerMask,providers,sizeof(providers));
+      if(!providers[0])return false;
+      char pinnedId[97]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));xSemaphoreGive(lock_);
+      if(browseId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",browseId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      else if(pinnedId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",
+          pinnedId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      else snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?theme=%s&providers=%s&translate=%u&ai=%u",
+          galleryThemeQuery(config.theme),providers,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      if(!browseId[0]&&!pinnedId[0]&&exhibitionId[0]){const size_t used=strlen(path);if(used+strlen(exhibitionId)+13<sizeof(path)){strlcat(path,"&exhibition=",sizeof(path));strlcat(path,exhibitionId,sizeof(path));}}
+      auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000,
+          miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+      metadataAttempted=true;
+      ++galleryFetches_;
+      if(result.status==401||result.status==403)ambientAuthBlocked_=true;
+      if(galleryRequestCancel_.load()){metadataAttempted=false;return true;}
+      auto candidate=disasterStorage<GalleryData>();
+      if(result.status!=200||result.error!=miruba::FetchError::None||!candidate||!decodeGallery(body,result.length,*candidate)){
+        ++galleryFailures_;failures=std::min<uint32_t>(failures+1,8);return true;
+      }
+      if(!candidate->count){
+        emptyCatalog=true;
+        std::shared_ptr<const GalleryData> base; xSemaphoreTake(lock_,portMAX_DELAY);base=galleryPublished_;xSemaphoreGive(lock_);
+        auto merged=disasterStorage<GalleryData>();
+        if(merged){if(base)*merged=*base;merged->exhibitions=candidate->exhibitions;merged->exhibitionCount=candidate->exhibitionCount;merged->fetchedAt=candidate->fetchedAt;merged->valid=true;
+          xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_==base){galleryPublished_=merged;++galleryRevision_;++shared_.revision;}xSemaphoreGive(lock_);}
+        else if(!base){xSemaphoreTake(lock_,portMAX_DELAY);galleryPublished_=candidate;++galleryRevision_;++shared_.revision;xSemaphoreGive(lock_);}
+        return true;
+      }
+      char priorId[97]{};const auto* old=gallery::selected(current.get(),selectedIndex);if(old)strlcpy(priorId,old->id,sizeof(priorId));
+      size_t nextIndex=0;bool selectedValid=false;const uint32_t nowSeconds=static_cast<uint32_t>(time(nullptr));
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      const char* requestedId=browseId[0]?browseId:pinnedId;
+      if(requestedId[0])for(size_t i=0;i<candidate->count;++i)if(!strcmp(candidate->artworks[i].id,requestedId)&&!galleryIsHidden(galleryLibrary_,requestedId)){nextIndex=i;selectedValid=true;break;}
+      if(!selectedValid&&priorId[0])for(size_t i=0;i<candidate->count;++i)if(!strcmp(candidate->artworks[i].id,priorId)&&!galleryIsHidden(galleryLibrary_,priorId)){nextIndex=i;selectedValid=true;break;}
+      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(!galleryIsHidden(galleryLibrary_,candidate->artworks[i].id)&&!galleryWasRecentlyShown(galleryLibrary_,candidate->artworks[i].id,nowSeconds)){nextIndex=i;selectedValid=true;break;}
+      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(!galleryIsHidden(galleryLibrary_,candidate->artworks[i].id)){nextIndex=i;selectedValid=true;break;}
+      xSemaphoreGive(lock_);
+      if(!selectedValid){emptyCatalog=true;return true;}
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      if(ambientGeneration_.load()==generation&&(ambientEnabledMask_.load()&bit)){
+        galleryPendingData_=candidate;galleryPendingIndex_=nextIndex;galleryHasPendingSelection_=true;
+        const auto* selected=gallery::selected(candidate.get(),nextIndex);
+        galleryArtworkNextAt_=millis()+config.artworkIntervalSeconds*1000u;
+        if(selected&&galleryImage_.id[0]&&!strcmp(galleryImage_.id,selected->imageId)){
+          galleryPublished_=candidate;galleryIndex_=nextIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;
+        }
+        ++galleryRevision_;++shared_.revision;
+      }
+      xSemaphoreGive(lock_);failures=0;
+      current=candidate;selectedIndex=nextIndex;
+      metadataFetched=true;
+    }
+    const auto* artwork=gallery::selected(current.get(),selectedIndex);
+    if(!artwork||(imageRetryAt&&static_cast<int32_t>(millis()-imageRetryAt)<0))return metadataFetched;
+    const auto imageFailed=[&]() {
+      if(!galleryRequestCancel_.load()){
+        ++galleryFailures_;
+        imageFailures=std::min<uint32_t>(imageFailures+1,6);
+        imageRetryAt=millis()+std::min<uint32_t>(300000,5000u<<imageFailures);
+      }
+      return true;
+    };
+    if(!strcmp(currentImage,artwork->imageId)){
+      if(metadataFetched){xSemaphoreTake(lock_,portMAX_DELAY);
+        if(galleryPendingData_==current&&galleryPendingIndex_==selectedIndex){galleryPublished_=current;galleryIndex_=selectedIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;}
+        xSemaphoreGive(lock_);}
+      bool pending=false;xSemaphoreTake(lock_,portMAX_DELAY);pending=galleryHasPendingSelection_;xSemaphoreGive(lock_);
+      if(current->count<2||pending)return metadataFetched;
+      const auto& nextArtwork=current->artworks[(selectedIndex+1)%current->count];
+      if(nextCache.bytes&&!strcmp(nextCache.id,nextArtwork.imageId))return metadataFetched;
+      auto* nextBuffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(16,miruba::transport::maxGalleryImageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+      if(!nextBuffer)return imageFailed();
+      char nextPath[112]{};snprintf(nextPath,sizeof(nextPath),"/v1/pixovue/gallery/assets/%s.jpg",nextArtwork.imageId);
+      const auto nextFetch=fetchApiGated(endpoint.transportConfig(),nextPath,HTTP_METHOD_GET,nextBuffer,
+          miruba::transport::maxGalleryImageBytes,20000,miruba::transport::ContentMode::GalleryJpeg,nullptr,false,&galleryRequestCancel_);
+      ++galleryFetches_;
+      if(nextFetch.status==401||nextFetch.status==403)ambientAuthBlocked_=true;
+      if(nextFetch.status!=200||nextFetch.error!=miruba::FetchError::None){heap_caps_free(nextBuffer);return imageFailed();}
+      auto nextBytes=std::shared_ptr<const uint8_t>(nextBuffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      if(ambientGeneration_.load()==generation&&galleryPublished_==current&&galleryIndex_==selectedIndex){
+        galleryNextJpeg_.bytes=nextBytes;galleryNextJpeg_.size=nextFetch.length;strlcpy(galleryNextJpeg_.id,nextArtwork.imageId,sizeof(galleryNextJpeg_.id));}
+      xSemaphoreGive(lock_);imageRetryAt=0;imageFailures=0;return true;
+    }
+    if(artwork->imageWidth>1280||artwork->imageHeight>800||size_t(artwork->imageWidth)*artwork->imageHeight>1024000)return imageFailed();
+    std::shared_ptr<const uint8_t> jpeg;size_t jpegLength=0;
+    if(nextCache.bytes&&!strcmp(nextCache.id,artwork->imageId)){jpeg=nextCache.bytes;jpegLength=nextCache.size;}
+    else {
+      auto* buffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(16,miruba::transport::maxGalleryImageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+      if(!buffer)return imageFailed();
+      char assetPath[112]{};snprintf(assetPath,sizeof(assetPath),"/v1/pixovue/gallery/assets/%s.jpg",artwork->imageId);
+      const auto fetched=fetchApiGated(endpoint.transportConfig(),assetPath,HTTP_METHOD_GET,buffer,
+          miruba::transport::maxGalleryImageBytes,20000,miruba::transport::ContentMode::GalleryJpeg,nullptr,false,&galleryRequestCancel_);
+      ++galleryFetches_;
+      if(fetched.status==401||fetched.status==403)ambientAuthBlocked_=true;
+      if(fetched.status!=200||fetched.error!=miruba::FetchError::None){heap_caps_free(buffer);return imageFailed();}
+      jpegLength=fetched.length;jpeg=std::shared_ptr<const uint8_t>(buffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
+    }
+    if(galleryRequestCancel_.load())return metadataFetched;
+    gallery::Image decoded{};
+    const bool ok=decodeGalleryImage(jpeg.get(),jpegLength,*artwork,decoded);
+    if(!ok){
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      if(!strcmp(galleryNextJpeg_.id,artwork->imageId))galleryNextJpeg_={};
+      xSemaphoreGive(lock_);
+      return imageFailed();
+    }
+    ++galleryImageDecodes_;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(ambientGeneration_.load()==generation&&current&&selectedIndex<current->count&&
+       !strcmp(current->artworks[selectedIndex].imageId,decoded.id)&&
+       (galleryPendingData_==current||galleryPublished_==current)){
+      if(galleryPendingData_==current){galleryPublished_=current;galleryIndex_=selectedIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;}
+      else if(galleryHasPendingSelection_&&galleryPendingIndex_==selectedIndex){galleryIndex_=selectedIndex;galleryHasPendingSelection_=false;}
+      galleryImage_=std::move(decoded);++galleryRevision_;++shared_.revision;
+      if(galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,galleryImage_.id))galleryNextJpeg_={};
+      galleryRememberArtwork(galleryLibrary_,current->artworks[selectedIndex].id,static_cast<uint32_t>(time(nullptr)));
+      markGalleryLibraryDirtyLocked();
+    }
+    xSemaphoreGive(lock_);
+    imageRetryAt=0;imageFailures=0;return true;
+  }
   bool dailyRequestPath(unsigned dailyIndex,char* output,size_t capacity){
     if(!output||!capacity)return false;
     DailyMonitorSettings daily{};unsigned selectedProduct=0;char series[97]{};
@@ -1324,6 +1537,36 @@ class App {
     if(settingsStore_.save(snapshot))return true;
     xSemaphoreTake(lock_,portMAX_DELAY);settings_.daily=before;xSemaphoreGive(lock_);return false;
   }
+  size_t galleryAdjacentIndex(const GalleryData& data,size_t current,int direction,uint32_t nowSeconds) const {
+    if(!data.count)return 0;
+    const size_t start=current<data.count?current:0;
+    for(size_t step=1;step<=data.count;++step){
+      const size_t candidate=direction>0?(start+step)%data.count:(start+data.count-(step%data.count))%data.count;
+      if(!galleryIsHidden(galleryLibrary_,data.artworks[candidate].id)&&!galleryWasRecentlyShown(galleryLibrary_,data.artworks[candidate].id,nowSeconds))return candidate;
+    }
+    for(size_t i=0;i<data.count;++i)if(!galleryIsHidden(galleryLibrary_,data.artworks[i].id))return i;
+    return start;
+  }
+  void markGalleryLibraryDirtyLocked(){++galleryLibraryRevision_;galleryLibraryDirty_=true;galleryLibraryRetryAt_=millis();}
+  bool flushGalleryLibrary(){
+    const uint32_t now=millis();
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const bool due=galleryLibraryDirty_&&static_cast<int32_t>(now-galleryLibraryRetryAt_)>=0;
+    const uint32_t revision=galleryLibraryRevision_;
+    xSemaphoreGive(lock_);
+    if(!due)return false;
+    auto* snapshot=static_cast<GalleryLibraryState*>(heap_caps_malloc(sizeof(GalleryLibraryState),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!snapshot)return false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(!galleryLibraryDirty_||galleryLibraryRevision_!=revision){xSemaphoreGive(lock_);heap_caps_free(snapshot);return false;}
+    *snapshot=galleryLibrary_;xSemaphoreGive(lock_);
+    const bool saved=galleryLibraryStore_.save(*snapshot);heap_caps_free(snapshot);
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(saved&&galleryLibraryRevision_==revision)galleryLibraryDirty_=false;
+    else if(!saved)galleryLibraryRetryAt_=millis()+30000;
+    else galleryLibraryRetryAt_=millis();
+    xSemaphoreGive(lock_);return saved;
+  }
   void ambientNetwork() {
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!body) return;
@@ -1356,6 +1599,8 @@ class App {
     uint32_t earthImageAt = 0, earthImageFailures = 0;
     uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
     uint32_t internetHealthNext=0,internetHealthFailures=0,internetHealthReadySince=0;
+    uint32_t galleryMetadataNext=0,galleryFailures=0,lastGallerySettingsRevision=0,galleryDetailRetryAt=0,galleryDetailFailures=0;
+    uint32_t galleryImageRetryAt=0,galleryImageFailures=0;
     AmbientEndpoint endpoint{};
     for (;;) {
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
@@ -1371,6 +1616,8 @@ class App {
         notBefore = mapAt = earthImageAt = now;
         mapFailures = earthImageFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
         internetHealthNext=now;internetHealthFailures=0;internetHealthReadySince=0;
+        galleryMetadataNext=now;galleryFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;
+        lastGallerySettingsRevision=gallerySettingsRevision_.load();galleryArtworkNextAt_=now;
         internetHealthHttp_=0;internetHealthDecoded_=false;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
       }
@@ -1390,6 +1637,17 @@ class App {
         earthImageFailures=0;
       }
       previousMask = mask;
+      const uint32_t gallerySettingsRevision=gallerySettingsRevision_.load();
+      if(gallerySettingsRevision!=lastGallerySettingsRevision){galleryMetadataNext=now;galleryFailures=0;galleryDetailRetryAt=now;galleryDetailFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;galleryArtworkNextAt_=now;lastGallerySettingsRevision=gallerySettingsRevision;}
+      if((mask&(1u<<static_cast<unsigned>(SceneId::Gallery)))&&static_cast<int32_t>(now-galleryArtworkNextAt_.load())>=0){
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        if(settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count>1&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
+          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,galleryIndex_,1,static_cast<uint32_t>(time(nullptr)));
+          galleryHasPendingSelection_=true;++galleryRevision_;++shared_.revision;
+          galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
+        }else galleryArtworkNextAt_=now+30000;
+        xSemaphoreGive(lock_);
+      }
       bool acquired=infraPollDetail(endpoint,body);
       if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
           static_cast<int32_t>(now - notBefore) >= 0) {
@@ -1457,7 +1715,28 @@ class App {
           if(!backgroundAcquired)downloadInfraLogo(endpoint);
           infraLogoAt=millis()+3000;
         }
+        const uint32_t galleryBit=1u<<static_cast<unsigned>(SceneId::Gallery);
+        bool needsImage=false,needsNext=false,detailPending=false;
+        if(mask&galleryBit){xSemaphoreTake(lock_,portMAX_DELAY);detailPending=galleryDetailRequestId_[0]!=0;
+          const auto source=galleryPendingData_?galleryPendingData_:galleryPublished_;
+          const size_t sourceIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
+          const auto* selected=gallery::selected(source.get(),sourceIndex);
+          needsImage=selected&&(!galleryImage_.id[0]||strcmp(galleryImage_.id,selected->imageId));
+          if(selected&&source->count>1&&!needsImage){const auto& next=source->artworks[(sourceIndex+1)%source->count];
+            needsNext=!galleryNextJpeg_.bytes||strcmp(galleryNextJpeg_.id,next.imageId);}
+          xSemaphoreGive(lock_);}
+        const uint32_t galleryNow=millis();
+        const bool metadataDue=static_cast<int32_t>(galleryNow-galleryMetadataNext)>=0;
+        const bool imageDue=(needsImage||needsNext)&&(!galleryImageRetryAt||static_cast<int32_t>(galleryNow-galleryImageRetryAt)>=0);
+        if(!backgroundAcquired&&(mask&galleryBit)&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&
+           WiFi.status()==WL_CONNECTED&&(metadataDue||imageDue||detailPending)){
+          bool emptyCatalog=false,metadataAttempted=false;
+          backgroundAcquired=refreshGallery(endpoint,generation,body,galleryFailures,metadataDue,galleryDetailRetryAt,
+              galleryDetailFailures,galleryImageRetryAt,galleryImageFailures,emptyCatalog,metadataAttempted);
+          if(metadataAttempted)galleryMetadataNext=millis()+(emptyCatalog?900000u:(galleryFailures?std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(galleryFailures,4)):21600000u));
+        }
       }
+      if(!acquired)flushGalleryLibrary();
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }
@@ -1888,12 +2167,12 @@ class App {
       if(generation!=ambientGeneration_){
         // Initial configuration has no subscription to interrupt.
         if(connecting)eewGap_=true;
-        stopSocket();connecting=false;eewConnected_=false;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false;
+        stopSocket();connecting=false;eewConnected_=false;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false;refreshGalleryRequestCancel();
         xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);
         next=regionAt=snapshotAt=now;failures=0;
       }
       bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
-      if(!eligible){if(connecting){stopSocket();connecting=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();}eewApiPriority_=false;eewConnected_=false;
+      if(!eligible){if(connecting){stopSocket();connecting=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();}eewApiPriority_=false;refreshGalleryRequestCancel();eewConnected_=false;
         if(!eewEnabled_)eewReasonCode_=10;else if(!trusted_)eewReasonCode_=11;else if(!endpoint.configured())eewReasonCode_=12;else if(ambientAuthBlocked_)eewReasonCode_=13;else eewReasonCode_=14;}
       if(eligible&&!eligibleBefore){next=regionAt=now;}
       eligibleBefore=eligible;
@@ -1902,20 +2181,20 @@ class App {
         socketLastPong_=socket.lastAppPong();socketLastData_=socket.lastData();
         if(connecting&&(socket.failed()||(!socket.subscribed()&&now-started>15000))){
           socketFirstFailure_=socket.failed()?socket.firstFailure():"start_timeout";socketLatestFailure_=socket.failed()?socket.latestFailure():"start_timeout";
-          stopSocket();socketLatestFailure_=socket.latestFailure();connecting=false;eewConnected_=false;eewApiPriority_=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();
+          stopSocket();socketLatestFailure_=socket.latestFailure();connecting=false;eewConnected_=false;eewApiPriority_=false;refreshGalleryRequestCancel();eewGap_=true;seismicGap_=true;requestSeismicRecovery();
           next=now+std::min<uint32_t>(300000,20000u<<std::min<uint32_t>(failures++,3))+esp_random()%3000;
         }
         socketRetryMs_=static_cast<int32_t>(next-now)>0?next-now:0;
         if(!connecting&&static_cast<int32_t>(now-next)>=0){
           ++socketAttempt_;
-          eewApiPriority_=true;
+          eewApiPriority_=true;refreshGalleryRequestCancel();
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000,miruba::transport::ContentMode::Json,nullptr,true);
           eewTicketStatus_=result.status;eewTicketError_=result.error;
-          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){socketFirstFailure_=socket.firstFailure();socketLatestFailure_=socket.latestFailure();eewReasonCode_=8;eewApiPriority_=false;}}
-          else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;}
+          if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){socketFirstFailure_=socket.firstFailure();socketLatestFailure_=socket.latestFailure();eewReasonCode_=8;eewApiPriority_=false;refreshGalleryRequestCancel();}}
+          else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;refreshGalleryRequestCancel();}
           if(!connecting)next=millis()+std::max<uint32_t>({30000u,backoff(result,failures,60000),result.retryAfter*1000u});
         }
-        if(socket.subscribed()){failures=0;eewApiPriority_=false;}
+        if(socket.subscribed()){failures=0;eewApiPriority_=false;refreshGalleryRequestCancel();}
         if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
@@ -2445,6 +2724,11 @@ class App {
         const unsigned news = shared_.news.itemCount;
         const bool indoor = shared_.indoor.temperatureValid || shared_.indoor.humidityValid;
         const auto earth=earthPublished_;const auto air=airQualityPublished_;const auto space=spaceWeatherPublished_;
+        const auto gallery=galleryPublished_;
+        const bool galleryImageReady=gallery&&galleryIndex_<gallery->count&&galleryImage_.id[0]&&
+            !strcmp(galleryImage_.id,gallery->artworks[galleryIndex_].imageId);
+        const unsigned galleryCount=gallery?gallery->count:0;
+        const size_t galleryBytes=galleryImageReady?galleryImage_.bytes:0;
         const bool matching=earth&&earthImage_&&earth->satellite.assetId[0]&&!strcmp(earth->satellite.assetId,earthImageId_);
         const size_t imageBytes=matching?earthImageSize_:0;
         xSemaphoreGive(lock_);
@@ -2456,6 +2740,10 @@ class App {
           unsigned(earth&&earth->meta.available),unsigned(earth?earth->count:0),static_cast<long long>(earth?earth->meta.fetchedAt:0),
           unsigned(air&&air->meta.available),unsigned(air?air->count:0),static_cast<long long>(air?air->meta.fetchedAt:0),
           unsigned(space&&space->meta.available),unsigned(space&&space->kp.valid),unsigned(space&&space->xrayValid),unsigned(space&&space->solarWindValid),unsigned(space&&space->auroraValid),static_cast<long long>(space?space->meta.fetchedAt:0));
+        platform_.serial().printf("PIXOVUE GALLERY enabled=%u available=%u works=%u selected=%u image=%u image_bytes=%u fetches=%u decodes=%u failures=%u\n",
+          unsigned(settings_.gallery.enabled),unsigned(available_[static_cast<size_t>(SceneId::Gallery)]),galleryCount,
+          unsigned(galleryIndex_),unsigned(galleryImageReady),static_cast<unsigned>(galleryBytes),galleryFetches_.load(),
+          galleryImageDecodes_.load(),galleryFailures_.load());
       } else if (!overflow_ && !strcmp(serialLine_, "DAILYSTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
         const auto rail=railwayPublished_;const auto fuel=fuelPricesPublished_;const auto living=costOfLivingPublished_;const auto outdoor=outdoorPublished_;
@@ -2599,6 +2887,7 @@ class App {
     available_[static_cast<unsigned>(SceneId::FuelPrices)] = enabled(SceneId::FuelPrices);
     available_[static_cast<unsigned>(SceneId::CostOfLiving)] = enabled(SceneId::CostOfLiving);
     available_[static_cast<unsigned>(SceneId::OutdoorConditions)] = enabled(SceneId::OutdoorConditions);
+    available_[static_cast<unsigned>(SceneId::Gallery)] = enabled(SceneId::Gallery) && settings_.gallery.enabled;
 #ifdef PIXOVUE_FIXTURE
     std::fill(std::begin(available_), std::end(available_), true);
     controller_.setInfraPageCount(1+(infraPublished_?infra::incidentCount(*infraPublished_):0));
@@ -3188,7 +3477,8 @@ class App {
     if (footerAction>=0) {
       if (footerAction==0) {
         if (settingsStore_.save(draft_)) {
-          xSemaphoreTake(lock_,portMAX_DELAY);settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;xSemaphoreGive(lock_);++dailyQueryRevision_;
+          xSemaphoreTake(lock_,portMAX_DELAY);const bool galleryChanged=memcmp(&settings_.gallery,&draft_.gallery,sizeof(settings_.gallery))!=0;settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;xSemaphoreGive(lock_);++dailyQueryRevision_;
+          if(galleryChanged)++gallerySettingsRevision_;
           controller_.apply(settings_);
           refreshSceneSettings();
           settingsOpen_ = false;
@@ -3267,6 +3557,11 @@ class App {
       else if(y<545)editNotice_="全国生活物価データは未提供です";
       else if(y<625)d.wbgtEnabled=!d.wbgtEnabled;
       return;}
+    if(settingsPage_==13){
+      const auto action=settings_navigation::gallerySettingActionAt(x,y);
+      applyGallerySettingAction(draft_,action);
+      return;
+    }
     if (settingsPage_ == 2) {
       if (y < 220)
         draft_.renderQuality =
@@ -3758,6 +4053,7 @@ class App {
       case SceneId::FuelPrices:
       case SceneId::CostOfLiving:
       case SceneId::OutdoorConditions:
+      case SceneId::Gallery:
         numeric(monitorRevision);
         numeric(monitorBucket);
         break;
@@ -3850,6 +4146,7 @@ class App {
     resetDiagnostics_.begin(platform_.serial());
     platform_.setBrightness(13);
     settings_ = settingsStore_.load();
+    galleryLibraryStore_.load(galleryLibrary_);
     dailyFuelUi_.product=settings_.daily.fuelProduct;
     controller_.apply(settings_);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 1);
@@ -4363,6 +4660,70 @@ class App {
         changeSettings(touch.x, touch.y, now);
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
+      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&settings_.gallery.viewMode==GalleryViewMode::Immersive&&touchTravel_<24&&now-downAt_<800&&touch.y>=28&&touch.y<70&&touch.x>=1080&&touch.x<1232){
+        xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        if(current){galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));++galleryRevision_;++shared_.revision;}
+        xSemaphoreGive(lock_);dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
+                settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=28&&touch.y<70&&touch.x>=520&&touch.x<1030){
+        char id[97]{};bool actionOk=false;const int action=(touch.x-520)/130;
+        xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        if(current){strlcpy(id,current->id,sizeof(id));
+          if(action==0){actionOk=galleryToggleFavorite(galleryLibrary_,id);
+            if(actionOk&&galleryLibrary_.favoritesOnly){bool found=false;if(galleryIsFavorite(galleryLibrary_,id)){strlcpy(galleryBrowseArtworkId_,id,sizeof(galleryBrowseArtworkId_));found=true;}
+              else for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}
+              galleryBrowseEmpty_=!found;++gallerySettingsRevision_;}}
+          else if(action==1){if(galleryLibrary_.pinnedArtworkId[0]&&!strcmp(galleryLibrary_.pinnedArtworkId,id))galleryUnpinArtwork(galleryLibrary_);else galleryPinArtwork(galleryLibrary_,id);actionOk=true;}
+          else if(action==2){if(galleryIsHidden(galleryLibrary_,id))galleryUnhideArtwork(galleryLibrary_,id);else actionOk=galleryHideArtwork(galleryLibrary_,id);}
+          else{galleryDetailOpen_=!galleryDetailOpen_;galleryDetailLoaded_=false;galleryDetailData_.reset();
+            if(galleryDetailOpen_)strlcpy(galleryDetailRequestId_,id,sizeof(galleryDetailRequestId_));else galleryDetailRequestId_[0]='\0';actionOk=true;}}
+        if(id[0]&&actionOk){if(action<3)markGalleryLibraryDirtyLocked();++galleryRevision_;++shared_.revision;}
+        xSemaphoreGive(lock_);
+        if(id[0]&&action==1&&actionOk)++gallerySettingsRevision_;
+
+        if(id[0])editNotice_=actionOk?"Gallery変更を保存しています":"登録上限です";
+        dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&touch.y>=675&&touch.y<730&&touch.x>=1030&&touch.x<1190){
+        xSemaphoreTake(lock_,portMAX_DELAY);galleryDetailOpen_=false;galleryDetailLoaded_=false;galleryDetailRequestId_[0]='\0';galleryDetailData_.reset();xSemaphoreGive(lock_);dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=68&&touch.y<96&&touch.x>=64&&touch.x<455){
+        xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_&&galleryPublished_->exhibitionCount){size_t selected=galleryPublished_->exhibitionCount;
+          for(size_t i=0;i<galleryPublished_->exhibitionCount;++i)if(!strcmp(galleryLibrary_.exhibitionId,galleryPublished_->exhibitions[i].id)){selected=i;break;}
+          selected=(selected+1)%galleryPublished_->exhibitionCount;gallerySetExhibition(galleryLibrary_,galleryPublished_->exhibitions[selected].id);galleryBrowseEmpty_=false;galleryLibrary_.favoritesOnly=false;galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';markGalleryLibraryDirtyLocked();
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;}
+        xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=68&&touch.y<96&&touch.x>=520&&touch.x<817){
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        galleryBrowseEmpty_=false;
+        if(touch.x<680){gallerySetFavoritesOnly(galleryLibrary_,!galleryLibrary_.favoritesOnly);galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
+          if(galleryLibrary_.favoritesOnly){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}}
+        else{galleryBrowsingHistory_=!galleryBrowsingHistory_;if(galleryBrowsingHistory_){galleryLibrary_.favoritesOnly=false;bool found=false;for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[i].artworkId)){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[i].artworkId,sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}else galleryBrowseArtworkId_[0]='\0';}
+        markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;
+        xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&
+                touchTravel_<24&&now-downAt_<800&&touch.y>=735&&touch.y<795&&touch.x>=858&&touch.x<1216&&!galleryDetailOpen_){
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        if(galleryBrowsingHistory_&&galleryLibrary_.historyCount){size_t current=galleryLibrary_.historyCount;
+          for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!strcmp(galleryLibrary_.history[i].artworkId,galleryBrowseArtworkId_)){current=i;break;}
+          if(current==galleryLibrary_.historyCount){current=0;}
+          const size_t n=galleryLibrary_.historyCount;size_t target=current;bool found=false;
+          for(size_t step=1;step<=n;++step){const size_t candidate=touch.x<1008?(current+n-(step%n))%n:(current+step)%n;
+            if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[candidate].artworkId)){target=candidate;found=true;break;}}
+          galleryBrowseEmpty_=!found;if(found)strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[target].artworkId,sizeof(galleryBrowseArtworkId_));else galleryBrowseArtworkId_[0]='\0';
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;++gallerySettingsRevision_;
+        }else if(galleryLibrary_.favoritesOnly&&galleryLibrary_.favoriteCount){size_t current=galleryLibrary_.favoriteCount;
+          for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!strcmp(galleryLibrary_.favoriteArtworkIds[i],galleryBrowseArtworkId_)){current=i;break;}
+          if(current==galleryLibrary_.favoriteCount){current=0;}
+          const size_t n=galleryLibrary_.favoriteCount;size_t target=current;bool found=false;
+          for(size_t step=1;step<=n;++step){const size_t candidate=touch.x<1008?(current+n-(step%n))%n:(current+step)%n;
+            if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[candidate])){target=candidate;found=true;break;}}
+          galleryBrowseEmpty_=!found;if(found)strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[target],sizeof(galleryBrowseArtworkId_));else galleryBrowseArtworkId_[0]='\0';
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;++gallerySettingsRevision_;
+        }else if(galleryPublished_&&galleryPublished_->count>1&&!galleryLibrary_.pinnedArtworkId[0]){
+          const size_t base=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
+          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,base,touch.x<1008?-1:1,static_cast<uint32_t>(time(nullptr)));
+          galleryHasPendingSelection_=true;++galleryRevision_;++shared_.revision;galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
+        }
+        xSemaphoreGive(lock_);dirty_=true;
       } else {
         switch (releaseGesture) {
           case Gesture::Next:
@@ -4580,6 +4941,23 @@ class App {
           else if(scene==SceneId::CostOfLiving){static const dailydata::CostOfLiving empty{};if(ambientHome)daily_render::costHome(canvas,living?*living:empty,dailyCostUi_,epoch,dark,disasterBanner_);else daily_render::cost(canvas,living?*living:empty,dailyCostUi_,epoch,dark);}
           else {static const dailydata::OutdoorConditions empty{};if(ambientHome)daily_render::outdoorHome(canvas,outdoor?*outdoor:empty,dailyOutdoorUi_,epoch,dark,disasterBanner_);else daily_render::outdoor(canvas,outdoor?*outdoor:empty,dailyOutdoorUi_,epoch,dark);}
           renderedView_=sceneName(scene);
+        }
+        else if(scene==SceneId::Gallery){
+          std::shared_ptr<const GalleryData> works,detailWorks;gallery::Image image;size_t selected=0;
+          GalleryViewMode mode=GalleryViewMode::Museum;bool showClock=true,detail=false,favorite=false,pinned=false,hidden=false,favoritesOnly=false,historyMode=false,emptyFiltered=false;
+          char exhibitionTitle[129]{};
+          xSemaphoreTake(lock_,portMAX_DELAY);works=galleryPublished_;detailWorks=galleryDetailData_;image=galleryImage_;selected=galleryIndex_;
+          mode=settings_.gallery.viewMode;showClock=settings_.gallery.showClock;detail=galleryDetailOpen_;
+          const auto* current=gallery::selected(works.get(),selected);
+          favorite=current&&galleryIsFavorite(galleryLibrary_,current->id);
+          pinned=current&&galleryLibrary_.pinnedArtworkId[0]&&!strcmp(galleryLibrary_.pinnedArtworkId,current->id);
+          hidden=current&&galleryIsHidden(galleryLibrary_,current->id);favoritesOnly=galleryLibrary_.favoritesOnly;historyMode=galleryBrowsingHistory_;emptyFiltered=galleryBrowseEmpty_||(favoritesOnly&&galleryLibrary_.favoriteCount==0);
+          if(works&&galleryLibrary_.exhibitionId[0])for(size_t i=0;i<works->exhibitionCount;++i)if(!strcmp(works->exhibitions[i].id,galleryLibrary_.exhibitionId)){strlcpy(exhibitionTitle,works->exhibitions[i].title,sizeof(exhibitionTitle));break;}
+          xSemaphoreGive(lock_);
+          if(detail&&detailWorks){works=detailWorks;selected=0;}
+          else if(emptyFiltered)works.reset();
+          gallery::render(canvas,works.get(),selected,&image,mode,showClock,clockText(epoch),favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,exhibitionTitle,emptyFiltered);
+          renderedView_="gallery";
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {
           renderedView_=sceneName(scene);

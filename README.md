@@ -5,11 +5,11 @@
 
 **A quiet, always-on dashboard for your desk, powered by an ESP32-P4.**
 
-Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, satellite imagery, a day/night map, outdoor air quality, space weather, railway coverage, fuel prices, living costs and outdoor conditions. The display runs natively on the device and connects to an optional self-hosted API for live data.
+Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, satellite imagery, a day/night map, outdoor air quality, space weather, railway coverage, fuel prices, living costs, outdoor conditions and Gallery, an open-data digital museum. The display runs natively on the device and connects to an optional self-hosted API for live data.
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) reports **2.10.12**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware source:** [`VERSION`](VERSION) reports **2.11.0**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
@@ -69,6 +69,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
 - Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
+- Optional [Gallery digital museum](docs/gallery.md) with museum collection images, multiple viewing modes, per-image rights checks, provider selection and locally stored favorites. Public screenshots and fixtures use synthetic images only.
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.

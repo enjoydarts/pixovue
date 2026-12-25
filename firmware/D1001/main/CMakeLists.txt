@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.cpp" INCLUDE_DIRS "." REQUIRES esp32_p4_re_terminal_d1001 PRIV_REQUIRES espressif__esp_io_expander esp_driver_usb_serial_jtag espressif__esp_lcd_touch esp_lcd esp_timer esp_http_client mbedtls esp_wifi nvs_flash app_update espcoredump)
+idf_component_register(SRCS "main.cpp" INCLUDE_DIRS "." REQUIRES esp32_p4_re_terminal_d1001 PRIV_REQUIRES espressif__esp_io_expander espressif__esp_new_jpeg esp_driver_usb_serial_jtag espressif__esp_lcd_touch esp_lcd esp_timer esp_http_client mbedtls esp_wifi nvs_flash app_update espcoredump)
 set(PIXOVUE_SRC "${CMAKE_CURRENT_LIST_DIR}/../../pixovue")
 set(PIXOVUE_SHARED "${CMAKE_CURRENT_LIST_DIR}/../../shared")
 set(PIXOVUE_STAGE "${CMAKE_CURRENT_BINARY_DIR}/pixovue")

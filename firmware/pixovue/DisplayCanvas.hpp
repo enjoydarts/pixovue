@@ -163,6 +163,21 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     if (w > 512 || h > 512) return false;
     return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
   }
+  bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {
+    if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||w>1280||h>800||sourceW>1280||sourceH>800||
+       bytes<size_t(sourceW)*size_t(sourceH)*2||x<0||y<0||x+w>width()||y+h>height())return false;
+    const auto* source=reinterpret_cast<const uint16_t*>(data);
+    if(w==sourceW&&h==sourceH)display_.pushImage(x,y,w,h,source);
+    else {
+      uint16_t row[1280];
+      for(int dy=0;dy<h;++dy){
+        const int sy=std::min(sourceH-1,int((int64_t(dy)*sourceH)/h));
+        for(int dx=0;dx<w;++dx){const int sx=std::min(sourceW-1,int((int64_t(dx)*sourceW)/w));row[dx]=source[size_t(sy)*sourceW+sx];}
+        display_.pushImage(x,y+dy,w,1,row);
+      }
+    }
+    return true;
+  }
   bool logoPng(int x,int y,int side,const uint8_t* data,size_t bytes) override {
     if(!data||!bytes||side<=0||side>128)return false;
     return display_.drawPng(data,bytes,x,y,0,0,0,0,float(side)/64.0f,float(side)/64.0f);

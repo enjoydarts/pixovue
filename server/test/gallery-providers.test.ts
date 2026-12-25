@@ -1,0 +1,219 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { galleryProviders } from "../src/gallery/providers.ts";
+import type { GalleryQuery, GalleryProvider } from "../src/gallery/model.ts";
+
+const query: GalleryQuery = { theme: "fine-art", page: 1, limit: 3 };
+const response = (body: unknown) => new Response(JSON.stringify(body), {
+  status: 200,
+  headers: { "Content-Type": "application/json" },
+});
+const provider = (id: string, env: Parameters<typeof galleryProviders>[0] = {}): GalleryProvider => {
+  const selected = galleryProviders(env).find((entry) => entry.id === id);
+  assert.ok(selected, `${id} provider should be enabled`);
+  return selected;
+};
+
+test("key-gated providers stay disabled without secrets", () => {
+  const ids = galleryProviders({}).map((entry) => entry.id);
+  assert.deepEqual(ids, ["aic", "met", "cleveland", "rijksmuseum"]);
+});
+
+test("AIC includes only records affirmatively marked public domain", async () => {
+  const aic = provider("aic");
+  const candidate = {
+    id: 17, title: "Synthetic painting", image_id: "synthetic-image", is_public_domain: true,
+    artist_title: "Synthetic artist", date_display: "1890",
+  };
+  const fetcher: typeof fetch = async () => response({ data: [candidate, { ...candidate, id: 18, is_public_domain: false }] });
+  const works = await aic.search(query, fetcher);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.provider, "aic");
+  assert.equal(works[0]?.rights.identifier, "PD");
+  assert.equal(works[0]?.image.url, "https://www.artic.edu/iiif/2/synthetic-image/full/843,/0/default.jpg");
+});
+
+test("Met skips failed individual objects and requires explicit public domain plus approved image host", async () => {
+  const met = provider("met");
+  let request = 0;
+  const fetcher: typeof fetch = async () => {
+    request += 1;
+    if (request === 1) return response({ objectIDs: [101, 102, 103] });
+    if (request === 2) return new Response("unavailable", { status: 503 });
+    if (request === 3) return response({ objectID: 102, title: "Synthetic work", isPublicDomain: true,
+      primaryImageSmall: "https://images.metmuseum.org/CRDImages/aa/web-large/synthetic.jpg", objectURL: "ignored" });
+    return response({ objectID: 103, title: "Bad host", isPublicDomain: true,
+      primaryImageSmall: "https://evil.example/synthetic.jpg" });
+  };
+  const works = await met.search(query, fetcher);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.providerId, "102");
+  assert.equal(works[0]?.rights.identifier, "PD");
+});
+
+test("Met propagates throttling instead of hiding a provider-level 429", async () => {
+  const met = provider("met");
+  let request = 0;
+  const fetcher: typeof fetch = async () => {
+    request += 1;
+    return request === 1 ? response({ objectIDs: [101] }) : new Response("slow down", { status: 429, headers: { "Retry-After": "7" } });
+  };
+  await assert.rejects(met.search(query, fetcher), (error: unknown) =>
+    error instanceof Error && error.message.includes("source status 429")
+  );
+});
+
+test("Europeana keeps its key in the header and checks the per-record image license", async () => {
+  const europeana = provider("europeana", { GALLERY_EUROPEANA_API_KEY: "fixture-secret" });
+  let requestedUrl = "";
+  let sentKey: string | null = null;
+  const fetcher: typeof fetch = async (input, init) => {
+    requestedUrl = String(input);
+    sentKey = new Headers(init?.headers).get("X-Api-Key");
+    return response({ items: [
+      { id: "/2020601/fixture", title: ["Synthetic Europeana record"], rights: ["http://creativecommons.org/publicdomain/zero/1.0/"],
+        edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/synthetic.jpg"], dataProvider: ["Synthetic archive"] },
+      { id: "/2020601/restricted", title: ["Restricted fixture"], rights: ["http://creativecommons.org/licenses/by/4.0/"],
+        edmPreview: ["https://api.europeana.eu/thumbnail/v3/400/restricted.jpg"] },
+      { id: "/2020601/hostile", title: ["Hostile fixture"], rights: ["http://creativecommons.org/publicdomain/mark/1.0/"],
+        edmPreview: ["https://outside.example/image.jpg"] },
+    ] });
+  };
+  const works = await europeana.search(query, fetcher);
+  assert.equal(sentKey, "fixture-secret");
+  assert.equal(new URL(requestedUrl).searchParams.has("api_key"), false);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.rights.identifier, "CC0");
+  assert.equal(works[0]?.providerId, "2020601/fixture");
+});
+
+test("Smithsonian requires record and image media CC0 plus an IDS image URL", async () => {
+  const smithsonian = provider("smithsonian", { GALLERY_SMITHSONIAN_API_KEY: "fixture-secret" });
+  let requestedUrl = "";
+  const fetcher: typeof fetch = async (input) => {
+    requestedUrl = String(input);
+    return response({ response: { rows: [
+      { id: "synthetic:cc0", title: "Synthetic Smithsonian object", content: {
+        descriptiveNonRepeating: { metadata_usage: { access: "CC0" }, data_source: "Synthetic museum", online_media: { media: [
+          { type: "Images", usage: { access: "CC0" }, content: "https://ids.si.edu/ids/deliveryService?id=synthetic" },
+        ] } }, freetext: [{ label: "date", content: "1900" }],
+      } },
+      { id: "synthetic:restricted", title: "Restricted fixture", content: {
+        descriptiveNonRepeating: { metadata_usage: { access: "Usage conditions apply" }, online_media: { media: [
+          { type: "Images", usage: { access: "CC0" }, content: "https://ids.si.edu/ids/deliveryService?id=restricted" },
+        ] } },
+      } },
+    ] } });
+  };
+  const works = await smithsonian.search(query, fetcher);
+  assert.equal(new URL(requestedUrl).searchParams.get("api_key"), "fixture-secret");
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.providerId, "synthetic:cc0");
+  assert.equal(works[0]?.rights.identifier, "CC0");
+});
+
+test("Cleveland requires share_license_status CC0", async () => {
+  const cleveland = provider("cleveland");
+  const fetcher: typeof fetch = async () => response({ data: [
+    { id: 5, accession_number: "fixture.5", share_license_status: "CC0", title: "Synthetic Cleveland object",
+      images: { web: { url: "https://openaccess-cdn.clevelandart.org/fixture/fixture_web.jpg" } }, creators: [] },
+    { id: 6, accession_number: "fixture.6", share_license_status: "Other", title: "Restricted fixture",
+      images: { web: { url: "https://openaccess-cdn.clevelandart.org/fixture/other_web.jpg" } }, creators: [] },
+  ] });
+  const works = await cleveland.search(query, fetcher);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.provider, "cleveland");
+  assert.equal(works[0]?.rights.identifier, "CC0");
+});
+
+test("Rijksmuseum requires image and metadata rights on the exact linked objects", async () => {
+  const rijksmuseum = provider("rijksmuseum");
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting") {
+      return response({ orderedItems: [{ id: "https://id.rijksmuseum.nl/12345", type: "HumanMadeObject" }] });
+    }
+    assert.equal(url, "https://data.rijksmuseum.nl/12345?_profile=la-framed");
+    return response({
+      id: "https://id.rijksmuseum.nl/12345",
+      type: "HumanMadeObject",
+      identified_by: [{ type: "Name", content: "Synthetic Rijksmuseum work" }, { type: "Identifier", content: "SK-C-1" }],
+      produced_by: { part: [{ carried_out_by: [{ notation: [{ "@value": "Synthetic creator" }] }] }],
+        timespan: { identified_by: [{ type: "Name", content: "1900" }] } },
+      subject_of: [
+        { digitally_carried_by: [{ type: "DigitalObject", access_point: [
+          { id: "https://iiif.micr.io/fixture/full/max/0/default.jpg" },
+        ], referred_to_by: [{ content: "https://creativecommons.org/publicdomain/mark/1.0/" }] }] },
+        { subject_to: [{ classified_as: [{ id: "https://creativecommons.org/publicdomain/zero/1.0/", type: "Type" }] }] },
+      ],
+    });
+  };
+  const works = await rijksmuseum.search(query, fetcher);
+  assert.equal(works.length, 1);
+  assert.equal(works[0]?.rights.identifier, "PDM");
+  assert.equal(works[0]?.image.url, "https://iiif.micr.io/fixture/full/843,/0/default.jpg");
+  assert.equal(works[0]?.creator, "Synthetic creator");
+});
+
+test("Rijksmuseum follows the documented HumanMadeObject to VisualItem to DigitalObject image chain", async () => {
+  const rijksmuseum = provider("rijksmuseum");
+  const requested: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting") {
+      return response({ orderedItems: [{ id: "https://id.rijksmuseum.nl/200107928", type: "HumanMadeObject" }] });
+    }
+    if (url === "https://data.rijksmuseum.nl/200107928?_profile=la-framed") {
+      return response({ id: "https://id.rijksmuseum.nl/200107928", type: "HumanMadeObject",
+        identified_by: [{ type: "Name", content: "Synthetic Rijksmuseum work" }],
+        shows: [{ id: "https://id.rijksmuseum.nl/202107928", type: "VisualItem" }] });
+    }
+    if (url === "https://data.rijksmuseum.nl/202107928?_profile=la-framed") {
+      return response({ id: "https://id.rijksmuseum.nl/202107928", type: "VisualItem",
+        subject_to: [{ id: "http://creativecommons.org/publicdomain/mark/1.0/", type: "Right" }],
+        digitally_shown_by: [{ id: "https://id.rijksmuseum.nl/500711199912110510799100", type: "DigitalObject" }] });
+    }
+    assert.equal(url, "https://data.rijksmuseum.nl/500711199912110510799100?_profile=la-framed");
+    return response({ id: "https://id.rijksmuseum.nl/500711199912110510799100", type: "DigitalObject",
+      access_point: [{ id: "https://iiif.micr.io/PJEZO/full/max/0/default.jpg", type: "DigitalObject" }] });
+  };
+  const works = await rijksmuseum.search(query, fetcher);
+  assert.equal(works.length, 1, requested.join("\n"));
+  assert.equal(works[0]?.providerId, "200107928");
+  assert.equal(works[0]?.rights.identifier, "PDM");
+  assert.equal(works[0]?.image.url, "https://iiif.micr.io/PJEZO/full/843,/0/default.jpg");
+});
+
+test("Rijksmuseum rejects the documented image chain when the VisualItem has no recognized rights", async () => {
+  const rijksmuseum = provider("rijksmuseum");
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url === "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting") {
+      return response({ orderedItems: [{ id: "https://id.rijksmuseum.nl/200107928", type: "HumanMadeObject" }] });
+    }
+    if (url === "https://data.rijksmuseum.nl/200107928?_profile=la-framed") return response({ type: "HumanMadeObject",
+      identified_by: [{ type: "Name", content: "Synthetic restricted work" }],
+      shows: [{ id: "https://id.rijksmuseum.nl/202107928", type: "VisualItem" }] });
+    if (url === "https://data.rijksmuseum.nl/202107928?_profile=la-framed") return response({ type: "VisualItem",
+      subject_to: [{ classified_as: [{ id: "https://creativecommons.org/licenses/by/4.0/" }] }],
+      digitally_shown_by: [{ id: "https://id.rijksmuseum.nl/500711199912110510799100", type: "DigitalObject" }] });
+    return response({ type: "DigitalObject", access_point: [{ id: "https://iiif.micr.io/PJEZO/full/max/0/default.jpg" }] });
+  };
+  assert.deepEqual(await rijksmuseum.search(query, fetcher), []);
+});
+
+test("Rijksmuseum uses supported creator and description search parameters", async () => {
+  const rijksmuseum = provider("rijksmuseum");
+  let requestedUrl = "";
+  const fetcher: typeof fetch = async (input) => {
+    requestedUrl = String(input);
+    return response({ orderedItems: [] });
+  };
+  await rijksmuseum.search({ ...query, author: "Rembrandt", search: "Night Watch" }, fetcher);
+  const parsed = new URL(requestedUrl);
+  assert.equal(parsed.searchParams.get("type"), "painting");
+  assert.equal(parsed.searchParams.get("creator"), "Rembrandt");
+  assert.equal(parsed.searchParams.get("description"), "Night Watch");
+  assert.equal(parsed.searchParams.get("imageAvailable"), "true");
+});

@@ -12,6 +12,10 @@ export default defineConfig(({mode})=>{
   const assetBucket=process.env.PIXOVUE_ASSETS_R2_BUCKET;
   const earthBucket=assetBucket??process.env.PIXOVUE_EARTH_R2_BUCKET;
   const logoBucket=assetBucket??process.env.INFRA_R2_BUCKET;
+  const galleryEnabled=enabled('gallery')&&Boolean(assetBucket);
+  const gallerySoftwareJpeg=galleryEnabled&&process.env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true';
+  const galleryAiBudget=process.env.GALLERY_AI_MONTHLY_CENTS??'0';
+  const galleryAi=galleryEnabled&&/^\d{1,4}$/.test(galleryAiBudget)&&Number(galleryAiBudget)>0;
   const dailyMaffEnabled=enabled('maff-vegetable')&&process.env.MAFF_PDL_CONFIRMED==='true';
   const dailyFuelEnabled=enabled('fuel-price-csv')&&process.env.FUEL_PRICE_CSV_CC_BY_CONFIRMED==='true';
   const dailyCpiEnabled=enabled('estat-cpi')&&process.env.ESTAT_CPI_CONFIRMED==='true'&&Boolean(process.env.ESTAT_CPI_APP_ID);
@@ -20,7 +24,7 @@ export default defineConfig(({mode})=>{
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
-  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled);
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
   const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||dailyFuelEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
@@ -29,6 +33,7 @@ export default defineConfig(({mode})=>{
   return {worker:{
     name:live?'pixovue-ambient-api':'pixovue-ambient-fixture',
     entrypoint:'./src/index.ts',compatibilityDate:'2026-12-20',workersDev:live,previewUrls:false,
+    compatibilityFlags:gallerySoftwareJpeg?['nodejs_compat']:undefined,
     domains:live&&process.env.PIXOVUE_API_DOMAIN?[process.env.PIXOVUE_API_DOMAIN]:undefined,
     triggers:schedule?[triggers.scheduled({schedule})]:[],
     observability:{enabled:true,logs:{enabled:true,invocationLogs:false},traces:{enabled:false}},
@@ -59,6 +64,15 @@ export default defineConfig(({mode})=>{
       OPEN_METEO_NONCOMMERCIAL_CONFIRMED:bindings.text(String(dailyOutdoorEnabled)),
       SATELLITE_USAGE_CONFIRMED:bindings.text(String(satelliteEnabled)),
       EARTH_IMAGES:satelliteEnabled&&earthBucket?bindings.r2({name:earthBucket}):undefined,
+      PIXOVUE_GALLERY_ENABLED:galleryEnabled?bindings.text('true'):undefined,
+      PIXOVUE_GALLERY_SOFTWARE_JPEG:gallerySoftwareJpeg?bindings.text('true'):undefined,
+      GALLERY_IMAGES:galleryEnabled?bindings.r2({name:assetBucket!}):undefined,
+      GALLERY_EUROPEANA_API_KEY:galleryEnabled&&process.env.PIXOVUE_GALLERY_EUROPEANA==='true'?bindings.secret():undefined,
+      GALLERY_SMITHSONIAN_API_KEY:galleryEnabled&&process.env.PIXOVUE_GALLERY_SMITHSONIAN==='true'?bindings.secret():undefined,
+      GALLERY_AI:galleryAi?bindings.ai():undefined,
+      GALLERY_AI_MONTHLY_CENTS:galleryAi?bindings.text(galleryAiBudget):undefined,
+      PIXOVUE_GALLERY_EXHIBITIONS:galleryEnabled&&process.env.PIXOVUE_GALLERY_EXHIBITIONS?
+        bindings.text(process.env.PIXOVUE_GALLERY_EXHIBITIONS):undefined,
       PIXOVUE_DISASTER_LOCATION_CONSENT:bindings.text(process.env.PIXOVUE_DISASTER_LOCATION_CONSENT??'false'),
       PIXOVUE_JMA_FIXED_OFFICE_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_OFFICE_CODE??''),
       PIXOVUE_JMA_FIXED_AREA_CODE:bindings.text(process.env.PIXOVUE_JMA_FIXED_AREA_CODE??''),

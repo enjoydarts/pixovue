@@ -18,17 +18,18 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20, Satellite=21, DayNight=22 };
-inline constexpr size_t kSceneCount = 23;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20, Satellite=21, DayNight=22, Gallery=23 };
+inline constexpr size_t kSceneCount = 24;
 inline constexpr size_t kRotationCount = kSceneCount - 1;
+enum class GallerySettingAction : uint8_t { None, ToggleEnabled, NextTheme, NextViewMode, NextInterval, ToggleTranslation, ToggleAiDescription, ToggleClock, ToggleProvider0, ToggleProvider1, ToggleProvider2, ToggleProvider3, ToggleProvider4, ToggleProvider5, ToggleProvider6, ToggleProvider7 };
 namespace settings_navigation {
 inline constexpr int kMenuPage=12;
-inline constexpr std::array<int,12> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,7};
+inline constexpr std::array<int,13> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,7};
 constexpr int menuPageAt(size_t index){return index<kPageOrder.size()?kPageOrder[index]:-1;}
 constexpr int menuItemAt(int x,int y){
   if(y<145)return -1;
-  const int row=(y-145)/92;
-  if(row>=6||((y-145)%92)>=72||x<56)return -1;
+  const int row=(y-145)/74;
+  if(row>=7||((y-145)%74)>=60||x<56)return -1;
   const int col=(x-56)/600;
   if(col<0||col>1||x>=56+col*600+568)return -1;
   return row*2+col;
@@ -48,10 +49,27 @@ constexpr int rotationRowAt(int y,int height,bool secondPage){
   return local<kRowsPerPage&&index<int(kRotationCount)?index:-1;
 }
 enum class RotationAction : uint8_t { None, Toggle, Decrease, Increase, MoveUp, MoveDown };
+constexpr GallerySettingAction gallerySettingActionAt(int x,int y) {
+  if(x<56||x>1224)return GallerySettingAction::None;
+  if(x>=640){
+    const int row=(y-160)/78;
+    if(y<160||row>=4)return GallerySettingAction::None;
+    const int provider=row*2+(x>=930?1:0);
+    return static_cast<GallerySettingAction>(static_cast<unsigned>(GallerySettingAction::ToggleProvider0)+provider);
+  }
+  if(y>=140&&y<208)return GallerySettingAction::ToggleEnabled;
+  if(y>=215&&y<283)return GallerySettingAction::NextTheme;
+  if(y>=290&&y<358)return GallerySettingAction::NextViewMode;
+  if(y>=365&&y<433)return GallerySettingAction::NextInterval;
+  if(y>=440&&y<508)return GallerySettingAction::ToggleTranslation;
+  if(y>=515&&y<583)return GallerySettingAction::ToggleAiDescription;
+  if(y>=590&&y<658)return GallerySettingAction::ToggleClock;
+  return GallerySettingAction::None;
+}
 struct RotationRect { int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;} };
 constexpr RotationRect rotationActionRect(RotationAction action,int row,int height){
   if(row<0||row>=int(kRotationCount))return {};
-  const int rh=rotationRowHeight(height),local=row%kRowsPerPage,y=120+local*rh+std::max(4,(rh-44)/2),h=std::clamp(rh-10,24,44);
+  const int rh=rotationRowHeight(height),local=row%kRowsPerPage,y=120+local*rh+std::max(3,(rh-44)/2),h=std::clamp(rh-6,24,44);
   switch(action){
     case RotationAction::Toggle:return {292,y,92,h};
     case RotationAction::Decrease:return {700,y,82,h};
@@ -83,6 +101,18 @@ constexpr int adjacent(int page,int direction){
 }
 }
 enum class Theme { Auto, Light, Dark };
+enum class GalleryTheme : uint8_t { FineArt, TimeTravel, HistoricalAtlas, NaturalHistory, VintageDesign, JapaneseHeritage, Mixed };
+enum class GalleryViewMode : uint8_t { Museum, Immersive, Curator, Historical };
+struct GallerySettings {
+  bool enabled=false;
+  GalleryTheme theme=GalleryTheme::Mixed;
+  GalleryViewMode viewMode=GalleryViewMode::Museum;
+  uint32_t artworkIntervalSeconds=900;
+  bool translateJapanese=true;
+  bool aiDescription=false;
+  bool showClock=true;
+  uint8_t providerMask=0xff; // All eight supported providers
+};
 enum class Motion { Off, Gentle };
 enum class Gesture { None, Next, Previous, TogglePause, OpenSettings };
 
@@ -248,7 +278,8 @@ struct Settings {
                                          {SceneId::CostOfLiving, false, 40},
                                          {SceneId::OutdoorConditions, false, 30},
                                          {SceneId::Satellite, false, 30},
-                                         {SceneId::DayNight, false, 30}}};
+                                         {SceneId::DayNight, false, 30},
+                                         {SceneId::Gallery, false, 30}}};
   SmartRotationConfig smartRotation{};
   DailyMonitorSettings daily{};
   bool nightEnabled = true;
@@ -257,12 +288,47 @@ struct Settings {
   uint8_t nightBrightnessPct = 5;
   ChimeConfig chime{};
   DisasterConfig disaster{};
+  GallerySettings gallery{};
   bool allowHeadlines = true;
   bool hidePreciseLocation = true;
 };
 
+inline void applyGallerySettingAction(Settings& settings,GallerySettingAction action) {
+  static constexpr uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
+  auto& gallery=settings.gallery;
+  switch(action){
+    case GallerySettingAction::ToggleEnabled:
+      gallery.enabled=!gallery.enabled;
+      if(gallery.enabled)for(auto& entry:settings.rotation)
+        if(entry.id==SceneId::Gallery){entry.enabled=true;break;}
+      break;
+    case GallerySettingAction::NextTheme:gallery.theme=static_cast<GalleryTheme>((static_cast<unsigned>(gallery.theme)+1)%7);break;
+    case GallerySettingAction::NextViewMode:gallery.viewMode=static_cast<GalleryViewMode>((static_cast<unsigned>(gallery.viewMode)+1)%4);break;
+    case GallerySettingAction::NextInterval:{size_t i=0;while(i<6&&intervals[i]!=gallery.artworkIntervalSeconds)++i;gallery.artworkIntervalSeconds=intervals[(i+1)%7];break;}
+    case GallerySettingAction::ToggleTranslation:gallery.translateJapanese=!gallery.translateJapanese;break;
+    case GallerySettingAction::ToggleAiDescription:gallery.aiDescription=!gallery.aiDescription;break;
+    case GallerySettingAction::ToggleClock:gallery.showClock=!gallery.showClock;break;
+    case GallerySettingAction::ToggleProvider0:case GallerySettingAction::ToggleProvider1:
+    case GallerySettingAction::ToggleProvider2:case GallerySettingAction::ToggleProvider3:
+    case GallerySettingAction::ToggleProvider4:case GallerySettingAction::ToggleProvider5:
+    case GallerySettingAction::ToggleProvider6:case GallerySettingAction::ToggleProvider7:{
+      const unsigned bit=static_cast<unsigned>(action)-static_cast<unsigned>(GallerySettingAction::ToggleProvider0);
+      gallery.providerMask^=static_cast<uint8_t>(1u<<bit);break;
+    }
+    case GallerySettingAction::None:break;
+  }
+}
+namespace settings_navigation {
+inline void applyGallerySettingAction(Settings& settings,GallerySettingAction action) {
+  pixovue::applyGallerySettingAction(settings,action);
+}
+}
+
 inline bool valid(const Settings& s) {
   if (static_cast<unsigned>(s.theme) > 2 || static_cast<unsigned>(s.motion) > 1 ||
+      static_cast<unsigned>(s.gallery.theme)>static_cast<unsigned>(GalleryTheme::Mixed) ||
+      static_cast<unsigned>(s.gallery.viewMode)>static_cast<unsigned>(GalleryViewMode::Historical) ||
+      (s.gallery.artworkIntervalSeconds!=60&&s.gallery.artworkIntervalSeconds!=300&&s.gallery.artworkIntervalSeconds!=900&&s.gallery.artworkIntervalSeconds!=1800&&s.gallery.artworkIntervalSeconds!=3600&&s.gallery.artworkIntervalSeconds!=10800&&s.gallery.artworkIntervalSeconds!=86400) ||
       static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation)
     return false;
   const auto terminated=[](const auto& text){return std::find(text,text+sizeof(text),'\0')!=text+sizeof(text);};

@@ -43,6 +43,9 @@ import {atlasPoll} from './internet-health/scheduler.ts';
 import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from './internet-health/world.ts';
 import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
 import {ingestAtlasStream} from './internet-health/stream-ingest.ts';
+import { galleryImageResponse, pruneGalleryAssets } from './gallery/assets.ts';
+import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
+import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -72,7 +75,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_CONTRACT_CONFIRMED?: string;
     ATLAS_SOURCE_MODE?: string;
     ATLAS_STREAM_INGEST_TOKEN_HASH?: string;
-  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags;
+  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags & GalleryEnv;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather','earth','air_quality','space_weather'] as const;
 type Scene = typeof scenes[number];
@@ -326,7 +329,8 @@ async function disasterResponse(request:Request,url:URL,env:Env,now:Date,fetcher
   }catch{return unavailableReason(url.pathname.endsWith('/seismic-snapshot')?'dmdata':'jma',now,'upstream_unavailable');}
 }
 
-export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch): Promise<Response> {
+export async function handle(request: Request, env: Env, now = new Date(), fetcher: typeof fetch = fetch,
+                             defer?: (task: Promise<unknown>) => void): Promise<Response> {
   const url = new URL(request.url);
   if(url.pathname==='/internal/infra/gemini-rendered'){
     if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
@@ -351,6 +355,23 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (request.method !== 'GET') return json({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   if (url.pathname === '/healthz' && !url.search) return json({ status: 'ok' });
   if (!await permitted(request, env)) return json({ error: 'unauthorized' }, 401);
+  const galleryAsset=/^\/v1\/pixovue\/gallery\/assets\/([a-f0-9]{64})\.jpg$/.exec(url.pathname);
+  if(galleryAsset){
+    if(url.search)return json({error:'bad_query'},400);
+    try{
+      const image=env.MODE==='fixture'?galleryFixtureImage(galleryAsset[1]!):
+        env.PIXOVUE_GALLERY_ENABLED==='true'&&env.DB&&env.GALLERY_IMAGES?
+          await galleryImageResponse(request,env.DB,env.GALLERY_IMAGES,galleryAsset[1]!,now):null;
+      return image??json({error:'not_found'},404);
+    }catch{return json({error:'temporarily_unavailable'},503);}
+  }
+  if(url.pathname==='/v1/pixovue/scenes/gallery'){
+    const selection=gallerySelection(url.searchParams);
+    if(!selection)return json({error:'bad_query'},400);
+    if(env.MODE==='fixture')return json(galleryFixture(now,selection));
+    try{return json(await readGallery(env,selection,now,fetcher,defer));}
+    catch{return json(unavailable(gallerySource,now));}
+  }
   const earthAsset=/^\/v1\/pixovue\/earth\/assets\/([a-f0-9]{64})\.png$/.exec(url.pathname);
   if(earthAsset){
     if(url.search)return json({error:'bad_query'},400);
@@ -556,7 +577,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
 
 export default {
   fetch(request: Request, env: Env, _ctx: ExecutionContext) {
-    return handle(request, env);
+    return handle(request, env, new Date(), fetch, task=>_ctx.waitUntil(task));
   },
   async scheduled(controller: {scheduledTime:number}, env:Env, _ctx:ExecutionContext) {
     const started=Date.now();
@@ -573,7 +594,14 @@ export default {
     const ambientJobs:Promise<unknown>[]=[];
     if(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true')ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
     if(env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
-    if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'&&controller.scheduledTime%86400_000===0)ambientJobs.push(pruneScopedScenes(env.DB,now));
+    if(controller.scheduledTime%86400_000===0){
+      if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
+      if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
+        ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));
+        ambientJobs.push(env.DB.prepare('DELETE FROM gallery_refresh_budget WHERE day<?1')
+          .bind(new Date(now.getTime()-40*86400_000).toISOString().slice(0,10)).run());
+      }
+    }
     if(ambientJobs.length)await Promise.allSettled(ambientJobs);
   },
 };

@@ -40,15 +40,19 @@ int main() {
   assert(disaster_render::contains(disaster_render::kTsunamiAreasNextButton,805,666));
   assert(!disaster_render::contains(disaster_render::kTsunamiAreasNextButton,1055,690));
   assert(settings_navigation::menuPageAt(0)==0&&settings_navigation::menuPageAt(1)==11);
-  assert(settings_navigation::menuPageAt(11)==7&&settings_navigation::menuPageAt(12)==-1);
+  assert(settings_navigation::kPageOrder.size()==13);
+  assert(settings_navigation::menuPageAt(11)==13&&settings_navigation::menuPageAt(12)==7&&settings_navigation::menuPageAt(13)==-1);
   assert(settings_navigation::adjacent(0,1)==11&&settings_navigation::adjacent(11,1)==1);
   assert(settings_navigation::adjacent(11,-1)==0&&settings_navigation::adjacent(0,-1)==0);
   assert(settings_navigation::adjacent(7,1)==7&&settings_navigation::adjacent(12,-1)==settings_navigation::kMenuPage);
+  assert(settings_navigation::adjacent(13,1)==7&&settings_navigation::adjacent(13,-1)==6);
   assert(settings_navigation::menuItemAt(56,145)==0&&settings_navigation::menuItemAt(656,145)==1);
   assert(settings_navigation::menuItemAt(624,145)==-1&&settings_navigation::menuItemAt(56,217)==-1);
-  assert(settings_navigation::rotationRowHeight(800)==54);
-  assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(713,800,true)==21);
-  assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(720,800,true)==-1);
+  assert(settings_navigation::menuItemAt(56,589)==12&&settings_navigation::menuItemAt(56,649)==-1);
+  assert(settings_navigation::rotationRowHeight(800)==50);
+  assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(713,800,false)==11);
+  assert(settings_navigation::rotationRowAt(620,800,true)==22&&settings_navigation::rotationRowAt(669,800,true)==22);
+  assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(670,800,true)==-1);
   for(int index=0;index<int(kRotationCount);++index){
     using namespace settings_navigation;
     const auto r=rotationActionRect(RotationAction::Toggle,index,800);
@@ -62,8 +66,10 @@ int main() {
   const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,11,800);
   assert(settings_navigation::rotationActionAt(minus.x+1,minus.y+1,800,false).action==settings_navigation::RotationAction::Decrease);
   assert(settings_navigation::rotationActionAt(plus.x+1,plus.y+1,800,false).action==settings_navigation::RotationAction::Increase);
-  assert(settings_navigation::rotationActionAt(up.x+1,up.y+1,800,true).action==settings_navigation::RotationAction::MoveUp);
-  assert(settings_navigation::rotationActionAt(down.x+1,down.y+1,800,true).action==settings_navigation::RotationAction::MoveDown);
+  assert(settings_navigation::rotationActionAt(up.x+1,up.y+1,800,false).action==settings_navigation::RotationAction::MoveUp);
+  assert(settings_navigation::rotationActionAt(down.x+1,down.y+1,800,false).action==settings_navigation::RotationAction::MoveDown);
+  const auto galleryToggle=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Toggle,22,800);
+  assert(settings_navigation::rotationActionAt(galleryToggle.x+1,galleryToggle.y+1,800,true).row==22);
   assert(!minus.contains(plus.x,plus.y)&&!up.contains(down.x,down.y));
   assert(settings_navigation::footerActionAt(56,720,800)==0&&settings_navigation::footerActionAt(276,720,800)==-1);
   assert(settings_navigation::footerActionAt(1004,783,800)==4&&settings_navigation::footerActionAt(1004,784,800)==-1);

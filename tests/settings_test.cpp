@@ -34,6 +34,11 @@ int main() {
   strlcpy(defaults.daily.transitFixedRegion,"13",sizeof(defaults.daily.transitFixedRegion));
   strlcpy(defaults.daily.fuelFixedPrefecture,"47",sizeof(defaults.daily.fuelFixedPrefecture));
   defaults.smartRotation.outdoorForecastThreshold=31;
+  defaults.gallery.enabled=true;
+  defaults.gallery.theme=GalleryTheme::JapaneseHeritage;
+  defaults.gallery.viewMode=GalleryViewMode::Curator;
+  defaults.gallery.artworkIntervalSeconds=3600;
+  defaults.gallery.providerMask=0xa5;
   JsonDocument encoded;
   encodeSettings(defaults, encoded);
   std::string roundTrip;
@@ -45,7 +50,9 @@ int main() {
   assert(!restored.daily.transitAutoRegion&&!restored.daily.fuelAutoPrefecture);
   assert(!strcmp(restored.daily.transitFixedRegion,"13")&&!strcmp(restored.daily.fuelFixedPrefecture,"47"));
   assert(restored.smartRotation.outdoorForecastThreshold==31);
-  assert(restored.rotation.size() == 22 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.gallery.enabled&&restored.gallery.theme==GalleryTheme::JapaneseHeritage&&restored.gallery.viewMode==GalleryViewMode::Curator);
+  assert(restored.gallery.artworkIntervalSeconds==3600&&restored.gallery.providerMask==0xa5&&restored.gallery.translateJapanese&&restored.gallery.showClock);
+  assert(restored.rotation.size() == 23 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   assert(restored.rotation[12].id==SceneId::InternetHealth&&!restored.rotation[12].enabled&&restored.rotation[12].seconds==30);
   assert(restored.rotation[13].id==SceneId::Earth&&!restored.rotation[13].enabled);
   assert(restored.rotation[14].id==SceneId::AirQuality&&!restored.rotation[14].enabled);
@@ -56,11 +63,19 @@ int main() {
   assert(restored.rotation[19].id==SceneId::OutdoorConditions&&!restored.rotation[19].enabled);
   assert(restored.rotation[20].id==SceneId::Satellite&&!restored.rotation[20].enabled);
   assert(restored.rotation[21].id==SceneId::DayNight&&!restored.rotation[21].enabled);
+  assert(restored.rotation[22].id==SceneId::Gallery&&!restored.rotation[22].enabled);
+  JsonDocument preGalleryDoc;encodeSettings(defaults,preGalleryDoc);
+  preGalleryDoc["dailyRotationExtensions"].as<JsonArray>().remove(6);
+  preGalleryDoc["dailyRotationOrder"].as<JsonArray>().remove(22);
+  preGalleryDoc.remove("gallery");
+  std::string preGalleryBytes;serializeJson(preGalleryDoc,preGalleryBytes);
+  Settings preGallerySettings;assert(decodeSettings(preGalleryBytes.data(),preGalleryBytes.size(),preGallerySettings));
+  assert(preGallerySettings.rotation[22].id==SceneId::Gallery&&!preGallerySettings.gallery.enabled);
   assert(encoded["rotation"].as<JsonArrayConst>().size() == 13);
   assert(encoded["rotationExtensions"].as<JsonArrayConst>().size() == 3);
-  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 6);
+  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 7);
   assert(encoded["rotationOrder"].as<JsonArrayConst>().size() == 16);
-  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 22);
+  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 23);
   JsonDocument baseEncoded;encodeLegacySettings(defaults,baseEncoded);std::string baseJson;serializeJson(baseEncoded,baseJson);
   assert(baseJson.size()<=2048&&baseEncoded["rotation"].as<JsonArrayConst>().size()==13);
   assert(baseEncoded["rotationExtensions"].as<JsonArrayConst>().size()==3);
@@ -82,7 +97,7 @@ int main() {
   for(size_t oldCount:{size_t(10),size_t(11),size_t(12)}){
     JsonDocument old;assert(!deserializeJson(old,roundTrip));old.remove("rotationExtensions");old.remove("rotationOrder");old.remove("dailyRotationExtensions");old.remove("dailyRotationOrder");auto oldEntries=old["rotation"].as<JsonArray>();while(oldEntries.size()>oldCount)oldEntries.remove(oldEntries.size()-1);
     std::string oldJson;serializeJson(old,oldJson);Settings converted;assert(decodeSettings(oldJson.data(),oldJson.size(),converted));
-    assert(converted.rotation.size()==22&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
+    assert(converted.rotation.size()==23&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
     assert(converted.rotation[0].id==SceneId::Clock&&converted.rotation[0].enabled&&converted.rotation[0].seconds==60);
     assert(converted.rotation[9].id==SceneId::Cost&&converted.rotation[10].id==SceneId::Infra&&converted.rotation[11].id==SceneId::InfraWorld);
   }
@@ -102,8 +117,17 @@ int main() {
     assert(migratedEarth.rotation[13].enabled == earthEnabled);
     assert(migratedEarth.rotation[20].id == SceneId::Satellite && migratedEarth.rotation[20].enabled == earthEnabled);
     assert(migratedEarth.rotation[21].id == SceneId::DayNight && migratedEarth.rotation[21].enabled == earthEnabled);
+    assert(migratedEarth.rotation[22].id == SceneId::Gallery&&!migratedEarth.rotation[22].enabled);
   }
   assert(restored.smartRotation.enabled == false);
+  Settings galleryActions=restored;
+  applyGallerySettingAction(galleryActions,GallerySettingAction::NextTheme);
+  assert(galleryActions.gallery.theme==GalleryTheme::Mixed);
+  applyGallerySettingAction(galleryActions,GallerySettingAction::NextInterval);
+  assert(galleryActions.gallery.artworkIntervalSeconds==10800);
+  applyGallerySettingAction(galleryActions,GallerySettingAction::ToggleProvider7);
+  assert((galleryActions.gallery.providerMask&0x80)==0);
+  assert(settings_navigation::gallerySettingActionAt(200,180)==GallerySettingAction::ToggleEnabled);
   defaults.smartRotation.enabled = true;
   defaults.smartRotation.showReason = false;
   defaults.smartRotation.airQuality = false;

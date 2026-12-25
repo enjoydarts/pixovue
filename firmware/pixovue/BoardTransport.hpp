@@ -35,8 +35,13 @@ struct ApiRequestScope {
   ~ApiRequestScope(){--activeApiRequests;}
 };
 
-enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng, InfraLogoPng };
+enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng, InfraLogoPng, GalleryJpeg };
 constexpr size_t maxTrafficBodyBytes = 4u * 1024u * 1024u;
+constexpr size_t maxGalleryImageBytes = 512u * 1024u;
+inline bool validGalleryJpeg(const uint8_t* bytes,size_t length) {
+  return bytes&&length>=4&&length<=maxGalleryImageBytes&&bytes[0]==0xff&&bytes[1]==0xd8&&
+         bytes[length-2]==0xff&&bytes[length-1]==0xd9;
+}
 
 struct Transfer {
   uint8_t* buffer;
@@ -48,6 +53,7 @@ struct Transfer {
   bool retryPresent = false;
   bool json = false;
   bool png = false;
+  bool jpeg = false;
   ContentMode contentMode = ContentMode::Json;
   char observedAt[21]{};
   bool connected = false;
@@ -83,6 +89,9 @@ inline void header(Transfer& transfer, const char* name, const char* value) {
     constexpr size_t pngLength = sizeof("image/png") - 1;
     transfer.png = strncasecmp(value, "image/png", pngLength) == 0 &&
                    (value[pngLength] == '\0' || value[pngLength] == ';');
+    constexpr size_t jpegLength = sizeof("image/jpeg") - 1;
+    transfer.jpeg = strncasecmp(value, "image/jpeg", jpegLength) == 0 &&
+                    (value[jpegLength] == '\0' || value[jpegLength] == ';');
   } else if ((transfer.contentMode == ContentMode::Png || transfer.contentMode == ContentMode::JourneyMapPng) &&
              strcasecmp(name, "X-JMA-Observed-At") == 0 && transfer.contentMode == ContentMode::Png) {
     if (std::strlen(value) == 20 && value[4] == '-' && value[7] == '-' && value[10] == 'T' &&
@@ -128,8 +137,9 @@ inline esp_err_t receive(esp_http_client_event_t* event) {
 inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_http_client_method_t method,
                             uint8_t* buffer, size_t capacity, int timeoutMs = 5000,
                             transport::ContentMode contentMode = transport::ContentMode::Json,
-                            char* observedAt = nullptr) {
-  const size_t maxCapacity = (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
+                            char* observedAt = nullptr,const std::atomic<bool>* cancelled = nullptr) {
+  const size_t maxCapacity = contentMode == transport::ContentMode::GalleryJpeg ? transport::maxGalleryImageBytes :
+                             (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                ? transport::maxJourneyMapBytes :
                              contentMode == transport::ContentMode::TrafficJson ? transport::maxTrafficBodyBytes : 32768u;
   if (!buffer || capacity == 0 || capacity > maxCapacity ||
@@ -167,6 +177,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
   const bool headersSet = esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
                           esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
                           esp_http_client_set_header(client, "Accept",
+                              contentMode == transport::ContentMode::GalleryJpeg ? "image/jpeg" :
                               (contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
                                 ? "image/png" : "application/json") == ESP_OK &&
                           esp_http_client_set_header(client, "X-Tab5-Firmware", firmwareVersion) == ESP_OK;
@@ -178,7 +189,9 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     const int64_t started = esp_timer_get_time();
     const int64_t connectedDeadline = timeoutMs > 12000 ? int64_t(timeoutMs) * 1000 : 12000000;
     esp_err_t code;
+    bool canceled=false;
     do {
+      if(cancelled&&cancelled->load()){canceled=true;break;}
       code = esp_http_client_perform(client);
       if (esp_timer_get_time() - started >= (transfer.connected ? connectedDeadline : 5000000)) {
         result.error = FetchError::Timeout;
@@ -188,6 +201,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
           transfer.invalid) break;
       delay(10);
     } while (true);
+    if(canceled){esp_http_client_cleanup(client);return {};}
     if (code == ESP_ERR_HTTP_WRITE_DATA
 #ifdef ESP_ERR_HTTP_READ_TIMEOUT
         || code == ESP_ERR_HTTP_READ_TIMEOUT
@@ -201,18 +215,21 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     if (result.status >= 300 && result.status < 400) {
       result.error = FetchError::TLS;
     } else if (result.status == 200 && (transfer.invalid ||
+               (contentMode == transport::ContentMode::GalleryJpeg ? !transfer.jpeg :
                ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
-                  ? !transfer.png : !transfer.json))) {
+                  ? !transfer.png : !transfer.json)))) {
       result.error = FetchError::Protocol;
     } else if (result.status >= 400 && result.status < 600) {
       result.error = FetchError::None;
     } else if (result.error != FetchError::Timeout && code == ESP_OK) {
-      if (result.status == 200 && ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
-                                    ? transfer.png : transfer.json) &&
+      if (result.status == 200 && (contentMode == transport::ContentMode::GalleryJpeg ? transfer.jpeg :
+                                  ((contentMode == transport::ContentMode::Png || contentMode == transport::ContentMode::JourneyMapPng || contentMode == transport::ContentMode::InfraLogoPng)
+                                    ? transfer.png : transfer.json)) &&
           (contentMode != transport::ContentMode::Png || transfer.observedAt[0]) && transfer.lengthPresent &&
           transfer.declared != 0 && transfer.length == transfer.declared &&
           esp_http_client_is_complete_data_received(client) &&
-          (contentMode != transport::ContentMode::JourneyMapPng || transport::validJourneyMapPng(buffer, transfer.length))) {
+          (contentMode != transport::ContentMode::JourneyMapPng || transport::validJourneyMapPng(buffer, transfer.length)) &&
+          (contentMode != transport::ContentMode::GalleryJpeg || transport::validGalleryJpeg(buffer, transfer.length))) {
         result.error = FetchError::None;
         result.length = transfer.length;
         if (observedAt) std::strncpy(observedAt, transfer.observedAt, 21);

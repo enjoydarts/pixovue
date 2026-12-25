@@ -14,7 +14,7 @@ inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
                                 "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health",
                                 "earth", "air_quality", "space_weather", "transit", "fuel_prices", "cost_of_living", "outdoor_conditions",
-                                "satellite", "day_night"};
+                                "satellite", "day_night", "gallery"};
   const auto i = static_cast<unsigned>(id);
   return i < kSceneCount ? names[i] : "unknown";
 }
@@ -70,6 +70,17 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["brightnessPct"] = s.brightnessPct;
   d["transitionMs"] = s.transitionMs;
   d["resumeAfterSec"] = s.resumeAfterSec;
+  auto gallery=d["gallery"].to<JsonObject>();
+  static constexpr const char* galleryThemes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
+  static constexpr const char* galleryModes[]={"museum","immersive","curator","historical"};
+  gallery["enabled"]=s.gallery.enabled;
+  gallery["theme"]=galleryThemes[static_cast<unsigned>(s.gallery.theme)];
+  gallery["viewMode"]=galleryModes[static_cast<unsigned>(s.gallery.viewMode)];
+  gallery["artworkIntervalSeconds"]=s.gallery.artworkIntervalSeconds;
+  gallery["translateJapanese"]=s.gallery.translateJapanese;
+  gallery["aiDescription"]=s.gallery.aiDescription;
+  gallery["showClock"]=s.gallery.showClock;
+  gallery["providerMask"]=s.gallery.providerMask;
   auto smart = d["smartRotation"].to<JsonObject>();
   smart["enabled"] = s.smartRotation.enabled;
   smart["nightPolicy"] = s.smartRotation.quietAtNight ? "quiet" : "normal";
@@ -229,9 +240,10 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   const bool old12Rotation = entryCount == 12;
   const bool old13Rotation = entryCount == 13;
   const bool legacy16Rotation = entryCount == 16;
-  const bool oldDailyRotation = entryCount == s.rotation.size() - 2;
+  const bool oldDailyRotation = entryCount == 20 || entryCount == s.rotation.size() - 2;
+  const bool oldGalleryRotation = entryCount == s.rotation.size() - 1;
   const bool fullRotation = entryCount == s.rotation.size();
-  if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !oldDailyRotation && !fullRotation) return false;
+  if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !oldDailyRotation && !oldGalleryRotation && !fullRotation) return false;
   size_t i = 0;
   for (auto row : entries) {
     auto& e = s.rotation[i++];
@@ -278,12 +290,12 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   JsonArrayConst dailyExtensions=d["dailyRotationExtensions"].as<JsonArrayConst>();
   if(!dailyExtensions.isNull()){
-    if(dailyExtensions.size()!=4 && dailyExtensions.size()!=6)return false;
+    if(dailyExtensions.size()!=4 && dailyExtensions.size()!=6 && dailyExtensions.size()!=7)return false;
     if(dailyExtensions.size()==4){
       const auto earth=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& entry){return entry.id==SceneId::Earth;});
       const bool earthEnabled=earth!=s.rotation.end()&&earth->enabled;
-      s.rotation[s.rotation.size()-2]={SceneId::Satellite,earthEnabled,30};
-      s.rotation[s.rotation.size()-1]={SceneId::DayNight,earthEnabled,30};
+      s.rotation[20]={SceneId::Satellite,earthEnabled,30};
+      s.rotation[21]={SceneId::DayNight,earthEnabled,30};
     }
     size_t index=16;
     for(JsonVariantConst row:dailyExtensions){
@@ -294,7 +306,7 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   JsonArrayConst order = d["rotationOrder"].as<JsonArrayConst>();
   if (!order.isNull()) {
-    const size_t expected=order.size()==16?16:(order.size()==kRotationCount-2?kRotationCount-2:kRotationCount);
+    const size_t expected=order.size()==16?16:(order.size()==kRotationCount-2?kRotationCount-2:(order.size()==kRotationCount-1?kRotationCount-1:kRotationCount));
     if(order.size()!=expected)return false;
     std::array<RotationEntry, kRotationCount> ordered=s.rotation;
     std::array<bool, kSceneCount> seen{};
@@ -312,18 +324,17 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       ordered[index++] = *existing;
     }
     if(index==16){size_t outIndex=16;for(const auto& row:s.rotation)if(static_cast<unsigned>(row.id)>=17){if(outIndex>=ordered.size())return false;ordered[outIndex++]=row;}if(outIndex!=kRotationCount)return false;}
+    if(index==kRotationCount-1){const auto gallery=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& row){return row.id==SceneId::Gallery;});if(gallery==s.rotation.end())return false;ordered[index++]=*gallery;}
     s.rotation = ordered;
   }
   JsonArrayConst dailyOrder=d["dailyRotationOrder"].as<JsonArrayConst>();
   if(!dailyOrder.isNull()){
-    if(dailyOrder.size()!=kRotationCount && dailyOrder.size()!=kRotationCount-2)return false;
+    if(dailyOrder.size()!=20 && dailyOrder.size()!=kRotationCount && dailyOrder.size()!=kRotationCount-1 && dailyOrder.size()!=kRotationCount-2)return false;
     std::array<RotationEntry,kRotationCount> ordered{};std::array<bool,kSceneCount> seen{};size_t index=0;
     for(JsonVariantConst item:dailyOrder){SceneId id{};if(!parseScene(item|"",id))return false;const auto numeric=static_cast<size_t>(id);if(numeric>=seen.size()||id==SceneId::Night||seen[numeric])return false;seen[numeric]=true;
       const auto existing=std::find_if(s.rotation.begin(),s.rotation.end(),[id](const RotationEntry& entry){return entry.id==id;});if(existing==s.rotation.end())return false;ordered[index++]=*existing;}
-    if(index==kRotationCount-2){
-      ordered[index++]=s.rotation[s.rotation.size()-2];
-      ordered[index++]=s.rotation[s.rotation.size()-1];
-    }
+    if(index==20){ordered[index++]=s.rotation[20];ordered[index++]=s.rotation[21];}
+    if(index==kRotationCount-1){const auto gallery=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& row){return row.id==SceneId::Gallery;});if(gallery==s.rotation.end())return false;ordered[index++]=*gallery;}
     s.rotation=ordered;
   }
   auto smart = d["smartRotation"];
@@ -393,6 +404,24 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   auto outdoor=d["outdoor"];
   if(!outdoor.isNull()){if(!outdoor.is<JsonObjectConst>()||!outdoor["wbgtEnabled"].is<bool>())return false;s.daily.wbgtEnabled=outdoor["wbgtEnabled"].as<bool>();}
+  auto gallery=d["gallery"];
+  if(!gallery.isNull()){
+    if(!gallery.is<JsonObjectConst>()||!gallery["enabled"].is<bool>()||!gallery["theme"].is<const char*>()||
+       !gallery["viewMode"].is<const char*>()||!gallery["artworkIntervalSeconds"].is<uint32_t>()||
+       !gallery["translateJapanese"].is<bool>()||!gallery["aiDescription"].is<bool>()||
+       !gallery["showClock"].is<bool>()||!gallery["providerMask"].is<uint8_t>())return false;
+    static constexpr const char* themes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
+    static constexpr const char* modes[]={"museum","immersive","curator","historical"};
+    bool found=false;const char* theme=gallery["theme"].as<const char*>();
+    for(size_t i=0;i<std::size(themes);++i)if(!strcmp(theme,themes[i])){s.gallery.theme=static_cast<GalleryTheme>(i);found=true;break;}
+    if(!found)return false;
+    found=false;const char* mode=gallery["viewMode"].as<const char*>();
+    for(size_t i=0;i<std::size(modes);++i)if(!strcmp(mode,modes[i])){s.gallery.viewMode=static_cast<GalleryViewMode>(i);found=true;break;}
+    if(!found)return false;
+    s.gallery.enabled=gallery["enabled"].as<bool>();s.gallery.artworkIntervalSeconds=gallery["artworkIntervalSeconds"].as<uint32_t>();
+    s.gallery.translateJapanese=gallery["translateJapanese"].as<bool>();s.gallery.aiDescription=gallery["aiDescription"].as<bool>();
+    s.gallery.showClock=gallery["showClock"].as<bool>();s.gallery.providerMask=gallery["providerMask"].as<uint8_t>();
+  }
   auto n = d["night"];
   auto c = d["chime"];
   auto p = d["privacy"];

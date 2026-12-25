@@ -21,25 +21,25 @@ inline int pageNumber(int page) {
 inline constexpr const char* titles[]={
   "表示順・時間 1 / 2","画面・夜間・連携","描画品質","チャイム","防災情報",
   "緊急地震速報の音","津波の音","ファームウェア更新","スマートローテーション",
-  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー"};
+  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery"};
 
 inline void header(Canvas& c,int page) {
   home::background(c,home::Tone::Blue);
   c.rect(56,48,5,36,accent);
   c.text(80,82,40,titles[page],ink);
   const int n=pageNumber(page);
-  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / 12":"Pixovue",muted,true);
+  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / 13":"Pixovue",muted,true);
   if(n)c.alphaRect(56,106,1168,2,muted,55);
 }
 
 inline void menu(Canvas& c) {
   c.text(80,121,20,"主表示で詳細　余白で一時停止　左右スワイプで移動　ダブルタップで時計　長押しで設定",muted);
-  for(int i=0;i<12;++i){
-    const int x=56+(i%2)*600,y=145+(i/2)*92;
-    panel(c,x,y,568,72,surface);
-    c.text(x+24,y+46,27,titles[settings_navigation::menuPageAt(i)],ink);
-    c.line({x+529,y+27},{x+538,y+36},home::info,3);
-    c.line({x+538,y+36},{x+529,y+45},home::info,3);
+  for(int i=0;i<int(settings_navigation::kPageOrder.size());++i){
+    const int x=56+(i%2)*600,y=145+(i/2)*74;
+    panel(c,x,y,568,60,surface);
+    c.text(x+24,y+40,25,titles[settings_navigation::menuPageAt(i)],ink);
+    c.line({x+529,y+20},{x+538,y+30},home::info,3);
+    c.line({x+538,y+30},{x+529,y+40},home::info,3);
   }
 }
 
@@ -57,7 +57,7 @@ inline void footer(Canvas& c,int page,const char* notice) {
   if(page!=0&&page!=11)c.alphaRect(56,top-16,1168,2,muted,55);
   for(size_t i=0;i<kFooterX.size();++i){
     const int x=kFooterX[i];
-    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==12));
+    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==13));
     const bool current=i==2&&!n;
     panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x1a2a3c):current?selected:surface);
     if(current)c.rect(x+84,top+3,52,3,accent);
@@ -92,7 +92,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
     const auto sub=muted;
     const auto enabledText=[](bool enabled){return enabled?"ON":"OFF";};
     const auto settingsSceneLabel=[](SceneId id)->const char*{
-      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界"};
+      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界","Gallery"};
       static_assert(std::size(labels)==kSceneCount);
       const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
     };
@@ -116,6 +116,29 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
     };
     if(settingsPage_==12){
       menu(c);
+    } else if(settingsPage_==13){
+      const auto& g=draft_.gallery;
+      constexpr const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery"};
+      constexpr const char* modes[]={"Museum View","Immersive View","Curator View","Historical View"};
+      constexpr uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
+      constexpr const char* intervalNames[]={"1 分","5 分","15 分","30 分","1 時間","3 時間","24 時間"};
+      const auto bounded=[](unsigned value,unsigned count){return value<count?value:0;};
+      row(c,170,"Gallery",enabledText(g.enabled),80,570);
+      row(c,245,"テーマ",themes[bounded(static_cast<unsigned>(g.theme),std::size(themes))],80,570);
+      row(c,320,"表示モード",modes[bounded(static_cast<unsigned>(g.viewMode),std::size(modes))],80,570);
+      size_t intervalIndex=2;for(size_t i=0;i<std::size(intervals);++i)if(intervals[i]==g.artworkIntervalSeconds)intervalIndex=i;
+      row(c,395,"作品切替",intervalNames[intervalIndex],80,570);
+      row(c,470,"日本語翻訳",enabledText(g.translateJapanese),80,570);
+      row(c,545,"AI解説",enabledText(g.aiDescription),80,570);
+      row(c,620,"時計表示",enabledText(g.showClock),80,570);
+      constexpr const char* providers[]={"Europeana","Art Institute of Chicago","The Met","Cleveland Museum of Art","Smithsonian","Japan Search","National Diet Library","Rijksmuseum"};
+      for(size_t i=0;i<std::size(providers);++i){
+        const int x=650+(i%2)*280,y=160+(i/2)*78;const bool selected=(g.providerMask&(1u<<i))!=0;
+        panel(c,x,y,260,60,selected?settings_style::selected:surface);
+        home::label(c,x+12,y+38,236,providers[i],21,selected?accent:sub);
+      }
+      c.text(650,510,22,"提供元ごとに選択できます",sub);
+      c.text(650,550,22,"Galleryの画面切替は表示順設定で変更",sub);
     } else if (settingsPage_ == 0) {
       for(int i=0;i<settings_navigation::kRowsPerPage;++i)drawRotationRow(i);
     } else if(settingsPage_==11){

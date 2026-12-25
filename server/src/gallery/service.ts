@@ -1,0 +1,197 @@
+import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import { readScopedScene } from '../scoped-cache.ts';
+import { isoSeconds, makeEnvelope, SourceError, unavailable } from '../types.ts';
+import { cacheArtworkImage } from './assets.ts';
+import {
+  galleryProviderIds, galleryText, galleryThemes, normalizeArtwork, selectArtwork, sha256Hex, workKey,
+  type GalleryArtwork, type GalleryCandidate, type GalleryProvider, type GalleryQuery, type GallerySelection, type GalleryTheme,
+} from './model.ts';
+import { galleryProviders } from './providers.ts';
+import { localizeArtwork, type GalleryLocalizationEnv } from './localize.ts';
+import { galleryDetailArtwork } from './qr.ts';
+
+export const gallerySource='gallery';
+const catalogLifetime=3600;
+const maxCatalogItems=6;
+const maxRefreshesPerDay=28;
+
+export type GalleryEnv=GalleryLocalizationEnv&{
+  DB?:D1Database; GALLERY_IMAGES?:R2Bucket; PIXOVUE_GALLERY_ENABLED?:string;
+  PIXOVUE_GALLERY_SOFTWARE_JPEG?:string;
+  GALLERY_EUROPEANA_API_KEY?:string; GALLERY_SMITHSONIAN_API_KEY?:string; PIXOVUE_GALLERY_EXHIBITIONS?:string;
+};
+type Exhibition={id:string;title:string;theme:GalleryTheme;providers?:string[];start?:string;end?:string;query:Omit<GalleryQuery,'theme'|'limit'|'page'>};
+export type GalleryRequest={theme:GallerySelection;providers:string[];exhibition?:string;artwork?:string;detail:boolean;translate:boolean;ai:boolean};
+export type GalleryCatalog={artworks:GalleryArtwork[];exhibitions:{id:string;title:string}[]};
+type ProviderStats={retry_at:number;failures:number};
+
+export function gallerySelection(params:URLSearchParams):GalleryRequest|null {
+  const keys=['theme','providers','exhibition','artwork','detail','translate','ai'];
+  if([...params.keys()].some(key=>!keys.includes(key)||params.getAll(key).length!==1))return null;
+  const theme=(params.get('theme')??'mixed') as GallerySelection;
+  if(theme!=='mixed'&&!galleryThemes.includes(theme))return null;
+  const providers=params.get('providers')?.split(',')??[];
+  if(providers.some(p=>!(galleryProviderIds as readonly string[]).includes(p))||new Set(providers).size!==providers.length)return null;
+  const exhibition=params.get('exhibition')??undefined,artwork=params.get('artwork')??undefined;
+  if(exhibition!==undefined&&!/^[a-z0-9-]{1,40}$/u.test(exhibition))return null;
+  if(artwork!==undefined&&!/^[a-f0-9]{64}$/u.test(artwork))return null;
+  const detail=params.get('detail');
+  if(detail!==null&&(!artwork||detail!=='1'))return null;
+  for(const key of ['translate','ai'])if(params.has(key)&&!['0','1'].includes(params.get(key)!))return null;
+  return {theme,providers:providers.sort(),exhibition,artwork,detail:detail==='1',
+    translate:params.get('translate')!=='0',ai:params.get('ai')==='1'};
+}
+
+export function exhibitions(raw:string|undefined,now:Date):Exhibition[]{
+  if(!raw||raw.length>12000)return [];
+  try{
+    const data:unknown=JSON.parse(raw);
+    if(!Array.isArray(data))return [];
+    const day=now.toISOString().slice(0,10),ids=new Set<string>();
+    const date=(value:unknown)=>value===undefined||typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(value)&&Number.isFinite(Date.parse(value));
+    const year=(n:unknown)=>typeof n==='number'&&Number.isInteger(n)&&n>=-10000&&n<=2100;
+    return data.slice(0,8).flatMap(row=>{
+      const title=galleryText(row?.title,80);
+      if(!title||typeof row?.id!=='string'||!/^[a-z0-9-]{1,40}$/u.test(row.id)||ids.has(row.id)||
+         !galleryThemes.includes(row.theme)||!date(row.start)||!date(row.end)||
+         row.start&&row.start>day||row.end&&row.end<day||
+         row.dateFrom!==undefined&&!year(row.dateFrom)||row.dateTo!==undefined&&!year(row.dateTo)||
+         row.dateFrom!==undefined&&row.dateTo!==undefined&&row.dateFrom>row.dateTo)return [];
+      const providers=row.providers===undefined?undefined:
+        Array.isArray(row.providers)?row.providers.filter((p:unknown)=>typeof p==='string'&&(galleryProviderIds as readonly string[]).includes(p)):[];
+      if(providers&&!providers.length)return [];
+      ids.add(row.id);
+      return [{id:row.id,title,theme:row.theme,providers,start:row.start,end:row.end,query:{
+        search:galleryText(row.search,110)||undefined,author:galleryText(row.author,80)||undefined,dateFrom:row.dateFrom,dateTo:row.dateTo,
+      }}];
+    });
+  }catch{return [];}
+}
+
+function withinExhibition(art:GalleryCandidate,query:Exhibition['query']):boolean{
+  const author=query.author?.normalize('NFKC').toLowerCase();
+  const creator=(art.creator??art.creatorJa??'').normalize('NFKC').toLowerCase();
+  return (!author||creator.includes(author))&&
+    (query.dateFrom===undefined||(art.creationDateEnd??art.creationDateStart??-Infinity)>=query.dateFrom)&&
+    (query.dateTo===undefined||(art.creationDateStart??art.creationDateEnd??Infinity)<=query.dateTo);
+}
+
+async function fromProvider(db:D1Database,provider:GalleryProvider,query:GalleryQuery,now:Date,fetcher:typeof fetch){
+  const time=Math.floor(now.getTime()/1000);
+  const status=await db.prepare('SELECT retry_at,failures FROM gallery_provider_status WHERE provider=?1')
+    .bind(provider.id).first<ProviderStats>();
+  if(status&&status.retry_at>time)return {ok:false,works:[] as GalleryCandidate[]};
+  let works:GalleryCandidate[]=[];
+  let rejected=0,failures=0,retryAt=0;
+  try{
+    const candidates=await provider.search(query,fetcher);
+    works=candidates.flatMap(raw=>{
+      const item=normalizeArtwork(raw,provider);
+      if(item)return [item];
+      rejected++;
+      return [];
+    });
+  }catch(error){
+    failures=Math.min(7,(status?.failures??0)+1);
+    const backoff=Math.min(7200,120*2**(failures-1));
+    retryAt=time+Math.max(backoff,error instanceof SourceError?error.retryAfter:0);
+  }
+  await db.prepare(
+    'INSERT INTO gallery_provider_status(provider,retry_at,failures,attempts,successes,eligible,rejected) VALUES(?1,?2,?3,1,?4,?5,?6) ON CONFLICT(provider) DO UPDATE SET retry_at=excluded.retry_at,failures=excluded.failures,attempts=attempts+1,successes=successes+excluded.successes,eligible=eligible+excluded.eligible,rejected=rejected+excluded.rejected',
+  ).bind(provider.id,retryAt,failures,Number(!failures),works.length,rejected).run();
+  return {ok:!failures,works};
+}
+
+async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvider[],selection:GalleryRequest,
+                            show:Exhibition|undefined,displayExhibitions:GalleryCatalog['exhibitions'],now:Date,fetcher:typeof fetch,softwareJpeg:boolean){
+  const day=now.toISOString().slice(0,10);
+  const budget=await db.prepare(
+    'INSERT INTO gallery_refresh_budget(day,refreshes) VALUES(?1,1) ON CONFLICT(day) DO UPDATE SET refreshes=refreshes+1 WHERE refreshes<?2',
+  ).bind(day,maxRefreshesPerDay).run();
+  if(!budget.meta.changes)throw new SourceError(429,1800);
+  const hour=Math.floor(now.getTime()/3600000);
+  const deadline=AbortSignal.timeout(14_000);
+  let outbound=0;
+  const providerFetch:typeof fetch=(input,init)=>{
+    if(outbound>=36)throw new Error('Gallery request limit');
+    outbound++;
+    return fetcher(input,{...init,signal:init?.signal?AbortSignal.any([init.signal,deadline]):deadline});
+  };
+  const hourPage=1+hour%6;
+  const reports=await Promise.allSettled(providers.map((provider,index)=>{
+    const theme=show?.theme??(selection.theme==='mixed'?galleryThemes[(hour+index)%galleryThemes.length]!:selection.theme);
+    return fromProvider(db,provider,{theme,page:hourPage,limit:8,...show?.query},now,providerFetch);
+  }));
+  const candidates=reports.flatMap(report=>report.status==='fulfilled'?report.value.works:[])
+    .filter(work=>!show||withinExhibition(work,show.query));
+  const ordered=selectArtwork(candidates,String(hour),maxCatalogItems+4);
+  const artworks:GalleryArtwork[]=[];
+  const saved=new Set<string>();
+  let imageAttempts=0;
+  for(let start=0;start<ordered.length&&artworks.length<maxCatalogItems&&!deadline.aborted;start+=4){
+    const images=await Promise.allSettled(ordered.slice(start,start+4).map(async work=>{
+      imageAttempts++;
+      const provider=providers.find(p=>p.id===work.provider)!;
+      const image=await cacheArtworkImage(db,bucket,provider,work,now,providerFetch,softwareJpeg);
+      if(!image)return null;
+      const id=await sha256Hex(new TextEncoder().encode(workKey(work)));
+      return {...work,id,image,fetchedAt:isoSeconds(now)};
+    }));
+    for(const image of images){
+      if(image.status!=='fulfilled'||!image.value||saved.has(image.value.image.id))continue;
+      const work=image.value;
+      saved.add(work.image.id);
+      artworks.push(work);
+      await db.prepare(
+        'INSERT INTO gallery_artworks(id,asset_id,json,saved_at) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET asset_id=excluded.asset_id,json=excluded.json,saved_at=excluded.saved_at',
+      ).bind(work.id,work.image.id,JSON.stringify(work),Math.floor(now.getTime()/1000)).run();
+      if(artworks.length===maxCatalogItems)break;
+    }
+  }
+  console.info(JSON.stringify({event:'gallery_catalog',providerCount:providers.length,outbound,
+    candidates:candidates.length,duplicates:candidates.length-new Set(candidates.map(workKey)).size,
+    imageAttempts,available:artworks.length}));
+  if(!artworks.length)return null;
+  const partial=reports.some(report=>report.status==='rejected'||!report.value.ok)||artworks.length<maxCatalogItems;
+  return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,partial?900:catalogLifetime,
+    {artworks,exhibitions:displayExhibitions},partial?'partial':'ok');
+}
+
+export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Date,fetcher:typeof fetch,
+                                  defer?:(task:Promise<unknown>)=>void){
+  const db=env.DB,bucket=env.GALLERY_IMAGES;
+  if(!db||!bucket||env.PIXOVUE_GALLERY_ENABLED!=='true')return unavailable<GalleryCatalog>(gallerySource,now);
+  const shows=exhibitions(env.PIXOVUE_GALLERY_EXHIBITIONS,now);
+  const displayExhibitions=shows.map(({id,title})=>({id,title}));
+  const localize=async(art:GalleryArtwork)=>{
+    if(!env.GALLERY_AI)return art;
+    const read=(cacheOnly:boolean)=>localizeArtwork(db,env,art,now,selection.translate,selection.ai,cacheOnly).catch(()=>art);
+    const available=await read(true);
+    if(available===art&&defer)defer(read(false));
+    return available;
+  };
+  if(selection.artwork){
+    const found=await db.prepare('SELECT w.json FROM gallery_artworks w JOIN gallery_assets a ON a.id=w.asset_id WHERE w.id=?1 AND a.expires_at>?2')
+      .bind(selection.artwork,Math.floor(now.getTime()/1000)).first<{json:string}>();
+    if(!found)return unavailable<GalleryCatalog>(gallerySource,now);
+    const artwork=await localize(JSON.parse(found.json) as GalleryArtwork);
+    return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,catalogLifetime,
+      {artworks:[selection.detail?galleryDetailArtwork(artwork):artwork],exhibitions:displayExhibitions});
+  }
+  const show=shows.find(x=>x.id===selection.exhibition);
+  if(selection.exhibition&&!show)return unavailable<GalleryCatalog>(gallerySource,now);
+  const providers=galleryProviders(env).filter(p=>(!selection.providers.length||selection.providers.includes(p.id))&&(!show?.providers||show.providers.includes(p.id)));
+  if(!providers.length)return unavailable<GalleryCatalog>(gallerySource,now);
+  const scope=[selection.theme,providers.map(p=>p.id).sort().join(','),show?JSON.stringify(show):''].join('/');
+  const scopeHash=await sha256Hex(new TextEncoder().encode(scope));
+  const result=await readScopedScene(db,gallerySource,scopeHash,gallerySource,now,
+    ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true'),
+    {maxStaleSeconds:48*3600,minimumNewScopeIntervalSeconds:10,scopeFamily:gallerySource});
+  const catalog=result.payload as GalleryCatalog|null;
+  if(!catalog)return displayExhibitions.length?makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,60,
+    {artworks:[],exhibitions:displayExhibitions},'partial'):result;
+  const artworks=env.GALLERY_AI&&(selection.translate||selection.ai)
+    ?await Promise.all(catalog.artworks.map((art,index)=>index<2?localize(art):art))
+    :catalog.artworks;
+  return {...result,payload:{artworks,exhibitions:displayExhibitions}};
+}

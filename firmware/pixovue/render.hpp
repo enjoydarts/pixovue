@@ -78,6 +78,9 @@ struct Canvas {
   virtual bool restoreCachedRegion(uint64_t, int, int, int, int) { return false; }
   virtual void captureCachedRegion(uint64_t, int, int, int, int) {}
   virtual bool mapPng(int, int, int, int, const uint8_t*, size_t) { return false; }
+  // Pre-decoded little-endian RGB565 image. Decode on the ambient worker so
+  // image work never blocks emergency rendering on the UI thread.
+  virtual bool imageRgb565(int, int, int, int, int, int, const uint8_t*, size_t) { return false; }
   virtual bool logoPng(int, int, int, const uint8_t*, size_t) { return false; }
 };
 struct ForecastPoint {

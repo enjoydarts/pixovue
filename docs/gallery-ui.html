@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pixovue Gallery — UI Preview</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1723;--panel:#152435;--panel2:#1b2d40;--line:#294158;--ink:#eff5f6;--muted:#a6b8c6;--mint:#a5e5cd;--gold:#e6cc9c;--scale:1}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -25%,#273d50 0,#101c2a 52%,#0b1420 100%);color:var(--ink);font-family:Inter,"Noto Sans JP","Hiragino Sans",system-ui,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}
+.shell{width:min(1440px,100%)}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 16px}.brand{font-size:14px;letter-spacing:.16em;color:var(--muted);font-weight:650}.tabs{display:flex;flex-wrap:wrap;gap:8px}.tabs button{font:inherit;color:var(--muted);border:1px solid var(--line);background:#132233;padding:10px 16px;border-radius:10px;cursor:pointer}.tabs button[aria-pressed=true]{background:#21463f;border-color:#487e6b;color:var(--mint)}.hint{font-size:12px;color:#8ea2b2;margin:0 0 10px}
+.device{position:relative;width:100%;aspect-ratio:16/10;overflow:hidden;border:1px solid #38546b;border-radius:18px;background:#101d2a;box-shadow:0 30px 90px #02070c99,0 1px 0 #fff1 inset}.device:before{content:"";position:absolute;inset:0;pointer-events:none;border:12px solid #09131e99;z-index:5;border-radius:18px}.screen{position:absolute;inset:1.5%;padding:2.2% 3.4%;display:flex;flex-direction:column;gap:2.2%;background:linear-gradient(135deg,#17283a,#0d1927 64%,#112131)}.top{height:6%;display:flex;justify-content:space-between;align-items:center;color:#afc1cf;font-size:clamp(10px,1.1vw,15px);letter-spacing:.13em}.top strong{color:var(--mint);font-weight:650}.top time{font-variant-numeric:tabular-nums;letter-spacing:.05em;color:#dce8eb}.body{min-height:0;flex:1;display:flex;gap:3%;align-items:stretch}.image-stage{position:relative;overflow:hidden;flex:1;min-width:0;border:1px solid #536678;border-radius:8px;background:#182735;box-shadow:0 10px 34px #0005}.art{position:absolute;inset:5%;overflow:hidden;background:#d9d4c6}.art:before,.art:after{content:"";position:absolute}.art-one{background:linear-gradient(165deg,#e3d8b9 0 16%,#8ba99c 17% 34%,#335867 35% 62%,#253d4c 63% 100%)}.art-one:before{width:50%;height:47%;left:24%;top:22%;border-radius:50%;background:radial-gradient(circle at 35% 38%,#f5e5bd 0 4%,#c7a976 5% 15%,#856c5c 16% 28%,transparent 29%),linear-gradient(30deg,#657b70,#d0a96c);filter:saturate(.8);transform:rotate(-14deg)}.art-one:after{left:0;right:0;bottom:0;height:31%;background:repeating-linear-gradient(172deg,transparent 0 18px,#a4b5a1 19px 21px,transparent 22px 38px);opacity:.6}
+.art-two{background:linear-gradient(135deg,#d5b986,#9a684d 34%,#4c5660 35% 66%,#243b48 67%)}.art-two:before{left:13%;top:14%;width:74%;height:70%;border:2px solid #ead4a9;border-radius:48% 52% 10% 14%;transform:rotate(-8deg);background:radial-gradient(ellipse at 50% 35%,#e6ca93 0 11%,transparent 12%),linear-gradient(100deg,transparent 0 30%,#344e56 31% 67%,transparent 68%)}.art-two:after{left:0;right:0;bottom:0;height:34%;background:repeating-linear-gradient(90deg,#2e4050 0 12%,#c2a36d 13% 14%,#3c5660 15% 27%)}
+.art-three{background:#c6c5b6}.art-three:before{inset:8%;background:linear-gradient(90deg,transparent 49%,#4c665d 50% 51%,transparent 52%),linear-gradient(0deg,transparent 48%,#4c665d 49% 50%,transparent 51%);opacity:.45}.art-three:after{inset:11%;border:2px solid #586d63;clip-path:polygon(0 13%,48% 0,100% 16%,88% 76%,42% 100%,9% 72%);background:linear-gradient(35deg,transparent 47%,#a47c51 48% 51%,transparent 52%),linear-gradient(135deg,transparent 47%,#718875 48% 50%,transparent 51%)}
+.art-four{background:linear-gradient(145deg,#d5c4a1,#a2aa9b 47%,#526a6b 48% 100%)}.art-four:before{left:8%;right:8%;top:24%;height:52%;border:2px solid #5d5e50;background:repeating-linear-gradient(90deg,transparent 0 8%,#5e695f 8.3% 9%,transparent 9.3% 16%),repeating-linear-gradient(0deg,transparent 0 15%,#5e695f 15.3% 16%,transparent 16.3% 30%);transform:perspective(300px) rotateX(8deg)}.art-four:after{left:0;right:0;bottom:8%;height:20%;background:linear-gradient(90deg,transparent,#435b56 14% 86%,transparent)}
+.caption{width:27%;min-width:225px;display:flex;flex-direction:column;justify-content:center;gap:16px}.eyebrow{font-size:clamp(10px,1vw,14px);letter-spacing:.14em;text-transform:uppercase;color:var(--mint)}h1{font-size:clamp(21px,2.15vw,32px);line-height:1.35;margin:0;font-weight:600;letter-spacing:.02em}.creator{font-size:clamp(13px,1.3vw,18px);color:#d5e0e4}.institution{font-size:clamp(11px,1vw,14px);color:var(--muted)}.rule{height:1px;background:linear-gradient(90deg,#a5e5cd88,transparent);margin:2px 0}.copy{font-size:clamp(11px,1.05vw,15px);line-height:1.8;color:#c3d0d8}.tags{margin-top:auto;display:flex;justify-content:space-between;gap:12px;color:#b6c6d0;font-size:clamp(10px,.9vw,13px)}.rights{color:var(--gold)}.foot{height:5%;display:flex;align-items:end;justify-content:space-between;color:#92a7b5;font-size:clamp(10px,.95vw,13px);letter-spacing:.08em}.foot .mark{color:#a5e5cd}.foot .mini{display:flex;gap:14px;align-items:center}.foot .dot{width:5px;height:5px;background:var(--mint);border-radius:50%;display:inline-block}
+.mode-immersive .screen{padding:1.4% 2.4%;gap:1%}.mode-immersive .top{height:3.5%;opacity:.68}.mode-immersive .body{gap:0}.mode-immersive .image-stage{border:none;border-radius:3px}.mode-immersive .art{inset:2.8% 7%;}.mode-immersive .caption{position:absolute;right:5%;bottom:9%;width:auto;min-width:0;max-width:42%;padding:14px 20px;background:linear-gradient(100deg,#101c26dd,#101c26bb);backdrop-filter:blur(8px);border-left:2px solid var(--mint);gap:5px}.mode-immersive .caption .creator,.mode-immersive .caption .institution,.mode-immersive .caption .rule,.mode-immersive .caption .copy,.mode-immersive .caption .tags{display:none}.mode-immersive h1{font-size:clamp(20px,2vw,29px)}.mode-immersive .foot{height:3%;opacity:.6}
+.mode-curator .body{gap:2.5%}.mode-curator .image-stage{flex:0 0 54%}.mode-curator .art{inset:6%}.mode-curator .caption{width:39%;min-width:0;gap:10px}.mode-curator .copy{display:block}.mode-curator .tags{margin-top:4px;justify-content:flex-start;flex-wrap:wrap}.mode-curator .foot{height:4%}
+.mode-historical .image-stage{flex:0 0 62%}.mode-historical .art{inset:4%;background-color:#c5c0ae;filter:sepia(.18)}.mode-historical .caption{width:34%;min-width:0}.mode-historical .copy{font-size:clamp(11px,1vw,14px)}.mode-historical .date-stamp{display:inline-flex;align-self:flex-start;border:1px solid #e6cc9c99;color:var(--gold);padding:4px 9px;font-size:clamp(10px,.9vw,13px);letter-spacing:.08em}.date-stamp{display:none}
+.annotation{position:absolute;left:3.4%;bottom:3.3%;font-size:10px;color:#8095a5;z-index:7}.annotation b{color:#c4d4db;font-weight:500}
+@media(max-width:760px){body{padding:12px}.toolbar{align-items:flex-start;flex-direction:column}.device{border-radius:10px}.device:before{border-width:6px}.screen{padding:2% 3%;gap:1.4%}.body{gap:2%}.caption{min-width:0;width:34%;gap:6px}.copy{line-height:1.45}.institution{display:none}.mode-curator .body,.mode-historical .body{gap:2%}.mode-curator .image-stage{flex-basis:50%}.mode-historical .image-stage{flex-basis:58%}.mode-curator .caption,.mode-historical .caption{width:auto;flex:1}.tags{gap:5px}.foot{height:4%}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <div class="toolbar"><div class="brand">PIXOVUE / GALLERY · UI PREVIEW</div><nav class="tabs" aria-label="表示モード">
+    <button type="button" data-mode="museum" aria-pressed="true">Museum</button>
+    <button type="button" data-mode="immersive" aria-pressed="false">Immersive</button>
+    <button type="button" data-mode="curator" aria-pressed="false">Curator</button>
+    <button type="button" data-mode="historical" aria-pressed="false">Historical</button>
+  </nav></div>
+  <p class="hint">1280 × 800 比率 · 図形はレイアウト確認用の合成サンプルです。実在作品・所蔵品ではありません。</p>
+  <section class="device mode-museum" id="device" aria-label="Pixovue Gallery preview">
+    <div class="screen">
+      <header class="top"><strong>PIXOVUE / GALLERY</strong><span>PUBLIC COLLECTIONS · SAMPLE</span><time>14:32</time></header>
+      <div class="body">
+        <div class="image-stage"><div class="art art-one" id="art"></div></div>
+        <article class="caption">
+          <div class="eyebrow" id="category">Fine Art · Sample</div>
+          <h1 id="title">色と水面の習作</h1>
+          <div class="creator" id="creator">表示レイアウト用の架空データ</div>
+          <div class="date-stamp" id="date">制作年の表示例 · 1890–1910</div>
+          <div class="institution" id="institution">所蔵元・出典情報の表示例</div>
+          <div class="rule"></div>
+          <p class="copy" id="copy">作品の短い紹介文がここに入ります。出典に基づく情報だけを整理し、離れて見ても読みやすい行長と余白を保ちます。</p>
+          <div class="tags"><span id="source">公開データ · Sample</span><span class="rights">権利情報の表示例</span></div>
+        </article>
+      </div>
+      <footer class="foot"><span class="mark">GALLERY</span><span class="mini"><span>Fine Art</span><i class="dot"></i><span>作品情報サンプル</span></span></footer>
+    </div>
+    <div class="annotation"><b>COMPOSITE PREVIEW</b> · 合成形状と架空の作品情報</div>
+  </section>
+</main>
+<script>
+const device=document.querySelector('#device');
+const data={
+ museum:{art:'art-one',category:'Fine Art · Sample',title:'色と水面の習作',creator:'表示レイアウト用の架空データ',institution:'所蔵元・出典情報の表示例',copy:'作品の短い紹介文がここに入ります。出典に基づく情報だけを整理し、離れて見ても読みやすい行長と余白を保ちます。',source:'公開データ · Sample'},
+ immersive:{art:'art-two',category:'Mixed Gallery · Sample',title:'午後の街角',creator:'表示レイアウト用の架空データ',institution:'',copy:'',source:'作品情報サンプル'},
+ curator:{art:'art-three',category:'Curator View · Sample',title:'格子と庭の構成',creator:'表示レイアウト用の架空データ',institution:'所蔵元・出典情報の表示例',copy:'これは日本語解説の配置を確認するための架空テキストです。作者、制作時期、素材など、確認できた情報を短い段落に分けて表示します。解説がない場合は、空の領域を詰めず自然に省略します。',source:'日本語解説 · サンプル'},
+ historical:{art:'art-four',category:'Historical Atlas · Sample',title:'架空の港町図',creator:'表示レイアウト用の架空データ',institution:'所蔵元・出典情報の表示例',copy:'年代や地域を重視した資料向けの配置例です。実在の地図・写真・文化資料は使用していません。画面では制作年、地域、資料の種類を優先して整理します。',source:'歴史資料の表示例'}
+};
+function setMode(mode){const entry=data[mode];if(!entry)return;device.className='device mode-'+mode;document.querySelector('#art').className='art '+entry.art;document.querySelector('#category').textContent=entry.category;document.querySelector('#title').textContent=entry.title;document.querySelector('#creator').textContent=entry.creator;document.querySelector('#institution').textContent=entry.institution;document.querySelector('#copy').textContent=entry.copy;document.querySelector('#source').textContent=entry.source;document.querySelector('#date').style.display=mode==='historical'?'inline-flex':'none';document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.mode===mode)));}
+document.querySelectorAll('[data-mode]').forEach(button=>button.addEventListener('click',()=>setMode(button.dataset.mode)));
+</script>
+</body>
+</html>
