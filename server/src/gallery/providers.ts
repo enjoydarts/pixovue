@@ -1,5 +1,7 @@
 import type { GalleryCandidate, GalleryProvider, GalleryQuery, GalleryTheme } from "./model.ts";
 import { requestJson, SourceError } from "../types.ts";
+import { japanSearchProvider } from "./japan-search.ts";
+import { ndlProvider } from "./ndl.ts";
 
 const EUROPEANA_SEARCH = "https://api.europeana.eu/record/v2/search.json";
 const AIC_SEARCH = "https://api.artic.edu/api/v1/artworks/search";
@@ -546,21 +548,57 @@ function smithsonianProvider(apiKey: string): GalleryProvider {
     async search(query, fetcher) {
       const limit = positiveInt(query.limit, 5, 10);
       const url = new URL("https://api.si.edu/openaccess/api/v1.0/search");
-      url.searchParams.set("q", queryText(query, SMITHSONIAN_THEME_TERMS[query.theme]));
+      const themeQuery = queryText(query, SMITHSONIAN_THEME_TERMS[query.theme]);
+      url.searchParams.set("q", `online_media_type:Images AND (${themeQuery})`);
       url.searchParams.set("type", "edanmdm");
-      url.searchParams.set("rows", String(limit));
-      url.searchParams.set("start", String((positiveInt(query.page, 1, 100) - 1) * limit));
+      // Some Smithsonian records match a theme but have no image, and compact
+      // search rows do not expose media. Oversample a small, bounded page so
+      // the device can still get a few usable works without broad crawling.
+      const searchRows = Math.min(limit * 4, 40);
+      url.searchParams.set("rows", String(searchRows));
+      url.searchParams.set("start", String((positiveInt(query.page, 1, 100) - 1) * searchRows));
       // The API key is required by the Smithsonian's api.data.gov endpoint. Do not log the URL.
       url.searchParams.set("api_key", apiKey);
       const root = record(await json(fetcher, url));
       const response = record(root?.response);
-      const rows = Array.isArray(response?.rows) ? response.rows : [];
+      const rows = Array.isArray(response?.rows) ? response.rows.slice(0, searchRows) : [];
+      async function* fullRows(): AsyncGenerator<{ row: JsonObject; content: JsonObject; descriptive: JsonObject }> {
+        for (let offset = 0; offset < rows.length; offset += 3) {
+          const batch = await Promise.all(rows.slice(offset, offset + 3).map(async (value) => {
+            const row = record(value);
+            let content = record(row?.content);
+            let descriptive = record(content?.descriptiveNonRepeating);
+            if (!row || !descriptive) return undefined;
+            // Smithsonian search results are intentionally compact and commonly omit
+            // online_media and freetext. The content endpoint returns the full record.
+            if (!record(descriptive.online_media)?.media) {
+              const id = string(row.id);
+              if (!id || id.length > 240) return undefined;
+              const detailUrl = new URL(`https://api.si.edu/openaccess/api/v1.0/content/${encodeURIComponent(id)}`);
+              detailUrl.searchParams.set("api_key", apiKey);
+              try {
+                const detailRoot = record(await json(fetcher, detailUrl));
+                const detailResponse = record(detailRoot?.response);
+                const detailContent = record(detailResponse?.content);
+                const detailDescriptive = record(detailContent?.descriptiveNonRepeating);
+                if (detailContent && detailDescriptive) {
+                  content = detailContent;
+                  descriptive = detailDescriptive;
+                }
+              } catch (error) {
+                // A single stale/unavailable record should not empty the provider.
+                // Keep rate limiting visible so the caller can back off.
+                if (error instanceof SourceError && error.status === 429) throw error;
+                return undefined;
+              }
+            }
+            return { row, content: content ?? {}, descriptive };
+          }));
+          for (const entry of batch) if (entry) yield entry;
+        }
+      }
       const results: GalleryCandidate[] = [];
-      for (const value of rows) {
-        const row = record(value);
-        const content = record(row?.content);
-        const descriptive = record(content?.descriptiveNonRepeating);
-        if (!row || !descriptive) continue;
+      for await (const { row, content, descriptive } of fullRows()) {
         const metadataAccess = string(record(descriptive.metadata_usage)?.access);
         const online = record(descriptive.online_media);
         const media = Array.isArray(online?.media) ? online.media : [];
@@ -610,6 +648,7 @@ function smithsonianProvider(apiKey: string): GalleryProvider {
           metadataRights: metadataAccess === "CC0" ? "CC0 1.0 (Smithsonian Open Access)" : undefined,
           sourceUrl: `https://collections.si.edu/search/detail/${encodeURIComponent(providerId)}`,
         });
+        if (results.length >= limit) break;
       }
       return results;
     },
@@ -619,11 +658,14 @@ function smithsonianProvider(apiKey: string): GalleryProvider {
 export function galleryProviders(env: {
   GALLERY_EUROPEANA_API_KEY?: string;
   GALLERY_SMITHSONIAN_API_KEY?: string;
+  PIXOVUE_GALLERY_NDL_ENABLED?: string;
 }): GalleryProvider[] {
   const providers: GalleryProvider[] = [articProvider, metProvider, clevelandProvider, rijksmuseumProvider()];
   const europeanaKey = env.GALLERY_EUROPEANA_API_KEY?.trim();
   if (europeanaKey) providers.push(EuropeanaProvider(europeanaKey));
   const smithsonianKey = env.GALLERY_SMITHSONIAN_API_KEY?.trim();
   if (smithsonianKey) providers.push(smithsonianProvider(smithsonianKey));
+  providers.push(japanSearchProvider());
+  if (env.PIXOVUE_GALLERY_NDL_ENABLED === "true") providers.push(ndlProvider());
   return providers;
 }

@@ -34,12 +34,13 @@ inline void header(Canvas& c,int page) {
 
 inline void menu(Canvas& c) {
   c.text(80,121,20,"主表示で詳細　余白で一時停止　左右スワイプで移動　ダブルタップで時計　長押しで設定",muted);
-  for(int i=0;i<int(settings_navigation::kPageOrder.size());++i){
-    const int x=56+(i%2)*600,y=145+(i/2)*74;
-    panel(c,x,y,568,60,surface);
-    c.text(x+24,y+40,25,titles[settings_navigation::menuPageAt(i)],ink);
-    c.line({x+529,y+20},{x+538,y+30},home::info,3);
-    c.line({x+538,y+30},{x+529,y+40},home::info,3);
+  for(size_t i=0;i<settings_navigation::kPageOrder.size();++i){
+    const auto tile=settings_navigation::menuTile(i);
+    panel(c,tile.x,tile.y,tile.w,tile.h,surface);
+    c.text(tile.x+24,tile.y+39,25,titles[settings_navigation::menuPageAt(i)],ink);
+    const int arrow=tile.x+tile.w-39;
+    c.line({arrow,tile.y+20},{arrow+9,tile.y+30},home::info,3);
+    c.line({arrow+9,tile.y+30},{arrow,tile.y+40},home::info,3);
   }
 }
 
@@ -119,7 +120,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
     } else if(settingsPage_==13){
       const auto& g=draft_.gallery;
       constexpr const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery"};
-      constexpr const char* modes[]={"Museum View","Immersive View","Curator View","Historical View"};
+      constexpr const char* modes[]={"美術館","没入","作品解説","歴史資料"};
       constexpr uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
       constexpr const char* intervalNames[]={"1 分","5 分","15 分","30 分","1 時間","3 時間","24 時間"};
       const auto bounded=[](unsigned value,unsigned count){return value<count?value:0;};

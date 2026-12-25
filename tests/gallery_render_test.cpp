@@ -18,12 +18,14 @@ template <size_t N> static void copyText(char (&output)[N],const char* value) {
 struct GalleryCanvas final : Canvas {
   struct ImageCall { int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0; };
   struct TextCall { int x=0,y=0,px=0; std::string text; };
+  struct RectCall { int x=0,y=0,w=0,h=0; };
   int rectCount=0;
   ImageCall image{};
   bool imageDrawn=false;
   std::vector<TextCall> texts;
+  std::vector<RectCall> rects;
   void fill(Color) override {}
-  void rect(int,int,int,int,Color) override { ++rectCount; }
+  void rect(int x,int y,int w,int h,Color) override { ++rectCount;rects.push_back({x,y,w,h}); }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
   void text(int x,int y,int px,std::string_view text,Color,bool,bool) override {
@@ -34,6 +36,10 @@ struct GalleryCanvas final : Canvas {
     image={x,y,w,h,sourceW,sourceH};imageDrawn=true;return true;
   }
 };
+
+static bool hasText(const GalleryCanvas& canvas,std::string_view value) {
+  return std::any_of(canvas.texts.begin(),canvas.texts.end(),[&](const auto& text){return text.text.find(value)!=std::string::npos;});
+}
 
 static gallery::Image makeImage(const char* id,int width,int height) {
   const size_t bytes=size_t(width)*height*2;
@@ -72,7 +78,13 @@ int main() {
     assert(canvas.imageDrawn&&canvas.image.sourceW==1200&&canvas.image.sourceH==600);
     assert(std::abs(double(canvas.image.w)/canvas.image.h-double(canvas.image.sourceW)/canvas.image.sourceH)<0.01);
     assert(canvas.image.x>=0&&canvas.image.y>=0&&canvas.image.x+canvas.image.w<=1280&&canvas.image.y+canvas.image.h<=800);
-    assert(canvas.rectCount>=3&&!canvas.texts.empty());
+    assert(canvas.rectCount>=1&&!canvas.texts.empty());
+    assert(!hasText(canvas,"Gallery")&&!hasText(canvas,"Museum View")&&!hasText(canvas,"Immersive View")&&
+           !hasText(canvas,"Curator View")&&!hasText(canvas,"Historical View"));
+    for(const auto& text:canvas.texts)assert(text.y>=48||text.text=="12:34");
+    assert(!hasText(canvas,"お気に入り")&&!hasText(canvas,"履歴")&&!hasText(canvas,"企画展")&&
+           !hasText(canvas,"作品を固定")&&!hasText(canvas,"今後非表示")&&!hasText(canvas,"前の作品")&&
+           !hasText(canvas,"次の作品")&&!hasText(canvas,"作品詳細"));
     if(mode==GalleryViewMode::Curator)
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="AI生成の解説";}));
     if(mode==GalleryViewMode::Historical)
@@ -94,8 +106,36 @@ int main() {
   assert(std::any_of(unavailable.texts.begin(),unavailable.texts.end(),[](const auto& t){return t.text.find("作品を読み込み中")!=std::string::npos;}));
   GalleryCanvas detail;
   gallery::render(detail,&data,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true);
-  assert(std::any_of(detail.texts.begin(),detail.texts.end(),[](const auto& t){return t.text=="PIXOVUE  /  GALLERY  /  作品詳細";}));
-  assert(std::any_of(detail.texts.begin(),detail.texts.end(),[](const auto& t){return t.text.find("所蔵機関の原典")!=std::string::npos;}));
-  assert(detail.rectCount>=3);
-  std::cout<<"gallery layouts, image bounds, and detail rendering passed\n";
+  assert(hasText(detail,"作品名")&&hasText(detail,"作者・制作年")&&hasText(detail,"ライセンス"));
+  assert(hasText(detail,"お気に入")&&hasText(detail,"作品を固定")&&hasText(detail,"今後非表示"));
+  assert(hasText(detail,"企画展を選ぶ")&&hasText(detail,"履歴")&&hasText(detail,"前の作品")&&
+         hasText(detail,"次の作品")&&hasText(detail,"閉じる"));
+  assert(!hasText(detail,"PIXOVUE")&&!hasText(detail,"GALLERY"));
+  const auto curator=std::find_if(detail.texts.begin(),detail.texts.end(),[](const auto& t){return t.text=="Example Artist  ·  1899";});
+  assert(curator!=detail.texts.end());
+  int lastTitleY=-1;for(const auto& text:detail.texts)if(text.y>=190&&text.y<330&&text.text.find("title")!=std::string::npos)lastTitleY=std::max(lastTitleY,text.y);
+  if(lastTitleY>=0)assert(curator->y>lastTitleY);
+  GalleryData longTitleData=data;
+  copyText(longTitleData.artworks[0].titleJa,"日本語タイトルが長い作品名のレイアウト確認用合成文字列です東京富士美術館収蔵作品");
+  GalleryCanvas longCurator;
+  gallery::render(longCurator,&longTitleData,0,&landscape,GalleryViewMode::Curator,false,"");
+  const auto makerLine=std::find_if(longCurator.texts.begin(),longCurator.texts.end(),[](const auto& t){return t.text.find("Example Artist")!=std::string::npos;});
+  assert(makerLine!=longCurator.texts.end());
+  int lastCuratorTitleY=-1;
+  for(const auto& text:longCurator.texts)
+    if(text.y>=101&&text.y<220&&text.text.find("日本語")!=std::string::npos)lastCuratorTitleY=std::max(lastCuratorTitleY,text.y);
+  assert(lastCuratorTitleY>0&&makerLine->y>lastCuratorTitleY);
+  auto overlaps=[](gallery::ButtonBounds a,gallery::ButtonBounds b){return a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;};
+  assert(!overlaps(gallery::exhibitionButton,gallery::favoritesFilterButton));
+  assert(!overlaps(gallery::favoritesFilterButton,gallery::historyFilterButton));
+  assert(!overlaps(gallery::historyFilterButton,gallery::actionBounds[0]));
+  assert(!overlaps(gallery::actionBounds[0],gallery::actionBounds[1]));
+  assert(!overlaps(gallery::actionBounds[1],gallery::actionBounds[2]));
+  assert(!overlaps(gallery::closeDetailButton,gallery::previousButton));
+
+  GalleryCanvas emptyDetail;
+  gallery::render(emptyDetail,nullptr,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,false,true,true,{},true);
+  assert(!emptyDetail.imageDrawn&&hasText(emptyDetail,"表示できる作品がありません"));
+  assert(hasText(emptyDetail,"全作品")&&hasText(emptyDetail,"カタログ")&&hasText(emptyDetail,"閉じる"));
+  std::cout<<"gallery layouts, no-main-controls, detail actions, and empty-filter recovery passed\n";
 }

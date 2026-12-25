@@ -117,20 +117,22 @@ export async function downloadGalleryImage(url:string,hosts:readonly string[],fe
 }
 
 export async function cacheArtworkImage(db:D1Database,bucket:R2Bucket,provider:GalleryProvider,
-                                        artwork:GalleryCandidate,now:Date,fetcher:typeof fetch,softwareJpeg=false):Promise<ArtImage|null>{
+                                        artwork:GalleryCandidate,now:Date,fetcher:typeof fetch,
+                                        options:{softwareJpeg?:boolean;expectedId?:string}={}):Promise<ArtImage|null>{
   const time=Math.floor(now.getTime()/1000);
   const source=await sha256Hex(new TextEncoder().encode([provider.id,artwork.image.url,artwork.rights?.url].join('\n')));
   const previous=await db.prepare(
     'SELECT a.id,a.object_key,a.width,a.height,a.size,a.expires_at FROM gallery_asset_sources s JOIN gallery_assets a ON a.id=s.asset_id WHERE s.source_key=?1 AND a.expires_at>?2',
   ).bind(source,time+86400).first<StoredImage>();
-  if(previous){
+  if(previous&&(!options.expectedId||previous.id===options.expectedId)){
     const cached=await bucket.head(previous.object_key);
     if(cached?.size===previous.size&&cached.customMetadata?.hash===previous.id&&cached.httpMetadata?.contentType==='image/jpeg')
       return {id:previous.id,width:previous.width,height:previous.height};
   }
-  const downloaded=await downloadGalleryImage(artwork.image.url,provider.imageHosts,fetcher,softwareJpeg);
+  const downloaded=await downloadGalleryImage(artwork.image.url,provider.imageHosts,fetcher,options.softwareJpeg);
   if(!downloaded)return null;
   const id=await sha256Hex(downloaded.bytes);
+  if(options.expectedId&&id!==options.expectedId)return null;
   const expires=time+assetLifetime;
   const existing=await db.prepare('SELECT object_key,expires_at FROM gallery_assets WHERE id=?1').bind(id).first<Pick<StoredImage,'object_key'|'expires_at'>>();
   const current=existing&&existing.expires_at>time+86400?await bucket.head(existing.object_key):null;

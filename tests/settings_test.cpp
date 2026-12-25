@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -179,6 +180,22 @@ int main() {
   assert(afterRollback.smartRotation.outdoorForecastThreshold==31);
   assert(!afterRollback.daily.transitAutoRegion&&!strcmp(afterRollback.daily.transitFixedRegion,"13"));
   assert(!afterRollback.daily.fuelAutoPrefecture&&!strcmp(afterRollback.daily.fuelFixedPrefecture,"47"));
+  Settings largeMigrated=afterRollback;
+  largeMigrated.daily.favoriteRouteCount=8;
+  for(size_t i=0;i<largeMigrated.daily.favoriteRouteCount;++i){
+    std::memset(largeMigrated.daily.favoriteRouteIds[i],static_cast<int>('a'+i),sizeof(largeMigrated.daily.favoriteRouteIds[i])-1);
+    largeMigrated.daily.favoriteRouteIds[i][sizeof(largeMigrated.daily.favoriteRouteIds[i])-1]='\0';
+  }
+  std::memset(largeMigrated.daily.costSeriesId,'x',sizeof(largeMigrated.daily.costSeriesId)-1);
+  largeMigrated.daily.costSeriesId[sizeof(largeMigrated.daily.costSeriesId)-1]='\0';
+  JsonDocument largeFullDoc;encodeSettings(largeMigrated,largeFullDoc);std::string largeFullJson;serializeJson(largeFullDoc,largeFullJson);
+  assert(largeFullJson.size()>4096&&valid(largeMigrated));
+  assert(store.save(largeMigrated));
+  assert(Preferences::values["pixovue/xa"].size()<=4096);
+  const Settings largeRestored=store.load();
+  assert(largeRestored.gallery.enabled&&largeRestored.gallery.theme==largeMigrated.gallery.theme);
+  assert(largeRestored.daily.favoriteRouteCount==8&&!strcmp(largeRestored.daily.favoriteRouteIds[7],largeMigrated.daily.favoriteRouteIds[7]));
+  assert(!strcmp(largeRestored.daily.costSeriesId,largeMigrated.daily.costSeriesId));
   size_t pixovueBytes=0;for(const auto& entry:Preferences::values)if(entry.first.rfind("pixovue/",0)==0)pixovueBytes+=entry.second.size();
   assert(pixovueBytes<20480);
   Preferences common;

@@ -26,13 +26,19 @@ namespace settings_navigation {
 inline constexpr int kMenuPage=12;
 inline constexpr std::array<int,13> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,7};
 constexpr int menuPageAt(size_t index){return index<kPageOrder.size()?kPageOrder[index]:-1;}
+struct MenuTile {int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;}};
+constexpr MenuTile menuTile(size_t index){
+  if(index>=kPageOrder.size())return {};
+  const bool lastUnpaired=index+1==kPageOrder.size()&&index%2==0;
+  return {56+int(index%2)*600,145+int(index/2)*74,lastUnpaired?1168:568,60};
+}
 constexpr int menuItemAt(int x,int y){
   if(y<145)return -1;
   const int row=(y-145)/74;
-  if(row>=7||((y-145)%74)>=60||x<56)return -1;
-  const int col=(x-56)/600;
-  if(col<0||col>1||x>=56+col*600+568)return -1;
-  return row*2+col;
+  const auto left=static_cast<size_t>(row)*2;
+  if(menuTile(left).contains(x,y))return static_cast<int>(left);
+  if(menuTile(left+1).contains(x,y))return static_cast<int>(left+1);
+  return -1;
 }
 inline constexpr int kRowsPerPage=(kRotationCount+1)/2;
 constexpr int rotationRowHeight(int height){

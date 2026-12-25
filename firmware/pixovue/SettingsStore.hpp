@@ -190,8 +190,16 @@ inline void encodeLegacySettings(const Settings& s, JsonDocument& d) {
   d.remove("dailyRotationExtensions");
   d.remove("dailyRotationOrder");
 }
+inline void encodeExtendedSettings(const Settings& s, JsonDocument& d) {
+  encodeSettings(s, d);
+  // Keep the extension slot limited to fields an older firmware cannot use.
+  d.remove("schemaVersion");d.remove("locale");d.remove("timeZone");d.remove("theme");d.remove("motion");
+  d.remove("renderQuality");d.remove("dithering");d.remove("brightnessPct");d.remove("transitionMs");d.remove("resumeAfterSec");
+  d.remove("rotation");d.remove("rotationExtensions");d.remove("night");d.remove("chime");d.remove("privacy");d.remove("disaster");
+  d["settingsStoreVersion"] = 2;
+}
 inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
-  if (!bytes || !length || length > 4096) return false;
+  if (!bytes || !length || length > 8192) return false;
   JsonDocument d;
   if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
   Settings s;
@@ -489,16 +497,35 @@ class SettingsStore {
     const uint32_t baseHash=hashBytes(bytes,baseSize);
     if(p.getUInt(extensionHashKey(slot),0)!=baseHash)return false;
     const size_t fullSize=p.getBytesLength(extensionKey(slot));
-    if(!fullSize||fullSize>kFullMaxBytes)return false;
-    return p.getBytes(extensionKey(slot),bytes,fullSize)==fullSize&&decodeSettings(bytes,fullSize,output);
+    if(!fullSize||fullSize>kFullMaxBytes||p.getBytes(extensionKey(slot),bytes,fullSize)!=fullSize)return false;
+    JsonDocument extension;
+    if(deserializeJson(extension,bytes,fullSize,DeserializationOption::NestingLimit(5)))return false;
+    if(extension["settingsStoreVersion"].as<uint8_t>()!=2)return decodeSettings(bytes,fullSize,output);
+    if(p.getBytes(baseKey,bytes,baseSize)!=baseSize)return false;
+    JsonDocument merged;
+    if(deserializeJson(merged,bytes,baseSize,DeserializationOption::NestingLimit(5)))return false;
+    for(JsonPairConst pair:extension.as<JsonObjectConst>()){
+      if(pair.key()=="settingsStoreVersion")continue;
+      merged[pair.key()].set(pair.value());
+    }
+    const size_t mergedSize=measureJson(merged);
+    if(!mergedSize||mergedSize>8192)return false;
+    ByteBuffer mergedBytes(static_cast<char*>(std::calloc(mergedSize+1,1)),&std::free);
+    if(!mergedBytes||serializeJson(merged,mergedBytes.get(),mergedSize+1)!=mergedSize)return false;
+    return decodeSettings(mergedBytes.get(),mergedSize,output);
   }
   static void mergeExtensions(Settings& destination,const Settings& source){
     destination.smartRotation=source.smartRotation;
     destination.daily=source.daily;
-    for(auto& row:destination.rotation)if(static_cast<unsigned>(row.id)>=17){
-      const auto match=std::find_if(source.rotation.begin(),source.rotation.end(),[&](const RotationEntry& candidate){return candidate.id==row.id;});
-      if(match!=source.rotation.end())row=*match;
+    destination.gallery=source.gallery;
+    std::array<RotationEntry,kRotationCount> ordered{};
+    for(size_t i=0;i<source.rotation.size();++i){
+      const auto& sourceRow=source.rotation[i];
+      const auto match=std::find_if(destination.rotation.begin(),destination.rotation.end(),[&](const RotationEntry& candidate){return candidate.id==sourceRow.id;});
+      if(match==destination.rotation.end())return;
+      ordered[i]=static_cast<unsigned>(sourceRow.id)>=17?sourceRow:*match;
     }
+    destination.rotation=ordered;
   }
 
  public:
@@ -542,7 +569,7 @@ class SettingsStore {
   }
   bool save(const Settings& s) {
     if (!valid(s)) return false;
-    JsonDocument fullDoc;encodeSettings(s,fullDoc);
+    JsonDocument fullDoc;encodeExtendedSettings(s,fullDoc);
     ByteBuffer fullBytes(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
     ByteBuffer legacyBytes(static_cast<char*>(std::calloc(kLegacyMaxBytes+1,1)),&std::free);
     ByteBuffer verify(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
@@ -559,11 +586,13 @@ class SettingsStore {
     const auto target = active == 1 ? 2 : 1;
     const char* key=target==1?"a":"b";const char* extKey=extensionKey(target);const char* hashKey=extensionHashKey(target);
     bool ok=p.putBytes(extKey,fullBytes.get(),fullLength)==fullLength&&p.getBytesLength(extKey)==fullLength;
-    Settings verifyFull,verifyLegacy;
-    if(ok)ok=p.getBytes(extKey,verify.get(),fullLength)==fullLength&&hashBytes(verify.get(),fullLength)==hashBytes(fullBytes.get(),fullLength)&&decodeSettings(verify.get(),fullLength,verifyFull);
+    Settings verifyExtended,verifyLegacy;
+    if(ok)ok=p.getBytes(extKey,verify.get(),fullLength)==fullLength&&hashBytes(verify.get(),fullLength)==hashBytes(fullBytes.get(),fullLength);
+    if(ok){JsonDocument verifyExtension;ok=!deserializeJson(verifyExtension,verify.get(),fullLength,DeserializationOption::NestingLimit(5))&&verifyExtension["settingsStoreVersion"].as<uint8_t>()==2;}
     if(ok)ok=p.putUInt(hashKey,legacyHash)==sizeof(uint32_t)&&p.getUInt(hashKey,0)==legacyHash;
     if(ok)ok=p.putBytes(key,legacyBytes.get(),legacyLength)==legacyLength&&p.getBytesLength(key)==legacyLength;
     if(ok)ok=p.getBytes(key,verify.get(),legacyLength)==legacyLength&&hashBytes(verify.get(),legacyLength)==legacyHash&&decodeSettings(verify.get(),legacyLength,verifyLegacy);
+    if(ok)ok=readExtended(p,target,key,verifyExtended)&&valid(verifyExtended);
     if(ok)ok=p.putUChar("active",target)==1;
     p.end();
     return ok;

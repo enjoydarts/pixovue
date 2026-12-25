@@ -10,6 +10,7 @@ import {decodeGalleryLocalization,localizeArtwork} from '../src/gallery/localize
 import {galleryUrl,openRights,selectArtwork,type GalleryCandidate} from '../src/gallery/model.ts';
 import {gallerySourceQr} from '../src/gallery/qr.ts';
 import {exhibitions,gallerySelection,readGallery} from '../src/gallery/service.ts';
+import {pruneGalleryWorkSources,restoreGalleryWork,saveGalleryWork} from '../src/gallery/work-sources.ts';
 
 const now=new Date('2026-12-25T00:00:00Z');
 const fixture=galleryFixture(now);
@@ -19,7 +20,7 @@ async function sample(index=0){
 }
 function storage(){
   const sqlite=new DatabaseSync(':memory:');
-  for(const migration of ['0017_scene_scoped_cache.sql','0018_gallery.sql'])
+  for(const migration of ['0017_scene_scoped_cache.sql','0018_gallery.sql','0019_gallery_work_sources.sql'])
     sqlite.exec(readFileSync(new URL('../migrations/'+migration,import.meta.url),'utf8'));
   const db={
     prepare(sql:string){
@@ -84,7 +85,12 @@ test('deduplicates equivalent works across providers, balances providers, valida
     {id:'snow',title:'冬の風景',theme:'fine-art',start:'2026-12-24',end:'2027-01-12'},
     {id:'closed',title:'旧展示',theme:'fine-art',end:'2026-12-24'},
   ]),now).map(x=>x.id),['snow']);
-  assert.equal(decodeGalleryLocalization({response:'{"titleJa":"日本語","unexpected":"secret"}'}),null);
+  assert.deepEqual(decodeGalleryLocalization({response:'{"titleJa":"日本語","unexpected":"secret"}'}),{
+    titleJa:'日本語',creatorJa:undefined,descriptionJa:undefined,
+  });
+  assert.deepEqual(decodeGalleryLocalization({choices:[{message:{content:'{"title":"青の研究","creator":"Synthetic Artist","institution":"Synthetic Museum"}'}}]}),{
+    titleJa:'青の研究',creatorJa:undefined,descriptionJa:undefined,
+  });
   assert.deepEqual(decodeGalleryLocalization({response:'{"titleJa":"作品名","creatorJa":null}'}),{
     titleJa:'作品名',creatorJa:undefined,descriptionJa:undefined,
   });
@@ -193,6 +199,9 @@ test('imports eligible work, caches catalog and pinned lookup, and isolates prov
   const work=(await readGallery(env,detail,now,fetcher)).payload as typeof fixture.payload;
   assert.ok(work?.artworks[0]?.qr);
   assert.equal(calls,oldCalls);
+  const translated=await readGallery({...env,GALLERY_AI_MONTHLY_CENTS:'2000',GALLERY_AI:{run:async()=>
+    ({choices:[{message:{content:'{"titleJa":"合成の風景"}'}}]})}},detail,now,fetcher);
+  assert.equal((translated.payload as typeof fixture.payload)?.artworks[0]?.titleJa,'合成の風景');
   assert.equal(sqlite.prepare("SELECT failures FROM gallery_provider_status WHERE provider='met'").get()?.failures,1);
   const mixed=gallerySelection(new URLSearchParams('theme=mixed&providers=aic,met'))!;
   const failedProviders:typeof fetch=async()=>new Response(null,{status:503});
@@ -200,9 +209,51 @@ test('imports eligible work, caches catalog and pinned lookup, and isolates prov
   const cached=warm.payload as typeof fixture.payload;
   assert.equal(warm.status,'partial');
   assert.deepEqual(cached?.artworks.map(art=>art.id),[payload!.artworks[0]!.id]);
-  await pruneGalleryAssets(db,bucket,new Date(now.getTime()+16*86400_000));
+  const expired=new Date(now.getTime()+16*86400_000);
+  await pruneGalleryAssets(db,bucket,expired);
   assert.equal(objects.size,0);
-  assert.equal((await readGallery(env,pinned,new Date(now.getTime()+16*86400_000),fetcher)).status,'unavailable');
+  const callsBeforeRestore=calls;
+  const restored=(await readGallery(env,pinned,expired,fetcher)).payload as typeof fixture.payload;
+  assert.equal(restored?.artworks[0]?.id,payload!.artworks[0]!.id);
+  assert.equal(restored?.artworks[0]?.image.id,payload!.artworks[0]!.image.id);
+  assert.equal(objects.size,1);
+  assert.equal(calls,callsBeforeRestore+1);
+  assert.ok((await readGallery(env,detail,expired,fetcher)).payload);
+  assert.equal(calls,callsBeforeRestore+1);
+});
+
+test('backs off recovery, rejects a changed image, and prunes older work sources',async()=>{
+  const {db,sqlite,bucket,objects}=storage();
+  const bytes=await sample();
+  const replacement=await sample(1);
+  const provider={id:'aic',imageHosts:['example.org'],search:async()=>[]};
+  const original=candidate('aic','101');
+  const response=(jpeg:Uint8Array<ArrayBuffer>)=>new Response(jpeg,{headers:{'Content-Type':'image/jpeg'}});
+  const image=await cacheArtworkImage(db,bucket,provider,original,now,async()=>response(bytes));
+  assert.ok(image);
+  const id='f'.repeat(64);
+  await saveGalleryWork(db,{...original,id,image,fetchedAt:now.toISOString()},original,now);
+  const expired=new Date(now.getTime()+16*86400_000);
+  await pruneGalleryAssets(db,bucket,expired);
+  let calls=0;
+  const fetchChanged:typeof fetch=async()=>{calls++;return response(replacement);};
+  assert.equal(await restoreGalleryWork(db,bucket,id,[],expired,fetchChanged,false),null);
+  const concurrent=await Promise.all([
+    restoreGalleryWork(db,bucket,id,[provider],expired,fetchChanged,false),
+    restoreGalleryWork(db,bucket,id,[provider],expired,fetchChanged,false),
+  ]);
+  assert.deepEqual(concurrent,[null,null]);
+  assert.equal(calls,1);
+  assert.equal(objects.size,0);
+  assert.equal(await restoreGalleryWork(db,bucket,id,[provider],new Date(expired.getTime()+1_000),fetchChanged,false),null);
+  assert.equal(calls,1);
+  const retry=new Date(expired.getTime()+61_000);
+  const day=retry.toISOString().slice(0,10);
+  sqlite.prepare('UPDATE gallery_restore_budget SET attempts=24 WHERE day=?').run(day);
+  assert.equal(await restoreGalleryWork(db,bucket,id,[provider],retry,fetchChanged,false),null);
+  assert.equal(calls,1);
+  await pruneGalleryWorkSources(db,new Date(now.getTime()+181*86400_000));
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS total FROM gallery_work_sources').get()?.total,0);
 });
 
 test('retries shared R2 cleanup after a failed publication or an expired object deletion',async()=>{

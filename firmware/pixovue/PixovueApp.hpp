@@ -1339,13 +1339,19 @@ class App {
              size_t(outputBytes)<=2048000&&size_t(outputBytes)>=size_t(header.width)*header.height*2;
     auto* pixels=ok?static_cast<uint8_t*>(heap_caps_aligned_alloc(16,size_t(outputBytes),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):nullptr;
     if(ok&&!pixels)ok=false;
-    if(ok){io.inbuf=const_cast<uint8_t*>(jpeg);io.inbuf_len=static_cast<int>(jpegBytes);io.outbuf=pixels;
+    if(ok){io.outbuf=pixels;
       ok=jpeg_dec_process(decoder,&io)==JPEG_ERR_OK&&io.out_size>=int(size_t(header.width)*header.height*2);}
     jpeg_dec_close(decoder);
     if(!ok){if(pixels)heap_caps_free(pixels);return false;}
     image.pixels=std::shared_ptr<const uint8_t>(pixels,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
     image.bytes=size_t(header.width)*header.height*2;image.width=header.width;image.height=header.height;
     strlcpy(image.id,artwork.imageId,sizeof(image.id));return true;
+  }
+  void closeGalleryDetailLocked() {
+    galleryDetailOpen_=false;
+    galleryDetailLoaded_=false;
+    galleryDetailRequestId_[0]='\0';
+    galleryDetailData_.reset();
   }
   bool refreshGallery(const AmbientEndpoint& endpoint,uint32_t generation,uint8_t* body,uint32_t& failures,bool metadataDue,
                       uint32_t& detailRetryAt,uint32_t& detailFailures,uint32_t& imageRetryAt,uint32_t& imageFailures,
@@ -4660,67 +4666,77 @@ class App {
         changeSettings(touch.x, touch.y, now);
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
-      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&settings_.gallery.viewMode==GalleryViewMode::Immersive&&touchTravel_<24&&now-downAt_<800&&touch.y>=28&&touch.y<70&&touch.x>=1080&&touch.x<1232){
+      } else if(touchScene==SceneId::Gallery&&!galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&
+                touchTravel_<24&&now-downAt_<800&&touch.y>=48&&touch.y<796){
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
-        if(current){galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));++galleryRevision_;++shared_.revision;}
+        galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();galleryDetailRequestId_[0]='\0';
+        if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
+        ++galleryRevision_;++shared_.revision;
         xSemaphoreGive(lock_);dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
-                settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=28&&touch.y<70&&touch.x>=520&&touch.x<1030){
-        char id[97]{};bool actionOk=false;const int action=(touch.x-520)/130;
+      } else if(const int action=gallery::workActionAt(touch.x,touch.y);
+                touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&
+                touchTravel_<24&&now-downAt_<800&&action>=0&&action<3){
+        char id[97]{};bool actionOk=false;
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
-        if(current){strlcpy(id,current->id,sizeof(id));
+        if(current&&!galleryBrowseEmpty_){strlcpy(id,current->id,sizeof(id));
           if(action==0){actionOk=galleryToggleFavorite(galleryLibrary_,id);
             if(actionOk&&galleryLibrary_.favoritesOnly){bool found=false;if(galleryIsFavorite(galleryLibrary_,id)){strlcpy(galleryBrowseArtworkId_,id,sizeof(galleryBrowseArtworkId_));found=true;}
               else for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}
               galleryBrowseEmpty_=!found;++gallerySettingsRevision_;}}
           else if(action==1){if(galleryLibrary_.pinnedArtworkId[0]&&!strcmp(galleryLibrary_.pinnedArtworkId,id))galleryUnpinArtwork(galleryLibrary_);else galleryPinArtwork(galleryLibrary_,id);actionOk=true;}
-          else if(action==2){if(galleryIsHidden(galleryLibrary_,id))galleryUnhideArtwork(galleryLibrary_,id);else actionOk=galleryHideArtwork(galleryLibrary_,id);}
-          else{galleryDetailOpen_=!galleryDetailOpen_;galleryDetailLoaded_=false;galleryDetailData_.reset();
-            if(galleryDetailOpen_)strlcpy(galleryDetailRequestId_,id,sizeof(galleryDetailRequestId_));else galleryDetailRequestId_[0]='\0';actionOk=true;}}
-        if(id[0]&&actionOk){if(action<3)markGalleryLibraryDirtyLocked();++galleryRevision_;++shared_.revision;}
+          else if(galleryIsHidden(galleryLibrary_,id)){galleryUnhideArtwork(galleryLibrary_,id);actionOk=true;}
+          else if((actionOk=galleryHideArtwork(galleryLibrary_,id))){
+            if(!strcmp(galleryLibrary_.pinnedArtworkId,id))galleryUnpinArtwork(galleryLibrary_);
+            galleryBrowseArtworkId_[0]='\0';galleryBrowseEmpty_=false;galleryBrowsingHistory_=false;
+            galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
+          }}
+        if(id[0]&&actionOk){markGalleryLibraryDirtyLocked();++galleryRevision_;++shared_.revision;}
         xSemaphoreGive(lock_);
-        if(id[0]&&action==1&&actionOk)++gallerySettingsRevision_;
+        if(id[0]&&action!=0&&actionOk)++gallerySettingsRevision_;
 
         if(id[0])editNotice_=actionOk?"Gallery変更を保存しています":"登録上限です";
         dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&touch.y>=675&&touch.y<730&&touch.x>=1030&&touch.x<1190){
-        xSemaphoreTake(lock_,portMAX_DELAY);galleryDetailOpen_=false;galleryDetailLoaded_=false;galleryDetailRequestId_[0]='\0';galleryDetailData_.reset();xSemaphoreGive(lock_);dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=68&&touch.y<96&&touch.x>=64&&touch.x<455){
+      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&gallery::closeDetailButton.contains(touch.x,touch.y)){
+        xSemaphoreTake(lock_,portMAX_DELAY);closeGalleryDetailLocked();xSemaphoreGive(lock_);dirty_=true;
+      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&gallery::exhibitionButton.contains(touch.x,touch.y)){
         xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_&&galleryPublished_->exhibitionCount){size_t selected=galleryPublished_->exhibitionCount;
           for(size_t i=0;i<galleryPublished_->exhibitionCount;++i)if(!strcmp(galleryLibrary_.exhibitionId,galleryPublished_->exhibitions[i].id)){selected=i;break;}
           selected=(selected+1)%galleryPublished_->exhibitionCount;gallerySetExhibition(galleryLibrary_,galleryPublished_->exhibitions[selected].id);galleryBrowseEmpty_=false;galleryLibrary_.favoritesOnly=false;galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';markGalleryLibraryDirtyLocked();
-          galleryPendingData_.reset();galleryHasPendingSelection_=false;}
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();}
         xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&settings_.gallery.viewMode!=GalleryViewMode::Immersive&&touch.y>=68&&touch.y<96&&touch.x>=520&&touch.x<817){
+      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
+                (gallery::favoritesFilterButton.contains(touch.x,touch.y)||gallery::historyFilterButton.contains(touch.x,touch.y))){
         xSemaphoreTake(lock_,portMAX_DELAY);
         galleryBrowseEmpty_=false;
-        if(touch.x<680){gallerySetFavoritesOnly(galleryLibrary_,!galleryLibrary_.favoritesOnly);galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
+        if(gallery::favoritesFilterButton.contains(touch.x,touch.y)){gallerySetFavoritesOnly(galleryLibrary_,!galleryLibrary_.favoritesOnly);galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
           if(galleryLibrary_.favoritesOnly){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}}
         else{galleryBrowsingHistory_=!galleryBrowsingHistory_;if(galleryBrowsingHistory_){galleryLibrary_.favoritesOnly=false;bool found=false;for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[i].artworkId)){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[i].artworkId,sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}else galleryBrowseArtworkId_[0]='\0';}
-        markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;
+        markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
         xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&!settingsOpen_&&!diagnosticOpen_&&
-                touchTravel_<24&&now-downAt_<800&&touch.y>=735&&touch.y<795&&touch.x>=858&&touch.x<1216&&!galleryDetailOpen_){
+      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
+                (gallery::previousButton.contains(touch.x,touch.y)||gallery::nextButton.contains(touch.x,touch.y))){
+        const bool previous=gallery::previousButton.contains(touch.x,touch.y);
         xSemaphoreTake(lock_,portMAX_DELAY);
         if(galleryBrowsingHistory_&&galleryLibrary_.historyCount){size_t current=galleryLibrary_.historyCount;
           for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!strcmp(galleryLibrary_.history[i].artworkId,galleryBrowseArtworkId_)){current=i;break;}
           if(current==galleryLibrary_.historyCount){current=0;}
           const size_t n=galleryLibrary_.historyCount;size_t target=current;bool found=false;
-          for(size_t step=1;step<=n;++step){const size_t candidate=touch.x<1008?(current+n-(step%n))%n:(current+step)%n;
+          for(size_t step=1;step<=n;++step){const size_t candidate=previous?(current+n-(step%n))%n:(current+step)%n;
             if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[candidate].artworkId)){target=candidate;found=true;break;}}
           galleryBrowseEmpty_=!found;if(found)strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[target].artworkId,sizeof(galleryBrowseArtworkId_));else galleryBrowseArtworkId_[0]='\0';
-          galleryPendingData_.reset();galleryHasPendingSelection_=false;++gallerySettingsRevision_;
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();++gallerySettingsRevision_;
         }else if(galleryLibrary_.favoritesOnly&&galleryLibrary_.favoriteCount){size_t current=galleryLibrary_.favoriteCount;
           for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!strcmp(galleryLibrary_.favoriteArtworkIds[i],galleryBrowseArtworkId_)){current=i;break;}
           if(current==galleryLibrary_.favoriteCount){current=0;}
           const size_t n=galleryLibrary_.favoriteCount;size_t target=current;bool found=false;
-          for(size_t step=1;step<=n;++step){const size_t candidate=touch.x<1008?(current+n-(step%n))%n:(current+step)%n;
+          for(size_t step=1;step<=n;++step){const size_t candidate=previous?(current+n-(step%n))%n:(current+step)%n;
             if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[candidate])){target=candidate;found=true;break;}}
           galleryBrowseEmpty_=!found;if(found)strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[target],sizeof(galleryBrowseArtworkId_));else galleryBrowseArtworkId_[0]='\0';
-          galleryPendingData_.reset();galleryHasPendingSelection_=false;++gallerySettingsRevision_;
+          galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();++gallerySettingsRevision_;
         }else if(galleryPublished_&&galleryPublished_->count>1&&!galleryLibrary_.pinnedArtworkId[0]){
           const size_t base=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
-          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,base,touch.x<1008?-1:1,static_cast<uint32_t>(time(nullptr)));
+          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,base,previous?-1:1,static_cast<uint32_t>(time(nullptr)));
+          closeGalleryDetailLocked();
           galleryHasPendingSelection_=true;++galleryRevision_;++shared_.revision;galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
         }
         xSemaphoreGive(lock_);dirty_=true;

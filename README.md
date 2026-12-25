@@ -9,7 +9,7 @@ Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) reports **2.11.0**. Build the current source locally or use its CI artifacts. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware source:** [`VERSION`](VERSION) identifies the version built from this source. Tagged GitHub releases publish downloadable OTA packages.
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 

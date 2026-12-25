@@ -9,6 +9,7 @@ import {
 import { galleryProviders } from './providers.ts';
 import { localizeArtwork, type GalleryLocalizationEnv } from './localize.ts';
 import { galleryDetailArtwork } from './qr.ts';
+import { restoreGalleryWork, saveGalleryWork } from './work-sources.ts';
 
 export const gallerySource='gallery';
 const catalogLifetime=3600;
@@ -17,7 +18,7 @@ const maxRefreshesPerDay=28;
 
 export type GalleryEnv=GalleryLocalizationEnv&{
   DB?:D1Database; GALLERY_IMAGES?:R2Bucket; PIXOVUE_GALLERY_ENABLED?:string;
-  PIXOVUE_GALLERY_SOFTWARE_JPEG?:string;
+  PIXOVUE_GALLERY_SOFTWARE_JPEG?:string; PIXOVUE_GALLERY_NDL_ENABLED?:string;
   GALLERY_EUROPEANA_API_KEY?:string; GALLERY_SMITHSONIAN_API_KEY?:string; PIXOVUE_GALLERY_EXHIBITIONS?:string;
 };
 type Exhibition={id:string;title:string;theme:GalleryTheme;providers?:string[];start?:string;end?:string;query:Omit<GalleryQuery,'theme'|'limit'|'page'>};
@@ -136,22 +137,21 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
   const saved=new Set<string>();
   let imageAttempts=0;
   for(let start=0;start<ordered.length&&artworks.length<maxCatalogItems&&!deadline.aborted;start+=4){
-    const images=await Promise.allSettled(ordered.slice(start,start+4).map(async work=>{
+    const images=await Promise.allSettled(ordered.slice(start,start+4).map(async candidate=>{
       imageAttempts++;
-      const provider=providers.find(p=>p.id===work.provider)!;
-      const image=await cacheArtworkImage(db,bucket,provider,work,now,providerFetch,softwareJpeg);
+      const provider=providers.find(p=>p.id===candidate.provider)!;
+      const image=await cacheArtworkImage(db,bucket,provider,candidate,now,providerFetch,{softwareJpeg});
       if(!image)return null;
-      const id=await sha256Hex(new TextEncoder().encode(workKey(work)));
-      return {...work,id,image,fetchedAt:isoSeconds(now)};
+      const id=await sha256Hex(new TextEncoder().encode(workKey(candidate)));
+      return {candidate,work:{...candidate,id,image,fetchedAt:isoSeconds(now)}};
     }));
     for(const image of images){
-      if(image.status!=='fulfilled'||!image.value||saved.has(image.value.image.id))continue;
-      const work=image.value;
+      if(image.status!=='fulfilled'||!image.value)continue;
+      const {candidate,work}=image.value;
+      if(saved.has(work.image.id))continue;
       saved.add(work.image.id);
       artworks.push(work);
-      await db.prepare(
-        'INSERT INTO gallery_artworks(id,asset_id,json,saved_at) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET asset_id=excluded.asset_id,json=excluded.json,saved_at=excluded.saved_at',
-      ).bind(work.id,work.image.id,JSON.stringify(work),Math.floor(now.getTime()/1000)).run();
+      await saveGalleryWork(db,work,candidate,now);
       if(artworks.length===maxCatalogItems)break;
     }
   }
@@ -183,22 +183,34 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
 
 export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Date,fetcher:typeof fetch,
                                   defer?:(task:Promise<unknown>)=>void){
+  const startedAt=Date.now();
   const db=env.DB,bucket=env.GALLERY_IMAGES;
   if(!db||!bucket||env.PIXOVUE_GALLERY_ENABLED!=='true')return unavailable<GalleryCatalog>(gallerySource,now);
+  const softwareJpeg=env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true';
   const shows=exhibitions(env.PIXOVUE_GALLERY_EXHIBITIONS,now);
   const displayExhibitions=shows.map(({id,title})=>({id,title}));
-  const localize=async(art:GalleryArtwork)=>{
-    if(!env.GALLERY_AI)return art;
-    const read=(cacheOnly:boolean)=>localizeArtwork(db,env,art,now,selection.translate,selection.ai,cacheOnly).catch(()=>art);
-    const available=await read(true);
-    if(available===art&&defer)defer(read(false));
-    return available;
+  const localize=async(works:GalleryArtwork[])=>{
+    if(!env.GALLERY_AI||(!selection.translate&&!selection.ai))return works;
+    const translated=[...works];
+    const task=Promise.all(works.map(async(art,index)=>{
+      translated[index]=await localizeArtwork(db,env,art,now,selection.translate,selection.ai).catch(()=>art);
+    }));
+    if(defer)defer(task);
+    const waitMs=Math.max(0,Math.min(5000,17000-(Date.now()-startedAt)));
+    if(!waitMs)return works;
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    try{
+      await Promise.race([task,new Promise<void>(resolve=>{timeout=setTimeout(resolve,waitMs);})]);
+    }finally{if(timeout)clearTimeout(timeout);}
+    return [...translated];
   };
   if(selection.artwork){
     const found=await db.prepare('SELECT w.json FROM gallery_artworks w JOIN gallery_assets a ON a.id=w.asset_id WHERE w.id=?1 AND a.expires_at>?2')
       .bind(selection.artwork,Math.floor(now.getTime()/1000)).first<{json:string}>();
-    if(!found)return unavailable<GalleryCatalog>(gallerySource,now);
-    const artwork=await localize(JSON.parse(found.json) as GalleryArtwork);
+    const work=found?JSON.parse(found.json) as GalleryArtwork:
+      await restoreGalleryWork(db,bucket,selection.artwork,galleryProviders(env),now,fetcher,softwareJpeg);
+    if(!work)return unavailable<GalleryCatalog>(gallerySource,now);
+    const artwork=(await localize([work]))[0]??work;
     return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,catalogLifetime,
       {artworks:[selection.detail?galleryDetailArtwork(artwork):artwork],exhibitions:displayExhibitions});
   }
@@ -209,13 +221,11 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
   const scope=[selection.theme,providers.map(p=>p.id).sort().join(','),show?JSON.stringify(show):''].join('/');
   const scopeHash=await sha256Hex(new TextEncoder().encode(scope));
   const result=await readScopedScene(db,gallerySource,scopeHash,gallerySource,now,
-    ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true'),
+    ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,softwareJpeg),
     {maxStaleSeconds:48*3600,minimumNewScopeIntervalSeconds:10,scopeFamily:gallerySource});
   const catalog=result.payload as GalleryCatalog|null;
   if(!catalog)return displayExhibitions.length?makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,60,
     {artworks:[],exhibitions:displayExhibitions},'partial'):result;
-  const artworks=env.GALLERY_AI&&(selection.translate||selection.ai)
-    ?await Promise.all(catalog.artworks.map((art,index)=>index<2?localize(art):art))
-    :catalog.artworks;
+  const artworks=await localize(catalog.artworks);
   return {...result,payload:{artworks,exhibitions:displayExhibitions}};
 }

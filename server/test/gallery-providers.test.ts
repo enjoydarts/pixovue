@@ -14,9 +14,10 @@ const provider = (id: string, env: Parameters<typeof galleryProviders>[0] = {}):
   return selected;
 };
 
-test("key-gated providers stay disabled without secrets", () => {
+test("key-gated and opt-in providers stay disabled by default", () => {
   const ids = galleryProviders({}).map((entry) => entry.id);
-  assert.deepEqual(ids, ["aic", "met", "cleveland", "rijksmuseum"]);
+  assert.deepEqual(ids, ["aic", "met", "cleveland", "rijksmuseum", "japan-search"]);
+  assert.equal(provider("ndl", { PIXOVUE_GALLERY_NDL_ENABLED: "true" }).id,"ndl");
 });
 
 test("AIC includes only records affirmatively marked public domain", async () => {

@@ -44,6 +44,7 @@ import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from '
 import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
 import {ingestAtlasStream} from './internet-health/stream-ingest.ts';
 import { galleryImageResponse, pruneGalleryAssets } from './gallery/assets.ts';
+import { pruneGalleryWorkSources } from './gallery/work-sources.ts';
 import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
 
@@ -598,6 +599,7 @@ export default {
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
         ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));
+        ambientJobs.push(pruneGalleryWorkSources(env.DB,now));
         ambientJobs.push(env.DB.prepare('DELETE FROM gallery_refresh_budget WHERE day<?1')
           .bind(new Date(now.getTime()-40*86400_000).toISOString().slice(0,10)).run());
       }

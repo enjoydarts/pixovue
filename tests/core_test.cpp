@@ -49,6 +49,9 @@ int main() {
   assert(settings_navigation::menuItemAt(56,145)==0&&settings_navigation::menuItemAt(656,145)==1);
   assert(settings_navigation::menuItemAt(624,145)==-1&&settings_navigation::menuItemAt(56,217)==-1);
   assert(settings_navigation::menuItemAt(56,589)==12&&settings_navigation::menuItemAt(56,649)==-1);
+  const auto menuLeft=settings_navigation::menuTile(0), menuRight=settings_navigation::menuTile(1);
+  assert(menuLeft.y==menuRight.y&&menuLeft.w==menuRight.w&&menuLeft.h==menuRight.h);
+  assert(settings_navigation::menuItemAt(656,589)==12&&settings_navigation::menuItemAt(1224,589)==-1);
   assert(settings_navigation::rotationRowHeight(800)==50);
   assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(713,800,false)==11);
   assert(settings_navigation::rotationRowAt(620,800,true)==22&&settings_navigation::rotationRowAt(669,800,true)==22);
