@@ -15,6 +15,9 @@ case "$phase" in
     ;;
   after)
     revision=$(git rev-parse HEAD)
+    if [ -n "$(git status --porcelain -- firmware/pixovue tools/infra-preview.cpp)" ]; then
+      revision="$revision+working-tree"
+    fi
     source=firmware/pixovue
     ;;
   *) echo 'Usage: sh tools/ui-audit.sh before [revision] | after' >&2; exit 2 ;;
@@ -77,9 +80,18 @@ done
 png_cflags=${PNG_CFLAGS:-$(pkg-config --cflags libpng)}
 png_libs=${PNG_LIBS:-$(pkg-config --libs libpng)}
 compiler=${CXX:-c++}
+bulletin_coverage=0
+if grep -q 'enum class BulletinCoverage' "$source/DisasterRender.hpp"; then
+  bulletin_coverage=1
+fi
+satellite_region=0
+if grep -q 'japanRegion' "$source/SceneData.hpp"; then
+  satellite_region=1
+fi
 # Intentional splitting of conventional compiler flag lists.
 # shellcheck disable=SC2086
-"$compiler" -std=c++17 -O2 -Wall -Wextra -Werror -I"$source" -Ibuild/host \
+"$compiler" -std=c++17 -O2 -Wall -Wextra -Werror -DPIXOVUE_PREVIEW_BULLETIN_COVERAGE="$bulletin_coverage" \
+  -DPIXOVUE_PREVIEW_SATELLITE_REGION="$satellite_region" -I"$source" -Ibuild/host \
   -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src $png_cflags \
   tools/infra-preview.cpp $png_libs -o "$root/$phase-preview"
 preview="$root/$phase-preview"
@@ -91,13 +103,14 @@ export PIXOVUE_UI_TRACE=1
 "$preview" "$root/fixtures/readme-fixture" "$root/$phase/audit-classic" --audit-classic
 "$preview" tests/fixtures/internet-health "$root/$phase/audit-health" --audit-health
 printf '%s\n' "$revision" > "$root/$phase/source-revision.txt"
-python3 tools/ui-audit-trace.py "$root/$phase" "$root/$phase-candidates.csv"
 
 if [ "$phase" = after ]; then
-  sh tools/ui-gallery.sh --audit
-  mkdir -p "$root/settings" "$root/quake"
+  mkdir -p "$root/settings" "$root/quake" "$root/$phase/artwork"
   "$preview" - "$root/quake" --quake
   python3 tools/ui-audit-trace.py "$root/quake" "$root/quake-candidates.csv"
   "$preview" - "$root/settings" --settings
+  "$preview" - "$root/$phase/artwork" --gallery
   python3 tools/ui-audit-trace.py "$root/settings" "$root/settings-candidates.csv"
+  sh tools/ui-gallery.sh --audit
 fi
+python3 tools/ui-audit-trace.py "$root/$phase" "$root/$phase-candidates.csv"

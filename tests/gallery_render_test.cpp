@@ -17,7 +17,7 @@ template <size_t N> static void copyText(char (&output)[N],const char* value) {
 
 struct GalleryCanvas final : Canvas {
   struct ImageCall { int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0; };
-  struct TextCall { int x=0,y=0,px=0; std::string text; };
+  struct TextCall { int x=0,y=0,px=0; std::string text; bool right=false; };
   struct RectCall { int x=0,y=0,w=0,h=0; };
   int rectCount=0;
   ImageCall image{};
@@ -28,8 +28,8 @@ struct GalleryCanvas final : Canvas {
   void rect(int x,int y,int w,int h,Color) override { ++rectCount;rects.push_back({x,y,w,h}); }
   void line(Point,Point,Color,int) override {}
   void circle(Point,int,Color) override {}
-  void text(int x,int y,int px,std::string_view text,Color,bool,bool) override {
-    texts.push_back({x,y,px,std::string(text)});
+  void text(int x,int y,int px,std::string_view text,Color,bool,bool right) override {
+    texts.push_back({x,y,px,std::string(text),right});
   }
   bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {
     assert(data&&bytes>=size_t(sourceW)*sourceH*2);
@@ -51,6 +51,11 @@ static gallery::Image makeImage(const char* id,int width,int height) {
 }
 
 int main() {
+  assert(gallery::ownsTap(SceneId::Gallery,true));
+  assert(!gallery::ownsTap(SceneId::Gallery,false));
+  assert(!gallery::ownsTap(SceneId::Clock,true));
+  assert(!gallery::ownsTap(SceneId::Weather,true));
+
   GalleryData data{};data.valid=true;data.count=1;
   auto& work=data.artworks[0];
   copyText(work.id,"artwork-1");
@@ -91,9 +96,33 @@ int main() {
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="1899";}));
   }
 
-  GalleryCanvas portraitCanvas;
-  gallery::render(portraitCanvas,&data,0,&portrait,GalleryViewMode::Museum,false,"");
-  assert(portraitCanvas.imageDrawn&&std::abs(double(portraitCanvas.image.w)/portraitCanvas.image.h-0.75)<0.01);
+  const auto square=makeImage(work.imageId,640,640);
+  const auto archival=makeImage(work.imageId,900,575);
+  for(const auto mode:{GalleryViewMode::Museum,GalleryViewMode::Immersive}){
+    GalleryCanvas wide;
+    gallery::render(wide,&data,0,&landscape,mode,true,"12:34");
+    assert(wide.imageDrawn&&wide.image.x==0&&wide.image.w==1280&&wide.image.h==640);
+    assert(hasText(wide,"12:34")&&!hasText(wide,"PIXOVUE")&&!hasText(wide,"GALLERY"));
+
+    GalleryCanvas tall;
+    gallery::render(tall,&data,0,&portrait,mode,false,"12:34");
+    assert(tall.imageDrawn&&tall.image.y==0&&tall.image.h==800&&tall.image.w==600);
+    assert(!hasText(tall,"12:34"));
+
+    GalleryCanvas small;
+    gallery::render(small,&data,0,&square,mode,false,"");
+    assert(small.imageDrawn&&small.image.x==240&&small.image.w==800&&small.image.h==800);
+
+    GalleryCanvas expanded;
+    gallery::render(expanded,&data,0,&archival,mode,false,"");
+    assert(expanded.imageDrawn&&expanded.image.x==14&&expanded.image.y==0&&expanded.image.w==1252&&expanded.image.h==800);
+
+    GalleryCanvas emergency;
+    gallery::render(emergency,&data,0,&portrait,mode,true,"12:34",false,false,true);
+    assert(emergency.imageDrawn&&emergency.image.y==0&&emergency.image.h==755&&emergency.image.w==566);
+    for(const auto& text:emergency.texts)assert(text.y<755);
+    for(const auto& rect:emergency.rects)assert(rect.y+rect.h<=755);
+  }
 
   GalleryCanvas missing;
   gallery::render(missing,&data,0,nullptr,GalleryViewMode::Museum,false,"");
@@ -106,12 +135,12 @@ int main() {
   assert(std::any_of(unavailable.texts.begin(),unavailable.texts.end(),[](const auto& t){return t.text.find("作品を読み込み中")!=std::string::npos;}));
   GalleryCanvas detail;
   gallery::render(detail,&data,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true);
-  assert(hasText(detail,"作品名")&&hasText(detail,"作者・制作年")&&hasText(detail,"ライセンス"));
+  assert(hasText(detail,"原題")&&hasText(detail,"作者")&&hasText(detail,"制作年")&&hasText(detail,"ライセンス"));
   assert(hasText(detail,"お気に入")&&hasText(detail,"作品を固定")&&hasText(detail,"今後非表示"));
   assert(hasText(detail,"企画展を選ぶ")&&hasText(detail,"履歴")&&hasText(detail,"前の作品")&&
          hasText(detail,"次の作品")&&hasText(detail,"閉じる"));
   assert(!hasText(detail,"PIXOVUE")&&!hasText(detail,"GALLERY"));
-  const auto curator=std::find_if(detail.texts.begin(),detail.texts.end(),[](const auto& t){return t.text=="Example Artist  ·  1899";});
+  const auto curator=std::find_if(detail.texts.begin(),detail.texts.end(),[](const auto& t){return t.text=="Example Artist";});
   assert(curator!=detail.texts.end());
   int lastTitleY=-1;for(const auto& text:detail.texts)if(text.y>=190&&text.y<330&&text.text.find("title")!=std::string::npos)lastTitleY=std::max(lastTitleY,text.y);
   if(lastTitleY>=0)assert(curator->y>lastTitleY);
@@ -132,6 +161,39 @@ int main() {
   assert(!overlaps(gallery::actionBounds[0],gallery::actionBounds[1]));
   assert(!overlaps(gallery::actionBounds[1],gallery::actionBounds[2]));
   assert(!overlaps(gallery::closeDetailButton,gallery::previousButton));
+
+  // Long provider strings must stay in the metadata column, clear the QR,
+  // and leave an identical footer hit area whether an alert strip is active.
+  GalleryData enriched=data;
+  enriched.count=2;enriched.artworks[1]=enriched.artworks[0];
+  auto& enrichedWork=enriched.artworks[0];
+  copyText(enrichedWork.title,"A Very Long Roman Title That Would Previously Push Every Following Field Down The Page And Collide With The Fixed Description Area");
+  copyText(enrichedWork.titleJa,"大変長い日本語の作品名でありQRコードの領域や下にある作者情報や解説の領域へはみ出さずに配置される必要があります");
+  copyText(enrichedWork.creator,"非常に長い作者名と共同制作者名および工房名が連なっている場合でも列幅に収まるように表示されます");
+  copyText(enrichedWork.descriptionJa,"長い作品解説です。作品の背景や所蔵情報について提供元の説明が続いているときでも、固定された説明領域の中で読みやすく折り返して表示します。長文であっても操作領域に重ならないことを確認します。");
+  GalleryCanvas longDetail, alertedDetail;
+  gallery::render(longDetail,&enriched,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,false,false,false,{},false,&enrichedWork);
+  gallery::render(alertedDetail,&enriched,0,nullptr,GalleryViewMode::Museum,false,"",false,false,true,true,false,false,false,{},false,&enrichedWork);
+  assert(hasText(longDetail,"原典を開く")&&hasText(longDetail,"AI生成の解説"));
+  assert(hasText(longDetail,"1  /  2")); // Enrichment does not replace navigation catalog.
+  for(const auto& text:longDetail.texts) {
+    if((text.x==620||text.x==1008)&&text.y>=148) {
+      const auto metrics=aa::SmoothFont::measureScaled(text.text,text.px,aa::SmoothFont::kUiSize);
+      const int width=metrics.complete?metrics.advance:uitext::conservativeTextAdvance(text.text,text.px);
+      assert(text.x+width<=1212);
+      assert(text.y<=672);
+    }
+  }
+  const auto qrFrame=std::find_if(longDetail.rects.begin(),longDetail.rects.end(),[](const auto& r){
+    return r.x>=72&&r.x<205&&r.y>=551&&r.y<=560&&r.w>=100&&r.h>=100;
+  });
+  assert(qrFrame!=longDetail.rects.end());
+  assert(qrFrame->x+qrFrame->w<=224&&qrFrame->y+qrFrame->h<=694);
+  assert(gallery::previousButton.y==710&&gallery::nextButton.y==710&&gallery::closeDetailButton.y==710);
+  assert(gallery::previousButton.y+gallery::previousButton.h<=755&&gallery::nextButton.y+gallery::nextButton.h<=755);
+  for(const auto& text:longDetail.texts)if(text.text.find("前の作品")!=std::string::npos||text.text.find("次の作品")!=std::string::npos||text.text=="閉じる")assert(text.y<755);
+  for(const auto& text:alertedDetail.texts)if(text.text.find("前の作品")!=std::string::npos||text.text.find("次の作品")!=std::string::npos||text.text=="閉じる")assert(text.y<755);
+  assert(hasText(longDetail,"1  /  2")&&hasText(alertedDetail,"1  /  2"));
 
   GalleryCanvas emptyDetail;
   gallery::render(emptyDetail,nullptr,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,false,true,true,{},true);

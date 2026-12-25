@@ -15,6 +15,7 @@ void setup() { app.begin(); }
 
 void loop() {
   app.tick(millis());
+  app.markLoopDelay();
   delay(12);
 }
 

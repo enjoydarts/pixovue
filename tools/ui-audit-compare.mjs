@@ -6,7 +6,9 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(process.argv[2] ?? 'build/ui-audit');
-const sharp = require(process.env.SHARP_MODULE ?? path.resolve('build/screenshot-tools/node_modules/sharp'));
+const localSharp = path.resolve('build/screenshot-tools/node_modules/sharp');
+const sharp = require(process.env.SHARP_MODULE ??
+  (existsSync(localSharp) ? localSharp : path.resolve('server/node_modules/sharp')));
 
 async function images(directory, prefix = '') {
   const entries = await readdir(path.join(directory, prefix), { withFileTypes: true });
@@ -73,21 +75,24 @@ const entries = [
   'classic/services', 'classic/world', 'earth/earth-events-light-rgb888',
   'earth/earth-satellite-fixture-light-rgb888','earth/earth-day-night-light-rgb888',
   'earth/space-weather-light-rgb888', 'daily/cost-of-living-light-rgb888', 'daily/outdoor-conditions-light-rgb888',
+  'artwork/gallery',
 ];
 const details = [
   ...['traffic'].map(name => 'audit-classic/'+name+'-detail-light-rgb888'),
   'infra/services-rgb888','infra/world-rgb888','audit-health/internet-health-detail-ipv4-rgb888',
   ...['earth-events','air-quality','space-weather'].map(name => 'earth/'+name+'-detail-light-rgb888'),
   ...['transit','fuel-prices','cost-of-living','outdoor-conditions'].map(name => 'daily/'+name+'-detail-light-rgb888'),
+  'artwork/gallery-detail',
 ];
 const alerts = ['weather-alert','earthquake-warning','tsunami-warning','typhoon-map'].map(name => 'gallery/'+name);
+const settingsPages = [12,0,11,1,2,8,9,10,3,4,5,6,13,7];
 const sheets = [['home', 2, 8, 640], ['all-scenes', 3, entries.length, 480]];
 if (existsSync(path.join(root,'after',details[0]+'.png'))) sheets.push(['details',3,details.length,480]);
 if (existsSync(path.join(root,'after',alerts[0]+'.png'))) sheets.push(['alerts',2,4,640]);
-if (existsSync(path.join(root, 'settings', '12.png'))) sheets.push(['settings', 3, 13, 480]);
+if (existsSync(path.join(root, 'settings', '12.png'))) sheets.push(['settings', 3, settingsPages.length, 480]);
 for (const [filename, columns, count, width] of sheets) {
   const sources = filename === 'settings'
-    ? [12,0,11,1,2,8,9,10,3,4,5,6,7].map(page => path.join(root,'settings',page+'.png'))
+    ? settingsPages.map(page => path.join(root,'settings',page+'.png'))
     : (filename === 'details' ? details : filename === 'alerts' ? alerts : entries.slice(0,count)).map(entry => path.join(root,'after',entry+'.png'));
   const gap = 12;
   const height = width * 5 / 8;

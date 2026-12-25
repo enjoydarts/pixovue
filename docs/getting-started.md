@@ -106,7 +106,7 @@ Decode the file with ESP-IDF 5.4.2, the matching RGB888 or RGB565 firmware ELF, 
 idf.py -C firmware/D1001 -B build/PixovueD1001 coredump-info -c /path/to/pixovue-coredump.bin
 ```
 
-Use the build directory from the same source commit and profile as the running firmware. Keep raw dump files private. They can contain private values from task stacks and memory. Pixovue does not upload core dumps to a server.
+Use the ELF from the exact installed build and profile. The reset history can distinguish Wi-Fi, battery, clock and loop-delay stages. Keep raw dump files private. They can contain private values from task stacks and memory. Pixovue does not upload core dumps to a server.
 
 ## Install a private warning sound
 
@@ -145,6 +145,7 @@ These commands write the partition table and audio data only. Do not use whole-c
 - Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
 - Enable Earth Monitor, Air Quality and Space Weather independently in scene settings. Their subviews use on-screen tabs and controls. Smart Rotation is an opt-in normal-scene selection mode in Settings. See [the monitors guide](earth-air-space.md) for provider configuration and interpretation.
 - Enable Railway Monitor, Fuel Prices, Cost of Living and Outdoor Conditions independently in scene settings. Their availability depends on the deployment's configured sources. The [daily life monitors guide](daily-life-monitors.md) describes coverage, units, source conditions and the railway registry.
+- Gallery is an optional D1001 scene. Enable it in Settings → Gallery, then choose a theme, display mode and artwork interval. The artwork interval and the main scene rotation duration control different transitions. See the [Gallery guide](gallery.md) for provider setup, caching and source-version behavior.
 - Hold for approximately 800 milliseconds to open Settings. The settings menu links to related pages, and the footer provides previous/next navigation. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.
 - Open the **Firmware Update** page in Settings to check and install a compatible tagged OTA release. USB recovery remains available for initial migration and recovery.
 - For the public settings format, see [`examples/defaults.json`](../examples/defaults.json).
@@ -200,6 +201,7 @@ The firmware exposes read-only USB serial diagnostics:
 | `INFRASTATUS` | Infrastructure data, HTTP result and available source counts. |
 | `DISASTERSTATUS` | Disaster-data and live early-warning reception status. |
 | `RESETSTATUS` | Uptime, recent reset classification and memory statistics. |
+| `SCENESTATUS` | Scene and data readiness summaries, including Gallery catalog count, selected work, image decoding and failure counts. |
 
 Opening a USB serial connection can cause a device UART reset. Establish a single connection for longer stability observations. `esp_reset_reason()` classifications and ROM output together help distinguish a connection-related reset from an unexpected watchdog or power reset.
 

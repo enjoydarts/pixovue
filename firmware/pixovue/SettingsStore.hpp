@@ -5,6 +5,10 @@
 #include <cstring>
 #include <cstdlib>
 #include <memory>
+#include <new>
+#if defined(ESP_PLATFORM)
+#include <esp_heap_caps.h>
+#endif
 
 #include "core.hpp"
 #include "SettingsLabels.hpp"
@@ -195,7 +199,8 @@ inline void encodeExtendedSettings(const Settings& s, JsonDocument& d) {
   // Keep the extension slot limited to fields an older firmware cannot use.
   d.remove("schemaVersion");d.remove("locale");d.remove("timeZone");d.remove("theme");d.remove("motion");
   d.remove("renderQuality");d.remove("dithering");d.remove("brightnessPct");d.remove("transitionMs");d.remove("resumeAfterSec");
-  d.remove("rotation");d.remove("rotationExtensions");d.remove("night");d.remove("chime");d.remove("privacy");d.remove("disaster");
+  d.remove("rotation");d.remove("rotationExtensions");d.remove("rotationOrder");d.remove("gallery");
+  d.remove("night");d.remove("chime");d.remove("privacy");d.remove("disaster");
   d["settingsStoreVersion"] = 2;
 }
 inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
@@ -476,6 +481,19 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
 class SettingsStore {
   using ByteBuffer=std::unique_ptr<char,decltype(&std::free)>;
   static constexpr size_t kLegacyMaxBytes=2048,kFullMaxBytes=4096;
+  const char* lastSaveStage_="idle";
+  uint8_t lastSaveAttempt_=0;
+  size_t lastLegacyBytes_=0,lastExtensionBytes_=0;
+  static ByteBuffer allocateTemporaryBuffer(size_t size){
+#if defined(ESP_PLATFORM)
+    void* memory=heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!memory)memory=heap_caps_malloc(size,MALLOC_CAP_8BIT);
+    if(memory)std::memset(memory,0,size);
+    return ByteBuffer(static_cast<char*>(memory),&std::free);
+#else
+    return ByteBuffer(static_cast<char*>(std::calloc(size,1)),&std::free);
+#endif
+  }
   static uint32_t hashBytes(const char* bytes,size_t length){
     uint32_t hash=2166136261u;
     for(size_t i=0;i<length;++i)hash=(hash^static_cast<uint8_t>(bytes[i]))*16777619u;
@@ -486,24 +504,24 @@ class SettingsStore {
   static bool read(Preferences& p, const char* key, Settings& s) {
     const size_t size = p.getBytesLength(key);
     if (!size || size > kFullMaxBytes) return false;
-    char bytes[kFullMaxBytes+1]{};
-    return p.getBytes(key, bytes, size) == size && decodeSettings(bytes, size, s);
+    ByteBuffer bytes=allocateTemporaryBuffer(size+1);
+    return bytes&&p.getBytes(key, bytes.get(), size) == size && decodeSettings(bytes.get(), size, s);
   }
   static bool readExtended(Preferences& p,uint8_t slot,const char* baseKey,Settings& output){
     const size_t baseSize=p.getBytesLength(baseKey);
     if(!baseSize||baseSize>kFullMaxBytes)return false;
-    char bytes[kFullMaxBytes+1]{};
-    if(p.getBytes(baseKey,bytes,baseSize)!=baseSize)return false;
-    const uint32_t baseHash=hashBytes(bytes,baseSize);
+    ByteBuffer bytes=allocateTemporaryBuffer(kFullMaxBytes+1);
+    if(!bytes||p.getBytes(baseKey,bytes.get(),baseSize)!=baseSize)return false;
+    const uint32_t baseHash=hashBytes(bytes.get(),baseSize);
     if(p.getUInt(extensionHashKey(slot),0)!=baseHash)return false;
     const size_t fullSize=p.getBytesLength(extensionKey(slot));
-    if(!fullSize||fullSize>kFullMaxBytes||p.getBytes(extensionKey(slot),bytes,fullSize)!=fullSize)return false;
+    if(!fullSize||fullSize>kFullMaxBytes||p.getBytes(extensionKey(slot),bytes.get(),fullSize)!=fullSize)return false;
     JsonDocument extension;
-    if(deserializeJson(extension,bytes,fullSize,DeserializationOption::NestingLimit(5)))return false;
-    if(extension["settingsStoreVersion"].as<uint8_t>()!=2)return decodeSettings(bytes,fullSize,output);
-    if(p.getBytes(baseKey,bytes,baseSize)!=baseSize)return false;
+    if(deserializeJson(extension,bytes.get(),fullSize,DeserializationOption::NestingLimit(5)))return false;
+    if(extension["settingsStoreVersion"].as<uint8_t>()!=2)return decodeSettings(bytes.get(),fullSize,output);
+    if(p.getBytes(baseKey,bytes.get(),baseSize)!=baseSize)return false;
     JsonDocument merged;
-    if(deserializeJson(merged,bytes,baseSize,DeserializationOption::NestingLimit(5)))return false;
+    if(deserializeJson(merged,bytes.get(),baseSize,DeserializationOption::NestingLimit(5)))return false;
     for(JsonPairConst pair:extension.as<JsonObjectConst>()){
       if(pair.key()=="settingsStoreVersion")continue;
       merged[pair.key()].set(pair.value());
@@ -528,7 +546,58 @@ class SettingsStore {
     destination.rotation=ordered;
   }
 
+  bool writeSlot(Preferences& p,uint8_t target,const char* legacyKey,const char* extensionKeyName,
+                 const char* hashKey,const char* legacyBytes,size_t legacyLength,
+                 const char* fullBytes,size_t fullLength,uint32_t legacyHash,char* verify) {
+    lastSaveStage_="write-extension";
+    if(p.putBytes(extensionKeyName,fullBytes,fullLength)!=fullLength)return false;
+    lastSaveStage_="verify-extension-length";
+    if(p.getBytesLength(extensionKeyName)!=fullLength)return false;
+    lastSaveStage_="verify-extension-data";
+    if(p.getBytes(extensionKeyName,verify,fullLength)!=fullLength||
+       hashBytes(verify,fullLength)!=hashBytes(fullBytes,fullLength))return false;
+    lastSaveStage_="verify-extension-json";
+    JsonDocument extension;
+    if(deserializeJson(extension,verify,fullLength,DeserializationOption::NestingLimit(5))||
+       extension["settingsStoreVersion"].as<uint8_t>()!=2)return false;
+    lastSaveStage_="write-hash";
+    if(p.putUInt(hashKey,legacyHash)!=sizeof(uint32_t)||p.getUInt(hashKey,0)!=legacyHash)return false;
+    lastSaveStage_="write-legacy";
+    if(p.putBytes(legacyKey,legacyBytes,legacyLength)!=legacyLength)return false;
+    lastSaveStage_="verify-legacy-length";
+    if(p.getBytesLength(legacyKey)!=legacyLength)return false;
+    lastSaveStage_="verify-legacy-data";
+    if(p.getBytes(legacyKey,verify,legacyLength)!=legacyLength||
+       hashBytes(verify,legacyLength)!=legacyHash)return false;
+    lastSaveStage_="decode-legacy";
+    std::unique_ptr<Settings> verified(new(std::nothrow) Settings);
+    if(!verified||!decodeSettings(verify,legacyLength,*verified))return false;
+    lastSaveStage_="verify-merged-settings";
+    return readExtended(p,target,legacyKey,*verified)&&valid(*verified);
+  }
+  bool reclaimInactive(Preferences& p,uint8_t active,uint8_t target) {
+    if(active!=1&&active!=2)return false;
+    const char* activeKey=active==1?"a":"b";
+    std::unique_ptr<Settings> protectedSettings(new(std::nothrow) Settings);
+    if(!protectedSettings)return false;
+    const size_t activeSize=p.getBytesLength(activeKey);
+    const bool hasCompletePair=readExtended(p,active,activeKey,*protectedSettings)&&valid(*protectedSettings);
+    const bool hasStandaloneFull=activeSize>kLegacyMaxBytes&&read(p,activeKey,*protectedSettings)&&valid(*protectedSettings);
+    if(!hasCompletePair&&!hasStandaloneFull)return false;
+    const char* legacyKey=target==1?"a":"b";
+    const char* extKey=extensionKey(target);
+    const char* hashKey=extensionHashKey(target);
+    if(p.isKey(extKey)&&!p.remove(extKey)){lastSaveStage_="reclaim-extension";return false;}
+    if(p.isKey(hashKey)&&!p.remove(hashKey)){lastSaveStage_="reclaim-hash";return false;}
+    if(p.isKey(legacyKey)&&!p.remove(legacyKey)){lastSaveStage_="reclaim-legacy";return false;}
+    return true;
+  }
+
  public:
+  const char* lastSaveStage() const {return lastSaveStage_;}
+  uint8_t lastSaveAttempt() const {return lastSaveAttempt_;}
+  size_t lastLegacyBytes() const {return lastLegacyBytes_;}
+  size_t lastExtensionBytes() const {return lastExtensionBytes_;}
   Settings load() {
     Settings s;
     Preferences p;
@@ -539,21 +608,23 @@ class SettingsStore {
     if (active == 1 || active == 2) {
       const char* key=active==1?"a":"b";
       if(read(p,key,s)){
-        found=true;loadedSlot=active;Settings extended;
-        if(readExtended(p,active,key,extended))s=extended;
+        found=true;loadedSlot=active;std::unique_ptr<Settings> extended(new(std::nothrow) Settings);
+        if(extended&&readExtended(p,active,key,*extended))s=*extended;
         else{
           migrate=true;const size_t activeSize=p.getBytesLength(key);
-          if(activeSize<=kLegacyMaxBytes){const uint8_t backup=active==1?2:1;const char* backupKey=backup==1?"a":"b";Settings preserved;
-            bool hasPreserved=readExtended(p,backup,backupKey,preserved);
-            if(!hasPreserved&&p.getBytesLength(backupKey)>kLegacyMaxBytes)hasPreserved=read(p,backupKey,preserved);
-            if(hasPreserved)mergeExtensions(s,preserved);
+          if(activeSize<=kLegacyMaxBytes){const uint8_t backup=active==1?2:1;const char* backupKey=backup==1?"a":"b";
+            std::unique_ptr<Settings> preserved(new(std::nothrow) Settings);
+            bool hasPreserved=preserved&&readExtended(p,backup,backupKey,*preserved);
+            if(!hasPreserved&&preserved&&p.getBytesLength(backupKey)>kLegacyMaxBytes)hasPreserved=read(p,backupKey,*preserved);
+            if(hasPreserved)mergeExtensions(s,*preserved);
           }
         }
       }else{
         const uint8_t fallback=active==1?2:1;const char* fallbackKey=fallback==1?"a":"b";
         if(read(p,fallbackKey,s)){
-          found=true;loadedSlot=fallback;migrate=true;recoveredFallback=true;Settings extended;
-          if(readExtended(p,fallback,fallbackKey,extended)){s=extended;migrate=false;}
+          found=true;loadedSlot=fallback;migrate=true;recoveredFallback=true;
+          std::unique_ptr<Settings> extended(new(std::nothrow) Settings);
+          if(extended&&readExtended(p,fallback,fallbackKey,*extended)){s=*extended;migrate=false;}
         }
       }
     }
@@ -568,34 +639,61 @@ class SettingsStore {
     return s;
   }
   bool save(const Settings& s) {
+    lastSaveStage_="validate";
+    lastSaveAttempt_=1;
+    lastLegacyBytes_=0;
+    lastExtensionBytes_=0;
     if (!valid(s)) return false;
+
+    lastSaveStage_="encode-extension";
     JsonDocument fullDoc;encodeExtendedSettings(s,fullDoc);
+    lastExtensionBytes_=measureJson(fullDoc);
+    if(!lastExtensionBytes_||lastExtensionBytes_>kFullMaxBytes)return false;
+    lastSaveStage_="allocate-buffers";
     ByteBuffer fullBytes(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
     ByteBuffer legacyBytes(static_cast<char*>(std::calloc(kLegacyMaxBytes+1,1)),&std::free);
     ByteBuffer verify(static_cast<char*>(std::calloc(kFullMaxBytes+1,1)),&std::free);
     if(!fullBytes||!legacyBytes||!verify)return false;
-    const size_t fullLength=serializeJson(fullDoc,fullBytes.get(),kFullMaxBytes+1);
-    if(!fullLength||fullLength>kFullMaxBytes)return false;
+    if(serializeJson(fullDoc,fullBytes.get(),kFullMaxBytes+1)!=lastExtensionBytes_)return false;
+
+    lastSaveStage_="encode-legacy";
     JsonDocument legacyDoc;encodeLegacySettings(s,legacyDoc);
-    const size_t legacyLength=serializeJson(legacyDoc,legacyBytes.get(),kLegacyMaxBytes+1);
-    if(!legacyLength||legacyLength>kLegacyMaxBytes)return false;
-    const uint32_t legacyHash=hashBytes(legacyBytes.get(),legacyLength);
+    lastLegacyBytes_=measureJson(legacyDoc);
+    if(!lastLegacyBytes_||lastLegacyBytes_>kLegacyMaxBytes)return false;
+    if(serializeJson(legacyDoc,legacyBytes.get(),kLegacyMaxBytes+1)!=lastLegacyBytes_)return false;
+
+    const uint32_t legacyHash=hashBytes(legacyBytes.get(),lastLegacyBytes_);
     Preferences p;
+    lastSaveStage_="open-nvs";
     if (!p.begin("pixovue", false)) return false;
-    const auto active = p.getUChar("active", 0);
-    const auto target = active == 1 ? 2 : 1;
-    const char* key=target==1?"a":"b";const char* extKey=extensionKey(target);const char* hashKey=extensionHashKey(target);
-    bool ok=p.putBytes(extKey,fullBytes.get(),fullLength)==fullLength&&p.getBytesLength(extKey)==fullLength;
-    Settings verifyExtended,verifyLegacy;
-    if(ok)ok=p.getBytes(extKey,verify.get(),fullLength)==fullLength&&hashBytes(verify.get(),fullLength)==hashBytes(fullBytes.get(),fullLength);
-    if(ok){JsonDocument verifyExtension;ok=!deserializeJson(verifyExtension,verify.get(),fullLength,DeserializationOption::NestingLimit(5))&&verifyExtension["settingsStoreVersion"].as<uint8_t>()==2;}
-    if(ok)ok=p.putUInt(hashKey,legacyHash)==sizeof(uint32_t)&&p.getUInt(hashKey,0)==legacyHash;
-    if(ok)ok=p.putBytes(key,legacyBytes.get(),legacyLength)==legacyLength&&p.getBytesLength(key)==legacyLength;
-    if(ok)ok=p.getBytes(key,verify.get(),legacyLength)==legacyLength&&hashBytes(verify.get(),legacyLength)==legacyHash&&decodeSettings(verify.get(),legacyLength,verifyLegacy);
-    if(ok)ok=readExtended(p,target,key,verifyExtended)&&valid(verifyExtended);
-    if(ok)ok=p.putUChar("active",target)==1;
+    const auto active=p.getUChar("active",0);
+    const uint8_t target=active==1?2:1;
+    const char* key=target==1?"a":"b";
+    const char* extKey=extensionKey(target);
+    const char* hashKey=extensionHashKey(target);
+
+    bool ok=writeSlot(p,target,key,extKey,hashKey,legacyBytes.get(),lastLegacyBytes_,
+                      fullBytes.get(),lastExtensionBytes_,legacyHash,verify.get());
+    if(!ok){
+      const bool writeFailure=!strcmp(lastSaveStage_,"write-extension")||
+          !strcmp(lastSaveStage_,"write-hash")||!strcmp(lastSaveStage_,"write-legacy");
+      if(!writeFailure){p.end();return false;}
+      lastSaveStage_="reclaim-inactive";
+      if(!reclaimInactive(p,active,target)){
+        if(!strcmp(lastSaveStage_,"reclaim-inactive"))lastSaveStage_="reclaim-protected-slot";
+        p.end();
+        return false;
+      }
+      lastSaveAttempt_=2;
+      ok=writeSlot(p,target,key,extKey,hashKey,legacyBytes.get(),lastLegacyBytes_,
+                   fullBytes.get(),lastExtensionBytes_,legacyHash,verify.get());
+      if(!ok){p.end();return false;}
+    }
+    lastSaveStage_="activate-slot";
+    if(p.putUChar("active",target)!=1){p.end();return false;}
     p.end();
-    return ok;
+    lastSaveStage_="saved";
+    return true;
   }
   bool reset() {
     Preferences p;

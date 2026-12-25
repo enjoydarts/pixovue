@@ -2,15 +2,16 @@
 
 Gallery is an optional digital-museum scene for the Seeed reTerminal D1001. It presents collection images with their title, creator, date, holding institution and source. Image-rights information is shown when supplied. Gallery is disabled by default and uses the existing scene and emergency-interruption controls.
 
-The scene supports Museum, Immersive, Curator and Historical views. Device settings include theme, provider selection, image change interval, Japanese translation, optional AI descriptions and clock visibility. The interval applies to the artwork while the separate scene rotation controls when Pixovue leaves Gallery. Previous/next, favorites and a pinned work are available on the device. The [Gallery mockup](gallery-ui.html) previews all four views with synthetic artwork.
+The scene supports Museum, Immersive, Curator and Historical views. Gallery hides the shared status header. The image-first views fit the artwork to the full display while preserving its proportions, with a compact caption and optional clock. Device settings include theme, provider selection, artwork interval, Japanese translation, optional AI descriptions and clock visibility. The artwork interval controls changes within Gallery. The separate scene rotation duration controls when Pixovue moves to another scene. Previous/next, favorites and a pinned work are available on the device.
 
-## Screenshots
+These are synthetic host-rendered screenshots from the shared scene renderer. They show the public UI without real collection data.
 
-| Artwork | Artwork details |
+| Gallery view | Screenshot |
 | --- | --- |
-| ![Gallery artwork view rendered using synthetic data](screenshots/gallery.png) | ![Gallery detail view rendered using synthetic data](screenshots/gallery-detail.png) |
+| Museum | ![Synthetic Gallery Museum view](screenshots/gallery.png) |
+| Artwork detail | ![Synthetic Gallery artwork detail view](screenshots/gallery-detail.png) |
 
-These host renders show the development Gallery layout with synthetic artwork.
+The [Gallery mockup](gallery-ui.html) preserves the initial browser design study with synthetic artwork.
 
 ## Data sources and rights
 
@@ -18,7 +19,7 @@ Gallery uses the image feeds and reuse controls supported by each source. When a
 
 | Provider | Access and conditions | Adapter status |
 | --- | --- | --- |
-| [Europeana](https://api.europeana.eu/en) ([terms](https://www.europeana.eu/en/rights/terms-of-use)) | A confidential API key is required. Europeana specifies Personal keys for individual non-production use and Project keys for production. Metadata is CC0. Gallery uses the open-reuse results and skips previews marked as non-distributable. The source's preview rights label is preserved when supplied. | A recent API sample returned HTTP 200 and three images passed the source controls and URL checks. |
+| [Europeana](https://api.europeana.eu/en) ([terms](https://www.europeana.eu/en/rights/terms-of-use)) | An API key is required and remains a Worker secret. Europeana specifies Personal keys for individual non-production use and Project keys for production services or projects operating at scale. Follow the key terms for your use. Metadata is CC0. Gallery uses the open-reuse results and skips previews marked as non-distributable. The source's preview rights label is preserved when supplied. | A recent API sample returned HTTP 200 and three images passed the source controls and URL checks. |
 | [Art Institute of Chicago](https://api.artic.edu/docs/) ([image rights](https://www.artic.edu/open-access/open-access-images)) | No API key. Anonymous traffic is limited to 60 requests per minute; the museum asks scrape-like clients to stay at or below one request per second. Artwork records must set `is_public_domain` to `true`. General artwork metadata is CC0; the description field is CC BY 4.0 and is not copied into Gallery. | Live public-domain metadata was verified. The image can be progressive, and an image request in the integration check returned HTTP 403. |
 | [The Met](https://metmuseum.github.io/) ([Open Access](https://www.metmuseum.org/about-the-met/policies-and-documents/open-access)) | No API key. The published rate limit is 80 requests per second. Metadata is CC0; an image is accepted only when the object record sets `isPublicDomain` to `true`. Search results alone do not establish image rights. | Three display-ready Open Access JPEGs were verified. The documented image host redirects to `images2.metmuseum.org`, which is allowlisted. |
 | [Cleveland Museum of Art](https://openaccess-api.clevelandart.org/api/docs) ([Open Access](https://www.clevelandart.org/open-access)) | Current API version 5 is public and requires no key. Metadata is CC0. Gallery requires `share_license_status: "CC0"` and uses the web-size JPEG, not the full TIFF. | Live version 5 record and image verified. The adapter applies the device image-dimension limit and can resample a portrait image. |
@@ -38,7 +39,7 @@ Museum and collection APIs
 Provider adapters and metadata normalization
           |
           v
-Per-image rights and host validation
+Source reuse controls and image-host validation
           |
           v
 Bounded JPEG download, optional baseline conversion, SHA-256 cache
@@ -57,7 +58,7 @@ The Worker verifies HTTPS URLs and each redirect against the provider’s fixed 
 
 D1 keeps the source reference for up to 180 days after a work is cataloged or restored. If a selected favorite, pinned work, or history entry has lost its R2 asset, Gallery can fetch the image again when the provider is still enabled and the result matches the saved image digest. Recovery is limited to 24 attempts per UTC day and backs off when a source fails. Works cataloged before migration 0019 gain a recovery reference when they next appear in a refreshed catalog.
 
-At one metadata request per hour and one image request every 15 minutes, a device makes about 720 catalog and 2,880 image requests in 30 days. At 200 KiB per image that is about 0.55 GiB of transfers, plus cache misses and prefetches. This workload can fit within available shared Cloudflare allowances. See [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/) pricing.
+At up to one metadata request per hour and one image request every 15 minutes, a device can make up to 720 catalog and 2,880 image requests in 30 days. At an average 200 KiB per image, image transfer is about 0.55 GiB, plus cache misses and prefetches. This is a workload estimate, not a cost guarantee. Check current account allowances and prices for [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
 
 The catalog refresh budget is limited to 28 batches per day. Current responses include up to six works; the storage estimate conservatively allows ten retained images per batch. Each image is bounded to 512 KiB and cached for 14 days. If every batch writes ten distinct maximum-size images, the theoretical storage ceiling is:
 
@@ -108,7 +109,7 @@ Gallery requires the shared R2 binding and an enabled provider set. Use the proj
 | `PIXOVUE_GALLERY_EXHIBITIONS` | Optional validated exhibition JSON. |
 | `GALLERY_AI_MONTHLY_CENTS` | Optional monthly Workers AI budget. The default `0` disables the binding and AI calls. |
 
-Apply D1 migration `0018_gallery.sql` before enabling Gallery. If you store the provider keys in macOS Keychain, copy them into the corresponding Worker secret during deployment setup. In the Cloudflare dashboard, open the Worker settings, choose **Variables and Secrets**, and add the bindings above using type **Secret**. The dashboard applies those settings when you select **Deploy**. [Cloudflare secret configuration](https://developers.cloudflare.com/workers/configuration/secrets/#via-the-dashboard)
+Apply the Gallery D1 migrations in order, including `0018_gallery.sql` and `0019_gallery_work_sources.sql`, before enabling Gallery. Add provider keys to the corresponding Worker secret through your deployment workflow. In the Cloudflare dashboard, open the Worker settings, choose **Variables and Secrets**, and add the bindings above using type **Secret**. The dashboard applies those settings when you select **Deploy**. [Cloudflare secret configuration](https://developers.cloudflare.com/workers/configuration/secrets/#via-the-dashboard)
 
 Optional translation and explanations use Z.ai’s GLM-4.7-Flash, hosted by [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/). The model ID is `@cf/zai-org/glm-4.7-flash`. The service reserves $0.004 per call against its D1 monthly ledger and skips a call when the configured budget cannot cover that reserve. For example, `GALLERY_AI_MONTHLY_CENTS=2000` sets a 20-dollar monthly reservation ceiling for Gallery. The service briefly waits for the translation and uses the original metadata if the model takes longer. Cached results are reused on later requests. Generated descriptions carry a label. Software JPEG conversion is optional because it uses additional Worker CPU.
 
@@ -130,12 +131,18 @@ Gallery is disabled by default. On the D1001, open Settings → Gallery to set i
 | Providers | All selectable providers. The API uses configured providers. |
 | Scene rotation | Gallery is added on enable. Position and duration use the existing rotation settings. |
 
-The firmware holds the JPEG and its decoded RGB565 surface in PSRAM. A decoded frame is bounded to approximately 2 MiB and one compressed prefetch is bounded to 512 KiB. The previous decoded frame can remain allocated during a replacement decode to keep the current image visible. Provider network requests, JPEG decoding and delayed library persistence run in the background. A Gallery transfer yields when the earthquake-warning connection requests priority.
+The firmware retains the current and next decoded RGB565 artworks in PSRAM. While Gallery is enabled, it warms the next artwork even while another scene is visible, so a prepared next-work selection needs no HTTP request or JPEG decode. Each decoded artwork is capped at 2,048,000 bytes. When free PSRAM is low, the firmware can keep the next artwork as a JPEG of up to 512 KiB and decode it when selected. Selecting an artwork outside this cache, including through a preview or filter, can require a network request and decode. The image cache lives entirely in RAM and is rebuilt after a reboot. Provider requests, decoding and delayed library persistence run in the background. Gallery transfers yield when the earthquake-warning connection requests priority.
+
+The device normally advances at the configured artwork interval and requests the catalog again after six hours. In v2.11.7, automatic rotation also requests a catalog after it runs out of unviewed works. These extra requests occur at most once per hour. The Worker normally caches a complete catalog for an hour, gives partial catalogs a shorter lifetime, and limits new catalog builds to 28 per day. If a request returns the same works, rotation continues through the existing list.
+
+v2.11.7 also skips an image after two fetch or decode failures and permits another attempt after 15 minutes. Rotation can then advance while keeping the last successful image on screen until the next one is ready. See the [hardware checklist](gallery-hardware-test.md) for the verification status of these source changes.
 
 Gallery requests are authenticated and use the existing emergency interruption path. Image retrieval and rendering happen outside the emergency alert receiver. Gallery remains an optional display feature and does not take priority over earthquake or tsunami alerts.
 
 ## Verification and current limits
 
-Provider adapter tests use synthetic JSON and never access a real API. Live checks accepted three Met images, three Europeana images, one Cleveland image, three Smithsonian images, and one Rijksmuseum image with confirmed rights and device-ready JPEG dimensions. AIC supplied eligible metadata, with HTTP 403 on a sampled image request. The Workers AI adapter validated one translated synthetic title. A local integration test exercised cache writes, authenticated JPEG delivery, conditional requests, and cleanup retries. Production cache ingestion, hardware display, the device soak test, and emergency-alert interruption testing remain pending.
+Provider adapter tests use synthetic JSON. In a live API spot check, six works from several providers passed download, digest and local JPEG decoding checks. Provider availability and artwork classification can vary across catalogs.
+
+Host tests cover provider adapters, fixture image delivery and artwork navigation. v2.11.7 also builds for the D1001 product profile. These checks do not verify the physical display. Production cache ingestion under sustained use, D1001 artwork rendering, the 24-hour soak and emergency-alert interruption with Gallery enabled remain pending.
 
 Tap a work to open its details, original-source QR and Gallery controls. In that view you can browse favorites or recent works, exclude works and select a configured exhibition. Favorites, excluded works, the pin, the exhibition and recent selections are stored on the device. The history view follows the latest-first order.

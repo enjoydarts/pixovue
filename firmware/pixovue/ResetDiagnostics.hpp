@@ -75,6 +75,13 @@ inline const char* reasonName(esp_reset_reason_t reason) {
   }
 }
 
+inline constexpr uint32_t kDeviceWifiStatusStage = 19;
+inline constexpr uint32_t kDeviceBatteryStatusStage = 20;
+inline constexpr uint32_t kDeviceTimeStatusStage = 21;
+inline constexpr uint32_t kPostDeviceStatusStage = 22;
+inline constexpr uint32_t kLoopDelayStage = 23;
+inline constexpr uint32_t kFingerprintDoneStage = 24;
+
 inline const char* stageName(uint32_t stage) {
   switch (stage) {
     case 1: return "boot";
@@ -95,6 +102,12 @@ inline const char* stageName(uint32_t stage) {
     case 16: return "display-write";
     case 17: return "input";
     case 18: return "disaster-refresh";
+    case kDeviceWifiStatusStage: return "device-status-wifi";
+    case kDeviceBatteryStatusStage: return "device-status-battery";
+    case kDeviceTimeStatusStage: return "device-status-time";
+    case kPostDeviceStatusStage: return "post-status";
+    case kLoopDelayStage: return "loop-delay";
+    case kFingerprintDoneStage: return "fingerprint-done";
     default: return "unknown";
   }
 }
@@ -106,7 +119,7 @@ inline const char* sceneName(uint32_t scene) {
   return scene < sizeof(names) / sizeof(names[0]) ? names[scene] : "unknown";
 }
 inline bool validMarker(const Marker& marker) {
-  return marker.magic == kMarkerMagic && marker.scene <= 23 && marker.stage <= 18;
+  return marker.magic == kMarkerMagic && marker.scene <= 23 && marker.stage <= kFingerprintDoneStage;
 }
 
 class Diagnostics {

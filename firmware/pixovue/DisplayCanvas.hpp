@@ -173,8 +173,8 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     else {
       lgfx::rgb565_t row[1280];
       for(int dy=0;dy<h;++dy){
-        const int sy=std::min(sourceH-1,int((int64_t(dy)*sourceH)/h));
-        for(int dx=0;dx<w;++dx){const int sx=std::min(sourceW-1,int((int64_t(dx)*sourceW)/w));row[dx]=source[size_t(sy)*sourceW+sx];}
+        const auto* sourceRow=source+size_t(dy*sourceH/h)*sourceW;
+        for(int dx=0;dx<w;++dx)row[dx]=sourceRow[dx*sourceW/w];
         display_.pushImage(x,y+dy,w,1,row);
       }
     }

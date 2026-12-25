@@ -1,6 +1,6 @@
 # Pixovue UI audit
 
-This report records the UI work and evidence available for the v2 ambient-home redesign. The public gallery contains synthetic examples only. This is a host-render and source review; it is not a physical-device acceptance report.
+This report lists current Pixovue screens and records the host-render evidence from the v2 ambient-home redesign. The public images use synthetic fixtures. Physical-device acceptance follows separate hardware tests.
 
 ## P0 outcomes
 
@@ -19,7 +19,7 @@ These outcomes describe software and host-preview evidence. They do not claim ph
 
 ## Scene and screenshot inventory
 
-Pixovue has 23 normal scenes. The 29 checked-in gallery images include scene examples, detail/subview examples, and four disaster overlays; they are not one image per scene. “Code review” means the screen’s renderer and controls were inspected in source, without claiming an individually inspected screenshot for that state.
+The firmware defines 24 scenes, including the scheduled night clock. The screenshot collection shows selected scene and detail views, the settings menu, and four disaster training overlays. See the [public screenshot collection](screenshots.md).
 
 | Scene | Public screenshot(s) | Main controls or subviews | Data source or basis |
 | --- | --- | --- | --- |
@@ -46,10 +46,11 @@ Pixovue has 23 normal scenes. The 29 checked-in gallery images include scene exa
 | Fuel Prices | `fuel-prices.png`, `fuel-comparison.png` | Fuel types, history and regional comparison | Weekly gasoline-kakaku.com CSV, based on the Agency for Natural Resources and Energy survey |
 | Cost of Living | `cost-of-living.png`, `cpi.png`, `cost-history.png` | National all-items CPI, year-over-year change and individual price histories | Configured MAFF, ENECHO, Ministry of the Environment and CPI sources |
 | Outdoor Conditions | `outdoor-conditions.png` | Outdoor forecast and seasonal WBGT context | Configured weather and environmental data sources |
+| Gallery | `gallery.png`, `gallery-detail.png` | Image-first viewing, artwork details, favorites, pin, history and exhibition selection | Configured museum and cultural heritage collections |
 
 ### Detail views and data gaps
 
-- Weather, weekly forecasts, markets, indoor conditions, news and travel have no separate detail screen. The 11 remaining detail entries reserve a 128 × 68 px close button at the top left. Their titles begin at x 184. The time, Wi-Fi and battery remain on the right.
+- Weather, weekly forecasts, markets, indoor conditions, news and travel have no separate detail screen. Shared ambient detail headers reserve a 128 × 68 px close button at the top left and start titles at x 184. Gallery keeps its close and work navigation buttons in the detail footer.
 - The Earth and day/night scenes use separate 736 × 368 px maps. The satellite image retains a square aspect ratio.
 - Indoor charts connect consecutive samples with solid segments and separated samples with dashes. No intermediate readings are generated. The sparse test uses six observations over 24 bins.
 - Traffic uses measured line widths and available height. A delay or restriction graphic reserves its own column. Without that graphic the description can use the full width.
@@ -64,14 +65,14 @@ Pixovue has 23 normal scenes. The 29 checked-in gallery images include scene exa
 | Tsunami warning | `tsunami-warning.png` | Coastal forecast areas and expected heights; DMDATA.JP/JMA data |
 | Typhoon map | `typhoon-map.png` | Track and forecast positions; JMA data |
 
-These overlays are independent of the 23 normal scenes. Disaster information is supplementary and does not replace official JMA or local-authority instructions. Training screenshot values and times are fictional.
+These overlays have their own display and controls. For safety decisions, follow official JMA and local-authority instructions. Training screenshot values and times are fictional.
 
 ### Settings and auxiliary UI
 
 | Page | Controls and verification scope |
 | --- | --- |
-| 12 | Menu, twelve destinations, previous and next order, gesture help |
-| 0, 11 | Two lists of eleven scenes, enable switch, availability, duration, movement across pages |
+| 12 | Main menu, thirteen destinations, and gesture help. The firmware update tile spans both columns at the bottom. |
+| 0, 11 | Twenty-three rotation entries across two pages, with enable controls, availability, durations and reordering |
 | 1 | Display, brightness, scheduled night, Wi-Fi, integration and reset |
 | 2 | Quality mode, dithering, output and diagnostic entry |
 | 8, 9 | Smart rotation mode, limits, rule priority and WBGT threshold |
@@ -79,20 +80,23 @@ These overlays are independent of the 23 normal scenes. Disaster information is 
 | 3 | Chime level, start and end time |
 | 4 | Alert reception preferences and connection status |
 | 5, 6 | Day and night levels, preview and alert classes for EEW and tsunami |
+| 13 | Gallery theme, viewing mode, artwork interval, localization, clock and providers |
 | 7 | Available and rollback versions, confirmation, cancel, progress and error |
 
-All 13 settings pages were rendered using synthetic state and the shared firmware renderer. The 13 base views had zero text findings. Wi-Fi list, password, keyboard layers, connection, retry, update confirmation and installation were reviewed in source only. No real credentials appear in the previews. The diagnostic pages use synthetic statistics in the host renderer. The satellite tests cover missing, corrupt and stale images. They do not exercise live retrieval.
+The preview renders the menu and settings pages using the shared firmware renderer and synthetic state. The Wi-Fi and installation dialogs require separate interaction checks. The diagnostic pages also use synthetic statistics. The satellite previews cover missing, corrupt and stale images.
 
-## Evidence and limits
+## Ambient-home redesign evidence
 
 - The baseline at `395ab3e` produced 110 text findings (52 font fallbacks, 8 clips, 4 overlaps and 46 contrast candidates). The 304 updated render traces produced zero findings under the same text checks. The 281 recorded touch rectangles also had no overlaps or out-of-bounds targets. These checks cover only recorded elements. They do not exercise every modal, input sequence or live-data combination.
 - The 333 entries include 326 matched views, four new price-list renders, two incident images and one satellite test pattern. Each matched pair is available at full and half size. The separate eight design comparisons use firmware fonts, fixture values and required source labels. Missing observations stay missing, and page indicators reflect actual content.
 - Ambient home renders and detail renders were reviewed as separate display modes.
 - The four disaster gallery images were visually inspected as synthetic training examples.
-- The 29 public gallery images were visually inspected together using synthetic contact sheets. The settings contact sheet was also reviewed. Unpictured states received code review only.
+- The public gallery images and settings previews from the redesign were visually inspected using synthetic contact sheets.
 - The host preview uses the firmware renderer, bundled fonts and synthetic fixtures at 1280 × 800. RGB888 and RGB565 output are available. A host image is not a measurement of the physical panel.
 - Host traces cannot verify touch response, physical panel contrast, real-world legibility, timing or live provider availability.
 - Repository sources and fixtures contain no production credentials or private provider responses. Availability and freshness of live providers depend on deployment configuration.
+
+In the current host traces, the Outdoor Conditions light-theme chart flags the `12` and `15` hour labels as contrast candidates in RGB888 and RGB565. The Gallery and settings traces have no recorded findings.
 
 ## Reproduction
 
@@ -109,7 +113,7 @@ node tools/ui-audit-compare.mjs
 sh tools/ui-gallery.sh
 ```
 
-The after run also writes synthetic settings previews and traces under `build/ui-audit/settings/` and earthquake intensity maps under `build/ui-audit/quake/`. The overview sheets include `home.png`, `all-scenes.png`, `details.png`, `alerts.png` and `settings.png`. The comparison command writes side-by-side 1280 px and 640 px images and an index under `build/ui-audit/comparisons/`. It uses the locally installed `sharp` module by default. If `sharp` is installed elsewhere, set `SHARP_MODULE` to its module path:
+The after run also writes synthetic Gallery views, settings previews and earthquake intensity maps. The overview sheets include `home.png`, `all-scenes.png`, `details.png`, `alerts.png` and `settings.png`. The comparison command writes side-by-side 1280 px and 640 px images and an index under `build/ui-audit/comparisons/`. It uses `sharp` from `build/screenshot-tools/node_modules/` or `server/node_modules/`. For another installation, set `SHARP_MODULE` to its module path:
 
 ```sh
 SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mjs build/ui-audit
@@ -121,4 +125,4 @@ To compare local design references, pass a directory as the second argument. It 
 SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mjs build/ui-audit /path/to/local-mocks
 ```
 
-`sh tools/ui-gallery.sh` copies only the 29 explicitly listed synthetic images from the latest `build/ui-audit/after/` folders into `docs/screenshots/`. It does not copy private references or comparison images.
+`sh tools/ui-gallery.sh` copies the explicitly listed synthetic images into `docs/screenshots/`.

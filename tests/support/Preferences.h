@@ -12,6 +12,8 @@ class Preferences {
  public:
   inline static std::map<std::string, std::vector<uint8_t>> values;
   inline static bool failCommit = false;
+  inline static std::string failKey;
+  inline static std::string failNextKey;
 
   std::string space;
   bool begin(const char* name, bool) {
@@ -42,18 +44,29 @@ class Preferences {
     return entry->second.size();
   }
 
+  bool isKey(const char* name) const {return values.find(key(name))!=values.end();}
+
+  bool remove(const char* name) {
+    if(failCommit||failKey==name)return false;
+    values.erase(key(name));
+    return true;
+  }
+
   size_t putBytes(const char* name, const void* data, size_t length) {
+    if(failCommit||failKey==name)return 0;
+    if(failNextKey==name){failNextKey.clear();return 0;}
     const auto* bytes = static_cast<const uint8_t*>(data);
     values[key(name)].assign(bytes, bytes + length);
     return length;
   }
 
   size_t putUChar(const char* name, uint8_t value) {
-    if (failCommit) return 0;
+    if (failCommit||failKey==name) return 0;
+    if(failNextKey==name){failNextKey.clear();return 0;}
     values[key(name)] = {value};
     return 1;
   }
-  size_t putUInt(const char* name,uint32_t value){if(failCommit)return 0;values[key(name)]=std::vector<uint8_t>(sizeof(value));std::memcpy(values[key(name)].data(),&value,sizeof(value));return sizeof(value);}
+  size_t putUInt(const char* name,uint32_t value){if(failCommit||failKey==name)return 0;if(failNextKey==name){failNextKey.clear();return 0;}values[key(name)]=std::vector<uint8_t>(sizeof(value));std::memcpy(values[key(name)].data(),&value,sizeof(value));return sizeof(value);}
 
   bool clear() {
     for (auto it = values.begin(); it != values.end();) {

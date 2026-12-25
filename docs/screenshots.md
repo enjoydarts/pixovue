@@ -1,16 +1,20 @@
 # Reproduce the screenshots
 
-The README screenshots are 1280 × 800 host-side renders using the same scene renderer, fonts, icons and infrastructure renderers as the firmware. The observation values, events, date and device-status overlay are synthetic examples. This preview approximates LCD output and does not measure the physical panel, touch latency or transfer performance.
+These 1280 × 800 screenshots come from the current firmware renderers. The preview uses the bundled fonts and icons with synthetic artwork, observations, events, timestamps and device status. A physical D1001 is needed to measure touch latency, panel appearance and transfer performance.
 
 ## Screenshot gallery
 
-### Gallery development preview
+### Gallery and settings
 
-| Artwork | Artwork details |
+| Gallery | Artwork details |
 | --- | --- |
-| ![Gallery displaying a synthetic artwork](screenshots/gallery.png) | ![Artwork metadata and controls](screenshots/gallery-detail.png) |
+| ![Synthetic artwork in Gallery's image-first layout](screenshots/gallery.png) | ![Details, source, and controls for the synthetic artwork](screenshots/gallery-detail.png) |
 
-The Gallery images depict the development layout. The regeneration steps below cover the standard scene screenshots.
+![Settings menu with aligned entries and firmware update last](screenshots/settings.png)
+
+The [Gallery guide](gallery.md) covers the viewing modes, artwork controls and collection settings.
+
+### Everyday scenes and service status
 
 | Clock | Current weather |
 | --- | --- |
@@ -68,7 +72,7 @@ The gallery uses the native home renderer with synthetic world and country data.
 
 ## Regenerate
 
-Build the firmware once to obtain the pinned ArduinoJson dependency. Install a C++17 compiler, libpng development headers and `pkg-config`, and install the server dependencies with `npm --prefix server ci`.
+Build the firmware once to obtain the pinned ArduinoJson dependency. Install Node.js 24 or later, a C++17 compiler, libpng development headers and `pkg-config`. Install the server dependencies with `npm --prefix server ci`.
 
 From the repository root, run the following commands with a Node version that supports the project's TypeScript fixtures.
 
@@ -77,6 +81,6 @@ sh tools/ui-audit.sh after
 sh tools/ui-gallery.sh
 ```
 
-The second command refreshes only the 29 named gallery images. It does not copy comparison images. See [UI audit](ui-audit.md) for the full matrix, source revision and diagnostics.
+The first command writes renders and diagnostics under `build/ui-audit/`. The second copies the explicitly listed public previews into `docs/screenshots/`. See [UI audit](ui-audit.md) for coverage and diagnostic output.
 
-No network data collection, location access or production credentials are used to create these images. See [data sources and attribution](data-sources.md) for map and brand assets.
+When `pkg-config` is unavailable, set `PNG_CFLAGS` and `PNG_LIBS` to the include and linker flags for your libpng installation when running `tools/ui-audit.sh`. Rendering uses local fixtures and assets. See [data sources and attribution](data-sources.md) for map and brand assets.

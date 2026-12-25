@@ -2,13 +2,17 @@
 
 Target: reTerminal D1001. Tab5 is out of scope.
 
-This checklist covers device behavior for Gallery. Record the firmware version, test date, build profile, network conditions, and the result for each item before marking a run complete. A host test or browser mockup does not count as a D1001 hardware result.
+This checklist covers device behavior for Gallery. Record the firmware version, test date, build profile, network conditions, and the result for each item before marking a run complete. Host tests and D1001 compilation do not count as a physical-device result.
+
+Gallery catalog refill and failed-image recovery are included in v2.11.7. Host tests and a D1001 product build cover the changes. The physical-device acceptance runs below are tracked separately.
 
 ## Current status
 
 | Check | Status | Evidence |
 |---|---|---|
-| D1001 Gallery image and metadata rendering | Pending | No device run recorded |
+| Gallery adapter and navigation host tests | Passed | v2.11.7 |
+| D1001 product-profile compilation | Passed | v2.11.7 |
+| Physical D1001 Gallery image and metadata rendering | Pending | No device run recorded |
 | Continuous operation for at least 24 hours | Pending | No device run recorded |
 | Emergency alert comparison with Gallery disabled | Pending | No baseline recorded |
 | Emergency alert comparison with Gallery enabled | Pending | No Gallery run recorded |
@@ -29,9 +33,10 @@ This checklist covers device behavior for Gallery. Record the firmware version, 
 3. Check Japanese text, accented Latin text, long titles, missing optional metadata, and empty descriptions.
 4. Switch away from Gallery and back. Confirm the current artwork remains selected when available.
 5. Navigate next and previous, toggle a favorite, pin an artwork, restart the device, then confirm the pin and favorite state restore.
-6. Disconnect the network during metadata or image loading. Confirm the device remains responsive and recovers after connectivity returns.
-7. Open work details and scan the QR with a phone. Confirm it opens the artwork's public source page. Close details and check that the current artwork is still selected.
-8. View history in latest-first order, hide one artwork, test favorites-only with an empty list, and switch to a configured exhibition. Confirm that an excluded work does not return in the rotation.
+6. Force a missing asset or malformed JPEG in the fixture path. Confirm a repeated image failure is temporarily skipped and a later retry is possible. Keep the current image visible when a following image fails.
+7. Disconnect the network during metadata or image loading. Confirm the device remains responsive and recovers after connectivity returns.
+8. Open work details and scan the QR with a phone. Confirm it opens the artwork's public source page. Close details and check that the current artwork is still selected.
+9. View history in latest-first order, hide one artwork, test favorites-only with an empty list, and switch to a configured exhibition. Confirm that an excluded work does not return in the rotation.
 
 Record the selected artwork fixture IDs, render time, image decode result, free heap before and after, and any reset or watchdog event.
 

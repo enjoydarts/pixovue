@@ -157,7 +157,8 @@ class App {
   std::shared_ptr<const GalleryData> galleryPendingData_;
   size_t galleryPendingIndex_ = 0;
   bool galleryHasPendingSelection_ = false;
-  gallery::Image galleryImage_{};
+  GalleryTransientImageFailures galleryFailedImages_{};
+  gallery::Image galleryImage_{}, galleryNextImage_{};
   gallery::Compressed galleryNextJpeg_{};
   GalleryLibraryStore galleryLibraryStore_;
   GalleryLibraryState galleryLibrary_{};
@@ -172,7 +173,7 @@ class App {
   uint32_t galleryRevision_ = 0;
   std::atomic<uint32_t> gallerySettingsRevision_{0};
   std::atomic<uint32_t> galleryArtworkNextAt_{0};
-  std::atomic<uint32_t> galleryFetches_{0}, galleryImageDecodes_{0}, galleryFailures_{0};
+  std::atomic<uint32_t> galleryFetches_{0}, galleryImageDecodes_{0}, galleryNextCacheHits_{0}, galleryFailures_{0};
   ambient::DisasterState disaster_{};
   ambient::WeatherAlerts displayedAlerts_{};
   std::shared_ptr<const ambient::TyphoonSnapshot> typhoons_, displayedTyphoons_;
@@ -843,6 +844,11 @@ class App {
     alertNightPolling_ = settings_.disaster.alertNightPolling;
     eewEnabled_ = settings_.disaster.eewEnabled;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    if (!(mask & (1u << static_cast<unsigned>(SceneId::Gallery)))) {
+      galleryImage_ = {};
+      galleryNextImage_ = {};
+      galleryNextJpeg_ = {};
+    }
     const auto& d = settings_.disaster;
     disasterAudio_=d;
     eewPrefs_.warning=d.warningSound; eewPrefs_.forecast=d.forecastSound;
@@ -862,17 +868,20 @@ class App {
   }
   void refreshDeviceStatus(uint32_t now, time_t epoch, SceneId scene, bool ui) {
     if (!deviceWifiAt_ || now - deviceWifiAt_ >= 1000) {
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kDeviceWifiStatusStage);
       deviceStatus_.wifiConnected = WiFi.status() == WL_CONNECTED;
       deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
       deviceWifiAt_ = now;
     }
     if (!deviceBatteryAt_ || now - deviceBatteryAt_ >= BatteryIndicator::sampleIntervalMs) {
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kDeviceBatteryStatusStage);
       const auto battery = platform_.battery();
       deviceStatus_.batteryPercent = batteryIndicator_.update(
           battery.percent, battery.externalPower, battery.charging, now);
       deviceStatus_.charging = battery.charging;
       deviceBatteryAt_ = now;
     }
+    resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kDeviceTimeStatusStage);
     deviceStatus_.showTime = ui || (scene != SceneId::Clock && scene != SceneId::Night);
     deviceStatus_.dim = controller_.night();
     if (!deviceStatus_.showTime) deviceStatus_.time.clear();
@@ -883,6 +892,7 @@ class App {
       deviceStatus_.time = clockText(epoch);
       deviceClockMinute_ = epoch / 60;
     }
+    resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kPostDeviceStatusStage);
   }
   void status(const char* text) {
     xSemaphoreTake(lock_, portMAX_DELAY);
@@ -1319,7 +1329,10 @@ class App {
     } else heap_caps_free(png);
     return backoff(result, failures, 60000);
   }
-  bool decodeGalleryImage(const uint8_t* jpeg,size_t jpegBytes,const GalleryArtwork& artwork,gallery::Image& image) {
+  bool decodeGalleryImage(const uint8_t* jpeg,size_t jpegBytes,const GalleryArtwork& artwork,gallery::Image& image,
+                          bool prefetch,bool& deferred) {
+    deferred=false;
+    if(galleryRequestCancel_.load())return false;
     if(!miruba::transport::validGalleryJpeg(jpeg,jpegBytes)||artwork.imageWidth>1280||artwork.imageHeight>800||
        size_t(artwork.imageWidth)*artwork.imageHeight>1024000)return false;
     uint8_t digest[32]{};if(mbedtls_sha256(jpeg,jpegBytes,digest,0)!=0)return false;
@@ -1337,7 +1350,17 @@ class App {
     int outputBytes=0;
     if(ok)ok=jpeg_dec_get_outbuf_len(decoder,&outputBytes)==JPEG_ERR_OK&&outputBytes>0&&
              size_t(outputBytes)<=2048000&&size_t(outputBytes)>=size_t(header.width)*header.height*2;
-    auto* pixels=ok?static_cast<uint8_t*>(heap_caps_aligned_alloc(16,size_t(outputBytes),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):nullptr;
+    constexpr uint32_t imageCaps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+    constexpr size_t prefetchReserveBytes=4u*1024u*1024u;
+    if(ok&&prefetch&&(heap_caps_get_free_size(imageCaps)<size_t(outputBytes)+prefetchReserveBytes||
+                     heap_caps_get_largest_free_block(imageCaps)<size_t(outputBytes))){
+      deferred=true;
+      jpeg_dec_close(decoder);
+      return false;
+    }
+    if(galleryRequestCancel_.load()){jpeg_dec_close(decoder);return false;}
+    auto* pixels=ok?static_cast<uint8_t*>(heap_caps_aligned_alloc(16,size_t(outputBytes),imageCaps)):nullptr;
+    if(ok&&!pixels)deferred=true;
     if(ok&&!pixels)ok=false;
     if(ok){io.outbuf=pixels;
       ok=jpeg_dec_process(decoder,&io)==JPEG_ERR_OK&&io.out_size>=int(size_t(header.width)*header.height*2);}
@@ -1353,24 +1376,58 @@ class App {
     galleryDetailRequestId_[0]='\0';
     galleryDetailData_.reset();
   }
-  bool refreshGallery(const AmbientEndpoint& endpoint,uint32_t generation,uint8_t* body,uint32_t& failures,bool metadataDue,
+  const GalleryArtwork* galleryNextArtworkLocked(const GalleryData& data,size_t index) const {
+    if(galleryLibrary_.pinnedArtworkId[0]||galleryLibrary_.favoritesOnly||galleryBrowsingHistory_)return nullptr;
+    const size_t next=galleryAdjacentArtworkIndex(data,galleryLibrary_,index,1,static_cast<uint32_t>(time(nullptr)),&galleryFailedImages_);
+    const auto* artwork=next==index?nullptr:gallery::selected(&data,next);
+    return artwork&&strcmp(data.artworks[index].imageId,artwork->imageId)?artwork:nullptr;
+  }
+  void publishGallerySelectionLocked(const std::shared_ptr<const GalleryData>& data,size_t index) {
+    const auto* previous=gallery::selected(galleryPublished_.get(),galleryIndex_);
+    const bool artworkChanged=!previous||strcmp(previous->id,data->artworks[index].id);
+    galleryPublished_=data;
+    galleryIndex_=index;
+    galleryPendingData_.reset();
+    galleryHasPendingSelection_=false;
+    if(artworkChanged){
+      galleryRememberArtwork(galleryLibrary_,data->artworks[index].id,static_cast<uint32_t>(time(nullptr)));
+      markGalleryLibraryDirtyLocked();
+    }
+    ++galleryRevision_;
+    ++shared_.revision;
+  }
+  void selectGalleryArtworkLocked(size_t index) {
+    const auto* artwork=gallery::selected(galleryPublished_.get(),index);
+    if(!artwork)return;
+    if(galleryNextImage_.pixels&&!strcmp(galleryNextImage_.id,artwork->imageId)){
+      std::swap(galleryImage_,galleryNextImage_);
+      ++galleryNextCacheHits_;
+    }
+    if(galleryImage_.pixels&&!strcmp(galleryImage_.id,artwork->imageId)){
+      publishGallerySelectionLocked(galleryPublished_,index);
+    }else{
+      galleryPendingData_.reset();
+      galleryPendingIndex_=index;
+      galleryHasPendingSelection_=true;
+    }
+  }
+  bool refreshGallery(const AmbientEndpoint& endpoint,uint32_t generation,uint8_t* body,uint32_t& failures,bool metadataDue,bool localOnly,
                       uint32_t& detailRetryAt,uint32_t& detailFailures,uint32_t& imageRetryAt,uint32_t& imageFailures,
-                      bool& emptyCatalog,bool& metadataAttempted) {
+                      bool prioritizeUnseen,bool& emptyCatalog,bool& metadataAttempted) {
     const uint32_t bit=1u<<static_cast<unsigned>(SceneId::Gallery);
     if(!(ambientEnabledMask_.load()&bit))return false;
-    GallerySettings config{};std::shared_ptr<const GalleryData> current;size_t selectedIndex=0;char currentImage[65]{};
-    char detailId[97]{},browseId[97]{},exhibitionId[41]{};bool favoritesOnly=false,browseEmpty=false;uint8_t favoriteCount=0;
-    gallery::Compressed nextCache{};
+    const uint32_t settingsRevision=gallerySettingsRevision_.load();
+    GallerySettings config{};std::shared_ptr<const GalleryData> current;size_t selectedIndex=0;
+    char detailId[97]{},browseId[97]{},pinnedId[97]{},exhibitionId[41]{};bool favoritesOnly=false,browseEmpty=false,browsingHistory=false;uint8_t favoriteCount=0;
     xSemaphoreTake(lock_,portMAX_DELAY);config=settings_.gallery;current=galleryPendingData_?galleryPendingData_:galleryPublished_;
-    selectedIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;nextCache=galleryNextJpeg_;
-    strlcpy(currentImage,galleryImage_.id,sizeof(currentImage));
+    selectedIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
     strlcpy(detailId,galleryDetailRequestId_,sizeof(detailId));strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
     if(galleryLibrary_.favoritesOnly&&!galleryBrowseArtworkId_[0]){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}
     strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
-    strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;xSemaphoreGive(lock_);
+    strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;browsingHistory=galleryBrowsingHistory_;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;xSemaphoreGive(lock_);
     if(!config.enabled)return false;
     if(browseEmpty||(favoritesOnly&&!favoriteCount))return false;
-    if(detailId[0]){
+    if(detailId[0]&&!localOnly){
       if(static_cast<int32_t>(millis()-detailRetryAt)<0)return false;
       char detailPath[192]{};snprintf(detailPath,sizeof(detailPath),"/v1/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
       auto detailResult=fetchApiGated(endpoint.transportConfig(),detailPath,HTTP_METHOD_GET,body,32768,20000,miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);++galleryFetches_;
@@ -1388,7 +1445,6 @@ class App {
       char providers[96]{},path[192]{};
       galleryProviderQuery(config.providerMask,providers,sizeof(providers));
       if(!providers[0])return false;
-      char pinnedId[97]{};xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));xSemaphoreGive(lock_);
       if(browseId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",browseId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
       else if(pinnedId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",
           pinnedId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
@@ -1418,21 +1474,32 @@ class App {
       size_t nextIndex=0;bool selectedValid=false;const uint32_t nowSeconds=static_cast<uint32_t>(time(nullptr));
       xSemaphoreTake(lock_,portMAX_DELAY);
       const char* requestedId=browseId[0]?browseId:pinnedId;
+      const auto candidateAvailable=[&](const GalleryArtwork& item) {
+        return !galleryIsHidden(galleryLibrary_,item.id)&&
+            !galleryTransientImageUnavailable(galleryFailedImages_,item.imageId,nowSeconds);
+      };
       if(requestedId[0])for(size_t i=0;i<candidate->count;++i)if(!strcmp(candidate->artworks[i].id,requestedId)&&!galleryIsHidden(galleryLibrary_,requestedId)){nextIndex=i;selectedValid=true;break;}
-      if(!selectedValid&&priorId[0])for(size_t i=0;i<candidate->count;++i)if(!strcmp(candidate->artworks[i].id,priorId)&&!galleryIsHidden(galleryLibrary_,priorId)){nextIndex=i;selectedValid=true;break;}
-      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(!galleryIsHidden(galleryLibrary_,candidate->artworks[i].id)&&!galleryWasRecentlyShown(galleryLibrary_,candidate->artworks[i].id,nowSeconds)){nextIndex=i;selectedValid=true;break;}
-      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(!galleryIsHidden(galleryLibrary_,candidate->artworks[i].id)){nextIndex=i;selectedValid=true;break;}
+      size_t unseenIndex=candidate->count;
+      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(candidateAvailable(candidate->artworks[i])&&!galleryWasRecentlyShown(galleryLibrary_,candidate->artworks[i].id,nowSeconds)){unseenIndex=i;break;}
+      if(!selectedValid&&priorId[0]&&(!prioritizeUnseen||unseenIndex==candidate->count)){
+        for(size_t i=0;i<candidate->count;++i)if(candidateAvailable(candidate->artworks[i])&&!strcmp(candidate->artworks[i].id,priorId)){nextIndex=i;selectedValid=true;break;}
+      }
+      if(!selectedValid&&unseenIndex<candidate->count){nextIndex=unseenIndex;selectedValid=true;}
+      if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(candidateAvailable(candidate->artworks[i])){nextIndex=i;selectedValid=true;break;}
       xSemaphoreGive(lock_);
       if(!selectedValid){emptyCatalog=true;return true;}
       xSemaphoreTake(lock_,portMAX_DELAY);
-      if(ambientGeneration_.load()==generation&&(ambientEnabledMask_.load()&bit)){
+      if(ambientGeneration_.load()!=generation||gallerySettingsRevision_.load()!=settingsRevision||
+         !(ambientEnabledMask_.load()&bit)){
+        xSemaphoreGive(lock_);return true;
+      }
+      const auto& selected=candidate->artworks[nextIndex];
+      if(!prioritizeUnseen||strcmp(priorId,selected.id))galleryArtworkNextAt_=millis()+config.artworkIntervalSeconds*1000u;
+      if(galleryNextImage_.pixels&&!strcmp(galleryNextImage_.id,selected.imageId))std::swap(galleryImage_,galleryNextImage_);
+      if(galleryImage_.pixels&&!strcmp(galleryImage_.id,selected.imageId)){
+        publishGallerySelectionLocked(candidate,nextIndex);
+      }else{
         galleryPendingData_=candidate;galleryPendingIndex_=nextIndex;galleryHasPendingSelection_=true;
-        const auto* selected=gallery::selected(candidate.get(),nextIndex);
-        galleryArtworkNextAt_=millis()+config.artworkIntervalSeconds*1000u;
-        if(selected&&galleryImage_.id[0]&&!strcmp(galleryImage_.id,selected->imageId)){
-          galleryPublished_=candidate;galleryIndex_=nextIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;
-        }
-        ++galleryRevision_;++shared_.revision;
       }
       xSemaphoreGive(lock_);failures=0;
       current=candidate;selectedIndex=nextIndex;
@@ -1440,72 +1507,102 @@ class App {
     }
     const auto* artwork=gallery::selected(current.get(),selectedIndex);
     if(!artwork||(imageRetryAt&&static_cast<int32_t>(millis()-imageRetryAt)<0))return metadataFetched;
-    const auto imageFailed=[&]() {
-      if(!galleryRequestCancel_.load()){
-        ++galleryFailures_;
+    if(galleryRequestCancel_.load())return metadataFetched;
+    const auto stillEnabledLocked=[&]() {
+      return ambientGeneration_.load()==generation&&gallerySettingsRevision_.load()==settingsRevision&&
+          (ambientEnabledMask_.load()&bit);
+    };
+    const auto selectionStillCurrentLocked=[&]() {
+      return stillEnabledLocked()&&(galleryPendingData_?galleryPendingData_:galleryPublished_)==current&&
+          (galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_)==selectedIndex;
+    };
+    const auto imageFailed=[&](const char* imageId) {
+      if(galleryRequestCancel_.load()||ambientAuthBlocked_)return true;
+      ++galleryFailures_;
+      bool skip=false;
+      if(!pinnedId[0]&&!browseId[0]&&!favoritesOnly&&!browsingHistory){
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        if(selectionStillCurrentLocked()){
+          skip=galleryRecordTransientImageFailure(galleryFailedImages_,imageId,static_cast<uint32_t>(time(nullptr)));
+          if(skip){
+            const bool awaitingImage=galleryHasPendingSelection_||!galleryImage_.pixels;
+            if(galleryHasPendingSelection_){
+              galleryPendingData_.reset();
+              galleryHasPendingSelection_=false;
+              if(!galleryPublished_){galleryPublished_=current;galleryIndex_=selectedIndex;++galleryRevision_;++shared_.revision;}
+            }
+            if(awaitingImage)galleryArtworkNextAt_=millis()+2000u;
+          }
+        }
+        xSemaphoreGive(lock_);
+      }
+      if(skip){imageRetryAt=0;imageFailures=0;}
+      else{
         imageFailures=std::min<uint32_t>(imageFailures+1,6);
         imageRetryAt=millis()+std::min<uint32_t>(300000,5000u<<imageFailures);
       }
       return true;
     };
-    if(!strcmp(currentImage,artwork->imageId)){
-      if(metadataFetched){xSemaphoreTake(lock_,portMAX_DELAY);
-        if(galleryPendingData_==current&&galleryPendingIndex_==selectedIndex){galleryPublished_=current;galleryIndex_=selectedIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;}
-        xSemaphoreGive(lock_);}
-      bool pending=false;xSemaphoreTake(lock_,portMAX_DELAY);pending=galleryHasPendingSelection_;xSemaphoreGive(lock_);
-      if(current->count<2||pending)return metadataFetched;
-      const auto& nextArtwork=current->artworks[(selectedIndex+1)%current->count];
-      if(nextCache.bytes&&!strcmp(nextCache.id,nextArtwork.imageId))return metadataFetched;
-      auto* nextBuffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(16,miruba::transport::maxGalleryImageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-      if(!nextBuffer)return imageFailed();
-      char nextPath[112]{};snprintf(nextPath,sizeof(nextPath),"/v1/pixovue/gallery/assets/%s.jpg",nextArtwork.imageId);
-      const auto nextFetch=fetchApiGated(endpoint.transportConfig(),nextPath,HTTP_METHOD_GET,nextBuffer,
-          miruba::transport::maxGalleryImageBytes,20000,miruba::transport::ContentMode::GalleryJpeg,nullptr,false,&galleryRequestCancel_);
-      ++galleryFetches_;
-      if(nextFetch.status==401||nextFetch.status==403)ambientAuthBlocked_=true;
-      if(nextFetch.status!=200||nextFetch.error!=miruba::FetchError::None){heap_caps_free(nextBuffer);return imageFailed();}
-      auto nextBytes=std::shared_ptr<const uint8_t>(nextBuffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
-      xSemaphoreTake(lock_,portMAX_DELAY);
-      if(ambientGeneration_.load()==generation&&galleryPublished_==current&&galleryIndex_==selectedIndex){
-        galleryNextJpeg_.bytes=nextBytes;galleryNextJpeg_.size=nextFetch.length;strlcpy(galleryNextJpeg_.id,nextArtwork.imageId,sizeof(galleryNextJpeg_.id));}
-      xSemaphoreGive(lock_);imageRetryAt=0;imageFailures=0;return true;
+    gallery::Compressed jpeg{};
+    const GalleryArtwork* target=artwork;
+    bool prefetch=false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    if(!selectionStillCurrentLocked()){
+      xSemaphoreGive(lock_);return metadataFetched;
     }
-    if(artwork->imageWidth>1280||artwork->imageHeight>800||size_t(artwork->imageWidth)*artwork->imageHeight>1024000)return imageFailed();
-    std::shared_ptr<const uint8_t> jpeg;size_t jpegLength=0;
-    if(nextCache.bytes&&!strcmp(nextCache.id,artwork->imageId)){jpeg=nextCache.bytes;jpegLength=nextCache.size;}
-    else {
+    if(galleryImage_.pixels&&!strcmp(galleryImage_.id,artwork->imageId)){
+      if(galleryHasPendingSelection_)publishGallerySelectionLocked(current,selectedIndex);
+      target=localOnly?nullptr:galleryNextArtworkLocked(*current,selectedIndex);
+      prefetch=true;
+    }
+    if(!target||(prefetch&&((galleryNextImage_.pixels&&!strcmp(galleryNextImage_.id,target->imageId))||
+                           (galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,target->imageId))))){
+      xSemaphoreGive(lock_);return metadataFetched;
+    }
+    if(galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,target->imageId))jpeg=galleryNextJpeg_;
+    if(localOnly&&!jpeg.bytes){xSemaphoreGive(lock_);return metadataFetched;}
+    // Release an unrelated spare before allocating a replacement. The visible frame stays available.
+    galleryNextImage_={};
+    galleryNextJpeg_={};
+    xSemaphoreGive(lock_);
+    if(!jpeg.bytes){
       auto* buffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(16,miruba::transport::maxGalleryImageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-      if(!buffer)return imageFailed();
-      char assetPath[112]{};snprintf(assetPath,sizeof(assetPath),"/v1/pixovue/gallery/assets/%s.jpg",artwork->imageId);
-      const auto fetched=fetchApiGated(endpoint.transportConfig(),assetPath,HTTP_METHOD_GET,buffer,
+      if(!buffer)return imageFailed(target->imageId);
+      char path[112]{};
+      snprintf(path,sizeof(path),"/v1/pixovue/gallery/assets/%s.jpg",target->imageId);
+      const auto fetched=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,buffer,
           miruba::transport::maxGalleryImageBytes,20000,miruba::transport::ContentMode::GalleryJpeg,nullptr,false,&galleryRequestCancel_);
       ++galleryFetches_;
       if(fetched.status==401||fetched.status==403)ambientAuthBlocked_=true;
-      if(fetched.status!=200||fetched.error!=miruba::FetchError::None){heap_caps_free(buffer);return imageFailed();}
-      jpegLength=fetched.length;jpeg=std::shared_ptr<const uint8_t>(buffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
+      if(fetched.status!=200||fetched.error!=miruba::FetchError::None){heap_caps_free(buffer);return imageFailed(target->imageId);}
+      jpeg.bytes=std::shared_ptr<const uint8_t>(buffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
+      jpeg.size=fetched.length;
+      strlcpy(jpeg.id,target->imageId,sizeof(jpeg.id));
     }
-    if(galleryRequestCancel_.load())return metadataFetched;
     gallery::Image decoded{};
-    const bool ok=decodeGalleryImage(jpeg.get(),jpegLength,*artwork,decoded);
-    if(!ok){
-      xSemaphoreTake(lock_,portMAX_DELAY);
-      if(!strcmp(galleryNextJpeg_.id,artwork->imageId))galleryNextJpeg_={};
-      xSemaphoreGive(lock_);
-      return imageFailed();
-    }
-    ++galleryImageDecodes_;
+    bool deferred=false;
+    const bool decodedOk=decodeGalleryImage(jpeg.bytes.get(),jpeg.size,*target,decoded,prefetch,deferred);
+    const bool cancelled=galleryRequestCancel_.load();
+    if(!decodedOk&&!deferred&&!cancelled)return imageFailed(target->imageId);
+    if(decodedOk)++galleryImageDecodes_;
     xSemaphoreTake(lock_,portMAX_DELAY);
-    if(ambientGeneration_.load()==generation&&current&&selectedIndex<current->count&&
-       !strcmp(current->artworks[selectedIndex].imageId,decoded.id)&&
-       (galleryPendingData_==current||galleryPublished_==current)){
-      if(galleryPendingData_==current){galleryPublished_=current;galleryIndex_=selectedIndex;galleryPendingData_.reset();galleryHasPendingSelection_=false;}
-      else if(galleryHasPendingSelection_&&galleryPendingIndex_==selectedIndex){galleryIndex_=selectedIndex;galleryHasPendingSelection_=false;}
-      galleryImage_=std::move(decoded);++galleryRevision_;++shared_.revision;
-      if(galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,galleryImage_.id))galleryNextJpeg_={};
-      galleryRememberArtwork(galleryLibrary_,current->artworks[selectedIndex].id,static_cast<uint32_t>(time(nullptr)));
-      markGalleryLibraryDirtyLocked();
+    const auto* pending=prefetch&&stillEnabledLocked()&&!galleryPendingData_&&galleryHasPendingSelection_&&
+        galleryPublished_==current&&galleryIndex_==selectedIndex?gallery::selected(current.get(),galleryPendingIndex_):nullptr;
+    const bool selectedWhileWarming=pending&&!strcmp(pending->imageId,target->imageId);
+    if(selectionStillCurrentLocked()||selectedWhileWarming){
+      if(cancelled||deferred){
+        galleryNextJpeg_=std::move(jpeg);
+      }else if(prefetch&&!selectedWhileWarming){
+        galleryNextImage_=std::move(decoded);
+      }else{
+        galleryImage_=std::move(decoded);
+        publishGallerySelectionLocked(current,selectedWhileWarming?galleryPendingIndex_:selectedIndex);
+      }
     }
+    if(decodedOk)galleryClearTransientImageFailure(galleryFailedImages_,target->imageId);
     xSemaphoreGive(lock_);
+    if(cancelled)return true;
+    if(deferred&&!prefetch)return imageFailed(target->imageId);
     imageRetryAt=0;imageFailures=0;return true;
   }
   bool dailyRequestPath(unsigned dailyIndex,char* output,size_t capacity){
@@ -1542,16 +1639,6 @@ class App {
     Settings snapshot{};xSemaphoreTake(lock_,portMAX_DELAY);snapshot=settings_;xSemaphoreGive(lock_);
     if(settingsStore_.save(snapshot))return true;
     xSemaphoreTake(lock_,portMAX_DELAY);settings_.daily=before;xSemaphoreGive(lock_);return false;
-  }
-  size_t galleryAdjacentIndex(const GalleryData& data,size_t current,int direction,uint32_t nowSeconds) const {
-    if(!data.count)return 0;
-    const size_t start=current<data.count?current:0;
-    for(size_t step=1;step<=data.count;++step){
-      const size_t candidate=direction>0?(start+step)%data.count:(start+data.count-(step%data.count))%data.count;
-      if(!galleryIsHidden(galleryLibrary_,data.artworks[candidate].id)&&!galleryWasRecentlyShown(galleryLibrary_,data.artworks[candidate].id,nowSeconds))return candidate;
-    }
-    for(size_t i=0;i<data.count;++i)if(!galleryIsHidden(galleryLibrary_,data.artworks[i].id))return i;
-    return start;
   }
   void markGalleryLibraryDirtyLocked(){++galleryLibraryRevision_;galleryLibraryDirty_=true;galleryLibraryRetryAt_=millis();}
   bool flushGalleryLibrary(){
@@ -1605,7 +1692,10 @@ class App {
     uint32_t earthImageAt = 0, earthImageFailures = 0;
     uint32_t infraNext=0,infraFailures=0,infraReadySince=0,infraLogoAt=0;
     uint32_t internetHealthNext=0,internetHealthFailures=0,internetHealthReadySince=0;
-    uint32_t galleryMetadataNext=0,galleryFailures=0,lastGallerySettingsRevision=0,galleryDetailRetryAt=0,galleryDetailFailures=0;
+    uint32_t galleryMetadataNext=0,galleryMetadataLastAttempt=0,galleryFailures=0,lastGallerySettingsRevision=0,galleryDetailRetryAt=0,galleryDetailFailures=0;
+    bool galleryMetadataAttempted=false,galleryRefillRequested=false;
+    uint32_t galleryRefillRequestedAt=0;
+    constexpr uint32_t galleryRefillQueueMillis=2000;
     uint32_t galleryImageRetryAt=0,galleryImageFailures=0;
     AmbientEndpoint endpoint{};
     for (;;) {
@@ -1622,7 +1712,7 @@ class App {
         notBefore = mapAt = earthImageAt = now;
         mapFailures = earthImageFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
         internetHealthNext=now;internetHealthFailures=0;internetHealthReadySince=0;
-        galleryMetadataNext=now;galleryFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;
+        galleryMetadataNext=now;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;
         lastGallerySettingsRevision=gallerySettingsRevision_.load();galleryArtworkNextAt_=now;
         internetHealthHttp_=0;internetHealthDecoded_=false;
         for (unsigned i = 0; i < count; ++i) { next[i] = now + i * 1500; failures[i] = 0; }
@@ -1644,14 +1734,28 @@ class App {
       }
       previousMask = mask;
       const uint32_t gallerySettingsRevision=gallerySettingsRevision_.load();
-      if(gallerySettingsRevision!=lastGallerySettingsRevision){galleryMetadataNext=now;galleryFailures=0;galleryDetailRetryAt=now;galleryDetailFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;galleryArtworkNextAt_=now;lastGallerySettingsRevision=gallerySettingsRevision;}
+      if(gallerySettingsRevision!=lastGallerySettingsRevision){galleryMetadataNext=now;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryFailures=0;galleryDetailRetryAt=now;galleryDetailFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;galleryArtworkNextAt_=now;lastGallerySettingsRevision=gallerySettingsRevision;}
       if((mask&(1u<<static_cast<unsigned>(SceneId::Gallery)))&&static_cast<int32_t>(now-galleryArtworkNextAt_.load())>=0){
         xSemaphoreTake(lock_,portMAX_DELAY);
-        if(settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count>1&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
-          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,galleryIndex_,1,static_cast<uint32_t>(time(nullptr)));
-          galleryHasPendingSelection_=true;++galleryRevision_;++shared_.revision;
-          galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
-        }else galleryArtworkNextAt_=now+30000;
+        if(!night_&&settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
+          const uint32_t nowSeconds=static_cast<uint32_t>(time(nullptr));
+          const bool refillDue=galleryCatalogRefillDue(*galleryPublished_,galleryLibrary_,nowSeconds,now,
+              galleryMetadataLastAttempt,galleryMetadataAttempted,3600000u,&galleryFailedImages_);
+          const bool canRefill=refillDue&&endpoint.configured()&&trusted_&&!ambientAuthBlocked_&&
+              !galleryRequestCancel_.load()&&WiFi.status()==WL_CONNECTED;
+          if(canRefill&&!galleryRefillRequested){
+            galleryMetadataNext=now;
+            galleryRefillRequested=true;
+            galleryRefillRequestedAt=now;
+          }
+          if(canRefill&&now-galleryRefillRequestedAt<galleryRefillQueueMillis){
+            galleryArtworkNextAt_=now+500;
+          }else if(galleryPublished_->count>1){
+            const size_t next=galleryAdjacentArtworkIndex(*galleryPublished_,galleryLibrary_,galleryIndex_,1,nowSeconds,&galleryFailedImages_);
+            if(next!=galleryIndex_){selectGalleryArtworkLocked(next);galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;}
+            else galleryArtworkNextAt_=now+30000u;
+          }else galleryArtworkNextAt_=now+30000;
+        }else{galleryArtworkNextAt_=now+30000;galleryRefillRequested=false;galleryRefillRequestedAt=0;}
         xSemaphoreGive(lock_);
       }
       bool acquired=infraPollDetail(endpoint,body);
@@ -1722,24 +1826,36 @@ class App {
           infraLogoAt=millis()+3000;
         }
         const uint32_t galleryBit=1u<<static_cast<unsigned>(SceneId::Gallery);
-        bool needsImage=false,needsNext=false,detailPending=false;
+        bool needsImage=false,needsNext=false,detailPending=false,localImage=false;
         if(mask&galleryBit){xSemaphoreTake(lock_,portMAX_DELAY);detailPending=galleryDetailRequestId_[0]!=0;
           const auto source=galleryPendingData_?galleryPendingData_:galleryPublished_;
           const size_t sourceIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
           const auto* selected=gallery::selected(source.get(),sourceIndex);
-          needsImage=selected&&(!galleryImage_.id[0]||strcmp(galleryImage_.id,selected->imageId));
-          if(selected&&source->count>1&&!needsImage){const auto& next=source->artworks[(sourceIndex+1)%source->count];
-            needsNext=!galleryNextJpeg_.bytes||strcmp(galleryNextJpeg_.id,next.imageId);}
+          const bool imageMissing=selected&&(!galleryImage_.pixels||strcmp(galleryImage_.id,selected->imageId));
+          const bool catalogMode=!galleryLibrary_.pinnedArtworkId[0]&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_;
+          needsImage=imageMissing&&(!catalogMode||
+              !galleryTransientImageUnavailable(galleryFailedImages_,selected->imageId,static_cast<uint32_t>(time(nullptr))));
+          localImage=needsImage&&galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,selected->imageId);
+          if(selected&&!imageMissing){
+            const auto* next=galleryNextArtworkLocked(*source,sourceIndex);
+            needsNext=next&&(!galleryNextImage_.pixels||strcmp(galleryNextImage_.id,next->imageId))&&
+                (!galleryNextJpeg_.bytes||strcmp(galleryNextJpeg_.id,next->imageId));
+          }
           xSemaphoreGive(lock_);}
         const uint32_t galleryNow=millis();
         const bool metadataDue=static_cast<int32_t>(galleryNow-galleryMetadataNext)>=0;
         const bool imageDue=(needsImage||needsNext)&&(!galleryImageRetryAt||static_cast<int32_t>(galleryNow-galleryImageRetryAt)>=0);
-        if(!backgroundAcquired&&(mask&galleryBit)&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&
-           WiFi.status()==WL_CONNECTED&&(metadataDue||imageDue||detailPending)){
+        const bool networkReady=endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED;
+        if(!backgroundAcquired&&(mask&galleryBit)&&!galleryRequestCancel_.load()&&
+           ((networkReady&&(metadataDue||imageDue||detailPending))||(localImage&&imageDue&&!night_))){
           bool emptyCatalog=false,metadataAttempted=false;
-          backgroundAcquired=refreshGallery(endpoint,generation,body,galleryFailures,metadataDue,galleryDetailRetryAt,
-              galleryDetailFailures,galleryImageRetryAt,galleryImageFailures,emptyCatalog,metadataAttempted);
-          if(metadataAttempted)galleryMetadataNext=millis()+(emptyCatalog?900000u:(galleryFailures?std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(galleryFailures,4)):21600000u));
+          const bool localOnly=localImage&&imageDue;
+          const bool prioritizeUnseen=galleryRefillRequested&&!detailPending&&
+              galleryNow-galleryRefillRequestedAt<galleryRefillQueueMillis;
+          backgroundAcquired=refreshGallery(endpoint,generation,body,galleryFailures,networkReady&&metadataDue&&!localOnly,localOnly,galleryDetailRetryAt,
+              galleryDetailFailures,galleryImageRetryAt,galleryImageFailures,prioritizeUnseen,emptyCatalog,metadataAttempted);
+          if(metadataAttempted){galleryMetadataLastAttempt=millis();galleryMetadataAttempted=true;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryMetadataNext=millis()+(emptyCatalog?900000u:(galleryFailures?std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(galleryFailures,4)):21600000u));}
+          else if(detailPending){galleryRefillRequested=false;galleryRefillRequestedAt=0;}
         }
       }
       if(!acquired)flushGalleryLibrary();
@@ -2731,10 +2847,13 @@ class App {
         const bool indoor = shared_.indoor.temperatureValid || shared_.indoor.humidityValid;
         const auto earth=earthPublished_;const auto air=airQualityPublished_;const auto space=spaceWeatherPublished_;
         const auto gallery=galleryPublished_;
+        const bool galleryDetailOpen=galleryDetailOpen_;
         const bool galleryImageReady=gallery&&galleryIndex_<gallery->count&&galleryImage_.id[0]&&
             !strcmp(galleryImage_.id,gallery->artworks[galleryIndex_].imageId);
         const unsigned galleryCount=gallery?gallery->count:0;
         const size_t galleryBytes=galleryImageReady?galleryImage_.bytes:0;
+        const size_t galleryNextImageBytes=galleryNextImage_.pixels?galleryNextImage_.bytes:0;
+        const size_t galleryNextJpegBytes=galleryNextJpeg_.bytes?galleryNextJpeg_.size:0;
         const bool matching=earth&&earthImage_&&earth->satellite.assetId[0]&&!strcmp(earth->satellite.assetId,earthImageId_);
         const size_t imageBytes=matching?earthImageSize_:0;
         xSemaphoreGive(lock_);
@@ -2746,10 +2865,11 @@ class App {
           unsigned(earth&&earth->meta.available),unsigned(earth?earth->count:0),static_cast<long long>(earth?earth->meta.fetchedAt:0),
           unsigned(air&&air->meta.available),unsigned(air?air->count:0),static_cast<long long>(air?air->meta.fetchedAt:0),
           unsigned(space&&space->meta.available),unsigned(space&&space->kp.valid),unsigned(space&&space->xrayValid),unsigned(space&&space->solarWindValid),unsigned(space&&space->auroraValid),static_cast<long long>(space?space->meta.fetchedAt:0));
-        platform_.serial().printf("PIXOVUE GALLERY enabled=%u available=%u works=%u selected=%u image=%u image_bytes=%u fetches=%u decodes=%u failures=%u\n",
+        platform_.serial().printf("PIXOVUE GALLERY enabled=%u available=%u works=%u selected=%u detail=%u image=%u image_bytes=%u next_pixels_bytes=%u next_jpeg_bytes=%u fetches=%u decodes=%u cache_hits=%u failures=%u\n",
           unsigned(settings_.gallery.enabled),unsigned(available_[static_cast<size_t>(SceneId::Gallery)]),galleryCount,
-          unsigned(galleryIndex_),unsigned(galleryImageReady),static_cast<unsigned>(galleryBytes),galleryFetches_.load(),
-          galleryImageDecodes_.load(),galleryFailures_.load());
+          unsigned(galleryIndex_),unsigned(galleryDetailOpen),unsigned(galleryImageReady),static_cast<unsigned>(galleryBytes),
+          static_cast<unsigned>(galleryNextImageBytes),static_cast<unsigned>(galleryNextJpegBytes),galleryFetches_.load(),
+          galleryImageDecodes_.load(),galleryNextCacheHits_.load(),galleryFailures_.load());
       } else if (!overflow_ && !strcmp(serialLine_, "DAILYSTATUS")) {
         xSemaphoreTake(lock_,portMAX_DELAY);
         const auto rail=railwayPublished_;const auto fuel=fuelPricesPublished_;const auto living=costOfLivingPublished_;const auto outdoor=outdoorPublished_;
@@ -2770,6 +2890,28 @@ class App {
       } else if (!overflow_ && !strcmp(serialLine_, "COSTSTATUS")) {
         platform_.serial().printf("PIXOVUE COST ready=%d enabled=%d\n",
                                    available_[static_cast<unsigned>(SceneId::Cost)], enabled(SceneId::Cost));
+      } else if (!overflow_ && !strcmp(serialLine_, "SETTINGSRESAVE")) {
+        const bool saved=settingsStore_.save(settings_);
+        platform_.serial().printf("PIXOVUE SETTINGS resave=%u stage=%s attempt=%u\n",unsigned(saved),settingsStore_.lastSaveStage(),unsigned(settingsStore_.lastSaveAttempt()));
+      } else if (!overflow_ && !strcmp(serialLine_, "SETTINGSSTATUS")) {
+        nvs_stats_t stats{};
+        const bool statsOk=nvs_get_stats(nullptr,&stats)==ESP_OK;
+        Preferences storage;
+        uint8_t active=0;
+        size_t baseA=0,baseB=0,extensionA=0,extensionB=0;
+        if(storage.begin("pixovue",true)){
+          active=storage.getUChar("active",0);
+          baseA=storage.getBytesLength("a");
+          baseB=storage.getBytesLength("b");
+          extensionA=storage.getBytesLength("xa");
+          extensionB=storage.getBytesLength("xb");
+          storage.end();
+        }
+        platform_.serial().printf("PIXOVUE SETTINGS stage=%s attempt=%u legacy_bytes=%u extension_bytes=%u active=%u base_a=%u base_b=%u extension_a=%u extension_b=%u nvs_available=%d nvs_used=%d stack_free=%u\n",
+          settingsStore_.lastSaveStage(),unsigned(settingsStore_.lastSaveAttempt()),unsigned(settingsStore_.lastLegacyBytes()),unsigned(settingsStore_.lastExtensionBytes()),
+          unsigned(active),unsigned(baseA),unsigned(baseB),unsigned(extensionA),unsigned(extensionB),
+          statsOk?int(stats.available_entries):-1,statsOk?int(stats.used_entries):-1,
+          unsigned(uxTaskGetStackHighWaterMark(nullptr)));
       } else if (!overflow_ && !strcmp(serialLine_, "DEVICESTATUS")) {
         const auto battery = platform_.battery();
         platform_.serial().printf("PIXOVUE DEVICE battery=%d charging=%d wifi=%s bars=%d mini_time=%d battery_raw=%d battery_mv=%d usb_mv=%d external_power=%d\n",
@@ -4254,8 +4396,9 @@ class App {
     availability(epoch);
     const SmartRotationInput smartInput = smartRotationInput(epoch,now);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 11);
+    const bool galleryDetailVisible=controller_.scene()==SceneId::Gallery&&galleryDetailOpen_;
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
-                     settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active);
+                     settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active||galleryDetailVisible);
     if (otaBootVerificationPending_ && !otaBootVerified_) {
       if (otaBootStableTicks_ < UINT16_MAX) ++otaBootStableTicks_;
       if (static_cast<int32_t>(now - otaBootVerifyAt_) >= 0 && otaBootStableTicks_ >= 30) {
@@ -4353,6 +4496,9 @@ class App {
       const SceneId touchScene = controller_.scene();
       const bool clockShortcutScene = touchScene != SceneId::Clock;
       const bool shortStationaryTap = touchTravel_ < 24 && now - downAt_ < 800;
+      const bool galleryTap=gallery::ownsTap(touchScene,shortStationaryTap)&&
+          !settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&!eewDetail_&&
+          wifiUi_.page==miruba::WifiSettings::Page::Closed;
       const Gesture releaseGesture = controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_);
       if (!shortStationaryTap) {
         clockTapCandidate_ = false;
@@ -4394,7 +4540,7 @@ class App {
         homeDetail_.close();
         controller_.restartSceneTimer(now);
         dirty_ = true;
-      } else if (!homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
+      } else if (!galleryTap && !homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
                  !(disasterBanner_ && touch.y >= platform_.display().height() - 45)) {
@@ -4666,16 +4812,14 @@ class App {
         changeSettings(touch.x, touch.y, now);
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
-      } else if(touchScene==SceneId::Gallery&&!galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&
-                touchTravel_<24&&now-downAt_<800&&touch.y>=48&&touch.y<796){
+      } else if(galleryTap&&!galleryDetailOpen_){
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
         galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();galleryDetailRequestId_[0]='\0';
         if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
         ++galleryRevision_;++shared_.revision;
         xSemaphoreGive(lock_);dirty_=true;
       } else if(const int action=gallery::workActionAt(touch.x,touch.y);
-                touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&
-                touchTravel_<24&&now-downAt_<800&&action>=0&&action<3){
+                galleryTap&&galleryDetailOpen_&&action>=0&&action<3){
         char id[97]{};bool actionOk=false;
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
         if(current&&!galleryBrowseEmpty_){strlcpy(id,current->id,sizeof(id));
@@ -4696,15 +4840,15 @@ class App {
 
         if(id[0])editNotice_=actionOk?"Gallery変更を保存しています":"登録上限です";
         dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&gallery::closeDetailButton.contains(touch.x,touch.y)){
+      } else if(galleryTap&&galleryDetailOpen_&&gallery::closeDetailButton.contains(touch.x,touch.y)){
         xSemaphoreTake(lock_,portMAX_DELAY);closeGalleryDetailLocked();xSemaphoreGive(lock_);dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&gallery::exhibitionButton.contains(touch.x,touch.y)){
+      } else if(galleryTap&&galleryDetailOpen_&&gallery::exhibitionButton.contains(touch.x,touch.y)){
         xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_&&galleryPublished_->exhibitionCount){size_t selected=galleryPublished_->exhibitionCount;
           for(size_t i=0;i<galleryPublished_->exhibitionCount;++i)if(!strcmp(galleryLibrary_.exhibitionId,galleryPublished_->exhibitions[i].id)){selected=i;break;}
           selected=(selected+1)%galleryPublished_->exhibitionCount;gallerySetExhibition(galleryLibrary_,galleryPublished_->exhibitions[selected].id);galleryBrowseEmpty_=false;galleryLibrary_.favoritesOnly=false;galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';markGalleryLibraryDirtyLocked();
           galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();}
         xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
+      } else if(galleryTap&&galleryDetailOpen_&&
                 (gallery::favoritesFilterButton.contains(touch.x,touch.y)||gallery::historyFilterButton.contains(touch.x,touch.y))){
         xSemaphoreTake(lock_,portMAX_DELAY);
         galleryBrowseEmpty_=false;
@@ -4713,7 +4857,7 @@ class App {
         else{galleryBrowsingHistory_=!galleryBrowsingHistory_;if(galleryBrowsingHistory_){galleryLibrary_.favoritesOnly=false;bool found=false;for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[i].artworkId)){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[i].artworkId,sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}else galleryBrowseArtworkId_[0]='\0';}
         markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
         xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
-      } else if(touchScene==SceneId::Gallery&&galleryDetailOpen_&&!settingsOpen_&&!diagnosticOpen_&&touchTravel_<24&&now-downAt_<800&&
+      } else if(galleryTap&&galleryDetailOpen_&&
                 (gallery::previousButton.contains(touch.x,touch.y)||gallery::nextButton.contains(touch.x,touch.y))){
         const bool previous=gallery::previousButton.contains(touch.x,touch.y);
         xSemaphoreTake(lock_,portMAX_DELAY);
@@ -4734,10 +4878,11 @@ class App {
           galleryBrowseEmpty_=!found;if(found)strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[target],sizeof(galleryBrowseArtworkId_));else galleryBrowseArtworkId_[0]='\0';
           galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();++gallerySettingsRevision_;
         }else if(galleryPublished_&&galleryPublished_->count>1&&!galleryLibrary_.pinnedArtworkId[0]){
-          const size_t base=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
-          galleryPendingData_.reset();galleryPendingIndex_=galleryAdjacentIndex(*galleryPublished_,base,previous?-1:1,static_cast<uint32_t>(time(nullptr)));
+          const size_t base=galleryHasPendingSelection_&&!galleryPendingData_?galleryPendingIndex_:galleryIndex_;
+          const size_t target=galleryAdjacentArtworkIndex(*galleryPublished_,galleryLibrary_,base,previous?-1:1,static_cast<uint32_t>(time(nullptr)),&galleryFailedImages_);
           closeGalleryDetailLocked();
-          galleryHasPendingSelection_=true;++galleryRevision_;++shared_.revision;galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
+          selectGalleryArtworkLocked(target);
+          galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
         }
         xSemaphoreGive(lock_);dirty_=true;
       } else {
@@ -4763,12 +4908,18 @@ class App {
         }
         dirty_ = true;
       }
+      if(galleryTap&&controller_.scene()==SceneId::Gallery)controller_.restartSceneTimer(now);
     }
     if (settingsOpen_ && wifiUi_.page == miruba::WifiSettings::Page::Closed && !otaConfirmOpen_ && !otaRollbackConfirmOpen_ && now - editAt_ >= 60000) {
       settingsOpen_ = false;
       dirty_ = true;
     }
     const auto scene = controller_.scene();
+    if(scene!=SceneId::Gallery&&galleryDetailOpen_){
+      xSemaphoreTake(lock_,portMAX_DELAY);
+      closeGalleryDetailLocked();
+      xSemaphoreGive(lock_);
+    }
     homeDetail_.sceneChanged(scene);
     if(!homeDetail_.activeFor(SceneId::CostOfLiving)&&strcmp(costHistoryId_,overallCpi)!=0)
       selectCostHistory(nullptr);
@@ -4826,6 +4977,7 @@ class App {
       lastBrightness_ = brightness;
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
+    const bool galleryView = !ui && scene == SceneId::Gallery;
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);
     refreshDeviceStatus(now, epoch, scene, ui);
@@ -4837,16 +4989,18 @@ class App {
       return;
     }
     const bool timed = scene == SceneId::Clock || scene == SceneId::Night;
+    const bool galleryClockDue = galleryView && settings_.gallery.showClock && minute != lastMinute_;
     const bool phaseChanged = themePhase(minute) != lastPhase_;
     const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||scene==SceneId::SpaceWeather;
     const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
     const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
-                         revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue;
+                         revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue;
     if (request) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
       const auto key = fingerprint(scene, data, monitorRevision, epoch/300);
+      resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kFingerprintDoneStage);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
@@ -4869,7 +5023,7 @@ class App {
                            renderResources_.patchH);
           recordFrame(start, now);
         }
-      } else if (!unchanged || (timed && minute != lastMinute_) || earthSolarDue) {
+      } else if (!unchanged || (timed && minute != lastMinute_) || earthSolarDue || galleryClockDue) {
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 15);
         renderResources_.invalidateClock();
         auto& display = platform_.display();
@@ -4970,9 +5124,11 @@ class App {
           hidden=current&&galleryIsHidden(galleryLibrary_,current->id);favoritesOnly=galleryLibrary_.favoritesOnly;historyMode=galleryBrowsingHistory_;emptyFiltered=galleryBrowseEmpty_||(favoritesOnly&&galleryLibrary_.favoriteCount==0);
           if(works&&galleryLibrary_.exhibitionId[0])for(size_t i=0;i<works->exhibitionCount;++i)if(!strcmp(works->exhibitions[i].id,galleryLibrary_.exhibitionId)){strlcpy(exhibitionTitle,works->exhibitions[i].title,sizeof(exhibitionTitle));break;}
           xSemaphoreGive(lock_);
-          if(detail&&detailWorks){works=detailWorks;selected=0;}
-          else if(emptyFiltered)works.reset();
-          gallery::render(canvas,works.get(),selected,&image,mode,showClock,clockText(epoch),favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,exhibitionTitle,emptyFiltered);
+          if(emptyFiltered)works.reset();
+          const auto* detailArtwork=detail?gallery::selected(detailWorks.get(),0):nullptr;
+          gallery::render(canvas,works.get(),selected,&image,mode,showClock,deviceStatus_.time,
+                          favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
+                          exhibitionTitle,emptyFiltered,detailArtwork);
           renderedView_="gallery";
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {
@@ -4986,7 +5142,7 @@ class App {
         }
         if(!ui) {
           if(disasterBanner_)drawDisasterBanner(canvas);
-          if(!controller_.night()) {
+          if(!galleryView&&!controller_.night()) {
             if(controller_.paused()) {
               for(int x:{848,859})canvas.rect(x,17,6,22,home::muted);
             }
@@ -5007,13 +5163,17 @@ class App {
         deviceStatus_.home = homeView;
         deviceStatus_.detail = !ui && homeDetail_.activeFor(scene);
         if(!ui)drawHomeDetailClose(canvas);
-        canvas.captureStatusBackdrop(deviceStatus_.home);
-        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
-        drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
+        if(galleryView){
+          renderResources_.invalidateStatus();
+        }else{
+          canvas.captureStatusBackdrop(deviceStatus_.home);
+          resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
+          drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
+        }
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
         platform_.update();
         drawnDeviceStatus_ = deviceStatus_;
-        deviceStatusDrawn_ = true;
+        deviceStatusDrawn_ = !galleryView;
         recordFrame(start, now);
       }
       dirty_ = false;
@@ -5027,7 +5187,7 @@ class App {
     }
     // Restore the native scene pixels and redraw the transparent status corner.
     // The underlying gradient and the clock patch remain independent.
-    if (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_) {
+    if (!galleryView && (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_)) {
       const auto start = esp_timer_get_time();
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene, false);
       if (!canvas.restoreStatusBackdrop(deviceStatus_.home)) {
@@ -5042,6 +5202,10 @@ class App {
       deviceStatusDrawn_ = true;
       recordFrame(start, now);
     }
+  }
+
+  void markLoopDelay() {
+    resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), resetdiag::kLoopDelayStage);
   }
 };
 }  // namespace pixovue

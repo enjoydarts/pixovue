@@ -5,23 +5,19 @@
 
 **A quiet, always-on dashboard for your desk, powered by an ESP32-P4.**
 
-Pixovue turns the 8-inch reTerminal D1001 into a configurable ambient display. A clock leads a rotation of weather, forecasts, markets, indoor conditions, news, journeys, astronomy, Earth observation, satellite imagery, a day/night map, outdoor air quality, space weather, railway coverage, fuel prices, living costs, outdoor conditions and Gallery, an open-data digital museum. The display runs natively on the device and connects to an optional self-hosted API for live data.
+Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor conditions, service status, and the rest of your day. Explore Earth observations and space weather, follow Japan's disaster information, or leave it on Gallery to discover works from museum collections. The interface runs natively on the device, with an optional self-hosted API for live data.
 
 > **Hardware:** Seeed reTerminal D1001 V1.0, ESP32-P4, 8-inch 1280 × 800 landscape display.
 >
-> **Firmware source:** [`VERSION`](VERSION) identifies the version built from this source. Tagged GitHub releases publish downloadable OTA packages.
+> **Firmware:** [`VERSION`](VERSION) identifies builds from the current source. Download published firmware and OTA packages from [GitHub Releases](https://github.com/enjoydarts/pixovue/releases/latest).
 
 ![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
 
-## Gallery preview
-
-| Artwork | Artwork details |
-| --- | --- |
-| ![Gallery displaying synthetic artwork with a compact caption](docs/screenshots/gallery.png) | ![Gallery artwork details with navigation, favorites, and pin controls](docs/screenshots/gallery-detail.png) |
-
-These screenshots use synthetic artwork and show the development layout. [Gallery guide](docs/gallery.md)
-
 ## At a glance
+
+| Gallery | Gallery artwork details |
+| --- | --- |
+| ![Gallery displaying a synthetic artwork with a compact caption](docs/screenshots/gallery.png) | ![Gallery artwork details with navigation, favorites, and pin controls](docs/screenshots/gallery-detail.png) |
 
 | Weather | Forecast |
 | --- | --- |
@@ -51,7 +47,7 @@ These screenshots use synthetic artwork and show the development layout. [Galler
 | **Consumer Price Index** | **Retail price history** |
 | ![Synthetic CPI index and year-on-year series](docs/screenshots/cpi.png) | ![Synthetic retail price history](docs/screenshots/cost-history.png) |
 
-*Screenshots rendered by the firmware's scene renderer using synthetic values and events. Screens are 1280 × 800. [Reproduce the screenshots](docs/screenshots.md).*
+*These 1280 × 800 screenshots use the current firmware renderers and synthetic fixtures, including the artwork. [Browse all screenshots and reproduce them](docs/screenshots.md).*
 
 ## Disaster information and alerts (Japan)
 
@@ -77,7 +73,7 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
 - Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
-- Optional [Gallery digital museum](docs/gallery.md) with museum collection images, multiple viewing modes, per-image rights checks, provider selection and locally stored favorites. Public screenshots and fixtures use synthetic images only.
+- Optional digital museum with four viewing modes, collection and theme filters, Japanese localization, and on-device favorites, history and pinning. [Gallery guide](docs/gallery.md)
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.
@@ -115,7 +111,9 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 
 ### Configure the device
 
-Swipe horizontally to change scenes, tap an interactive panel for a breakdown or tap elsewhere to pause or resume, and double-tap to return to the clock. During night mode, double-tap to show the normal rotating scenes for five minutes. Press and hold for 800 ms to open settings. Settings have a main menu, previous/next page controls and a dedicated firmware update page. Select Wi-Fi from the settings screen, then configure the API endpoint and device credentials over USB serial when using a private API deployment.
+Swipe horizontally to change scenes, tap an interactive panel for details, or tap unused space to pause or resume. Double-tap to return to the clock. During night mode, double-tap to show the normal rotation for five minutes. Press and hold for 800 ms to open settings, then use the main menu or the previous and next buttons. The firmware update page is last. Select Wi-Fi from settings and configure a private API endpoint and device credentials over USB serial if needed.
+
+![Settings menu with aligned columns and the firmware update page last](docs/screenshots/settings.png)
 
 `examples/defaults.json` shows the public settings format. It contains no credentials. Scenes, durations, brightness, night hours, rendering quality, and privacy preferences can be adjusted on the device.
 

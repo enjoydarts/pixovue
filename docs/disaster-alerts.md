@@ -26,7 +26,7 @@ Every example below uses fictional training data, visibly marked on the screen. 
 | Earthquake early warning | Separate warning and forecast views, report time, monitoring-region applicability, reception status and user-controlled sound. Forecast intensity is a prediction; the earthquake history provides observed intensity separately. |
 | Tsunami | Published major tsunami warnings, tsunami warnings and advisories by coastal forecast area. Display arrival estimates, expected maximum wave height and observed values when supplied, a coast map, and a 30-day publication history. |
 
-Partial, stale, or unavailable reports remain visibly unconfirmed. Official withdrawal or cancellation is distinct from a missing update. Historical events help provide context but are not used as new live alerts.
+For weather and tsunami bulletins, **発表なし** means a current, complete response reported no active bulletin in the monitored scope. Partial coverage is marked **一部未確認**. When a fresh response is missing, the device reports **最新情報未取得** or labels a retained bulletin as the last confirmed report. Live cancellations and historical entries have separate states.
 
 ## Settings and alert behavior
 

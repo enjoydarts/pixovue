@@ -6,6 +6,8 @@
 #include <cstring>
 #include <type_traits>
 
+#include "GalleryData.hpp"
+
 namespace pixovue {
 inline constexpr size_t kGalleryFavoriteCapacity=8;
 inline constexpr size_t kGalleryHistoryCapacity=30;
@@ -190,5 +192,76 @@ inline bool galleryWasRecentlyShown(const GalleryLibraryState& state,const char*
     const uint32_t shownAt=state.history[i].shownAt;return shownAt<=now&&now-shownAt<=periodSeconds;
   }
   return false;
+}
+inline constexpr size_t kGalleryTransientImageFailureCapacity=kGalleryArtworkCapacity;
+inline constexpr uint8_t kGalleryTransientImageFailureThreshold=2;
+inline constexpr uint32_t kGalleryTransientImageFailureCooldownSeconds=15u*60u;
+struct GalleryTransientImageFailure { char imageId[65]{}; uint8_t attempts=0; uint32_t retryAfter=0; };
+struct GalleryTransientImageFailures {
+  GalleryTransientImageFailure entries[kGalleryTransientImageFailureCapacity]{};
+  uint8_t nextReplacement=0;
+};
+inline bool galleryTransientImageUnavailable(const GalleryTransientImageFailures& failures,const char* imageId,uint32_t nowSeconds) {
+  if(!imageId||!imageId[0])return false;
+  for(const auto& failure:failures.entries){
+    if(!failure.imageId[0]||std::strcmp(failure.imageId,imageId))continue;
+    return failure.retryAfter&&static_cast<int32_t>(failure.retryAfter-nowSeconds)>0;
+  }
+  return false;
+}
+inline bool galleryRecordTransientImageFailure(GalleryTransientImageFailures& failures,const char* imageId,uint32_t nowSeconds) {
+  if(!imageId||!imageId[0]||std::strlen(imageId)>=sizeof(failures.entries[0].imageId))return false;
+  GalleryTransientImageFailure* entry=nullptr;
+  for(auto& failure:failures.entries)if(!std::strcmp(failure.imageId,imageId)){entry=&failure;break;}
+  if(!entry){
+    for(auto& failure:failures.entries)if(!failure.imageId[0]){entry=&failure;break;}
+    if(!entry){entry=&failures.entries[failures.nextReplacement%kGalleryTransientImageFailureCapacity];
+      failures.nextReplacement=static_cast<uint8_t>((failures.nextReplacement+1)%kGalleryTransientImageFailureCapacity);}
+    *entry={};std::strncpy(entry->imageId,imageId,sizeof(entry->imageId)-1);
+  }
+  if(entry->retryAfter&&static_cast<int32_t>(entry->retryAfter-nowSeconds)>0)return true;
+  if(entry->retryAfter){entry->attempts=0;entry->retryAfter=0;}
+  if(entry->attempts<kGalleryTransientImageFailureThreshold)++entry->attempts;
+  if(entry->attempts<kGalleryTransientImageFailureThreshold)return false;
+  entry->retryAfter=nowSeconds+kGalleryTransientImageFailureCooldownSeconds;
+  return true;
+}
+inline void galleryClearTransientImageFailure(GalleryTransientImageFailures& failures,const char* imageId) {
+  if(!imageId||!imageId[0])return;
+  for(auto& failure:failures.entries)if(!std::strcmp(failure.imageId,imageId)){failure={};return;}
+}
+inline bool galleryHasUnseenArtwork(const GalleryData& data,const GalleryLibraryState& library,uint32_t nowSeconds,
+                                    const GalleryTransientImageFailures* failures=nullptr) {
+  for(size_t i=0;i<data.count;++i){
+    const auto& artwork=data.artworks[i];
+    if(galleryIsHidden(library,artwork.id)||galleryWasRecentlyShown(library,artwork.id,nowSeconds))continue;
+    if(failures&&galleryTransientImageUnavailable(*failures,artwork.imageId,nowSeconds))continue;
+    return true;
+  }
+  return false;
+}
+inline bool galleryCatalogRefillDue(const GalleryData& data,const GalleryLibraryState& library,uint32_t nowSeconds,
+                                    uint32_t nowMillis,uint32_t lastAttemptMillis,bool hasAttempted,
+                                    uint32_t minimumIntervalMillis=3600000u,
+                                    const GalleryTransientImageFailures* failures=nullptr) {
+  if(galleryHasUnseenArtwork(data,library,nowSeconds,failures))return false;
+  return !hasAttempted||static_cast<int32_t>(nowMillis-lastAttemptMillis)>=static_cast<int32_t>(minimumIntervalMillis);
+}
+inline size_t galleryAdjacentArtworkIndex(const GalleryData& data,const GalleryLibraryState& library,
+                                          size_t current,int direction,uint32_t nowSeconds,
+                                          const GalleryTransientImageFailures* failures=nullptr) {
+  if(!data.count||current>=data.count)return 0;
+  const int step=direction<0?-1:1;
+  size_t nearestAvailable=current;
+  for(size_t distance=1;distance<data.count;++distance){
+    const size_t index=step<0?(current+data.count-(distance%data.count))%data.count:
+                              (current+distance)%data.count;
+    const char* id=data.artworks[index].id;
+    if(galleryIsHidden(library,id))continue;
+    if(failures&&galleryTransientImageUnavailable(*failures,data.artworks[index].imageId,nowSeconds))continue;
+    if(nearestAvailable==current)nearestAvailable=index;
+    if(!galleryWasRecentlyShown(library,id,nowSeconds))return index;
+  }
+  return nearestAvailable;
 }
 } // namespace pixovue

@@ -9,6 +9,12 @@
 #include "SceneRender.hpp"
 #include "DailyRender.hpp"
 #include "InternetHealthRender.hpp"
+#if __has_include("GalleryRender.hpp")
+#include "GalleryRender.hpp"
+#define PIXOVUE_GALLERY_PREVIEW 1
+#else
+#define PIXOVUE_GALLERY_PREVIEW 0
+#endif
 
 #if __has_include("ClassicHome.hpp")
 #include "ClassicHome.hpp"
@@ -161,6 +167,18 @@ struct Preview final : Canvas, aa::PixelWriter {
     }
     png_image_free(&image);return true;
   }
+#if PIXOVUE_GALLERY_PREVIEW
+  bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes)override{
+    if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||bytes<size_t(sourceW)*sourceH*2||
+       x<0||y<0||x+w>W||y+h>H)return false;
+    for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
+      const size_t offset=(size_t(yy)*sourceH/h*sourceW+size_t(xx)*sourceW/w)*2;
+      const uint16_t pixel=uint16_t(data[offset])|uint16_t(data[offset+1])<<8;
+      write(x+xx,y+yy,{uint8_t(((pixel>>11)&31)*255/31),uint8_t(((pixel>>5)&63)*255/63),uint8_t((pixel&31)*255/31)});
+    }
+    return true;
+  }
+#endif
   bool save(const std::string& path){
     if(tracing){
       std::ofstream out(path+".csv");
@@ -194,6 +212,74 @@ static std::vector<uint8_t> syntheticSatellitePng() {
   if(!png_image_write_to_memory(&image,png.data(),&size,0,pixels.data(),0,nullptr))return {};
   png.resize(size);return png;
 }
+#if PIXOVUE_GALLERY_PREVIEW
+static bool galleryScreenshots(const std::string& output) {
+  constexpr int imageW=800,imageH=560;
+  std::vector<uint8_t> rgb565(size_t(imageW)*imageH*2);
+  const auto color565=[](uint8_t r,uint8_t g,uint8_t b){
+    const uint16_t value=uint16_t((r*31u+127u)/255u)<<11|uint16_t((g*63u+127u)/255u)<<5|uint16_t((b*31u+127u)/255u);
+    return std::array<uint8_t,2>{uint8_t(value),uint8_t(value>>8)};
+  };
+  const auto setPixel=[&](int x,int y,uint8_t r,uint8_t g,uint8_t b){
+    if(x<0||x>=imageW||y<0||y>=imageH)return;
+    const auto value=color565(r,g,b);const size_t offset=(size_t(y)*imageW+x)*2;
+    rgb565[offset]=value[0];rgb565[offset+1]=value[1];
+  };
+  for(int y=0;y<imageH;++y)for(int x=0;x<imageW;++x){
+    const double t=std::clamp(y/430.0,0.0,1.0);const bool water=y>=333;
+    setPixel(x,y,water?uint8_t(45+25*t):uint8_t(55+135*t),
+      water?uint8_t(112+38*t):uint8_t(93+76*t),water?uint8_t(129+25*t):uint8_t(135+29*t));
+  }
+  const auto disc=[&](int cx,int cy,int radius,uint8_t r,uint8_t g,uint8_t b){
+    for(int y=std::max(0,cy-radius);y<std::min(imageH,cy+radius);++y)
+      for(int x=std::max(0,cx-radius);x<std::min(imageW,cx+radius);++x)
+        if((x-cx)*(x-cx)+(y-cy)*(y-cy)<=radius*radius)setPixel(x,y,r,g,b);
+  };
+  const auto polygon=[&](std::initializer_list<Point> points,uint8_t r,uint8_t g,uint8_t b){
+    int top=imageH,bottom=0;std::vector<Point> vertices(points);
+    for(const auto point:vertices){top=std::min(top,point.y);bottom=std::max(bottom,point.y);}
+    for(int y=std::max(0,top);y<std::min(imageH,bottom);++y){
+      std::vector<int> crossings;
+      for(size_t i=0,j=vertices.size()-1;i<vertices.size();j=i++){
+        const auto a=vertices[i],c=vertices[j];
+        if((a.y>y)!=(c.y>y))crossings.push_back(a.x+(y-a.y)*(c.x-a.x)/(c.y-a.y));
+      }
+      std::sort(crossings.begin(),crossings.end());
+      for(size_t i=0;i+1<crossings.size();i+=2)
+        for(int x=std::max(0,crossings[i]);x<std::min(imageW,crossings[i+1]);++x)setPixel(x,y,r,g,b);
+    }
+  };
+  disc(555,214,83,236,176,106);disc(555,214,68,248,202,133);
+  polygon({{0,341},{133,214},{244,315},{337,177},{482,341}},78,116,112);
+  polygon({{224,342},{419,226},{548,334},{676,191},{800,314},{800,390},{224,390}},55,91,99);
+  polygon({{0,375},{188,312},{335,377},{458,329},{614,378},{800,327},{800,414},{0,414}},49,91,92);
+  for(int y=352;y<imageH;y+=17){
+    const int center=555+(y-333)/5,width=std::max(14,154-(y-333)/2);
+    const uint8_t shimmer=uint8_t(163-std::min(72,std::abs(y-354)/2));
+    for(int x=std::max(0,center-width/2);x<std::min(imageW,center+width/2);++x)
+      if((x+y)%19<12)setPixel(x,y,shimmer,uint8_t(shimmer-8),uint8_t(shimmer-38));
+  }
+  polygon({{0,447},{124,421},{260,451},{364,423},{503,454},{661,425},{800,448},{800,560},{0,560}},34,69,72);
+  for(int i=0;i<95;++i){const int x=(i*137+29)%imageW,y=458+(i*53)%(imageH/4);disc(x,y,2+i%4,uint8_t(202+i%28),uint8_t(145+i%38),uint8_t(112+i%24));}
+
+  GalleryData data{};data.valid=true;data.count=1;auto& work=data.artworks[0];
+  std::strcpy(work.id,"pixovue-fixture:lakeside-morning");std::strcpy(work.title,"Morning by the Lake");
+  std::strcpy(work.titleJa,"湖畔の朝");std::strcpy(work.creator,"Pixovue");std::strcpy(work.creationDate,"2026");
+  std::strcpy(work.institution,"合成作品");
+  std::strcpy(work.descriptionJa,"朝の光が稜線を越え、湖面に映ります。色面を重ねて湖畔の風景を描いた、表示見本用の合成作品です。");
+  std::strcpy(work.category,"fine-art");std::strcpy(work.provider,"Pixovue Fixture");
+  std::strcpy(work.imageId,"pixovue-fixture-rgb565-landscape-001");work.imageWidth=imageW;work.imageHeight=imageH;
+  std::strcpy(work.rightsIdentifier,"Synthetic fixture");
+  const auto frame=std::make_shared<const std::vector<uint8_t>>(std::move(rgb565));
+  gallery::Image image;
+  image.pixels=std::shared_ptr<const uint8_t>(frame,frame->data());
+  image.bytes=frame->size();image.width=imageW;image.height=imageH;std::strcpy(image.id,work.imageId);
+  Preview museum(false);gallery::render(museum,&data,0,&image,GalleryViewMode::Museum,true,"15:10");
+  if(!museum.save(output+"/gallery.png"))return false;
+  Preview detail(false);gallery::render(detail,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true);
+  return detail.save(output+"/gallery-detail.png");
+}
+#endif
 static bool earthAirSpaceScreenshots(const std::string& input,const std::string& output) {
   constexpr int64_t now=1798005600;  // 2026-12-23 06:00 UTC
   JsonDocument e,a,s;
@@ -212,6 +298,15 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
   overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
   const auto png=syntheticSatellitePng();
   if(png.empty())return false;
+  const auto renderEarthScene=[](Preview& preview,const scenedata::Earth& data,
+                                const scenerender::EarthUi& ui,int64_t at,bool dark,
+                                const uint8_t* image=nullptr,size_t length=0) {
+#if PIXOVUE_HOME_PREVIEW
+    scenerender::earthHome(preview,data,ui,at,dark,image,length);
+#else
+    scenerender::earth(preview,data,ui,at,dark,image,length);
+#endif
+  };
   for(bool low:{false,true})for(bool dark:{false,true}) {
     const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
     auto save=[&](Preview& preview,const char* name,bool ambient=false){
@@ -227,12 +322,12 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
     for(int view=0;view<3;++view) {
       Preview preview(low);scenerender::EarthUi ui;ui.view=view;ui.selected=earth.count?0:-1;
       if(view==0)scenerender::earth(preview,earth,ui,now,dark);
-      else scenerender::earthHome(preview,earth,ui,now,dark);
+      else renderEarthScene(preview,earth,ui,now,dark);
       constexpr const char* names[]={"earth-events","earth-satellite","earth-day-night"};
 #if PIXOVUE_HOME_PREVIEW
       if(view==0){
         Preview ambient(low);
-        scenerender::earthHome(ambient,earth,ui,now,dark);
+        renderEarthScene(ambient,earth,ui,now,dark);
         ambient.homeActions(SceneId::Earth);
         if(!save(ambient,names[0],true)||
            !save(preview,(std::string(names[0])+"-detail").c_str()))return false;
@@ -245,17 +340,20 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
       Preview preview(low);auto withImage=earth;
       withImage.satellite.available=true;withImage.satellite.observedAt=now-1800;withImage.satellite.fetchedAt=now;
       withImage.satellite.expiresAt=now+3600;
+#if PIXOVUE_PREVIEW_SATELLITE_REGION
+      withImage.satellite.japanRegion=true;
+#endif
       std::strcpy(withImage.satellite.assetId,"synthetic-image");
       std::strcpy(withImage.satellite.attribution,"開発用合成画像 / TEST PATTERN");
       scenerender::EarthUi ui;ui.view=1;
-      scenerender::earthHome(preview,withImage,ui,now,dark,png.data(),png.size());
+      renderEarthScene(preview,withImage,ui,now,dark,png.data(),png.size());
       if(!save(preview,"earth-satellite-fixture",true))return false;
-      Preview awaiting(low);scenerender::earthHome(awaiting,withImage,ui,now,dark);
+      Preview awaiting(low);renderEarthScene(awaiting,withImage,ui,now,dark);
       if(!save(awaiting,"earth-satellite-awaiting",true))return false;
       const uint8_t corrupt[]={0,1,2,3};
-      Preview failed(low);scenerender::earthHome(failed,withImage,ui,now,dark,corrupt,sizeof(corrupt));
+      Preview failed(low);renderEarthScene(failed,withImage,ui,now,dark,corrupt,sizeof(corrupt));
       if(!save(failed,"earth-satellite-corrupt",true))return false;
-      Preview stale(low);scenerender::earthHome(stale,withImage,ui,now+3601,dark,png.data(),png.size());
+      Preview stale(low);renderEarthScene(stale,withImage,ui,now+3601,dark,png.data(),png.size());
       if(!save(stale,"earth-satellite-expired",true))return false;
     }
     for(int metric=0;metric<3;++metric) {
@@ -486,8 +584,11 @@ static bool disasterScreenshots(const std::string& output, const StatusOverlaySt
   Preview tsunami(false);
   tsunami.fill(rgb(0x101a28));
   disaster_render::renderTsunamiMap(tsunami, &selected, counts, coasts, tsunamiViewport,
-                                    nullptr, false, true, true, fixtureHistoryTime,
-                                    disaster_render::BulletinCoverage::Complete);
+                                    nullptr, false, true, true, fixtureHistoryTime
+#if PIXOVUE_PREVIEW_BULLETIN_COVERAGE
+                                    ,disaster_render::BulletinCoverage::Complete
+#endif
+  );
   trainingOverlay(tsunami, status);
   if (!tsunami.save(output + "/tsunami-warning.png")) return false;
 
@@ -738,7 +839,9 @@ int main(int argc,char**argv){
  if(argc==4&&std::string(argv[3])=="--settings"){
    const Settings settings{};
    bool available[kSceneCount]{};
-   for(int page=0;page<=settings_navigation::kMenuPage;++page){
+   auto pages=std::vector<int>(settings_navigation::kPageOrder.begin(),settings_navigation::kPageOrder.end());
+   pages.push_back(settings_navigation::kMenuPage);
+   for(int page:pages){
      Preview c(false);
      settings_style::header(c,page);
      if(page==7)settings_style::updatePage(c,{"1.0.0",24,{"1.1.0","RGB888",7100000},false,true,
@@ -752,6 +855,9 @@ int main(int argc,char**argv){
  }
 #endif
 
+#if PIXOVUE_GALLERY_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--gallery")return galleryScreenshots(argv[2])?0:4;
+#endif
  if(argc==4&&std::string(argv[3])=="--audit-classic")return auditClassicScreenshots(argv[2])?0:4;
  if(argc==4&&std::string(argv[3])=="--audit-health")return auditHealthScreenshots(argv[1],argv[2])?0:4;
  if(argc==4&&std::string(argv[3])=="--earth-air-space")return earthAirSpaceScreenshots(argv[1],argv[2])?0:4;

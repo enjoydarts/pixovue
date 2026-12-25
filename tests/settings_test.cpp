@@ -155,22 +155,33 @@ int main() {
   assert(!decodeSettings("{broken", 7, restored));
   SettingsStore store;
   assert(store.load().brightnessPct == 55);
-  defaults.brightnessPct = 45;
+  // Seed a committed pair so the recovery path has a protected active slot and
+  // a real inactive slot to reclaim.
   assert(store.save(defaults));
+  assert(store.save(defaults));
+  defaults.brightnessPct = 45;
+  Preferences::failNextKey=Preferences::values["pixovue/active"][0]==1?"xb":"xa";
+  assert(store.save(defaults));
+  if(store.lastSaveAttempt()!=2||strcmp(store.lastSaveStage(),"saved"))std::cerr<<"save stage "<<store.lastSaveStage()<<" attempt "<<unsigned(store.lastSaveAttempt())<<" legacy "<<store.lastLegacyBytes()<<" extension "<<store.lastExtensionBytes()<<"\n";
+  assert(store.lastSaveAttempt()==2&&!strcmp(store.lastSaveStage(),"saved"));
+  assert(store.lastLegacyBytes()>0&&store.lastLegacyBytes()<=2048);
+  assert(store.lastExtensionBytes()>0&&store.lastExtensionBytes()<=4096);
   assert(store.load().brightnessPct == 45);
   assert(Preferences::values["pixovue/a"].size()<=2048);
-  assert(Preferences::values["pixovue/xa"].size()>Preferences::values["pixovue/a"].size());
+  assert(Preferences::values["pixovue/xa"].size()<=4096);
   assert(store.load().smartRotation.outdoorForecastThreshold==31);
   assert(!store.load().daily.transitAutoRegion&&!strcmp(store.load().daily.transitFixedRegion,"13"));
   assert(!store.load().daily.fuelAutoPrefecture&&!strcmp(store.load().daily.fuelFixedPrefecture,"47"));
   defaults.brightnessPct = 70;
-  Preferences::failCommit = true;
+  Preferences::failKey="active";
   assert(!store.save(defaults));
+  assert(store.lastSaveAttempt()==1&&!strcmp(store.lastSaveStage(),"activate-slot"));
   assert(store.load().brightnessPct == 45);
-  Preferences::failCommit = false;
+  Preferences::failKey.clear();
   assert(store.save(defaults));
-  Preferences::values["pixovue/b"] = {0};
-  assert(store.load().brightnessPct == 45);
+  const uint8_t committedSlot=Preferences::values["pixovue/active"][0];
+  Preferences::values[committedSlot==1?"pixovue/b":"pixovue/a"] = {0};
+  assert(store.load().brightnessPct == 70);
   Settings legacyEdited=store.load();legacyEdited.brightnessPct=42;JsonDocument oldSettingsDoc;encodeLegacySettings(legacyEdited,oldSettingsDoc);
   std::string oldSettingsBytes;serializeJson(oldSettingsDoc,oldSettingsBytes);assert(oldSettingsBytes.size()<=2048);
   Preferences oldFirmware;assert(oldFirmware.begin("pixovue",false));const uint8_t activeSlot=oldFirmware.getUChar("active",0);const uint8_t oldTarget=activeSlot==1?2:1;
@@ -192,12 +203,47 @@ int main() {
   assert(largeFullJson.size()>4096&&valid(largeMigrated));
   assert(store.save(largeMigrated));
   assert(Preferences::values["pixovue/xa"].size()<=4096);
+  Settings maximumLegacy=largeMigrated;
+  maximumLegacy.allowHeadlines=false;
+  for(auto& entry:maximumLegacy.rotation){entry.seconds=600;if(entry.id==SceneId::News)entry.enabled=false;}
+  JsonDocument maximumLegacyDoc;encodeLegacySettings(maximumLegacy,maximumLegacyDoc);
+  assert(valid(maximumLegacy));
+  assert(measureJson(maximumLegacyDoc)<=2048);
   const Settings largeRestored=store.load();
   assert(largeRestored.gallery.enabled&&largeRestored.gallery.theme==largeMigrated.gallery.theme);
   assert(largeRestored.daily.favoriteRouteCount==8&&!strcmp(largeRestored.daily.favoriteRouteIds[7],largeMigrated.daily.favoriteRouteIds[7]));
   assert(!strcmp(largeRestored.daily.costSeriesId,largeMigrated.daily.costSeriesId));
   size_t pixovueBytes=0;for(const auto& entry:Preferences::values)if(entry.first.rfind("pixovue/",0)==0)pixovueBytes+=entry.second.size();
   assert(pixovueBytes<20480);
+  // A legacy-only active slot must protect the useful extension in the
+  // inactive slot. Simulate a failed write before any reclaim can happen.
+  const auto savedPreferenceValues=Preferences::values;
+  for(auto it=Preferences::values.begin();it!=Preferences::values.end();){
+    if(it->first.rfind("pixovue/",0)==0)it=Preferences::values.erase(it);else ++it;
+  }
+  Preferences::failCommit=false;Preferences::failKey.clear();Preferences::failNextKey.clear();
+  SettingsStore guardedStore;
+  Settings older;older.daily.transitAutoRegion=false;std::strcpy(older.daily.transitFixedRegion,"01");
+  assert(guardedStore.save(older));
+  Settings newer=older;std::strcpy(newer.daily.transitFixedRegion,"13");
+  assert(guardedStore.save(newer));
+  Preferences guardPrefs;assert(guardPrefs.begin("pixovue",false));
+  assert(guardPrefs.remove("xa")&&guardPrefs.remove("ha"));
+  assert(guardPrefs.putUChar("active",1)==1);guardPrefs.end();
+  const auto protectedBase=Preferences::values["pixovue/a"];
+  const auto protectedInactiveBase=Preferences::values["pixovue/b"];
+  const auto protectedExtension=Preferences::values["pixovue/xb"];
+  const auto protectedHash=Preferences::values["pixovue/hb"];
+  Settings attempted=newer;attempted.brightnessPct=44;
+  Preferences::failNextKey="xb";
+  assert(!guardedStore.save(attempted));
+  assert(guardedStore.lastSaveAttempt()==1&&!strcmp(guardedStore.lastSaveStage(),"reclaim-protected-slot"));
+  assert(Preferences::values["pixovue/active"][0]==1);
+  assert(Preferences::values["pixovue/a"]==protectedBase);
+  assert(Preferences::values["pixovue/b"]==protectedInactiveBase);
+  assert(Preferences::values["pixovue/xb"]==protectedExtension);
+  assert(Preferences::values["pixovue/hb"]==protectedHash);
+  Preferences::values=savedPreferenceValues;
   Preferences common;
   common.begin("t5market", false);
   common.putUChar("active", 1);
