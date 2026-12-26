@@ -215,7 +215,17 @@ inline void domestic(Canvas& c, const controls::Palette& p, const NictPublicSnap
   }
   c.alphaRect(652, 528, 572, 150, p.panel, 230);
   c.text(672, 557, 20, "宇宙天気レポート", p.ink);
-  if (nict && nict->reportCount) {
+  const NictReport* dailyReport=nullptr;
+  if(nict&&nict->valid&&!nict->synthetic)
+    for(size_t i=0;i<nict->reportCount;++i)
+      if(!std::strcmp(nict->reports[i].category,"daily")&&nict->reports[i].issuedAt>0&&nict->reports[i].receivedAt>0)
+        dailyReport=&nict->reports[i];
+  if(dailyReport) {
+    home::label(c,672,591,350,dailyReport->label,16,p.ink);
+    c.text(1030,591,15,"日報",home::info,true);
+    c.text(672,626,15,std::string("発表 ")+localTime(dailyReport->issuedAt),p.muted);
+    c.text(955,626,15,std::string("受信 ")+localTime(dailyReport->receivedAt),p.muted,true);
+  } else if (nict && nict->reportCount) {
     for (size_t i = 0; i < nict->reportCount; ++i) {
       const auto& report = nict->reports[i];
       const int y = 596 + int(i) * 36;

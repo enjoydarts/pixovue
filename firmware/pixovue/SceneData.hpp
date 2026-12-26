@@ -283,7 +283,10 @@ inline bool decodeSpaceWeather(JsonObjectConst root, int64_t now, SpaceWeather& 
   new (&output) SpaceWeather{};
   SpaceWeather& candidate=output;
   if (!decodeMeta(root, now, candidate.meta, "noaa-swpc")) return false;
-  if (!candidate.meta.available) return true;
+  if (!candidate.meta.available) {
+    spacealert::applyNictDailyReport(root["nictReport"],now,candidate.nict);
+    return true;
+  }
   JsonObjectConst p = root["payload"].as<JsonObjectConst>();
   if (p.isNull() || !status(p)) return false;
   JsonObjectConst kp = p["kp"].as<JsonObjectConst>();
@@ -328,6 +331,7 @@ inline bool decodeSpaceWeather(JsonObjectConst root, int64_t now, SpaceWeather& 
     (void)validProton;  // The NOAA proton feed is optional; a bad/stale block does not poison other observations.
   }
   if(!p["nict"].isNull())spacealert::decodeNictPublicData(p["nict"],now,false,candidate.nict);
+  spacealert::applyNictDailyReport(root["nictReport"],now,candidate.nict);
   JsonArrayConst xrayHistory = xray["history"].as<JsonArrayConst>();
   if (!xrayHistory.isNull()) {
     if (xrayHistory.size() > 24) return false;

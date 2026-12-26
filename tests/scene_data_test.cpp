@@ -90,6 +90,32 @@ int main() {
   assert(!space.nict.stations[1].hasFoF2&&space.nict.stations[1].observedAt==now-12*3600&&
          space.nict.stations[1].pointCount==12&&!space.nict.stations[1].points[4].hasValue&&
          space.nict.stations[1].points[10].hasValue&&!space.nict.stations[1].points[11].hasValue);
+  auto withDailyReport=spaceDoc;
+  auto dailyReport=withDailyReport["nictReport"].to<JsonObject>();
+  dailyReport["label"]="宇宙天気情報";dailyReport["category"]="daily";
+  dailyReport["issuedAt"]=now-3600;dailyReport["receivedAt"]=now-1800;
+  assert(scenedata::decodeSpaceWeather(withDailyReport.as<JsonObjectConst>(),now,space));
+  assert(space.nict.valid&&space.nict.reportCount==1&&
+         !std::strcmp(space.nict.reports[0].label,"宇宙天気情報")&&
+         space.nict.reports[0].issuedAt==now-3600&&space.nict.reports[0].receivedAt==now-1800&&
+         space.nict.stationCount==4&&space.kp.valid);
+  auto malformedDailyReport=withDailyReport;
+  malformedDailyReport["nictReport"]["receivedAt"]=now-7200;
+  assert(scenedata::decodeSpaceWeather(malformedDailyReport.as<JsonObjectConst>(),now,space));
+  assert(space.kp.valid&&space.nict.stationCount==4&&space.nict.reportCount==0);
+  JsonDocument unavailableSpace;
+  unavailableSpace["source"]="noaa-swpc";unavailableSpace["status"]="unavailable";
+  auto unavailableReport=unavailableSpace["nictReport"].to<JsonObject>();
+  unavailableReport["label"]="宇宙天気情報";unavailableReport["category"]="daily";
+  unavailableReport["issuedAt"]=now-3600;unavailableReport["receivedAt"]=now-1800;
+  assert(scenedata::decodeSpaceWeather(unavailableSpace.as<JsonObjectConst>(),now,space));
+  assert(!space.meta.available&&space.nict.valid&&space.nict.reportCount==1&&
+         space.nict.reports[0].receivedAt==now-1800);
+  space.nict.synthetic=true;space.nict.reportCount=1;
+  std::strcpy(space.nict.reports[0].label,"合成レポート");
+  spacealert::applyNictDailyReport(withDailyReport["nictReport"],now,space.nict);
+  assert(space.nict.valid&&space.nict.synthetic&&space.nict.reportCount==1&&
+         !std::strcmp(space.nict.reports[0].label,"合成レポート"));
   auto oldProton=spaceDoc;
   oldProton["payload"]["proton"]["history"][0]["at"]=1797912000;
   assert(scenedata::decodeSpaceWeather(oldProton.as<JsonObjectConst>(),now,space));

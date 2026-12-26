@@ -175,6 +175,29 @@ inline bool nictCategoryValid(const char* category) {
     if (!std::strcmp(category, candidate)) return true;
   return false;
 }
+inline bool decodeNictDailyReport(JsonVariantConst value,int64_t now,NictReport& output) {
+  if(!value.is<JsonObjectConst>())return false;
+  const JsonObjectConst obj=value.as<JsonObjectConst>();
+  NictReport parsed{};
+  if(!copyText(obj["label"],parsed.label,sizeof(parsed.label),true)||
+     !copyText(obj["category"],parsed.category,sizeof(parsed.category),true)||
+     std::strcmp(parsed.category,"daily")||
+     !nictEpochWindow(obj["issuedAt"],now,parsed.issuedAt,false,30*86400)||
+     !nictEpochWindow(obj["receivedAt"],now,parsed.receivedAt,false,30*86400)||
+     parsed.issuedAt>parsed.receivedAt)return false;
+  output=parsed;
+  return true;
+}
+inline void applyNictDailyReport(JsonVariantConst value,int64_t now,NictPublicSnapshot& output) {
+  NictReport report{};
+  if(output.valid&&output.synthetic)return;
+  if(!decodeNictDailyReport(value,now,report))return;
+  // Discard any partial legacy decode before storing the independent report.
+  if(!output.valid)new (&output) NictPublicSnapshot{};
+  output.reports[0]=report;
+  output.reportCount=1;
+  output.valid=true;
+}
 inline bool nictCopyNumber(JsonVariantConst value, double minimum, double maximum, double& out) {
   if (!(value.is<double>() || value.is<int64_t>() || value.is<uint64_t>())) return false;
   const double number = value.as<double>();

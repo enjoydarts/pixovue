@@ -287,6 +287,15 @@ int main() {
          domesticSpace.contains("2.54 MHz")&&domesticSpace.contains("アーカイブ / 前回")&&
          domesticSpace.contains("12/23")&&domesticSpace.contains("SEDA の観測値は未取得")&&
          domesticSpace.contains("メール配信データは未取得"));
+  auto dailyReportSpace=nictSpace;
+  dailyReportSpace.nict.reportCount=1;
+  std::strcpy(dailyReportSpace.nict.reports[0].label,"宇宙天気情報");
+  std::strcpy(dailyReportSpace.nict.reports[0].category,"daily");
+  dailyReportSpace.nict.reports[0].issuedAt=now-3600;
+  dailyReportSpace.nict.reports[0].receivedAt=now-1800;
+  RecordingCanvas dailyReportCanvas;space(dailyReportCanvas,dailyReportSpace,spaceUi,now,false,&spaceAlerts);
+  assert(dailyReportCanvas.contains("宇宙天気情報")&&dailyReportCanvas.contains("日報")&&
+         dailyReportCanvas.contains("発表 12/23")&&dailyReportCanvas.contains("受信 12/23"));
   auto syntheticNictSpace=nictSpace;syntheticNictSpace.nict.synthetic=true;
   RecordingCanvas syntheticDomestic;space(syntheticDomestic,syntheticNictSpace,spaceUi,now,false,&spaceAlerts);
   assert(syntheticDomestic.contains("合成データ")&&syntheticDomestic.contains("2.54 MHz"));
