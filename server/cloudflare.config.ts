@@ -23,6 +23,7 @@ export default defineConfig(({mode})=>{
   const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
   const dailyTransitAutoEnabled=enabled('daily-transit-auto');
   const spaceWeatherAlertsEnabled=enabled('space-weather-alerts');
+  const crashIngestEnabled=enabled('diagnostics')&&process.env.PIXOVUE_CRASH_INGEST_ENABLED==='true';
   const myInfraEnabled=enabled('my-infra');
   const myInfraWorker=process.env.PIXOVUE_MY_INFRA_MONITOR_WORKER;
   const nictWdcPersonalPilot=process.env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true';
@@ -35,7 +36,7 @@ export default defineConfig(({mode})=>{
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
-  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled||enabled('journey')||enabled('cost')||myInfraEnabled,spaceWeatherAlertsEnabled);
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled||enabled('journey')||enabled('cost')||myInfraEnabled,spaceWeatherAlertsEnabled,crashIngestEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
   const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||dailyFuelEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
@@ -110,6 +111,8 @@ export default defineConfig(({mode})=>{
       ATLAS_PERSONAL_NONCOMMERCIAL:bindings.text(String(enabled('atlas')&&process.env.ATLAS_PERSONAL_NONCOMMERCIAL==='true')),
       ATLAS_SOURCE_MODE:bindings.text(atlasSourceMode),
       ATLAS_STREAM_INGEST_TOKEN_HASH:enabled('atlas')&&process.env.ATLAS_STREAM_INGEST_TOKEN_HASH?bindings.secret():undefined,
+      PIXOVUE_CRASH_INGEST_ENABLED:bindings.text(String(crashIngestEnabled)),
+      PIXOVUE_CRASH_DEVICE_IDS:crashIngestEnabled?bindings.secret():undefined,
       INFRA_POLL_BATCH:enabled('infra')?bindings.text(process.env.INFRA_POLL_BATCH??'8'):undefined,
       INFRA_JQUANTS_CORRECTIONS_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true'&&process.env.INFRA_JQUANTS_CORRECTIONS_ENABLED==='true')),
       INFRA_RECOVERY_ENABLED:bindings.text(String(enabled('infra')&&process.env.INFRA_RECOVERY_ENABLED==='true')),

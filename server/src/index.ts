@@ -55,6 +55,7 @@ import { NICT_WDC_COLLECTION_MINUTE, NICT_WDC_INTERVAL_MINUTES, nictPublicSnapsh
 import { collectNictWdcArchive, NICT_WDC_CACHE_KEY } from './nict-wdc-collection.ts';
 import { receiveNictDailyMail, type NictMailEnv } from './nict-mail-handler.ts';
 import { NICT_DAILY_REPORT_CACHE_KEY, readNictDailyReport } from './nict-mail-store.ts';
+import { acceptCrashRecord, pruneCrashRecords, type CrashIngestEnv } from './crash-ingest.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   SiftoCostEnv & MyInfraEnv &
@@ -87,7 +88,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_CONTRACT_CONFIRMED?: string;
     ATLAS_SOURCE_MODE?: string;
     ATLAS_STREAM_INGEST_TOKEN_HASH?: string;
-  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags & GalleryEnv & NictMailEnv;
+  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags & GalleryEnv & NictMailEnv & CrashIngestEnv;
 
 const scenes = ['indoor', 'news', 'astronomy', 'weather','earth','air_quality','space_weather'] as const;
 type Scene = typeof scenes[number];
@@ -394,6 +395,14 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     return json(accepted.body,accepted.status);
   }
   if(url.pathname==='/internal/internet-health/stream')return ingestAtlasStream(request,env,now);
+  if(url.pathname==='/v1/pixovue/diagnostics/crashes'){
+    if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
+    if(url.search)return json({error:'bad_query'},400);
+    if(!await permitted(request,env))return json({error:'unauthorized'},401);
+    const tokenHash=await hashToken(request.headers.get('Authorization')!.slice(7));
+    const accepted=await acceptCrashRecord(request,env,tokenHash,now);
+    return json(accepted.body,accepted.status,accepted.headers);
+  }
   if(url.pathname==='/admin/infra'||url.pathname.startsWith('/admin/infra/'))return handleInfraAdmin(request,url,env,now,fetcher);
   if(url.pathname===socketPath){
     if(request.method!=='POST')return json({error:'method_not_allowed'},405,{Allow:'POST'});
@@ -687,6 +696,7 @@ export default {
     }
     const fiveMinuteTick=tickMinute%5===0;
     if(fiveMinuteTick&&env.INFRA_ENABLED==='true')await Promise.allSettled([syncInfra(env,now),syncInfraLogos(env,now),syncPikaPods(env,now),...(env.INFRA_EVIDENCE_ENABLED==='true'&&dailyTick?[prunePassiveEvidence(env.DB,now)]:[])]);
+    if(dailyTick&&env.PIXOVUE_CRASH_INGEST_ENABLED==='true')await Promise.allSettled([pruneCrashRecords(env.DB)]);
     if(fiveMinuteTick&&atlasEnabled(env)&&env.ATLAS_SOURCE_MODE!=='stream'&&Date.now()-started<35_000)
       await Promise.allSettled([atlasPoll(env,now,fetch,started+55_000)]);
     const ambientJobs:Promise<unknown>[]=[];

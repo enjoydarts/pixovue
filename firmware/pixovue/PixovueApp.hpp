@@ -24,6 +24,9 @@
 #include "HomeSnapshot.hpp"
 #include "BatteryIndicator.hpp"
 #include "BoardTransport.hpp"
+#if defined(PIXOVUE_DIAGNOSTIC_UPLOAD)
+#include "D1001CrashUpload.hpp"
+#endif
 #include "Chime.hpp"
 #include "DevicePlatform.hpp"
 #include "Diagnostic.hpp"
@@ -2086,6 +2089,58 @@ class App {
     }
     return true;
   }
+#if defined(PIXOVUE_DIAGNOSTIC_UPLOAD)
+  // Only the ambient task writes retry state. No new TLS task or credential.
+  uint32_t uploadGeneration_=0, nextUpload_=0, onlineSince_=0;
+  uint8_t uploadFailures_=0;
+  bool uploadBlocked_=false;
+  bool uploadDeferred() const {
+    return galleryRequestCancel_.load() || otaBusy_ || otaAction_.load()!=OtaAction::None ||
+        eewApiPriority_ || spaceAlertHigherPriority_ || criticalBytes_.load() ||
+        (eewEnabled_ && (!eewConnected_ || seismicGap_ || eewGap_));
+  }
+  void serviceCrashUpload(const AmbientEndpoint& endpoint,uint32_t generation) {
+    using namespace ::d1001::crash_upload;
+    const auto now=millis();
+    if (generation!=uploadGeneration_) {
+      uploadGeneration_=generation;
+      uploadBlocked_=false;
+      onlineSince_=nextUpload_=uploadFailures_=0;
+    }
+    if (uploadBlocked_ || (nextUpload_ && !due(now,nextUpload_))) return;
+    if (!trusted_ || ambientAuthBlocked_ || uploadDeferred() || WiFi.status()!=WL_CONNECTED) {
+      onlineSince_=0;
+      return;
+    }
+    if (!onlineSince_) onlineSince_=now;
+    if (esp_timer_get_time()<120000000 || now-onlineSince_<30000) return;
+    nextUpload_=now+30000;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<24576 ||
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<49152 ||
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)<4194304 || !endpoint.configured()) return;
+    std::unique_ptr<char,decltype(&heap_caps_free)> json(static_cast<char*>(
+        heap_caps_malloc(maxRequestBytes+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)),heap_caps_free);
+    char id[48]{};
+    const size_t bytes=json?resetDiagnostics_.peekJson(json.get(),maxRequestBytes+1,id,sizeof id):0;
+    if (!bytes || !apiMutex_ || takeMutex(apiMutex_,0)!=pdTRUE) return;
+    Attempt attempt;
+    {
+      ApiLease lease(*this);
+      if (uploadDeferred() || generation!=ambientGeneration_) return;
+      attempt=post(endpoint.transportConfig(),json.get(),bytes,id,&galleryRequestCancel_,5000);
+    }
+    if (generation!=ambientGeneration_ || uploadDeferred()) return;
+    if (attempt.result==Result::Acked && resetDiagnostics_.ack(id)) {
+      uploadFailures_=0;
+    } else if (attempt.result==Result::AuthBlocked || attempt.result==Result::Disabled) {
+      uploadBlocked_=true;
+    } else {
+      const auto seconds=retryDelaySeconds(uploadFailures_,attempt.retryAfterSeconds,esp_random());
+      nextUpload_=millis()+std::min<uint32_t>(seconds,2147483u)*1000u;
+      if (uploadFailures_<10) ++uploadFailures_;
+    }
+  }
+#endif
   void ambientNetwork() {
     PX_DIAG(wdt::attach(resetdiag::TaskId::ambient));
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -2374,6 +2429,9 @@ class App {
         }
       }
       if(!acquired)flushGalleryLibrary();
+#if defined(PIXOVUE_DIAGNOSTIC_UPLOAD)
+      if(!acquired)serviceCrashUpload(endpoint,generation);
+#endif
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }

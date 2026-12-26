@@ -63,6 +63,8 @@ fw-pixovue-d1001-fixture:
 test-settings:
 	mkdir -p build/host/generated
 	cp firmware/shared/*.hpp build/host/generated/
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/d1001_upload_test.cpp -o build/host/crash-upload
+	build/host/crash-upload
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/settings_test.cpp -o build/host/settings
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/gallery_data_test.cpp -o build/host/gallery-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/gallery_render_test.cpp -o build/host/gallery-render

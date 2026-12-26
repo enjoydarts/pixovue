@@ -20,8 +20,8 @@ export interface AtlasFlags {MODE?:string;ATLAS_ENABLED?:string;ATLAS_USAGE_CONF
 export function atlasEnabled(env:AtlasFlags):boolean {
   return env.MODE==='live'&&env.ATLAS_ENABLED==='true'&&env.ATLAS_USAGE_CONFIRMED==='true'&&env.ATLAS_PERSONAL_NONCOMMERCIAL==='true';
 }
-export function sharedCron(infra:boolean,atlas:boolean,dmdata:boolean,ambient=false,dailyCleanup=false,spaceWeatherAlerts=false):string|null {
-  return spaceWeatherAlerts?'* * * * *':infra||atlas||ambient?'*/5 * * * *':dmdata?'*/15 * * * *':dailyCleanup?'0 0 * * *':null;
+export function sharedCron(infra:boolean,atlas:boolean,dmdata:boolean,ambient=false,dailyCleanup=false,spaceWeatherAlerts=false,diagnosticsCleanup=false):string|null {
+  return spaceWeatherAlerts?'* * * * *':infra||atlas||ambient?'*/5 * * * *':dmdata?'*/15 * * * *':dailyCleanup||diagnosticsCleanup?'0 0 * * *':null;
 }
 const rootIds:Record<4|6,readonly number[]>={4:[1009,1004,1001],6:[2009,2004,2001]};
 const payloadKeys=['schemaVersion','revision','synthetic','cohortVersion','sourceLabel','sourceUrl','windowStart','windowEnd','asOf','countries'];
