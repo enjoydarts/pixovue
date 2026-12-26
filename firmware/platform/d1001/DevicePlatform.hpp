@@ -5,11 +5,13 @@
 #include <WiFi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 #include "PlatformTypes.hpp"
+#include "LcdTransferState.hpp"
 #include "display.h"
 #include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
@@ -76,6 +78,8 @@ class UsbProvisioningConsole {
 
 class DevicePlatform {
  public:
+  using UpdateResult = d1001::LcdUpdateResult;
+
   bool begin() {
     if (!serial_.begin()) return false;
     ESP_LOGI("miruba-d1001", "power initialization");
@@ -99,7 +103,7 @@ class DevicePlatform {
     if (!transferDone_) return false;
     esp_lcd_dpi_panel_event_callbacks_t callbacks{};
     callbacks.on_color_trans_done = transferComplete;
-    if (esp_lcd_dpi_panel_register_event_callbacks(panel_, &callbacks, transferDone_) != ESP_OK) return false;
+    if (esp_lcd_dpi_panel_register_event_callbacks(panel_, &callbacks, this) != ESP_OK) return false;
 
     ESP_LOGI("miruba-d1001", "framebuffer allocation");
     sprite_.setPsram(true);
@@ -169,50 +173,91 @@ class DevicePlatform {
   uint32_t transferMicros() const { return transferMicros_; }
   size_t transferredBytes() const { return transferBytes_; }
   // A logical rectangle is rotated into physical portrait coordinates. The DPI
-  // API requires packed rows; copy a dirty rectangle into an aligned PSRAM buffer.
-  void update(int x = 0, int y = 0, int w = 1280, int h = 800) {
-    if (!dirty_ || panel_ == nullptr || !framebuffer()) return;
-    dirty_ = false;
+  // API requires packed rows; partial rectangles use an aligned PSRAM snapshot.
+  bool canRender() {
+    consumeTransferCompletion();
+    return panel_ != nullptr && framebuffer() != nullptr && !transferState_.inFlight() &&
+           !completionAmbiguous_;
+  }
+  bool lastUpdateOk() const { return lastUpdateOk_; }
+  uint32_t lcdSubmitCount() const { return transferState_.submittedCount(); }
+  uint32_t lcdCompleteCount() const { return transferState_.completedCount(); }
+  uint32_t lcdTimeoutCount() const { return transferState_.timeoutCount(); }
+  uint32_t lcdStaleCompletionCount() const { return transferState_.staleCompletionCount(); }
+
+  UpdateResult update(int x = 0, int y = 0, int w = 1280, int h = 800) {
+    lastUpdateOk_ = false;
+    if (panel_ == nullptr || !framebuffer()) return UpdateResult::recovery_failed;
+    consumeTransferCompletion();
+    if (completionAmbiguous_) return UpdateResult::recovery_failed;
+    // A previous transfer still owns its source. Keep dirty_ so the newest
+    // framebuffer is submitted after the callback releases the snapshot.
+    if (transferState_.inFlight()) return UpdateResult::in_flight;
+    if (!dirty_) {
+      lastUpdateOk_ = true;
+      return UpdateResult::no_change;
+    }
+
     const int px = std::clamp(y, 0, 800), py = std::clamp(1280 - x - w, 0, 1280);
     const int pw = std::clamp(h, 0, 800 - px), ph = std::clamp(w, 0, 1280 - py);
-    if (pw <= 0 || ph <= 0) return;
+    if (pw <= 0 || ph <= 0) {
+      dirty_ = false;
+      lastUpdateOk_ = true;
+      return UpdateResult::no_change;
+    }
     auto* source = static_cast<const uint8_t*>(framebuffer());
     int sx = px, sy = py, sw = pw, sh = ph;
+    bool renderBufferPinned = true;
     if (px || py || pw != 800 || ph != 1280) {
       // Align rectangles to four physical pixels for DMA2D bursts.
       sx = px & ~3;
       sw = std::min(800, (px + pw + 3) & ~3) - sx;
       const size_t size = size_t(sw) * sh * bytesPerPixel();
-      if (size > partialCapacity_) {
-        if (partial_) heap_caps_free(partial_);
-        partial_ =
-            static_cast<uint8_t*>(heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        partialCapacity_ = partial_ ? size : 0;
-      }
-      if (partial_) {
+      if (ensurePartialCapacity(size)) {
         for (int row = 0; row < sh; ++row)
           memcpy(partial_ + size_t(row) * sw * bytesPerPixel(),
                  source + (size_t(sy + row) * 800 + sx) * bytesPerPixel(), size_t(sw) * bytesPerPixel());
         source = partial_;
+        renderBufferPinned = false;
       } else {
+        // Fall back to a whole-frame zero-copy submit; the sprite stays owned
+        // by DMA until the callback, so rendering is gated by canRender().
         sx = sy = 0;
         sw = 800;
         sh = 1280;
       }
     }
-    const auto started = esp_timer_get_time();
+    const size_t bytes = size_t(sw) * sh * bytesPerPixel();
+    const auto started = static_cast<uint32_t>(esp_timer_get_time());
+    // A completion token from a timed out transfer can remain in the semaphore
+    // after its counter has already been consumed.
+    while (xSemaphoreTake(transferDone_, 0) == pdTRUE) {
+    }
+    // Publish the generation before draw_bitmap; a very fast completion may
+    // interrupt before the function returns.
+    const uint32_t generation = transferState_.begin(started, bytes, renderBufferPinned);
+    if (generation == 0) return UpdateResult::in_flight;
     const auto result = esp_lcd_panel_draw_bitmap(panel_, sx, sy, sx + sw, sy + sh, source);
     if (result != ESP_OK) {
+      transferState_.reject(generation);
       ESP_LOGE("pixovue-display", "LCD update failed: %s", esp_err_to_name(result));
-      dirty_ = true;
-      return;
+      return UpdateResult::submit_error;
     }
-    if (xSemaphoreTake(transferDone_, pdMS_TO_TICKS(1000)) != pdTRUE) {
-      ESP_LOGE("pixovue-display", "LCD transfer timed out");
-      xSemaphoreTake(transferDone_, portMAX_DELAY);
+
+    dirty_ = false;
+    xSemaphoreTake(transferDone_, pdMS_TO_TICKS(kTransferTimeoutMs));
+    consumeTransferCompletion();
+    if (completionAmbiguous_) return UpdateResult::recovery_failed;
+    if (transferState_.inFlight()) {
+      transferState_.poll(static_cast<uint32_t>(esp_timer_get_time()), kTransferTimeoutUs);
+      ESP_LOGE("pixovue-display", "LCD transfer timed out (generation %u)",
+               static_cast<unsigned>(generation));
+      return UpdateResult::timeout;
     }
-    transferMicros_ = esp_timer_get_time() - started;
-    transferBytes_ = size_t(sw) * sh * bytesPerPixel();
+    lastUpdateOk_ = true;
+    transferMicros_ = transferState_.elapsedUs();
+    transferBytes_ = transferState_.completedBytes();
+    return UpdateResult::completed;
   }
 
   TouchSample touch() {
@@ -291,10 +336,62 @@ class DevicePlatform {
   size_t partialCapacity_ = 0;
   uint32_t transferMicros_ = 0;
   size_t transferBytes_ = 0;
+  bool lastUpdateOk_ = false;
+  bool completionAmbiguous_ = false;
   SemaphoreHandle_t transferDone_ = nullptr;
+  d1001::LcdTransferState transferState_;
+  std::atomic<uint32_t> callbackCount_{0};
+  std::atomic<uint32_t> callbackAtUs_{0};
+  uint32_t consumedCallbackCount_ = 0;
+
+  static constexpr uint32_t kTransferTimeoutMs = 1000;
+  static constexpr uint32_t kTransferTimeoutUs = kTransferTimeoutMs * 1000;
+  static_assert(std::atomic<uint32_t>::is_always_lock_free, "LCD ISR counters must be lock-free");
+
+  bool ensurePartialCapacity(size_t bytes) {
+    if (bytes <= partialCapacity_ && partial_) return true;
+    if (transferState_.inFlight()) return false;
+    auto* replacement = static_cast<uint8_t*>(
+        heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!replacement) return false;
+    if (partial_) heap_caps_free(partial_);
+    partial_ = replacement;
+    partialCapacity_ = bytes;
+    return true;
+  }
+
+  void consumeTransferCompletion() {
+    const uint32_t count = callbackCount_.load(std::memory_order_acquire);
+    if (count == consumedCallbackCount_) return;
+    const uint32_t arrived = count - consumedCallbackCount_;
+    // Only one accepted generation may be active. A completion received while
+    // idle is stale and never changes ownership of a future buffer.
+    if (transferState_.inFlight()) {
+      if (arrived != 1) {
+        // The callback API has no transfer cookie. More than one callback for
+        // a single outstanding submit is ambiguous, so retain buffer ownership.
+        transferState_.noteStaleCallbacks(arrived);
+        completionAmbiguous_ = true;
+        consumedCallbackCount_ = count;
+        return;
+      }
+      const auto completedAt = callbackAtUs_.load(std::memory_order_relaxed);
+      transferState_.complete(transferState_.activeGeneration(), completedAt);
+      transferMicros_ = transferState_.elapsedUs();
+      transferBytes_ = transferState_.completedBytes();
+      lastUpdateOk_ = true;
+    } else {
+      transferState_.noteStaleCallbacks(arrived);
+    }
+    consumedCallbackCount_ = count;
+  }
+
   static bool IRAM_ATTR transferComplete(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void* context) {
+    auto* self = static_cast<DevicePlatform*>(context);
+    self->callbackAtUs_.store(static_cast<uint32_t>(esp_timer_get_time()), std::memory_order_relaxed);
+    self->callbackCount_.fetch_add(1, std::memory_order_release);
     BaseType_t wake = pdFALSE;
-    xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(context), &wake);
+    xSemaphoreGiveFromISR(self->transferDone_, &wake);
     return wake == pdTRUE;
   }
 };

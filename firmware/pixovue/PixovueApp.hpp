@@ -3304,6 +3304,9 @@ class App {
         if(json)heap_caps_free(json);
       } else if (!overflow_ && (!strcmp(serialLine_,"WDTSTATUS") || !strcmp(serialLine_,"LCDSTATUS"))) {
         wdt::print(platform_.serial(),frameCount_);
+        platform_.serial().printf("PIXOVUE LCDSTATUS submits=%u completed=%u timeout=%u stale=%u result=%u\n",
+          unsigned(platform_.lcdSubmitCount()),unsigned(platform_.lcdCompleteCount()),
+          unsigned(platform_.lcdTimeoutCount()),unsigned(platform_.lcdStaleCompletionCount()),unsigned(lcdResult_));
       } else if (!overflow_ && !strncmp(serialLine_,"WDTMETRICS ",11) &&
                  serialLine_[11]>='0' && serialLine_[11]<='7' && !serialLine_[12]) {
         wdt::printMetrics(platform_.serial(),serialLine_[11]-'0');
@@ -4143,7 +4146,48 @@ class App {
     }
     giveMutex(lock_);
   }
+  // A timed-out DPI transaction still owns its source. Keep networking,
+  // alerts, serial diagnostics and OTA servicing alive while scanout is isolated.
+  uint8_t lcdResult_ = 0;
+  uint32_t lcdRetryAt_ = 0;
+  bool canDraw(uint32_t now) {
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    if ((lcdRetryAt_ && int32_t(now-lcdRetryAt_)<0) || !platform_.canRender()) return false;
+    lcdRetryAt_ = 0;
+#else
+    (void)now;
+#endif
+    return true;
+  }
+  bool submitFrame(int x=0,int y=0,int width=1280,int height=800) {
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    const bool full = width == 1280 && height == 800;
+    wdt::stage(resetdiag::TaskId::lcd,52,full?1:2);
+    const auto start=wdt::now();
+    const auto result=platform_.update(x,y,width,height);
+    wdt::finish(full?wdt::Full:wdt::Partial,start);
+    wdt::submits=platform_.lcdSubmitCount(); wdt::completed=platform_.lcdCompleteCount();
+    lcdResult_=uint8_t(result);
+    wdt::stage(resetdiag::TaskId::lcd,53,lcdResult_);
+    if (!platform_.lastUpdateOk()) {
+      dirty_=true;
+      galleryVisible_=false;
+      deviceStatusDrawn_=false;
+      spaceHomeCanPatch_=false;
+      renderResources_.invalidateClock();
+      renderResources_.invalidateStatus();
+      renderResources_.mapValid=false;
+      lcdRetryAt_=millis()+500;
+      return false;
+    }
+#else
+    if(width==1280 && height==800) platform_.update();
+    else platform_.update(x,y,width,height);
+#endif
+    return true;
+  }
   void drawOtaInstallScreen(uint32_t now) {
+    if (!canDraw(now)) return;
     ota::Offer offer{};
     ota::Progress progress{};
     takeMutex(lock_, portMAX_DELAY);
@@ -4176,8 +4220,7 @@ class App {
       home::surface(canvas,450,572,380,68,rgb(0x304b60));
       canvas.text(640, 620, 30, "更新を中止", ink, false, true);
     }
-    if (first) platform_.update();
-    else platform_.update(100, 300, 1080, 350);
+    if (!(first ? submitFrame() : submitFrame(100,300,1080,350))) return;
     renderedView_ = "ota";
     otaScreenDrawn_ = true;
     otaScreenReady_ = true;
@@ -5082,7 +5125,7 @@ class App {
       const auto start = esp_timer_get_time();
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering);
       renderDiagnostic(canvas, diagnosticPage_, canvas.width(), canvas.height(), diagnosticInfo());
-      platform_.update();
+      if (!submitFrame()) return;
       recordFrame(start, now);
       dirty_ = false;
       lastBenchmark_ = now;
@@ -5112,9 +5155,8 @@ class App {
         canvas.text(660, 410, 30,
                     "FPS " + number(measuredFps_, 1) + " / frames " + std::to_string(frameCount_),
                     rgb(0x73e2bf));
-        platform_.update(std::min(left, 650), 228, std::max(right, 1240) - std::min(left, 650), 404);
-      } else
-        platform_.update(left, 520, right - left, 112);
+        if (!submitFrame(std::min(left, 650), 228, std::max(right, 1240) - std::min(left, 650), 404)) return;
+      } else if (!submitFrame(left,520,right-left,112)) return;
       recordFrame(start, now);
     }
   }
@@ -5234,14 +5276,14 @@ class App {
     if(!canvas.restoreGradientRegion(region.x,region.y,region.w,region.h))return false;
     const bool dark=settings_.theme==Theme::Dark||(settings_.theme==Theme::Auto&&(minute<360||minute>=1200));
     spacehome::renderContent(canvas,spaceHomeModel_,dark,false);
+    resetDiagnostics_.setStage(static_cast<uint32_t>(SceneId::SpaceWeather),16);
+    // The large body band would require a second packed DMA buffer on D1001.
+    // Redraw only the body, then scan out from the existing framebuffer.
+    if (!submitFrame()) return true; // attempted; caller checks result before committing
     spaceHomeDrawnKey_=spaceHomeModel_.visualKey;
     spaceHomeDrawnFamily_=spaceHomeModel_.primary.family;
     spaceHomeDrawnPrimary_=spaceHomeModel_.primary.state!=spacehome::ValueState::Unknown;
     spaceHomeDrawnProton_=spaceHomeModel_.auxiliary[2].state!=spacehome::ValueState::Unknown;
-    resetDiagnostics_.setStage(static_cast<uint32_t>(SceneId::SpaceWeather),16);
-    // The large body band would require a second packed DMA buffer on D1001.
-    // Redraw only the body, then scan out from the existing framebuffer.
-    platform_.update();
     recordFrame(started,now);
     return true;
   }
@@ -5907,6 +5949,7 @@ class App {
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);
     refreshDeviceStatus(now, epoch, scene, ui);
+    if (!canDraw(now)) { dirty_=true; return; }
     if (diagnosticOpen_ && !eewDetail_) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 7);
       deviceStatusDrawn_ = false;
@@ -5978,13 +6021,24 @@ class App {
           else
             canvas.text(80, canvas.height() * 62 / 100, 268, data.time, ambientForeground(dark));
           resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
-          platform_.update(renderResources_.patchX, renderResources_.patchY, renderResources_.patchW,
-                           renderResources_.patchH);
+          if (!submitFrame(renderResources_.patchX,renderResources_.patchY,renderResources_.patchW,
+                           renderResources_.patchH)) return;
           recordFrame(start, now);
         }
       } else if ((!unchanged || (timed && minute != lastMinute_) || earthSolarDue || galleryClockDue ||
                   spaceHomeChanged || spaceDetailChanged || spaceVisualNeedsFrame) &&
                  !(patchSpaceHome&&drawSpaceHomePatch(start,now,minute))) {
+        const auto priorView=renderedView_;
+        const auto priorTargets=drawnHomeTargets_;
+        const auto priorHomeScene=drawnHomeScene_;
+        const auto priorServiceRevision=drawnServiceRevision_;
+        const auto priorSpaceKey=spaceHomeDrawnKey_;
+        const auto priorSpaceFamily=spaceHomeDrawnFamily_;
+        const bool priorSpacePrimary=spaceHomeDrawnPrimary_, priorSpaceProton=spaceHomeDrawnProton_;
+        const auto priorSpaceDetail=spaceDetailDrawnAlertsRevision_;
+        std::shared_ptr<const GalleryData> renderedGallery;
+        const GalleryArtwork* renderedArtwork=nullptr;
+        gallery::Image renderedImage;
         spaceHomeCanPatch_=false;
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 15);
         renderResources_.invalidateClock();
@@ -5995,7 +6049,7 @@ class App {
                                    (scene == SceneId::Infra || scene == SceneId::InfraWorld) &&
                                            infraView_ == infra::View::World
                                        ? 3
-                                       : 2);
+                                       : 15);
         if (eewDetail_) { drawEewDetail(canvas); renderedView_="eew"; }
         else if (wifiUi_.page != miruba::WifiSettings::Page::Closed)
           wifiUi_.draw(display,canvas);
@@ -6142,7 +6196,11 @@ class App {
                           favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
                           exhibitionTitle,emptyFiltered,detailArtwork,detailWorks.get(),
                           galleryDescriptionPage_,&galleryDescriptionPages_);
-          if(works&&!emptyFiltered){takeMutex(lock_,portMAX_DELAY);recordGalleryDisplayedLocked(current,image);giveMutex(lock_);}
+          if (works && !emptyFiltered) {
+            renderedGallery=std::move(works);
+            renderedArtwork=current;
+            renderedImage=std::move(image);
+          }
           renderedView_="gallery";
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {
@@ -6197,11 +6255,28 @@ class App {
           drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
         }
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
-        platform_.update();
+        if (!submitFrame()) {
+          renderedView_=priorView;
+          drawnHomeTargets_=priorTargets;
+          drawnHomeScene_=priorHomeScene;
+          drawnServiceRevision_=priorServiceRevision;
+          spaceHomeDrawnKey_=priorSpaceKey;
+          spaceHomeDrawnFamily_=priorSpaceFamily;
+          spaceHomeDrawnPrimary_=priorSpacePrimary;
+          spaceHomeDrawnProton_=priorSpaceProton;
+          spaceDetailDrawnAlertsRevision_=priorSpaceDetail;
+          return;
+        }
+        if (renderedGallery) {
+          takeMutex(lock_,portMAX_DELAY);
+          recordGalleryDisplayedLocked(renderedArtwork,renderedImage);
+          giveMutex(lock_);
+        }
         drawnDeviceStatus_ = deviceStatus_;
         deviceStatusDrawn_ = !galleryView;
         recordFrame(start, now);
       }
+      if (lcdRetryAt_) return;
       dirty_ = false;
       lastScene_ = scene;
       lastMinute_ = minute;
@@ -6228,7 +6303,7 @@ class App {
       drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
       const auto rect = statusOverlayRect(canvas.width(), canvas.height(), deviceStatus_.home);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
-      platform_.update(rect.x, rect.y, rect.w, rect.h);
+      if (!submitFrame(rect.x, rect.y, rect.w, rect.h)) return;
       drawnDeviceStatus_ = deviceStatus_;
       deviceStatusDrawn_ = true;
       recordFrame(start, now);
