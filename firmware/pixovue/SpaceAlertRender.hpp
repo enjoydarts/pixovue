@@ -188,7 +188,7 @@ inline void domestic(Canvas& c, const controls::Palette& p, const NictPublicSnap
   const bool imported=importedWdc(nict);
   const bool showStations=imported||(nict&&nict->valid&&nict->synthetic);
   const unsigned count=imported?unsigned(nict->stationCount):0;
-  c.text(1208,165,20,imported?std::string("手動取り込み / ")+std::to_string(count)+"観測点":nict&&nict->synthetic?"合成データ":"観測データ未取得",imported?home::info:home::caution,true);
+  c.text(1208,165,20,imported?std::string("アーカイブ / ")+std::to_string(count)+"観測点":nict&&nict->synthetic?"合成データ":"観測データ未取得",imported?home::info:home::caution,true);
   c.text(72,206,17,imported?"公式WDC観測値 / I-scaleの公式速報とは別の観測データ":nict&&nict->synthetic?"テスト用の合成観測値":"公式I-scale未連携 / NICT WDC観測データ未取得",p.muted);
   static constexpr const char* stationIds[] = {"WK546", "TO536", "YG431", "OK426"};
   for (int i = 0; i < 4; ++i) {

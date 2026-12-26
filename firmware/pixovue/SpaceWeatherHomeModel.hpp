@@ -144,6 +144,10 @@ inline bool signalFresh(const scenedata::SpaceWeather& space, bool valid, int64_
   return valid && space.meta.available && !space.meta.stale && space.meta.fetchedAt > 0 &&
          space.meta.fetchedAt <= now && at > 0 && at <= now && now - at <= age;
 }
+inline bool timestampUsable(int64_t at, int64_t now) { return at > 0 && at <= now; }
+inline bool finiteRange(float value, float minimum, float maximum) {
+  return std::isfinite(value) && value >= minimum && value <= maximum;
+}
 struct Candidate { Primary primary{}; bool available = false; };
 inline bool activeEvidence(const spacealert::Snapshot& snapshot,const spacealert::Event& item,
                            const char* feedName,int64_t now,int64_t age) {
@@ -266,6 +270,8 @@ inline void select(Model& model, const scenedata::SpaceWeather& space, const spa
   add(detail::fromEvent(alerts, coverage, "radiation", Family::Radiation, "NOAA 観測", "noaa-protons", now, 1200, model.synthetic));
 
   const bool xrayFresh = detail::signalFresh(space, space.xrayValid, space.xrayAt, now, 300);
+  const bool xrayKnown = space.xrayValid && detail::timestampUsable(space.xrayAt, now) &&
+                         detail::finiteRange(space.xrayFlux, 0.0f, 1.0f);
   if (xrayFresh && space.xrayFlux >= 1.0e-5f) {
     detail::Candidate flare{};
     flare.available = true;
@@ -300,6 +306,9 @@ inline void select(Model& model, const scenedata::SpaceWeather& space, const spa
   const bool kpFresh = detail::signalFresh(space, space.kp.valid && space.kp.kind != scenedata::KpKind::Forecast &&
                                               space.kp.kind != scenedata::KpKind::Unknown,
                                            space.kp.time, now, kpAge);
+  const bool kpKnown = space.kp.valid && space.kp.kind != scenedata::KpKind::Forecast &&
+                       space.kp.kind != scenedata::KpKind::Unknown &&
+                       detail::timestampUsable(space.kp.time, now) && detail::finiteRange(space.kp.value, 0.0f, 9.0f);
   if (kpFresh) {
     detail::Candidate geomagnetic{};
     geomagnetic.available = true;
@@ -396,31 +405,65 @@ inline void select(Model& model, const scenedata::SpaceWeather& space, const spa
       row.origin = candidate->primary.origin;
       row.level = candidate->primary.level;
       row.observedAt = candidate->primary.observedAt;
-      if(row.state==ValueState::Below)detail::copy(row.value,sizeof(row.value),"閾値未満");
+      if (row.family == Family::Flare && candidate->primary.origin == Origin::Official &&
+          (!xrayKnown || !space.xrayClass[0]))
+        detail::copy(row.value, sizeof(row.value), "速報あり");
+      else if (row.state == ValueState::Below && row.family == Family::Geomagnetic && kpKnown) {
+        detail::number(row.value, sizeof(row.value), space.kp.value, 1);
+        detail::copy(row.status, sizeof(row.status), space.kp.kind == scenedata::KpKind::Estimated ? "Kp推定値" : "Kp観測値");
+      } else if(row.state==ValueState::Below)detail::copy(row.value,sizeof(row.value),"閾値未満");
       else if(detail::equal(candidate->primary.unit,"相当"))
         std::snprintf(row.value,sizeof(row.value),"%.8s相当",candidate->primary.value);
       else detail::copy(row.value,sizeof(row.value),candidate->primary.value);
       if(row.origin==Origin::Official)detail::copy(row.source,sizeof(row.source),"NOAA");
-      const char* method=row.origin==Origin::Official?"公式発表":row.origin==Origin::Estimated?"推定":
-        row.family==Family::Radio?"X線換算":row.state==ValueState::Below?"観測":"観測相当";
-      detail::copy(row.status,sizeof(row.status),method);
+      if (!(row.family == Family::Geomagnetic && row.state == ValueState::Below && kpKnown)) {
+        const char* method=row.origin==Origin::Official?"公式発表":row.origin==Origin::Estimated?"推定":
+          row.family==Family::Radio?"X線換算":row.state==ValueState::Below?"観測":"観測相当";
+        detail::copy(row.status,sizeof(row.status),method);
+      }
       detail::copy(row.eventKey, sizeof(row.eventKey), candidate->primary.eventKey);
-    } else if (i == 0 && xrayFresh) {
-      row.state = ValueState::Below;
+    } else if (i == 0 && xrayKnown) {
+      row.state = xrayFresh ? ValueState::Below : ValueState::Stale;
       row.origin = Origin::Observed;
       row.observedAt = space.xrayAt;
       detail::copy(row.value, sizeof(row.value), space.xrayClass[0] ? space.xrayClass : "X線観測");
-      detail::copy(row.status,sizeof(row.status),"観測相当");
-    } else if (i == 2 && xrayFresh) {
-      row.state = ValueState::Below;
+      detail::copy(row.status,sizeof(row.status),xrayFresh ? "X線観測" : "前回観測");
+    } else if (i == 1 && kpKnown) {
+      row.state = kpFresh ? (kpLevel > 0 ? ValueState::Current : ValueState::Below) : ValueState::Stale;
+      row.origin = space.kp.kind == scenedata::KpKind::Estimated ? Origin::Estimated : Origin::Observed;
+      row.level = static_cast<uint8_t>(kpLevel);
+      row.observedAt = space.kp.time;
+      if (kpLevel > 0) std::snprintf(row.value, sizeof(row.value), "G%d", kpLevel);
+      else detail::number(row.value, sizeof(row.value), space.kp.value, 1);
+      detail::copy(row.source, sizeof(row.source), "NOAA Kp");
+      detail::copy(row.status, sizeof(row.status), kpFresh
+          ? (space.kp.kind == scenedata::KpKind::Estimated ? "Kp推定値" : "Kp観測値")
+          : (space.kp.kind == scenedata::KpKind::Estimated ? "前回推定" : "前回観測"));
+    } else if (i == 2 && xrayKnown) {
+      row.state = xrayFresh ? ValueState::Below : ValueState::Stale;
       row.origin = Origin::Observed;
       row.observedAt = space.xrayAt;
       detail::copy(row.value, sizeof(row.value), "閾値未満");
       detail::copy(row.source,sizeof(row.source),"GOES");
-      detail::copy(row.status,sizeof(row.status),"X線換算");
+      detail::copy(row.status,sizeof(row.status),xrayFresh ? "X線換算" : "前回換算");
+    } else if (i == 3 && space.protonValid && detail::timestampUsable(space.protonObservedAt, now) &&
+               detail::finiteRange(space.protonPfu, 0.0f, 1.0e9f)) {
+      const bool protonFresh = space.meta.available && !space.meta.stale && space.meta.fetchedAt > 0 &&
+                               space.meta.fetchedAt <= now && now - space.protonObservedAt <= 1200;
+      row.state = protonFresh && space.protonPfu < 10.0f ? ValueState::Below
+                  : protonFresh ? ValueState::Current : ValueState::Stale;
+      row.origin = Origin::Observed;
+      row.observedAt = space.protonObservedAt;
+      if (protonFresh && space.protonPfu < 10.0f) detail::copy(row.value, sizeof(row.value), "閾値未満");
+      else {
+        detail::number(row.value, sizeof(row.value), space.protonPfu, 1);
+        std::strncat(row.value, " PFU", sizeof(row.value) - std::strlen(row.value) - 1);
+      }
+      detail::copy(row.source, sizeof(row.source), "GOES");
+      detail::copy(row.status, sizeof(row.status), protonFresh ? "陽子実測" : "前回観測");
     } else if (i == 4) {
       detail::copy(row.value,sizeof(row.value),"--");
-      detail::copy(row.status,sizeof(row.status),"利用条件確認中");
+      detail::copy(row.status,sizeof(row.status),"観測値未取得");
       if(space.nict.valid&&!space.nict.synthetic){
         bool imported=false;
         for(size_t n=0;n<space.nict.sourceCount;++n)
@@ -429,12 +472,24 @@ inline void select(Model& model, const scenedata::SpaceWeather& space, const spa
         unsigned observedStations=0;int64_t latestStationAt=0;
         if(imported)for(size_t n=0;n<space.nict.stationCount;++n){
           const auto& station=space.nict.stations[n];
-          if(!station.hasFoF2&&!station.pointCount)continue;
-          ++observedStations;latestStationAt=std::max(latestStationAt,station.observedAt);
+          bool hasUsablePoint=false;
+          int64_t stationAt=station.hasFoF2?station.observedAt:0;
+          for(size_t point=0;point<station.pointCount;++point){
+            const auto& sample=station.points[point];
+            if(sample.hasValue&&detail::timestampUsable(sample.epoch,now)&&detail::finiteRange(sample.value,0.0f,100.0f)){
+              hasUsablePoint=true;stationAt=std::max(stationAt,sample.epoch);
+            }
+          }
+          const bool hasUsableFoF2=station.hasFoF2&&detail::timestampUsable(station.observedAt,now)&&
+                                   detail::finiteRange(station.foF2MHz,0.0f,100.0f);
+          if(!hasUsableFoF2&&!hasUsablePoint)continue;
+          ++observedStations;
+          latestStationAt=std::max(latestStationAt,stationAt);
         }
         if(imported&&observedStations){
+          row.state=ValueState::Stale;
           std::snprintf(row.value,sizeof(row.value),"%u局",observedStations);
-          detail::copy(row.status,sizeof(row.status),"foF2 / I-scale未取得");
+          detail::copy(row.status,sizeof(row.status),"WDC前回観測");
           detail::copy(row.source,sizeof(row.source),"NICT WDC");
           row.observedAt=latestStationAt;
         }

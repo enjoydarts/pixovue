@@ -283,7 +283,7 @@ int main() {
     station.points[2]={now-10*3600,2.54f,true};}
   RecordingCanvas domesticSpace;
   space(domesticSpace,nictSpace,spaceUi,now,false,&spaceAlerts);
-  assert(domesticSpace.contains("手動取り込み / 4観測点")&&domesticSpace.contains("大宜味 OK426")&&
+  assert(domesticSpace.contains("アーカイブ / 4観測点")&&domesticSpace.contains("大宜味 OK426")&&
          domesticSpace.contains("2.54 MHz")&&domesticSpace.contains("アーカイブ / 前回")&&
          domesticSpace.contains("12/23")&&domesticSpace.contains("SEDA の観測値は未取得")&&
          domesticSpace.contains("メール配信データは未取得"));

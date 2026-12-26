@@ -112,7 +112,37 @@ int main() {
     for(size_t i=0;i<4;++i){d.nict.stations[i].hasFoF2=true;d.nict.stations[i].foF2MHz=2.5f;
       d.nict.stations[i].observedAt=now-10*3600;}
     Focus f{};const auto m=run(d,nullptr,f);
-    assert(m.rows[4].state==ValueState::Unknown&&!std::strcmp(m.rows[4].label,"電離圏観測"));
+    assert(m.rows[4].state==ValueState::Stale&&!std::strcmp(m.rows[4].label,"電離圏観測"));
     assert(!std::strcmp(m.rows[4].value,"4局")&&!std::strcmp(m.rows[4].source,"NICT WDC"));
-    assert(std::strstr(m.rows[4].status,"I-scale未取得")&&m.rows[4].observedAt==now-10*3600); }
+    assert(std::strstr(m.rows[4].status,"WDC前回観測")&&m.rows[4].observedAt==now-10*3600); }
+  // H11: the five home rows retain measured values when their feeds age out.
+  // This mirrors the production mix: stale X-ray/Kp, fresh sub-threshold proton data,
+  // and imported historical ionosphere samples. Values and timestamps are synthetic.
+  { scenedata::SpaceWeather d{};d.meta.available=true;d.meta.fetchedAt=now;d.xrayValid=true;
+    d.xrayAt=now-15*60;d.xrayFlux=4.3e-7f;std::strcpy(d.xrayClass,"B4.3");
+    d.kp.valid=true;d.kp.kind=scenedata::KpKind::Estimated;d.kp.value=3.3f;d.kp.time=now-2*3600;
+    d.protonValid=true;d.protonPfu=0.3f;d.protonObservedAt=now-10*60;
+    d.nict.valid=true;d.nict.sourceCount=1;std::strcpy(d.nict.sources[0].id,"nict_wdc_archive");
+    std::strcpy(d.nict.sources[0].state,"imported");d.nict.stationCount=4;
+    for(size_t i=0;i<4;++i){auto& station=d.nict.stations[i];station.station[0]='A'+static_cast<char>(i);
+      station.pointCount=1;station.points[0].epoch=now-12*3600;station.points[0].value=4.0f;
+      station.points[0].hasValue=true;}
+    Focus f{};const auto m=run(d,nullptr,f);
+    assert(m.rows[0].state==ValueState::Stale&&!std::strcmp(m.rows[0].value,"B4.3")&&m.rows[0].observedAt==now-15*60);
+    assert(m.rows[1].state==ValueState::Stale&&!std::strcmp(m.rows[1].value,"3.3")&&
+           std::strstr(m.rows[1].status,"前回推定")&&m.rows[1].observedAt==now-2*3600);
+    assert(m.rows[2].state==ValueState::Stale&&!std::strcmp(m.rows[2].value,"閾値未満")&&
+           std::strstr(m.rows[2].status,"前回換算"));
+    assert(m.rows[3].state==ValueState::Below&&!std::strcmp(m.rows[3].value,"閾値未満")&&
+           std::strstr(m.rows[3].status,"陽子実測"));
+    assert(m.rows[4].state==ValueState::Stale&&!std::strcmp(m.rows[4].value,"4局")&&
+           !std::strcmp(m.rows[4].source,"NICT WDC")&&m.rows[4].observedAt==now-12*3600); }
+  // A station containing only null placeholders is not counted as an observation.
+  { scenedata::SpaceWeather d{};d.meta.available=true;d.meta.fetchedAt=now;d.nict.valid=true;
+    d.nict.sourceCount=1;std::strcpy(d.nict.sources[0].id,"nict_wdc_archive");
+    std::strcpy(d.nict.sources[0].state,"imported");d.nict.stationCount=1;
+    d.nict.stations[0].observedAt=now;d.nict.stations[0].pointCount=2;
+    d.nict.stations[0].points[0].epoch=now-3600;d.nict.stations[0].points[1].epoch=now;
+    Focus f{};const auto m=run(d,nullptr,f);
+    assert(m.rows[4].state==ValueState::Unknown&&!std::strcmp(m.rows[4].value,"--")); }
 }
