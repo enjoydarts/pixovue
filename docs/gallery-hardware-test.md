@@ -17,6 +17,7 @@ Gallery catalog refill and failed-image recovery are included in v2.11.7. Host t
 | Emergency alert comparison with Gallery disabled | Pending | No baseline recorded |
 | Emergency alert comparison with Gallery enabled | Pending | No Gallery run recorded |
 | Network loss and recovery | Pending | No device run recorded |
+| Gallery on LTE with Smart Rotation | Pending | No device run recorded |
 
 ## Before the run
 
@@ -39,6 +40,17 @@ Gallery catalog refill and failed-image recovery are included in v2.11.7. Host t
 9. View history in latest-first order, hide one artwork, test favorites-only with an empty list, and switch to a configured exhibition. Confirm that an excluded work does not return in the rotation.
 
 Record the selected artwork fixture IDs, render time, image decode result, free heap before and after, and any reset or watchdog event.
+
+## Gallery over LTE
+
+Use the approved LTE and isolated fixture setup in [H14](d1001-cellular.md#hardware-record-sheet). Enable Gallery and select an LTE-capable communication mode.
+
+1. With no prepared artwork, open Gallery during normal LTE use. Verify that the initial loading screen can start the catalog and current JPEG requests. Open artwork details and repeat in the warning tier.
+2. Delay a fixture response and leave Gallery after its request starts. Verify it can finish, and check that no new Gallery request starts while the scene is hidden. Verify Wi-Fi can prefetch the next artwork and LTE sends no next-artwork prefetch.
+3. Inject an isolated Gallery failure and record the interval before the next LTE attempt. Verify at least 60 seconds elapse. Check that the essential-only and stopped LTE tiers block new Gallery requests and that cached artwork remains available.
+4. With Smart Rotation running, drop the test Wi-Fi connection during a Gallery transfer. Verify the old route's response cannot overwrite the current selection. Record touch response, disaster traffic, and lock and memory recovery separately.
+
+**Status: Pending.** No LTE or device result has been recorded.
 
 ## 24-hour stability run
 

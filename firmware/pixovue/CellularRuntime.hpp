@@ -149,6 +149,11 @@ class Runtime {
       vTaskDelay(pdMS_TO_TICKS(10));
     }
   }
+  static uint32_t backupResolver(esp_netif_t* netif) {
+    esp_netif_dns_info_t dns{};
+    return netif && esp_netif_get_dns_info(netif,ESP_NETIF_DNS_BACKUP,&dns)==ESP_OK &&
+           dns.ip.type==ESP_IPADDR_TYPE_V4 ? dns.ip.u_addr.ip4.addr : 0;
+  }
   static uint32_t resolver(esp_netif_t* netif) {
     if (!netif) return 0;
     esp_netif_dns_info_t dns{};
@@ -156,9 +161,7 @@ class Runtime {
         dns.ip.type==ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr) return dns.ip.u_addr.ip4.addr;
     // IPCP may negotiate only secondary DNS. Use this netif's IPv4 backup
     // for bound probes without changing the SDK resolver order.
-    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_BACKUP,&dns)==ESP_OK &&
-        dns.ip.type==ESP_IPADDR_TYPE_V4) return dns.ip.u_addr.ip4.addr;
-    return 0;
+    return backupResolver(netif);
   }
   void submitProbe(ProbeTicket ticket,esp_netif_t* netif) {
     if (!netif || !jobs_ || !answers_) return;
@@ -170,9 +173,7 @@ class Runtime {
     for (int i=0;i<2;++i) job.targets[i]=options_.targets[i];
     if (esp_netif_get_netif_impl_name(netif,job.iface.ifr_name)!=ESP_OK) return;
     job.dns=resolver(netif);
-    esp_netif_dns_info_t backup{};
-    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_BACKUP,&backup)==ESP_OK &&
-        backup.ip.type==ESP_IPADDR_TYPE_V4) job.backup=backup.ip.u_addr.ip4.addr;
+    job.backup=backupResolver(netif);
     if (xQueueSend(jobs_,&job,0)!=pdTRUE) ++dropped_;
   }
   void consumeReports(uint32_t now) {
@@ -212,6 +213,8 @@ class Runtime {
       }
       linkSession_=session;lastDns_=dns;
       chosen.epoch=epoch.load();
+      chosen.dns=dns;
+      if (next.route==Route::Lte) chosen.backupDns=backupResolver(netif);
       installed_=chosen;
     }
     installed_.link=next;

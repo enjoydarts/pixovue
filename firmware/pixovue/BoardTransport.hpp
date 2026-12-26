@@ -172,7 +172,10 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
                             uint8_t* buffer, size_t capacity, int timeoutMs = 5000,
                             transport::ContentMode contentMode = transport::ContentMode::Json,
                             char* observedAt = nullptr,const std::atomic<bool>* cancelled = nullptr,
-                            ConditionalFetch conditional = {}) {
+                            ConditionalFetch conditional = {}, uint32_t galleryAddress = 0) {
+#if !PIXOVUE_CELLULAR
+  (void)galleryAddress;
+#endif
   if(conditional.received)conditional.received->fill('\0');
   const auto* previous=conditional.previous&&conditional.previous->front()?conditional.previous:nullptr;
   if(previous&&(!conditional.received||method!=HTTP_METHOD_GET||
@@ -192,13 +195,20 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
 #if PIXOVUE_CELLULAR
   namespace cell=pixovue::cellular;
   auto route=cell::binding();
-  if (!cell::valid(route.epoch)||!route.allows(cell::classifyRequest(path))) return {FetchError::Deferred};
+  const auto request=cell::classifyRequest(path);
+  if (!cell::valid(route.epoch)||!route.allows(request)) return {FetchError::Deferred};
   const bool isLte=route.link.route==cell::Route::Lte;
   cell::ProbeTarget server{};
   char ip[INET_ADDRSTRLEN]{}, authority[170]{};
   if (isLte) {
     if (!cell::makeProbeTarget(config.origin,server)) return {FetchError::Deferred};
-    if (!cell::publicAddress(config.origin,ip)) return {};
+    if (request==cell::RequestClass::Gallery) {
+      // Gallery resolved the configured host before taking the HTTP lease.
+      // Never fall back to the blocking system resolver under that lease.
+      const struct in_addr address{htonl(galleryAddress)};
+      if (!cell::lteAllowsIpv4(galleryAddress) ||
+          !inet_ntop(AF_INET,&address,ip,sizeof ip)) return {FetchError::Deferred};
+    } else if (!cell::publicAddress(config.origin,ip)) return {};
     if (!cell::valid(route.epoch)) return {FetchError::Deferred};
     snprintf(url,sizeof(url),"https://%s:%u%s",ip,unsigned(server.port),path);
     if (server.port==443) snprintf(authority,sizeof(authority),"%s",server.host);
@@ -262,7 +272,10 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     do {
       if(cancelled&&cancelled->load()){canceled=true;break;}
 #if PIXOVUE_CELLULAR
-      if(!cell::valid(route.epoch)){canceled=true;break;}
+      if(!cell::valid(route.epoch) ||
+         (isLte && request==cell::RequestClass::Gallery && !cell::can(request))){
+        canceled=true;break;
+      }
 #endif
       { PX_TIME(HttpPerform); code = esp_http_client_perform(client); }
       if (esp_timer_get_time() - started >= (transfer.connected ? connectedDeadline : 5000000)) {

@@ -217,6 +217,9 @@ void lteColdClock() {
   io.answer(job,ProbeResult::Success);
   io.tick(10021);
   assert(disaster() && can(RequestClass::Weather) && can(RequestClass::Market) && !wifiOnly());
+  assert(can(RequestClass::Gallery) && galleryRequestAllowed(binding().link, true, false));
+  assert(!galleryRequestAllowed(binding().link, false, false));
+  assert(!galleryRequestAllowed(binding().link, true, true));
   assert(requests(Op::Start)==1 && requests(Op::Stop)==0);
 }
 
@@ -358,12 +361,14 @@ void usageStopsAndPersists() {
     establishLte(io, 10);
     assert(binding().link.usage == UsageTier::EssentialOnly);
     assert(!binding().allows(RequestClass::Weather) && binding().allows(RequestClass::Disaster));
+    assert(!can(RequestClass::Gallery) && !galleryRequestAllowed(binding().link, true, false));
     fake.modem.receivedBytes = 9;
     io.tick(12);
     assert(binding().link.route == Route::Lte);
     fake.modem.sentBytes = 1;
     io.tick(13);
     assert(binding().link.route == Route::None);
+    assert(!galleryRequestAllowed(binding().link, true, false));
     assert(fake.pending && fake.pending->op == Op::Stop);
     assert(io.runtime.view().link.reason == Reason::UsageLimit);
     assert(fake.nvsWrites && fake.storedUsage.size() == sizeof checkpoint);

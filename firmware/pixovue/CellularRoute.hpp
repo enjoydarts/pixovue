@@ -9,6 +9,7 @@ struct Binding {
   LinkSnapshot link{};
   struct ifreq iface{};
   uint32_t epoch=0;
+  uint32_t dns=0, backupDns=0; // Network byte order on the selected interface.
   bool allows(RequestClass request) const { return link.canFetch(request); }
 };
 #if PIXOVUE_CELLULAR

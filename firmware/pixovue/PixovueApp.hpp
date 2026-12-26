@@ -193,6 +193,11 @@ class App {
   std::atomic<uint32_t> gallerySettingsRevision_{0};
   std::atomic<uint32_t> galleryArtworkNextAt_{0};
   std::atomic<bool> galleryVisible_{false};
+#if PIXOVUE_CELLULAR
+  // The empty/loading view also needs permission to fetch its first image.
+  std::atomic<bool> galleryForeground_{false};
+  cellular::GalleryLteRetry galleryLteRetry_{}; // ambient task only
+#endif
   char galleryDisplayedArtworkId_[97]{};
   home::ApiRoute galleryV2Route_{},galleryDetailV2Route_{};
   std::atomic<uint32_t> galleryFetches_{0}, galleryImageDecodes_{0}, galleryNextCacheHits_{0}, galleryFailures_{0};
@@ -501,6 +506,46 @@ class App {
     ApiLease& operator=(const ApiLease&)=delete;
   };
 
+  bool galleryNetworkAllowed(bool prefetch=false) const {
+#if PIXOVUE_CELLULAR
+    const auto route=cellular::binding();
+    return cellular::valid(route.epoch) &&
+           cellular::galleryRequestAllowed(route.link,galleryForeground_.load(),prefetch) &&
+           (route.link.route!=cellular::Route::Lte || galleryLteRetry_.ready(millis()));
+#else
+    (void)prefetch;
+    return cellular::wifiOnly();
+#endif
+  }
+
+#if PIXOVUE_CELLULAR
+  // Bounded, interface-specific DNS outside apiMutex_: a stalled LTE resolver
+  // must not prevent EEW from obtaining a new socket ticket.
+  miruba::FetchError resolveGallery(const char* origin,uint32_t epoch,bool prefetch,uint32_t& address) const {
+    const auto route=cellular::binding();
+    const auto allowed=[&]{
+      return route.epoch==epoch && cellular::valid(epoch) && galleryNetworkAllowed(prefetch) &&
+             !galleryRequestCancel_.load() && !night_ && !ambientAuthBlocked_;
+    };
+    if(!allowed())return miruba::FetchError::Deferred;
+    if(route.link.route!=cellular::Route::Lte)return miruba::FetchError::None;
+    cellular::ProbeJob job{};
+    if(!cellular::makeProbeTarget(origin,job.targets[0]))return miruba::FetchError::Protocol;
+    job.iface=route.iface;
+    bool bound=false;
+    if(!route.dns)return miruba::FetchError::Network;
+    auto result=cellular::probe::resolveOn(job,job.targets[0],bound,route.dns);
+    if(!allowed())return miruba::FetchError::Deferred;
+    if(bound && result.status==cellular::dns::Status::Invalid && route.backupDns && route.backupDns!=route.dns) {
+      result=cellular::probe::resolveOn(job,job.targets[0],bound,route.backupDns);
+      if(!allowed())return miruba::FetchError::Deferred;
+    }
+    if(!bound || result.status!=cellular::dns::Status::Address)return miruba::FetchError::Network;
+    address=result.address;
+    return miruba::FetchError::None;
+  }
+#endif
+
   miruba::FetchResult fetchApiGated(const miruba::DeviceConfig& config, const char* path,
                                     esp_http_client_method_t method, uint8_t* buffer, size_t capacity,
                                     int timeoutMs = 5000,
@@ -509,15 +554,25 @@ class App {
                                     const std::atomic<bool>* cancelled = nullptr,
                                     miruba::ConditionalFetch conditional = {},
                                     uint32_t homeGeneration = 0, uint32_t requiredMask = 0,
-                                    uint32_t permissionGeneration = 0) {
+                                    uint32_t permissionGeneration = 0, bool galleryPrefetch = false) {
     const auto request=cellular::classifyRequest(path?path:"");
     const auto epoch=cellular::generation();
     if (!cellular::can(request)) return {miruba::FetchError::Deferred};
+    uint32_t galleryAddress=0;
+#if PIXOVUE_CELLULAR
+    if (request==cellular::RequestClass::Gallery) {
+      const auto resolved=resolveGallery(config.origin,epoch,galleryPrefetch,galleryAddress);
+      if (resolved!=miruba::FetchError::None)return {resolved};
+    }
+#endif
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
     if (takeMutex(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
     ApiLease lease(*this);
     if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
+    // The display or route can change while waiting for the shared HTTP lease.
+    if (request==cellular::RequestClass::Gallery && (!galleryNetworkAllowed(galleryPrefetch) ||
+        night_ || ambientAuthBlocked_ || galleryRequestCancel_.load())) return {miruba::FetchError::Deferred};
     if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) return {};
     if (requiredMask && (homeGeneration!=ambientGeneration_.load() || ambientAuthBlocked_.load() ||
         permissionGeneration!=homePermissionGeneration_.load() || !(requiredMask & ambientEnabledMask_.load()))) {
@@ -526,12 +581,13 @@ class App {
     PX_TIME(Http);
     PX_DIAG(wdt::httpClass=eewPriority?100:unsigned(contentMode);
             wdt::httpPhase=1; wdt::stage(wdt::caller(),40,wdt::httpClass.load()));
-    const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional);
+    const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional,galleryAddress);
     PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
 #if PIXOVUE_CELLULAR
     if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
     if (result.status>0 && result.error==miruba::FetchError::None) cellular::successEpoch=epoch;
-    else if (!result.status && (result.error==miruba::FetchError::Network || result.error==miruba::FetchError::Timeout)
+    else if (cellular::reportsLinkFailure(request) && !result.status &&
+             (result.error==miruba::FetchError::Network || result.error==miruba::FetchError::Timeout)
              && !(cancelled && cancelled->load())) cellular::failureEpoch=epoch;
 #endif
     return result;
@@ -1785,14 +1841,27 @@ class App {
     strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;browsingHistory=galleryBrowsingHistory_;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;giveMutex(lock_);
     if(!config.enabled)return false;
     if(browseEmpty||(favoritesOnly&&!favoriteCount))return false;
+    const auto galleryGet=[&](const char* path,uint8_t* output,size_t capacity,
+                              miruba::transport::ContentMode mode,bool prefetch=false) {
+      return fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,output,capacity,20000,
+                           mode,nullptr,false,&galleryRequestCancel_,{},0,0,0,prefetch);
+    };
+    const auto waitAfterFailure=[&](uint32_t retryAfter){
+#if PIXOVUE_CELLULAR
+      if(cellular::isLte())galleryLteRetry_.failed(millis(),retryAfter);
+#else
+      (void)retryAfter;
+#endif
+    };
     if(detailId[0]&&!localOnly){
       if(static_cast<int32_t>(millis()-detailRetryAt)<0)return false;
       const bool detailV2=galleryDetailV2Route_.useV2(millis());
       char detailPath[192]{};
       snprintf(detailPath,sizeof(detailPath),"/v%u/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",
                detailV2?2u:1u,detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
-      auto detailResult=fetchApiGated(endpoint.transportConfig(),detailPath,HTTP_METHOD_GET,body,32768,20000,
-          detailV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+      auto detailResult=galleryGet(detailPath,body,32768,
+          detailV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json);
+      if(detailResult.error==miruba::FetchError::Deferred)return false;
       ++galleryFetches_;
       if(detailResult.status==401||detailResult.status==403)ambientAuthBlocked_=true;
       if(detailV2&&detailResult.length<=32768&&galleryDetailV2Route_.observe(detailResult.status,
@@ -1808,7 +1877,7 @@ class App {
         if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++galleryRevision_;++shared_.revision;}
         giveMutex(lock_);failures=0;detailFailures=0;detailRetryAt=0;
       }else if(galleryRequestCancel_.load()){detailRetryAt=millis()+1000;}
-      else{++galleryFailures_;detailFailures=std::min<uint32_t>(detailFailures+1,8);detailRetryAt=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(detailFailures,4));}
+      else{waitAfterFailure(detailResult.retryAfter);++galleryFailures_;detailFailures=std::min<uint32_t>(detailFailures+1,8);detailRetryAt=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(detailFailures,4));}
       return true;
     }
     bool metadataFetched=false;
@@ -1837,22 +1906,23 @@ class App {
         }
       }
       const bool requestedV2=!std::strcmp(path,legacyPath)?false:std::strstr(path,"/v2/")!=nullptr;
-      auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000,
-          requestedV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json,
-          nullptr,false,&galleryRequestCancel_);
-      metadataAttempted=true;
+      auto result=galleryGet(path,body,32768,
+          requestedV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json);
+      if(result.error==miruba::FetchError::Deferred)return false;
       ++galleryFetches_;
       if(requestedV2&&result.status==404&&result.error==miruba::FetchError::None&&result.length<=32768&&
          std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})"&&
          galleryV2Route_.observe(result.status,true,std::string_view(reinterpret_cast<const char*>(body),result.length),millis())){
-        result=fetchApiGated(endpoint.transportConfig(),legacyPath,HTTP_METHOD_GET,body,32768,20000,
-            miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+        result=galleryGet(legacyPath,body,32768,miruba::transport::ContentMode::Json);
+        if(result.error==miruba::FetchError::Deferred)return true;
         ++galleryFetches_;
       }
       if(result.status==401||result.status==403)ambientAuthBlocked_=true;
-      if(galleryRequestCancel_.load()){metadataAttempted=false;return true;}
+      if(galleryRequestCancel_.load())return true;
+      metadataAttempted=true;
       auto candidate=disasterStorage<GalleryData>();
       if(result.status!=200||result.error!=miruba::FetchError::None||!candidate||!decodeGallery(body,result.length,*candidate)){
+        waitAfterFailure(result.retryAfter);
         ++galleryFailures_;failures=std::min<uint32_t>(failures+1,8);return true;
       }
       if(!candidate->count){
@@ -1910,8 +1980,9 @@ class App {
       return stillEnabledLocked()&&(galleryPendingData_?galleryPendingData_:galleryPublished_)==current&&
           (galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_)==selectedIndex;
     };
-    const auto imageFailed=[&](const char* imageId) {
+    const auto imageFailed=[&](const char* imageId,uint32_t retryAfter=0) {
       if(galleryRequestCancel_.load()||ambientAuthBlocked_)return true;
+      if(!localOnly)waitAfterFailure(retryAfter);
       ++galleryFailures_;
       bool skip=false;
       if(!pinnedId[0]&&!browseId[0]&&!favoritesOnly&&!browsingHistory){
@@ -1946,7 +2017,7 @@ class App {
     }
     if(galleryImage_.pixels&&!strcmp(galleryImage_.id,artwork->imageId)){
       if(galleryHasPendingSelection_)publishGallerySelectionLocked(current,selectedIndex);
-      target=localOnly?nullptr:galleryNextArtworkLocked(*current,selectedIndex);
+      target=localOnly||!galleryNetworkAllowed(true)?nullptr:galleryNextArtworkLocked(*current,selectedIndex);
       prefetch=true;
     }
     if(!target||(prefetch&&((galleryNextImage_.pixels&&!strcmp(galleryNextImage_.id,target->imageId))||
@@ -1954,7 +2025,7 @@ class App {
       giveMutex(lock_);return metadataFetched;
     }
     if(galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,target->imageId))jpeg=galleryNextJpeg_;
-    if(localOnly&&!jpeg.bytes){giveMutex(lock_);return metadataFetched;}
+    if(!jpeg.bytes&&(localOnly||!galleryNetworkAllowed(prefetch))){giveMutex(lock_);return metadataFetched;}
     // Release an unrelated spare before allocating a replacement. The visible frame stays available.
     galleryNextImage_={};
     galleryNextJpeg_={};
@@ -1964,11 +2035,12 @@ class App {
       if(!buffer)return imageFailed(target->imageId);
       char path[112]{};
       snprintf(path,sizeof(path),"/v1/pixovue/gallery/assets/%s.jpg",target->imageId);
-      const auto fetched=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,buffer,
-          miruba::transport::maxGalleryImageBytes,20000,miruba::transport::ContentMode::GalleryJpeg,nullptr,false,&galleryRequestCancel_);
+      const auto fetched=galleryGet(path,buffer,miruba::transport::maxGalleryImageBytes,
+                                    miruba::transport::ContentMode::GalleryJpeg,prefetch);
+      if(fetched.error==miruba::FetchError::Deferred){heap_caps_free(buffer);return metadataFetched;}
       ++galleryFetches_;
       if(fetched.status==401||fetched.status==403)ambientAuthBlocked_=true;
-      if(fetched.status!=200||fetched.error!=miruba::FetchError::None){heap_caps_free(buffer);return imageFailed(target->imageId);}
+      if(fetched.status!=200||fetched.error!=miruba::FetchError::None){heap_caps_free(buffer);return imageFailed(target->imageId,fetched.retryAfter);}
       jpeg.bytes=std::shared_ptr<const uint8_t>(buffer,[](const uint8_t* value){heap_caps_free(const_cast<uint8_t*>(value));});
       jpeg.size=fetched.length;
       strlcpy(jpeg.id,target->imageId,sizeof(jpeg.id));
@@ -2299,7 +2371,7 @@ class App {
           const bool refillDue=galleryCatalogRefillDue(*galleryPublished_,galleryLibrary_,nowSeconds,now,
               galleryMetadataLastAttempt,galleryMetadataAttempted,60000u,&galleryFailedImages_);
           const bool canRefill=refillDue&&endpoint.configured()&&trusted_&&!ambientAuthBlocked_&&
-              !galleryRequestCancel_.load()&&cellular::wifiOnly();
+              !galleryRequestCancel_.load()&&galleryNetworkAllowed();
           if(canRefill&&!galleryRefillRequested){
             galleryMetadataNext=now;
             galleryRefillRequested=true;
@@ -2477,7 +2549,7 @@ class App {
           needsImage=imageMissing&&(!catalogMode||
               !galleryTransientImageUnavailable(galleryFailedImages_,selected->imageId,static_cast<uint32_t>(time(nullptr))));
           localImage=needsImage&&galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,selected->imageId);
-          if(selected&&!imageMissing){
+          if(selected&&!imageMissing&&galleryNetworkAllowed(true)){
             const auto* next=galleryNextArtworkLocked(*source,sourceIndex);
             needsNext=next&&(!galleryNextImage_.pixels||strcmp(galleryNextImage_.id,next->imageId))&&
                 (!galleryNextJpeg_.bytes||strcmp(galleryNextJpeg_.id,next->imageId));
@@ -2486,7 +2558,7 @@ class App {
         const uint32_t galleryNow=millis();
         const bool metadataDue=static_cast<int32_t>(galleryNow-galleryMetadataNext)>=0;
         const bool imageDue=(needsImage||needsNext)&&(!galleryImageRetryAt||static_cast<int32_t>(galleryNow-galleryImageRetryAt)>=0);
-        const bool networkReady=endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&cellular::wifiOnly();
+        const bool networkReady=endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&galleryNetworkAllowed();
         if(!backgroundAcquired&&(mask&galleryBit)&&!galleryRequestCancel_.load()&&
            ((networkReady&&(metadataDue||imageDue||detailPending))||(localImage&&imageDue&&!night_))){
           bool emptyCatalog=false,metadataAttempted=false;
@@ -6162,6 +6234,9 @@ class App {
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     const bool galleryView = !ui && scene == SceneId::Gallery;
+#if PIXOVUE_CELLULAR
+    galleryForeground_=galleryView;
+#endif
     if(!galleryView)galleryVisible_=false;
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);

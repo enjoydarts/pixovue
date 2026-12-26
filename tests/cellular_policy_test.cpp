@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#include <string>
 
 #include "../firmware/pixovue/CellularPolicy.hpp"
 
@@ -300,7 +301,6 @@ void requestGate() {
   assert(classifyRequest("/v2/pixovue/scenes/journey?extras=1") == RequestClass::LightJson);
   assert(classifyRequest("/v2/pixovue/seismic-snapshot") == RequestClass::Disaster);
   assert(classifyRequest("/v1/pixovue/journey/map/location.png") == RequestClass::WifiOnly);
-  assert(classifyRequest("/v1/pixovue/scenes/gallery?artwork=id") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/favorites/something.PNG") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/favorites/%2e%2e/board") == RequestClass::WifiOnly);
   assert(requestIntervalMs(RequestClass::News, 300000) == 900000);
@@ -334,6 +334,114 @@ void requestGate() {
   assert(link.canFetch(RequestClass::News));
 }
 
+void galleryGate() {
+  assert(classifyRequest("/v1/pixovue/scenes/gallery") == RequestClass::Gallery);
+  assert(classifyRequest("/v1/pixovue/scenes/gallery?theme=western&translate=1") == RequestClass::Gallery);
+  assert(classifyRequest("/v2/pixovue/scenes/gallery?artwork=id&detail=1") == RequestClass::Gallery);
+  const std::string imageId = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const std::string assets = "/v1/pixovue/gallery/assets/";
+  const std::string image = assets + imageId + ".jpg";
+  assert(classifyRequest(image) == RequestClass::Gallery);
+  assert(classifyRequest(image + "?") == RequestClass::WifiOnly);
+  assert(classifyRequest(image + "?other=1") == RequestClass::WifiOnly);
+  assert(classifyRequest(image + "#fragment") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + imageId.substr(1) + ".jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + imageId + "0.jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + "A" + imageId.substr(1) + ".jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + "%30" + imageId.substr(1) + ".jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + "folder/" + imageId + ".jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + imageId + ".png") == RequestClass::WifiOnly);
+  assert(classifyRequest(assets + imageId + ".JPG") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v2/pixovue/gallery/assets/" + imageId + ".jpg") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/scenes/gallery/other") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/journey/map/" + imageId + ".png") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/infra/logos/" + imageId + ".png") == RequestClass::WifiOnly);
+
+  LinkSnapshot link;
+  assert(!galleryRequestAllowed(link, true, false));
+  link.route = Route::Wifi;
+  link.state = LinkState::Probing;
+  assert(!galleryRequestAllowed(link, true, false));
+  link.state = LinkState::Ready;
+  assert(galleryRequestAllowed(link, true, false));
+  assert(galleryRequestAllowed(link, false, false));
+  assert(galleryRequestAllowed(link, false, true));
+  link.usage = UsageTier::Stopped;
+  assert(galleryRequestAllowed(link, false, true));
+
+  link.route = Route::Lte;
+  link.usage = UsageTier::Normal;
+  link.state = LinkState::Probing;
+  assert(!galleryRequestAllowed(link, true, false));
+  link.state = LinkState::Ready;
+  for (auto tier : {UsageTier::Normal, UsageTier::Warning}) {
+    link.usage = tier;
+    assert(link.canFetch(RequestClass::Gallery));
+    assert(galleryRequestAllowed(link, true, false));
+    assert(!galleryRequestAllowed(link, true, true));
+    assert(!galleryRequestAllowed(link, false, false));
+    assert(!galleryRequestAllowed(link, false, true));
+  }
+  for (auto tier : {UsageTier::EssentialOnly, UsageTier::Stopped}) {
+    link.usage = tier;
+    assert(!link.canFetch(RequestClass::Gallery));
+    assert(!galleryRequestAllowed(link, true, false));
+  }
+}
+
+void galleryLteRetry() {
+  struct RetryCase { uint32_t retryAfter, waitSeconds; };
+  const RetryCase cases[] = {{0, 60}, {30, 60}, {60, 60}, {120, 120},
+                             {86400, 86400}, {86401, 86400}, {UINT32_MAX, 86400}};
+  for (const auto& test : cases) {
+    constexpr uint32_t failedAt = UINT32_MAX - 500;
+    GalleryLteRetry retry;
+    assert(retry.ready(failedAt));
+    retry.failed(failedAt, test.retryAfter);
+    const uint32_t allowedAt = failedAt + test.waitSeconds * 1000u;
+    assert(!retry.ready(failedAt));
+    assert(!retry.ready(0));
+    assert(!retry.ready(allowedAt - 1));
+    assert(retry.ready(allowedAt));
+    assert(retry.ready(allowedAt + 1));
+  }
+  GalleryLteRetry exactlyWrap;
+  exactlyWrap.failed(UINT32_MAX - 59999u, 0);
+  assert(!exactlyWrap.ready(UINT32_MAX));
+  assert(exactlyWrap.ready(0));
+}
+
+void galleryFailureKeepsDisasterRoute() {
+  assert(!reportsLinkFailure(RequestClass::Gallery));
+  assert(reportsLinkFailure(RequestClass::Weather));
+  assert(reportsLinkFailure(RequestClass::Disaster));
+
+  LinkPolicy policy;
+  auto input = automaticInputs();
+  input.mode = LinkMode::LteOnly;
+  const auto start = policy.update(0, input);
+  assert(start.startLte);
+  verifyLte(policy, input, 1000, start.lteSession);
+  const auto activeGeneration = policy.snapshot().generation;
+  assert(policy.snapshot().canFetch(RequestClass::Disaster));
+
+  auto requestFailed = [&](uint32_t now, RequestClass request) {
+    if (reportsLinkFailure(request))
+      assert(policy.reportRequestFailure(now, Route::Lte, activeGeneration, Reason::TcpFailure));
+    return policy.update(now, input);
+  };
+
+  const auto gallery = classifyRequest("/v2/pixovue/scenes/gallery?detail=1");
+  const auto galleryFailure = requestFailed(2000, gallery);
+  assert(!galleryFailure.probe && !galleryFailure.stopLte);
+  assert(policy.snapshot().route == Route::Lte && policy.snapshot().generation == activeGeneration);
+  assert(policy.snapshot().lteVerified && policy.snapshot().canFetch(RequestClass::Disaster));
+
+  const auto ordinaryFailure = requestFailed(2001, RequestClass::Weather);
+  assert(ordinaryFailure.probe.route == Route::Lte && ordinaryFailure.probe.kind == ProbeKind::Verify);
+  assert(!policy.snapshot().lteVerified && !policy.snapshot().canFetch(RequestClass::Disaster));
+}
+
 } // namespace
 
 int main() {
@@ -345,4 +453,7 @@ int main() {
   wifiOnlyAndLossGrace();
   accounting();
   requestGate();
+  galleryGate();
+  galleryLteRetry();
+  galleryFailureKeepsDisasterRoute();
 }

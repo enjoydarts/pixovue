@@ -22,7 +22,7 @@ enum class ProbeResult : uint8_t { Success, DnsFailure, TcpFailure, CaptivePorta
 enum class ProbeKind : uint8_t { None, Verify, Diagnose, Recover };
 enum class UsageTier : uint8_t { Normal, Warning, EssentialOnly, Stopped };
 enum class RequestClass : uint8_t {
-  TimeAndConnectivity, Disaster, Weather, Indoor, Market, News, Traffic, Cost, Astronomy, LightJson, WifiOnly
+  TimeAndConnectivity, Disaster, Weather, Indoor, Market, News, Traffic, Cost, Astronomy, LightJson, WifiOnly, Gallery
 };
 
 struct ProbeTicket {
@@ -302,11 +302,41 @@ inline bool LinkSnapshot::canFetch(RequestClass request) const {
   return route != Route::Lte || usage != UsageTier::EssentialOnly || request == RequestClass::Disaster;
 }
 
+// A slow artwork download is not evidence that the disaster socket's
+// underlying link has failed. Gallery owns its own retry schedule.
+inline bool reportsLinkFailure(RequestClass request) {
+  return request != RequestClass::Gallery;
+}
+
+// A Wi-Fi cache fill must never turn into a paid prefetch during handover.
+inline bool galleryRequestAllowed(const LinkSnapshot& link, bool foreground, bool prefetch) {
+  return link.canFetch(RequestClass::Gallery) && (link.route == Route::Wifi || (foreground && !prefetch));
+}
+
+// Independent of the selected artwork. Skipping a bad asset or changing the
+// scene must not clear LTE backoff for the next request.
+class GalleryLteRetry {
+ public:
+  bool ready(uint32_t now) const { return now - started_ >= delay_; }
+  void failed(uint32_t now, uint32_t retryAfterSeconds) {
+    started_ = now;
+    delay_ = std::clamp<uint32_t>(retryAfterSeconds, 60, 86400) * 1000u;
+  }
+ private:
+  uint32_t started_ = 0;
+  uint32_t delay_ = 0;
+};
+
 inline RequestClass classifyRequest(std::string_view urlPath) {
   if (urlPath.find('#') != std::string_view::npos ||
       std::any_of(urlPath.begin(), urlPath.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127 || ch == '\\'; }))
     return RequestClass::WifiOnly;
   const std::string_view path = urlPath.substr(0, urlPath.find('?'));
+  constexpr std::string_view assets = "/v1/pixovue/gallery/assets/";
+  if (urlPath == path && path.size() == assets.size() + 64 + 4 &&
+      path.substr(0, assets.size()) == assets && path.substr(assets.size() + 64) == ".jpg" &&
+      path.substr(assets.size(), 64).find_first_not_of("0123456789abcdef") == std::string_view::npos)
+    return RequestClass::Gallery;
   if (path.find('%') != std::string_view::npos || path.find("..") != std::string_view::npos ||
       path.find("//") != std::string_view::npos || detail::pathSuffix(path, ".png") ||
       detail::pathSuffix(path, ".jpg") || detail::pathSuffix(path, ".jpeg") ||
@@ -320,6 +350,7 @@ inline RequestClass classifyRequest(std::string_view urlPath) {
   constexpr std::string_view v2 = "/v2/pixovue/";
   if (path.substr(0, v1.size()) != v1 && path.substr(0, v2.size()) != v2) return RequestClass::WifiOnly;
   const auto name = path.substr(v1.size());
+  if (name == "scenes/gallery") return RequestClass::Gallery;
   if (name == "dmdata/socket" || name == "disaster-area" || name == "weather-alerts" || name == "typhoons" ||
       name == "seismic-snapshot" || name == "space-weather/alerts") return RequestClass::Disaster;
   if (name == "traffic/nearby") return RequestClass::Traffic;
