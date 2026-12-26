@@ -67,6 +67,7 @@ export default defineConfig(({mode})=>{
       PIXOVUE_NICT_WDC_PERSONAL_PILOT:nictWdcArchiveEnabled&&nictWdcPersonalPilot?bindings.text('true'):undefined,
       PIXOVUE_NICT_MAIL_ENABLED:nictMailEnabled?bindings.text('true'):undefined,
       PIXOVUE_NICT_MAIL_RECIPIENT:nictMailEnabled?bindings.text(nictMailRecipient!):undefined,
+      PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED:nictMailEnabled?bindings.text(String(nictMailEnrollmentEnabled)):undefined,
       PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD:nictMailEnrollmentEnabled?bindings.secret():undefined,
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),

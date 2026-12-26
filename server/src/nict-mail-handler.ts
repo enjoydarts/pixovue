@@ -14,6 +14,7 @@ export interface NictMailEnv {
   DB?: D1Database;
   PIXOVUE_NICT_MAIL_ENABLED?: string;
   PIXOVUE_NICT_MAIL_RECIPIENT?: string;
+  PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED?: string;
   PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD?: string;
 }
 
@@ -39,12 +40,13 @@ async function readRawMessage(message: ForwardableEmailMessage): Promise<Uint8Ar
 
 export async function receiveNictDailyMail(message: ForwardableEmailMessage, env: NictMailEnv, now: number): Promise<void> {
   const recipient = env.PIXOVUE_NICT_MAIL_RECIPIENT?.trim().toLowerCase();
-  const enrollmentForward=parseNictEnrollmentForward(env.PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD,now);
   if (env.MODE !== 'live' || env.PIXOVUE_NICT_MAIL_ENABLED !== 'true' || !recipient
     || message.to.toLowerCase() !== recipient) {
     message.setReject('Recipient unavailable');
     return;
   }
+  const enrollmentForward = env.PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED === 'true'
+    ? parseNictEnrollmentForward(env.PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD,now) : null;
   if(!env.DB&&!enrollmentForward){message.setReject('Recipient unavailable');return;}
   if (!Number.isSafeInteger(message.rawSize) || message.rawSize < 1 || message.rawSize > NICT_MAIL_MAX_BYTES) {
     message.setReject('Message not accepted');

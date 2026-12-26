@@ -72,6 +72,7 @@ function message(raw: Uint8Array, overrides: Partial<ForwardableEmailMessage> = 
 const envBase = {
   MODE: 'live',
   PIXOVUE_NICT_MAIL_ENABLED: 'true',
+  PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED: 'true',
   PIXOVUE_NICT_MAIL_RECIPIENT: 'gallery@pixovue.example',
 };
 
@@ -119,6 +120,17 @@ test('does not forward untrusted, expired, or non-institutional registration mes
     PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD:JSON.stringify({to:'owner@forward.fixture.invalid',expiresAt:now})},now);
   assert.deepEqual(expired.forwardedTo,[]);
   assert.match(String(expired.rejection),/forwarding unavailable/);
+  assert.equal(calls.length,0);
+});
+
+test('enrollment is off even when an earlier Worker version left a valid forwarding secret',async()=>{
+  const {db,calls}=fakeD1();
+  const mail=message(rawMail('text/plain; charset=ISO-2022-JP',undefined,`=?ISO-2022-JP?B?${registrationNotice}?=`,
+    'https://plus.sugumail.com/f/fixture','8bit'));
+  await receiveNictDailyMail(mail,{...envBase,DB:db,PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED:'false',
+    PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD:JSON.stringify({to:'owner@forward.fixture.invalid',expiresAt:now+3600})},now);
+  assert.deepEqual(mail.forwardedTo,[]);
+  assert.match(String(mail.rejection),/forwarding unavailable/);
   assert.equal(calls.length,0);
 });
 
