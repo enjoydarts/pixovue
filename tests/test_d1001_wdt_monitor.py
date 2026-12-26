@@ -14,6 +14,15 @@ SPEC.loader.exec_module(monitor)
 
 
 class SanitizerTests(unittest.TestCase):
+    def test_retains_rom_address_and_drops_raw_data(self):
+        parse = monitor.sanitize_pixovue_line
+        self.assertEqual(parse("Saved PC:0x400c489e"), ("ROM", {"savedpc": 0x400c489e}))
+        self.assertEqual(parse("Core 1: MEPC : 0x4ff00000 RA : 0x123 token=private"),
+                         ("ROM", {"cpu": 1, "mepc": 0x4ff00000}))
+        self.assertEqual(parse("rst:0x7 (HP_SYS_HP_WDT_RESET),boot:0x20f"), ("ROM", {"reset": 7}))
+        self.assertIsNone(parse("credential: Saved PC:0x12345678"))
+        self.assertIsNone(parse("Saved PC:0x0123456789abcdef"))
+
     def test_keeps_only_expected_numeric_fields(self):
         line = (
             "I (123) PIXOVUE WDTSTATUS uptime_ms=12345 idle0=900 idle1=850 frames=18 "

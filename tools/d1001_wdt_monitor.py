@@ -33,7 +33,7 @@ NUMERIC_FIELDS = {
         "alloc_bytes", "alloc_caps", "sampler_stack",
     },
     "TASK": {"id", "valid", "stage", "op", "cpu", "progress_age_ms", "stack_free", "twdt"},
-    "CRASHQUEUE": {"pending"},
+    "CRASHQUEUE": {"pending", "errors", "oldest_seq"},
     "RESETSTATUS": {"uptime_ms", "scene_id", "internal_free", "internal_largest", "min_internal_free", "min_internal_largest"},
     "RESETHISTORY": {"count", "newest_first"},
     "RESET": {"index", "sequence", "code", "prior_scene"},
@@ -56,7 +56,21 @@ def sanitize_pixovue_line(line: str) -> tuple[str, dict[str, int | str]] | None:
     """Return only allowlisted scalar fields from a PIXOVUE metric line."""
     marker = "PIXOVUE "
     if marker not in line:
-        return None
+        # The P4 ROM reports the retained PC before the IDF bootloader runs.
+        # Never store free-form panic output, register dumps or stack data.
+        match = re.fullmatch(
+            r"(?:(?:Core|CPU)\s*([01])\s*[: ]\s*)?"
+            r"(Saved\s*PC|MEPC|MCAUSE|RA)\s*:\s*(0x[0-9a-f]{1,8})(?:\s.*)?",
+            line.strip(), re.IGNORECASE,
+        )
+        if match:
+            register = re.sub(r"\s", "", match[2]).lower()
+            values = {register: int(match[3], 16)}
+            if match[1]:
+                values["cpu"] = int(match[1])
+            return "ROM", values
+        reset = re.match(r"^rst:\s*(0x[0-9a-fA-F]{1,2})\b", line.strip())
+        return ("ROM", {"reset": int(reset[1], 16)}) if reset else None
     fields = line.rsplit(marker, 1)[1].strip().split()
     if not fields:
         return None
@@ -335,7 +349,7 @@ def run(args: argparse.Namespace) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port-pattern", default="/dev/cu.usbmodem*", help="serial path or reconnect glob")
-    parser.add_argument("--output", type=Path, default=Path("build/wdt-evidence-214/d1001_wdt_monitor.csv"))
+    parser.add_argument("--output", type=Path, default=Path("build/d1001_wdt_monitor.csv"))
     parser.add_argument("--duration-hours", type=float, default=72.0)
     parser.add_argument("--stop-file", type=Path, default=None)
     parser.add_argument("--baud", type=int, choices=(9600, 19200, 38400, 57600, 115200), default=115200)
