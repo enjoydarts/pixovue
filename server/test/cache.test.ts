@@ -8,7 +8,7 @@ import { readScene } from '../src/cache.ts';
 import { pruneScopedScenes, readScopedScene } from '../src/scoped-cache.ts';
 type SqlInputValue = null | number | bigint | string | NodeJS.ArrayBufferView;
 
-function d1() {
+function d1(beforeRun?: (sqlite: DatabaseSync, sql: string) => void) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`CREATE TABLE scene_cache (
     scene TEXT PRIMARY KEY,
@@ -33,6 +33,7 @@ function d1() {
             first: async <T>() => (statement.get(...args) as T | undefined) ?? null,
             all: async <T>() => ({ results: statement.all(...args) as T[] }),
             run: async () => {
+              beforeRun?.(sqlite, sql);
               const result = statement.run(...args);
               return { meta: { changes: Number(result.changes) } };
             },
@@ -130,6 +131,36 @@ test('weather cache preserves the original fetch time and expires after three ho
   assert.equal(stale.fetchedAt, baseTime.toISOString().replace('.000Z', 'Z'));
   assert.equal((await readScene(db, 'weather', source, instant(10801), async () => null)).status, 'unavailable');
 });
+
+for (const status of ['ok', 'stale'] as const) {
+  test(`weather cache reads the ${status} snapshot written before lease acquisition`, async t => {
+    const previous = ok(baseTime, 'previous');
+    const latest = { ...ok(instant(30), 'latest', status === 'ok' ? 120 : 10), status };
+    const expiry = instant(150).getTime() / 1000;
+    let leaseAttempts = 0;
+    const { db, sqlite } = d1((connection, sql) => {
+      if (!sql.startsWith('INSERT INTO scene_cache(')) return;
+      leaseAttempts++;
+      connection.prepare('UPDATE scene_cache SET json=?1,expires_at=?2 WHERE scene=?3')
+        .run(JSON.stringify(latest), expiry, 'weather');
+    });
+    t.after(() => sqlite.close());
+    sqlite.prepare('INSERT INTO scene_cache(scene,json,expires_at) VALUES(?,?,?)')
+      .run('weather', JSON.stringify(previous), instant(10).getTime() / 1000);
+
+    const waits: number[] = [];
+    let calls = 0;
+    const result = await readScene(db, 'weather', source, instant(41), async () => {
+      calls++;
+      return null;
+    }, undefined, seconds => waits.push(seconds));
+
+    assert.equal(leaseAttempts, 1);
+    assert.equal(calls, 0);
+    assert.deepEqual(result, latest);
+    assert.deepEqual(waits, status === 'ok' ? [109] : []);
+  });
+}
 
 test('only one concurrent request owns the lease and the lease is released after fetch', async () => {
   const { db } = d1();
