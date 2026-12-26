@@ -1,4 +1,4 @@
-import type { D1Database, ExecutionContext } from '@cloudflare/workers-types';
+import type { D1Database, ExecutionContext, ForwardableEmailMessage } from '@cloudflare/workers-types';
 import { fetchIndoor } from './providers/indoor.ts';
 import { fetchNews } from './providers/news.ts';
 import { fetchSiftoCost } from './providers/sifto-cost.ts';
@@ -50,7 +50,9 @@ import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from '.
 import { emptySpaceWeatherAlertSnapshot, snapshotForResponse, spaceWeatherAlertFixture, SPACE_WEATHER_ALERTS_MAX_BYTES } from './space-weather-alerts.ts';
 import { pollSpaceWeatherAlerts, readNictWdcArchiveSnapshot, readSpaceWeatherAlertSnapshot, readSpaceWeatherProton, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
 import { NICT_WDC_COLLECTION_MINUTE, NICT_WDC_INTERVAL_MINUTES, nictPublicSnapshot, nictWdcScheduleAllowed } from './nict-public-sources.ts';
-import { collectNictWdcArchive } from './nict-wdc-collection.ts';
+import { collectNictWdcArchive, NICT_WDC_CACHE_KEY } from './nict-wdc-collection.ts';
+import { receiveNictDailyMail, type NictMailEnv } from './nict-mail-handler.ts';
+import { NICT_DAILY_REPORT_CACHE_KEY, readNictDailyReport } from './nict-mail-store.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -83,7 +85,7 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     DMDATA_CONTRACT_CONFIRMED?: string;
     ATLAS_SOURCE_MODE?: string;
     ATLAS_STREAM_INGEST_TOKEN_HASH?: string;
-  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags & GalleryEnv;
+  } & InfraEnv & InfraAdminEnv & EvidenceEnv & RenderedEnv & AtlasFlags & GalleryEnv & NictMailEnv;
 
 const scenes = ['indoor', 'news', 'journey', 'astronomy', 'cost', 'weather','earth','air_quality','space_weather'] as const;
 type Scene = typeof scenes[number];
@@ -589,10 +591,12 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='space_weather'){
       const epoch=Math.floor(now.getTime()/1000);
-      const [proton,nict]=await Promise.all([readSpaceWeatherProton(env.DB,epoch),readNictWdcArchiveSnapshot(env.DB,epoch)]);
+      const [proton,nict,nictReport]=await Promise.all([readSpaceWeatherProton(env.DB,epoch),readNictWdcArchiveSnapshot(env.DB,epoch),
+        env.PIXOVUE_NICT_MAIL_ENABLED==='true'?readNictDailyReport(env.DB,epoch).catch(()=>null):null]);
       if((proton||nict)&&data?.payload&&typeof data.payload==='object'&&!Array.isArray(data.payload))
         data={...data,payload:{...(data.payload as Record<string,unknown>),...(proton?{proton}:{}),...(nict?{nict}:{})}};
-      return await cachedSceneResponse(request,data);
+      const response=nictReport?{...data,nictReport}:data;
+      return await cachedSceneResponse(request,response);
     }
     if(scene==='earth')return await cachedSceneResponse(request,data);
     if(scene==='weather'&&data.payload&&typeof data.payload==='object'){
@@ -614,6 +618,9 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
 export default {
   fetch(request: Request, env: Env, _ctx: ExecutionContext) {
     return handle(request, env, new Date(), fetch, task=>_ctx.waitUntil(task));
+  },
+  email(message: ForwardableEmailMessage, env:Env) {
+    return receiveNictDailyMail(message,env,Math.floor(Date.now()/1000));
   },
   async scheduled(controller: {scheduledTime:number}, env:Env, _ctx:ExecutionContext) {
     const started=Date.now();
@@ -637,10 +644,10 @@ export default {
     if(tickMinute%NICT_WDC_INTERVAL_MINUTES===NICT_WDC_COLLECTION_MINUTE&&
       nictWdcScheduleAllowed(env.PIXOVUE_NICT_WDC_ARCHIVE_ENABLED==='true',env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true'))
       ambientJobs.push(collectNictWdcArchive(env.DB,Math.floor(now.getTime()/1000),fetch,true)
-        .then(({status})=>console.log('nict_wdc_archive_poll',{status})));
+        .then(result=>console.log('nict_wdc_archive_poll',result)));
     if(dailyTick){
-      ambientJobs.push(env.DB.prepare("DELETE FROM scene_cache WHERE scene='space-weather:nict-wdc' AND expires_at<=?1")
-        .bind(Math.floor(now.getTime()/1000)).run());
+      ambientJobs.push(env.DB.prepare('DELETE FROM scene_cache WHERE scene IN (?1,?2) AND expires_at<=?3')
+        .bind(NICT_WDC_CACHE_KEY,NICT_DAILY_REPORT_CACHE_KEY,Math.floor(now.getTime()/1000)).run());
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true')ambientJobs.push(pruneScopedScenes(env.DB,now));
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
         ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));

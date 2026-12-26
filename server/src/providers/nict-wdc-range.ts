@@ -22,7 +22,18 @@ export interface NictWdcByteRange {
 
 export type NictWdcStationResult =
   | { rows: NictWdcArchiveObservation[]; retryAfterSeconds?: never }
-  | { rows: null; retryAfterSeconds?: number };
+  | {
+    rows: null;
+    failure: NictWdcRangeFailure;
+    retryAfterSeconds?: number;
+  };
+
+/** Small, non-sensitive failure codes safe to include in operational logs. */
+export type NictWdcRangeFailure =
+  | { reason: 'invalid_range' | 'fetch_error' | 'invalid_content_range' | 'missing_body'
+    | 'invalid_content_length' | 'body_too_large' | 'body_read_error' | 'body_length_mismatch'
+    | 'non_ascii_body' | 'unparseable_archive' }
+  | { reason: 'unexpected_status'; responseStatus: number };
 
 /** Return the compact yearly-file range for the two previous JST dates and the current quarter-hour. */
 export function nictWdcByteRange(now: number): NictWdcByteRange | null {
@@ -58,14 +69,16 @@ async function discardBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => {});
 }
 
-async function boundedBody(response: Response, expectedLength: number): Promise<Uint8Array | null> {
+async function boundedBody(response: Response, expectedLength: number): Promise<
+  { bytes: Uint8Array } | { failure: NictWdcRangeFailure }
+> {
   const declared = response.headers.get('content-length');
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== expectedLength)) {
     await discardBody(response);
-    return null;
+    return { failure: { reason: 'invalid_content_length' } };
   }
 
-  if (!response.body) return null;
+  if (!response.body) return { failure: { reason: 'missing_body' } };
   const reader = response.body.getReader();
   const bytes = new Uint8Array(expectedLength);
   let total = 0;
@@ -75,18 +88,18 @@ async function boundedBody(response: Response, expectedLength: number): Promise<
       if (done) break;
       if (total + value.byteLength > expectedLength) {
         await reader.cancel();
-        return null;
+        return { failure: { reason: 'body_too_large' } };
       }
       bytes.set(value, total);
       total += value.byteLength;
     }
   } catch {
-    return null;
+    return { failure: { reason: 'body_read_error' } };
   } finally {
     reader.releaseLock();
   }
 
-  return total === expectedLength ? bytes : null;
+  return total === expectedLength ? { bytes } : { failure: { reason: 'body_length_mismatch' } };
 }
 
 /** Fetch one allow-listed WDC station with one bounded Range request and parse its recent observations. */
@@ -95,9 +108,10 @@ export async function fetchNictWdcStation(
   now: number,
   fetcher: typeof fetch,
 ): Promise<NictWdcStationResult> {
-  if (!NICT_WDC_STATIONS.includes(station)) return { rows: null };
+  if (!NICT_WDC_STATIONS.includes(station)) return { rows: null, failure: { reason: 'invalid_range' } };
   const range = nictWdcByteRange(now);
-  if (!range || range.end >= range.totalBytes || range.end - range.start + 1 > MAX_RESPONSE_BYTES) return { rows: null };
+  if (!range || range.end >= range.totalBytes || range.end - range.start + 1 > MAX_RESPONSE_BYTES)
+    return { rows: null, failure: { reason: 'invalid_range' } };
 
   const url = `https://wdc.nict.go.jp/Ionosphere/archive/observation-history/factor-auto-${station}-${range.year}.sjis.txt`;
   let response: Response;
@@ -113,26 +127,27 @@ export async function fetchNictWdcStation(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    return { rows: null };
+    return { rows: null, failure: { reason: 'fetch_error' } };
   }
 
   if (response.status !== 206) {
     await discardBody(response);
     return response.status === 429 || response.status === 503
-      ? { rows: null, retryAfterSeconds: retryAfter(response, now) }
-      : { rows: null };
+      ? { rows: null, failure: { reason: 'unexpected_status', responseStatus: response.status }, retryAfterSeconds: retryAfter(response, now) }
+      : { rows: null, failure: { reason: 'unexpected_status', responseStatus: response.status } };
   }
 
   const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
   if (!match || Number(match[1]) !== range.start || Number(match[2]) !== range.end
     || Number(match[3]) !== range.totalBytes) {
     await discardBody(response);
-    return { rows: null };
+    return { rows: null, failure: { reason: 'invalid_content_range' } };
   }
 
-  const bytes = await boundedBody(response, range.end - range.start + 1);
-  if (!bytes || bytes.some((byte) => byte > 0x7f)) return { rows: null };
-  const text = new TextDecoder().decode(bytes);
+  const body = await boundedBody(response, range.end - range.start + 1);
+  if ('failure' in body) return { rows: null, failure: body.failure };
+  if (body.bytes.some((byte) => byte > 0x7f)) return { rows: null, failure: { reason: 'non_ascii_body' } };
+  const text = new TextDecoder().decode(body.bytes);
   const rows = parseNictWdcArchiveText(text, station, now);
-  return rows ? { rows } : { rows: null };
+  return rows ? { rows } : { rows: null, failure: { reason: 'unparseable_archive' } };
 }

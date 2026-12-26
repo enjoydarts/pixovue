@@ -103,12 +103,16 @@ test('rejects a full response or incorrect Content-Range without falling back', 
     assert.equal(new Headers(init?.headers).has('range'), true);
     return new Response('full yearly file', { status: 200 });
   };
-  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, fetcher), { rows: null });
+  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, fetcher), {
+    rows: null, failure: { reason: 'unexpected_status', responseStatus: 200 },
+  });
 
   const mismatched: typeof fetch = async () => response(NOW, currentRangeText('WK546', NOW), {
     'Content-Range': 'bytes 0-1/2',
   });
-  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, mismatched), { rows: null });
+  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, mismatched), {
+    rows: null, failure: { reason: 'invalid_content_range' },
+  });
 });
 
 test('caps streamed responses and rejects unexpected archive syntax', async () => {
@@ -119,16 +123,31 @@ test('caps streamed responses and rejects unexpected archive syntax', async () =
       headers: { 'Content-Range': `bytes ${range.start}-${range.end}/${range.totalBytes}` },
     });
   };
-  assert.deepEqual(await fetchNictWdcStation('YG431', NOW, oversized), { rows: null });
+  assert.deepEqual(await fetchNictWdcStation('YG431', NOW, oversized), {
+    rows: null, failure: { reason: 'body_too_large' },
+  });
 
   const invalid: typeof fetch = async () => response(NOW, 'x'.repeat(nictWdcByteRange(NOW)!.end - nictWdcByteRange(NOW)!.start + 1));
-  assert.deepEqual(await fetchNictWdcStation('OK426', NOW, invalid), { rows: null });
+  assert.deepEqual(await fetchNictWdcStation('OK426', NOW, invalid), {
+    rows: null, failure: { reason: 'unparseable_archive' },
+  });
 });
 
 test('returns upstream retry delays for rate limits and temporary overload', async () => {
   const limited: typeof fetch = async () => new Response(null, { status: 429, headers: { 'Retry-After': '42' } });
-  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, limited), { rows: null, retryAfterSeconds: 42 });
+  assert.deepEqual(await fetchNictWdcStation('WK546', NOW, limited), {
+    rows: null, failure: { reason: 'unexpected_status', responseStatus: 429 }, retryAfterSeconds: 42,
+  });
 
   const unavailable: typeof fetch = async () => new Response(null, { status: 503 });
-  assert.deepEqual(await fetchNictWdcStation('TO536', NOW, unavailable), { rows: null, retryAfterSeconds: undefined });
+  assert.deepEqual(await fetchNictWdcStation('TO536', NOW, unavailable), {
+    rows: null, failure: { reason: 'unexpected_status', responseStatus: 503 }, retryAfterSeconds: undefined,
+  });
+});
+
+test('reports a sanitized network failure without exposing the fetch exception', async () => {
+  const fetcher: typeof fetch = async () => { throw new Error('private transport detail'); };
+  const result = await fetchNictWdcStation('TO536', NOW, fetcher);
+  assert.deepEqual(result, { rows: null, failure: { reason: 'fetch_error' } });
+  assert.equal(JSON.stringify(result).includes('private transport detail'), false);
 });

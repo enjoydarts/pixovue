@@ -25,6 +25,7 @@
   "dependencies": {
     "fast-png": "8.0.0",
     "jpeg-js": "0.4.4",
+    "postal-mime": "4.3.0",
     "qrcode-generator": "2.0.4",
     "saxes": "6.0.0"
   }

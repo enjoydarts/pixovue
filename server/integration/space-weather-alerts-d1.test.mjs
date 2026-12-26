@@ -6,6 +6,7 @@ import { handle, hashToken } from '../src/index.ts';
 import { pollSpaceWeatherAlerts, readNictWdcArchiveSnapshot, readSpaceWeatherProton, spaceWeatherAlertFeedUrls } from '../src/space-weather-alerts-store.ts';
 import { nictWdcManualSnapshot } from '../src/nict-public-sources.ts';
 import { NICT_WDC_STATIONS } from '../src/providers/nict-wdc-ionosonde.ts';
+import { saveNictDailyReport } from '../src/nict-mail-store.ts';
 
 const now = new Date('2026-12-25T12:00:00Z');
 const later = (seconds) => new Date(now.getTime() + seconds * 1000);
@@ -154,6 +155,15 @@ test('D1 leases, conditional polling and stale authenticated snapshots use the r
     assert.equal(scene.payload.nict.stations.length, 4);
     assert.equal(scene.payload.nict.radiation.length, 0);
     assert.equal(scene.payload.nict.reports.length, 0);
+    const report = { label: 'NICT 日報', category: 'daily', issuedAt: sceneAt - 3600, receivedAt: sceneAt };
+    assert.equal(await saveNictDailyReport(db, report), true);
+    const withReport = await handle(new Request('https://example.invalid/v1/pixovue/scenes/space_weather', {
+      headers: { Authorization: `Bearer ${token}` },
+    }), { ...env, PIXOVUE_SPACE_WEATHER_ENABLED: 'true', PIXOVUE_NICT_MAIL_ENABLED: 'true' }, now,
+    async () => { throw new Error('cached daily report must not request upstream'); });
+    const reportScene = await withReport.json();
+    assert.deepEqual(reportScene.nictReport, report);
+    assert.deepEqual(reportScene.payload.nict.reports, [], 'older firmware must continue to decode the WDC payload');
     assert.equal(await readNictWdcArchiveSnapshot(db, nictExpires), null, 'manual observations expire seven days after source observation');
     assert.equal((await handle(new Request('https://example.invalid/v1/pixovue/scenes/space_weather'),
       { ...env, PIXOVUE_SPACE_WEATHER_ENABLED: 'true' }, now)).status, 401);

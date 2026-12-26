@@ -147,6 +147,9 @@ test('an upstream failure keeps the existing manual snapshot and sets a retry fl
     const result = await collectNictWdcArchive(db, now, failing.fetcher, true);
     assert.equal(result.status, 'failed');
     assert.equal(result.station, 'YG431');
+    assert.equal(result.stage, 'station_fetch');
+    assert.equal(result.reason, 'unexpected_status');
+    assert.equal(result.responseStatus, 503);
     assert.equal(result.retryAt, now + 3_600, 'Retry-After cannot accelerate the hourly cadence');
     assert.deepEqual(failing.calls, ['WK546', 'TO536', 'YG431']);
     const stillManual = await db.prepare('SELECT json FROM scene_cache WHERE scene=?1').bind(NICT_WDC_CACHE_KEY).first();

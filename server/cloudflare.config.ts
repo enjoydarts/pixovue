@@ -25,6 +25,11 @@ export default defineConfig(({mode})=>{
   const spaceWeatherAlertsEnabled=enabled('space-weather-alerts');
   const nictWdcPersonalPilot=process.env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true';
   const nictWdcArchiveEnabled=nictWdcScheduleAllowed(enabled('space-weather')&&enabled('nict-wdc-archive'),nictWdcPersonalPilot);
+  const nictMailEnabled=enabled('space-weather')&&enabled('nict-mail');
+  const nictMailEnrollmentEnabled=nictMailEnabled&&process.env.PIXOVUE_NICT_MAIL_ENROLLMENT_ENABLED==='true';
+  const nictMailRecipient=process.env.PIXOVUE_NICT_MAIL_RECIPIENT?.trim().toLowerCase();
+  if(nictMailEnabled&&(!nictMailRecipient||!/^[a-z0-9][a-z0-9.+_-]*@[a-z0-9.-]+$/.test(nictMailRecipient)))
+    throw new Error('NICT mail requires a dedicated recipient address');
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
@@ -60,6 +65,9 @@ export default defineConfig(({mode})=>{
       PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED:bindings.text(String(spaceWeatherAlertsEnabled)),
       PIXOVUE_NICT_WDC_ARCHIVE_ENABLED:nictWdcArchiveEnabled?bindings.text('true'):undefined,
       PIXOVUE_NICT_WDC_PERSONAL_PILOT:nictWdcArchiveEnabled&&nictWdcPersonalPilot?bindings.text('true'):undefined,
+      PIXOVUE_NICT_MAIL_ENABLED:nictMailEnabled?bindings.text('true'):undefined,
+      PIXOVUE_NICT_MAIL_RECIPIENT:nictMailEnabled?bindings.text(nictMailRecipient!):undefined,
+      PIXOVUE_NICT_MAIL_ENROLLMENT_FORWARD:nictMailEnrollmentEnabled?bindings.secret():undefined,
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),
       PIXOVUE_DAILY_FUEL_ENABLED:bindings.text(String(dailyFuelEnabled)),
