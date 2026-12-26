@@ -21,4 +21,26 @@ int main() {
   assert(!route.useV2(100));
   route={};
   assert(route.useV2(100));
+
+  constexpr uint32_t normal = 1800000;
+  UnavailableRetry weather, outdoor;
+  assert(weather.interval(normal, 1, true) == 5000);
+  assert(weather.interval(normal, 30, true) == 30000);
+  assert(outdoor.interval(normal, 90, true) == 90000);
+  assert(weather.interval(normal, 30, true) == normal);
+  assert(weather.interval(normal, 60, true) == 60000);
+  assert(outdoor.interval(normal, 0, true) == normal);
+  assert(outdoor.interval(normal, 60, true) == 60000);
+
+  // Fresh data, a legacy response, or a superseded request ignores the hint.
+  assert(weather.interval(normal, 30, false) == normal);
+  assert(weather.interval(normal, 30, true) == 30000);
+  assert(weather.interval(normal, 1800, true) == normal);
+  assert(weather.interval(normal, 2000, true) == 2000000);
+  assert(weather.interval(normal, 86400, true) == 86400000);
+  assert(weather.interval(normal, 86401, true) == normal);
+  assert(weather.interval(normal, 30, true) == 30000);
+  assert(weather.interval(normal, 30, true) == 30000);
+  weather = {};
+  assert(weather.interval(normal, 30, true) == 30000);
 }
