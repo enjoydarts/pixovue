@@ -3045,8 +3045,13 @@ class App {
       if (socketRoute!=cellular::generation()) {
         stopSocket();
         socketRoute=cellular::generation();
+        if (eewEnabled_) {
+          // The first usable route has no EEW stream to interrupt.
+          if (connecting) eewGap_=true;
+          seismicGap_=true;
+          requestSeismicRecovery();
+        }
         connecting=eligibleBefore=false;
-        if (eewEnabled_) {eewGap_=true;seismicGap_=true;requestSeismicRecovery();}
         eewConnected_=false;eewApiPriority_=false;refreshGalleryRequestCancel();
         // A route change does not shorten auth or Retry-After backoff.
         if (!failures) next=now;

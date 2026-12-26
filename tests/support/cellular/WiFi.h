@@ -4,6 +4,7 @@ namespace cellular_test {
 inline bool wifiConnected = false;
 }
 inline constexpr int WL_CONNECTED = 3;
-inline struct {
+struct CellularTestWiFi {
   int status() const { return cellular_test::wifiConnected ? WL_CONNECTED : 0; }
-} WiFi;
+};
+inline CellularTestWiFi WiFi;
