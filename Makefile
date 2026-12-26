@@ -7,6 +7,7 @@ test: test-pixovue
 
 test-pixovue:
 	mkdir -p build/host
+	for test in timing crash; do $(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ifirmware/platform/d1001 tests/d1001_$$test"_test.cpp" -o build/host/$$test && build/host/$$test || exit 1; done
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/eew_state_test.cpp -o build/host/eew-state
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/chime -Ifirmware/platform/d1001 tests/chime_delivery_test.cpp -o build/host/chime-delivery
 	build/host/chime-delivery

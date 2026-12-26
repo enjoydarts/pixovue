@@ -17,6 +17,7 @@
 #include <memory>
 #include <tuple>
 
+#include "D1001Progress.hpp"
 #include "AmbientData.hpp"
 #include "AmbientEndpoint.hpp"
 #include "HomeApi.hpp"
@@ -318,12 +319,12 @@ class App {
       if(index>=0 && index<(cpi?data->cpiSeriesCount:data->cardCount))
         id=(cpi?data->cpiSeries:data->cards)[index].seriesId;
     }
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(strcmp(id,costHistoryId_)!=0){
       strlcpy(costHistoryId_,id,sizeof(costHistoryId_));
       ++dailyQueryRevision_;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   daily_render::OutdoorUi dailyOutdoorUi_{};
   // The displayed frame owns its tap destinations. A newer network snapshot
@@ -467,6 +468,26 @@ class App {
   const char* editNotice_ = "";
   inline static App* active_ = nullptr;
 
+  static BaseType_t takeMutex(SemaphoreHandle_t sem, TickType_t ticks) {
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    if (active_) return wdt::take(sem,ticks,sem==active_->lock_?0:sem==active_->apiMutex_?1:2);
+#endif
+    return xSemaphoreTake(sem,ticks);
+  }
+  static BaseType_t giveMutex(SemaphoreHandle_t sem) {
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    if (active_) return wdt::give(sem,sem==active_->lock_?0:sem==active_->apiMutex_?1:2);
+#endif
+    return xSemaphoreGive(sem);
+  }
+  struct ApiLease {
+    App& app;
+    explicit ApiLease(App& a):app(a){ ++app.apiRequestsInFlight_; }
+    ~ApiLease(){ --app.apiRequestsInFlight_; giveMutex(app.apiMutex_); }
+    ApiLease(const ApiLease&)=delete;
+    ApiLease& operator=(const ApiLease&)=delete;
+  };
+
   miruba::FetchResult fetchApiGated(const miruba::DeviceConfig& config, const char* path,
                                     esp_http_client_method_t method, uint8_t* buffer, size_t capacity,
                                     int timeoutMs = 5000,
@@ -478,30 +499,25 @@ class App {
                                     uint32_t permissionGeneration = 0) {
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
-    if (xSemaphoreTake(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
-    if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) { xSemaphoreGive(apiMutex_); return {}; }
-    apiRequestsInFlight_.fetch_add(1);
-    if (otaBusy_.load()) {
-      apiRequestsInFlight_.fetch_sub(1);
-      xSemaphoreGive(apiMutex_);
-      return {};
-    }
+    if (takeMutex(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
+    ApiLease lease(*this);
+    if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) return {};
     if (requiredMask && (homeGeneration!=ambientGeneration_.load() || ambientAuthBlocked_.load() ||
         permissionGeneration!=homePermissionGeneration_.load() || !(requiredMask & ambientEnabledMask_.load()))) {
-      apiRequestsInFlight_.fetch_sub(1);
-      xSemaphoreGive(apiMutex_);
       return {};
     }
+    PX_TIME(Http);
+    PX_DIAG(wdt::httpClass=eewPriority?100:unsigned(contentMode);
+            wdt::httpPhase=1; wdt::stage(wdt::caller(),40,wdt::httpClass.load()));
     const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional);
-    apiRequestsInFlight_.fetch_sub(1);
-    xSemaphoreGive(apiMutex_);
+    PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
     return result;
   }
 
   static void otaProgressCallback(const ota::Progress& progress, void* context) {
     auto& app = *static_cast<App*>(context);
     if (!app.lock_) return;
-    xSemaphoreTake(app.lock_, portMAX_DELAY);
+    takeMutex(app.lock_, portMAX_DELAY);
     const auto percent = [](const ota::Progress& value) {
       return value.total ? static_cast<uint32_t>(static_cast<uint64_t>(value.received) * 100 / value.total) : 0u;
     };
@@ -510,7 +526,7 @@ class App {
                          percent(progress) != percent(app.otaProgress_);
     app.otaProgress_ = progress;
     if (changed && !app.otaInstallScreen_.load()) ++app.shared_.revision;
-    xSemaphoreGive(app.lock_);
+    giveMutex(app.lock_);
   }
 
   static const char* otaStatusText(ota::Status status) {
@@ -553,9 +569,9 @@ class App {
     otaAction_ = action;
     refreshGalleryRequestCancel();
     if (lock_) {
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       ++shared_.revision;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     }
     return true;
   }
@@ -565,19 +581,21 @@ class App {
   }
 
   void otaSetResult(ota::Status status, bool clearOffer = false) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     otaStatus_ = status;
     if (clearOffer) {
       otaOffer_ = ota::Offer{};
       otaOfferValid_ = false;
     }
     ++shared_.revision;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
 
   void processOtaRequest() {
     const OtaAction action = otaAction_.exchange(OtaAction::None);
     if (action == OtaAction::None) return;
+    PX_TIME(Ota);
+    PX_DIAG(wdt::stage(resetdiag::TaskId::ota,50,unsigned(action)));
     if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) {
       otaSetResult(ota::Status::UpdateError, true);
       return;
@@ -598,25 +616,25 @@ class App {
     if (action == OtaAction::Check) {
       ota::Offer offered{};
       result = ota::checkRelease(platform_.colorBits() == 24, offered, otaProgressCallback, this);
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       otaStatus_ = result;
       otaOfferValid_ = result == ota::Status::Available;
       otaOffer_ = (otaOfferValid_ || result == ota::Status::NoUpdate) ? offered : ota::Offer{};
       otaConfirmOpen_ = false;
       ++shared_.revision;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     } else if (action == OtaAction::Install) {
       ota::Offer offer{};
       bool available = false;
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       available = otaOfferValid_;
       if (available) offer = otaOffer_;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       if (available) {
         otaCancelRequested_ = false;
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         otaProgress_ = {ota::Stage::Checking, 0, offer.size, ota::Status::Available};
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         otaScreenReady_ = false;
         otaInstallScreen_ = true;
         const uint32_t screenWait = millis();
@@ -715,8 +733,10 @@ class App {
     if(!trusted_||ledgerVersion_==ledgerSaved_)return;
     if(ledgerRetryAt_&&static_cast<int32_t>(millis()-ledgerRetryAt_)<0)return;
     eew::LedgerImage copy;uint32_t revision;
-    xSemaphoreTake(lock_,portMAX_DELAY);copy=notificationLedger_;revision=ledgerVersion_;xSemaphoreGive(lock_);
+    takeMutex(lock_,portMAX_DELAY);copy=notificationLedger_;revision=ledgerVersion_;giveMutex(lock_);
     nvs_handle_t handle{};
+    PX_TIME(Nvs);
+    PX_DIAG(wdt::stage(resetdiag::TaskId::nvs,51));
     esp_err_t result=nvs_open("pxseismic",NVS_READWRITE,&handle);
     if(result==ESP_OK){
       result=nvs_set_blob(handle,"notices",&copy,sizeof(copy));
@@ -751,7 +771,7 @@ class App {
     return true;
   }
   bool enqueuePreview(AudioCommand command){
-    xSemaphoreTake(lock_,portMAX_DELAY);const bool ok=enqueueAlarmLocked(command);xSemaphoreGive(lock_);return ok;
+    takeMutex(lock_,portMAX_DELAY);const bool ok=enqueueAlarmLocked(command);giveMutex(lock_);return ok;
   }
   void clearAudioPendingLocked(const AudioCommand& cmd){
     if(cmd.notification&&cmd.generation==audioGeneration_&&!d1001::D1001Chime::tsunami(cmd.tone))eewState_.clearPending(cmd.event,static_cast<eew::Kind>(ledgerKind(cmd.tone)),cmd.serial,cmd.logicalId);
@@ -761,7 +781,7 @@ class App {
     if(cmd.preview)return true;
     if(!eewEnabled_||!cmd.event[0])return false;
     bool active=false;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(d1001::D1001Chime::tsunami(cmd.tone)){
       const int minimum=cmd.tone==d1001::D1001Chime::Tone::TsunamiWarning?2:1;
       const bool enabled=minimum==2?disasterAudio_.tsunamiWarningSound:disasterAudio_.tsunamiAdvisorySound;
@@ -769,7 +789,7 @@ class App {
         const auto& area=liveTsunami_->areas[i];
         if(!strcmp(area.id,cmd.event)&&ambient::tsunamiSeverity(area)>=minimum&&(minimum==2||area.local)){active=true;break;}
       }
-      xSemaphoreGive(lock_);return active;
+      giveMutex(lock_);return active;
     }
     for(const auto& event:eewState_.events)if(event.used&&event.id==cmd.event){
       const bool warning=cmd.tone==d1001::D1001Chime::Tone::Warning;
@@ -780,7 +800,7 @@ class App {
       active=permitted&&version.active&&!version.muted&&(warning||!event.warning.active)&&
           ((version.pending&&version.pendingSerial==cmd.serial&&version.pendingNotificationId==cmd.logicalId)||(version.notified&&version.notifiedSerial==cmd.serial&&version.notifiedNotificationId==cmd.logicalId));break;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     return active;
   }
   void queueSpaceAlertCue(std::string_view family, std::string_view episode,
@@ -792,7 +812,7 @@ class App {
       ++spaceCueSuppressed_;
       return;
     }
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const auto end = spaceCues_.begin() + spaceCueCount_;
     const bool queued = end != spaceCues_.end() && std::none_of(spaceCues_.begin(), end,
         [&](const SpaceCueJob& job) { return job.ticket.key == ticket.key; });
@@ -803,17 +823,17 @@ class App {
     } else {
       ++spaceCueSuppressed_;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
 
   void cancelSpaceAlertCues() {
     ++spaceCueGeneration_;
     if (!spaceCueWaiting_) return;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     spaceCueInterrupted_ += spaceCueCount_;
     spaceCueCount_ = 0;
     spaceCueWaiting_ = false;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
 
   void printSpaceAlertAudioStatus() {
@@ -825,14 +845,14 @@ class App {
 
   SpaceCueJob takeSpaceCue() {
     SpaceCueJob next{};
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (spaceCueCount_) {
       next = spaceCues_.front();
       std::move(spaceCues_.begin() + 1, spaceCues_.begin() + spaceCueCount_, spaceCues_.begin());
       --spaceCueCount_;
     }
     spaceCueWaiting_ = spaceCueCount_ != 0;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     return next;
   }
 
@@ -855,6 +875,7 @@ class App {
   }
 
   static void chimeTask(void* context) {
+    PX_DIAG(wdt::attach(resetdiag::TaskId::chime));
     auto& app = *static_cast<App*>(context);
     using Player=d1001::D1001Chime;
     Player player;
@@ -865,7 +886,7 @@ class App {
     auto collect=[&](){
       AudioCommand next{};
       while(pendingCount<pending.size()&&app.alarmQueue_&&xQueueReceive(app.alarmQueue_,&next,0)==pdTRUE)pending[pendingCount++]=next;
-      xSemaphoreTake(app.lock_,portMAX_DELAY);
+      takeMutex(app.lock_,portMAX_DELAY);
       for(size_t i=0;i<app.retryAlarmCount_;){
         const auto command=app.retryAlarms_[i];
         if(static_cast<int32_t>(millis()-command.deadline)>=0){
@@ -875,16 +896,16 @@ class App {
         }else{++i;continue;}
         app.retryAlarms_[i]=app.retryAlarms_[--app.retryAlarmCount_];
       }
-      xSemaphoreGive(app.lock_);
+      giveMutex(app.lock_);
       if(!pendingCount&&app.previewQueue_&&xQueueReceive(app.previewQueue_,&next,0)==pdTRUE)pending[pendingCount++]=next;
       const auto end=std::remove_if(pending.begin(),pending.begin()+pendingCount,[&](const AudioCommand& c){
         const bool expired=static_cast<int32_t>(millis()-c.deadline)>=0;
         const bool invalid=!c.volume||!app.audioAllowed(c);
         if(!expired&&!invalid)return false;
-        xSemaphoreTake(app.lock_,portMAX_DELAY);
+        takeMutex(app.lock_,portMAX_DELAY);
         if(expired){++app.audioExpired_;if(c.notification)app.notificationState_.expire(c.notification,millis());}
         else {++app.audioInterrupted_;if(c.notification)app.notificationState_.canceled(c.notification);}
-        app.clearAudioPendingLocked(c);xSemaphoreGive(app.lock_);return true;
+        app.clearAudioPendingLocked(c);giveMutex(app.lock_);return true;
       });
       pendingCount=end-pending.begin();
       std::sort(pending.begin(),pending.begin()+pendingCount,[&](const AudioCommand& a,const AudioCommand& b){
@@ -895,20 +916,21 @@ class App {
     bool spaceLedgerLoaded = false, spaceLedgerUsable = false, spaceLedgerDirty = false;
     uint32_t flushAt=0;
     for (;;) {
+      PX_DIAG(wdt::stage(resetdiag::TaskId::chime,20));
       collect();
       if(pendingCount){
         AudioCommand alarm=pending.front();
         std::move(pending.begin()+1,pending.begin()+pendingCount,pending.begin());--pendingCount;
         if(alarm.notification){
-          xSemaphoreTake(app.lock_,portMAX_DELAY);const bool canStart=app.notificationState_.starting(alarm.notification,millis());
+          takeMutex(app.lock_,portMAX_DELAY);const bool canStart=app.notificationState_.starting(alarm.notification,millis());
           if(!canStart){++app.audioExpired_;app.clearAudioPendingLocked(alarm);}
-          xSemaphoreGive(app.lock_);if(!canStart)continue;
+          giveMutex(app.lock_);if(!canStart)continue;
         }
         bool started=false;
         ++app.audioInitAttempts_;
         const bool initialized=player.begin();
         if(initialized&&alarm.notification){
-          xSemaphoreTake(app.lock_,portMAX_DELAY);app.recordNoticeLocked(alarm,eew::Delivery::Starting);xSemaphoreGive(app.lock_);
+          takeMutex(app.lock_,portMAX_DELAY);app.recordNoticeLocked(alarm,eew::Delivery::Starting);giveMutex(app.lock_);
           app.flushNotificationLedger();
         }
         auto result=initialized?player.playTracked(alarm.volume,alarm.tone,[&](){
@@ -920,16 +942,16 @@ class App {
           started=true;++app.audioStarted_;app.audioLastId_=static_cast<uint32_t>(alarm.notification);
           if(static_cast<int32_t>(millis()-alarm.deadline)>=0)++app.audioLateStart_;
           if(alarm.notification){
-            xSemaphoreTake(app.lock_,portMAX_DELAY);
+            takeMutex(app.lock_,portMAX_DELAY);
             app.notificationState_.started(alarm.notification,millis());
             if(alarm.generation==app.audioGeneration_&&!Player::tsunami(alarm.tone))app.eewState_.markStarted(alarm.event,alarm.tone==Player::Tone::Warning?eew::Kind::Warning:eew::Kind::Forecast,alarm.serial,alarm.logicalId);
             app.recordNoticeLocked(alarm,eew::Delivery::Started);
-            xSemaphoreGive(app.lock_);
+            giveMutex(app.lock_);
           }
         }):Player::Result::Failed;
         const bool canRetryBeforeStart=!started&&result==Player::Result::Interrupted&&
           static_cast<int32_t>(millis()-alarm.deadline)<0&&app.audioAllowed(alarm)&&pendingCount&&priority(pending.front())>priority(alarm);
-        xSemaphoreTake(app.lock_,portMAX_DELAY);
+        takeMutex(app.lock_,portMAX_DELAY);
         if(result==Player::Result::Completed){++app.audioCompleted_;if(alarm.notification){app.notificationState_.completed(alarm.notification);app.recordNoticeLocked(alarm,eew::Delivery::Completed);}}
         else if(result==Player::Result::Failed){
           ++app.audioFailed_;app.chimeFailed_=true;
@@ -943,7 +965,7 @@ class App {
         }else{
           ++app.audioInterrupted_;if(alarm.notification){app.notificationState_.interrupted(alarm.notification);if(started)app.recordNoticeLocked(alarm,eew::Delivery::Interrupted);app.clearAudioPendingLocked(alarm);}
         }
-        xSemaphoreGive(app.lock_);
+        giveMutex(app.lock_);
         if(started&&result!=Player::Result::Failed)app.chimeFailed_=false;
         if (alarm.tone == Player::Tone::Warning) {
           app.customWarningSamples_ = player.customWarningAvailable() ? player.customWarningSamples() : 0;
@@ -1049,7 +1071,7 @@ class App {
     weatherAlertsEnabled_ = settings_.disaster.weatherAlertsEnabled;
     alertNightPolling_ = settings_.disaster.alertNightPolling;
     eewEnabled_ = settings_.disaster.eewEnabled;
-    if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    if (lock_) takeMutex(lock_, portMAX_DELAY);
     if (!(mask&journeyBit)||extrasChanged) {
       journeyPublished_.reset();
       profileMotion_={};
@@ -1083,17 +1105,18 @@ class App {
     eewPrefs_.warningDay=d.warningDay; eewPrefs_.warningNight=d.warningNight; eewPrefs_.forecastDay=d.forecastDay; eewPrefs_.forecastNight=d.forecastNight;
     eewPrefs_.forecastThreshold=d.forecastThreshold;
     if (!eewEnabled_) { eewState_.clear(); eewNotice_={}; ++eewGeneration_; ++audioGeneration_; }
-    if (lock_) xSemaphoreGive(lock_);
+    if (lock_) giveMutex(lock_);
     if (lock_ && !weatherAlertsEnabled_) {
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{};
       typhoons_.reset();
       ++disasterRevision_;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       disasterDetail_ = false;
     }
   }
   void refreshDeviceStatus(uint32_t now, time_t epoch, SceneId scene, bool ui) {
+    PX_TIME(Status);
     if (!deviceWifiAt_ || now - deviceWifiAt_ >= 1000) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kDeviceWifiStatusStage);
       deviceStatus_.wifiConnected = WiFi.status() == WL_CONNECTED;
@@ -1122,43 +1145,43 @@ class App {
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kPostDeviceStatusStage);
   }
   void status(const char* text) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (shared_.status != text) {
       shared_.status = text;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   template <typename T>
   void publish(T SharedData::* target, const T& data, uint32_t gen) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (generation_.load() == gen) {
       shared_.*target = data;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   bool publishBoard(const tab5::Board& candidate, uint32_t generation, time_t now) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const bool accepted =
         generation_.load() == generation && tab5::acceptsBoard(shared_.board, candidate, now);
     if (accepted) {
       shared_.board = candidate;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     return accepted;
   }
   bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, unsigned version, uint32_t permission) {
     ambient::Weather candidate{};
     if (!ambient::decodeWeather(body, length, time(nullptr), candidate, version)) return false;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (ambientGeneration_.load() == generation && permission == homePermissionGeneration_.load() && (ambientEnabledMask_.load() & mask)) {
       shared_.weather = candidate.data;
       shared_.weatherMeta = candidate.meta;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     // A valid "unavailable" envelope may indicate revoked consent. Keep the
     // ordinary refresh interval instead of retrying a denial as a transport error.
     return true;
@@ -1173,12 +1196,12 @@ class App {
       int64_t next = 0;
       if (tab5::detail::timestamp(data.common.nextFetchAt, next) && next > now && next - now < 86400)
         interval = std::max<uint32_t>(interval, static_cast<uint32_t>(next - now) * 1000u);
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && permission == homePermissionGeneration_.load() && (ambientEnabledMask_.load() & mask)) {
         shared_.restrictions = data;
         ++shared_.revision;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     }
     data.~TrafficIncidentSnapshot();
     heap_caps_free(storage);
@@ -1189,6 +1212,7 @@ class App {
                         result.retryAfter, failures, normal, esp_random());
   }
   void network() {
+    PX_DIAG(wdt::attach(resetdiag::TaskId::net));
     auto* response = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!response) {
       status("PSRAM不足");
@@ -1212,6 +1236,7 @@ class App {
     uint32_t apiNotBefore = 0;
     miruba::DeviceConfig cfg{};
     for (;;) {
+      PX_DIAG(wdt::stage(resetdiag::TaskId::net,20));
       networkStackFree_ = uxTaskGetStackHighWaterMark(nullptr);
       const uint32_t now = millis();
       const auto current = generation_.load();
@@ -1254,9 +1279,9 @@ class App {
         continue;
       }
       if (gen != current) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         cfg = config_;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         gen = current;
         WiFi.disconnect(false, false);
         wifiBars_ = 0;
@@ -1337,7 +1362,7 @@ class App {
               if (!publishBoard(board, gen, time(nullptr))) result.error = miruba::FetchError::Protocol;
               poll = std::max<uint32_t>(300000, board.pollSeconds * 1000u);
             } else {
-              xSemaphoreTake(lock_, portMAX_DELAY);
+              takeMutex(lock_, portMAX_DELAY);
               if (generation_.load() == gen) {
                 shared_.board.~Board();
                 new (&shared_.board) tab5::Board{};
@@ -1345,7 +1370,7 @@ class App {
                 shared_.charts.fill(FavoriteChart{});
                 ++shared_.revision;
               }
-              xSemaphoreGive(lock_);
+              giveMutex(lock_);
               result.error = miruba::FetchError::Protocol;
             }
           } else
@@ -1360,7 +1385,7 @@ class App {
         if (result.status == 200 && result.error == miruba::FetchError::None) {
           if (miruba::parseFavoriteSummary(reinterpret_cast<char*>(response), result.length, summary,
                                            favorites)) {
-            xSemaphoreTake(lock_, portMAX_DELAY);
+            takeMutex(lock_, portMAX_DELAY);
             if (generation_.load() == gen) {
               for (unsigned i = 0; i < shared_.charts.size(); ++i)
                 if (i >= summary.count || strcmp(shared_.charts[i].ticker, summary.items[i].ticker) ||
@@ -1369,7 +1394,7 @@ class App {
               shared_.favorites = summary;
               ++shared_.revision;
             }
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
             chartIndex = 0;
             chartAt = millis() + 15000;
           } else
@@ -1378,10 +1403,10 @@ class App {
         favoritesAt = millis() + backoff(result, ff, 600000);
       } else if (liveConfirmed && static_cast<int32_t>(now - chartAt) >= 0) {
         char ticker[32]{};
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         if (chartIndex < shared_.favorites.count)
           strlcpy(ticker, shared_.favorites.items[chartIndex].ticker, sizeof ticker);
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         if (ticker[0]) {
           char path[64];
           snprintf(path, sizeof path, "/v1/favorites/%s", ticker);
@@ -1397,14 +1422,14 @@ class App {
               const unsigned first = quote.seriesCount > 20 ? quote.seriesCount - 20 : 0;
               for (unsigned i = first; i < quote.seriesCount; ++i)
                 chart.series[chart.count++] = quote.series[i].close / 10000.f;
-              xSemaphoreTake(lock_, portMAX_DELAY);
+              takeMutex(lock_, portMAX_DELAY);
               if (generation_.load() == gen && chartIndex < shared_.favorites.count &&
                   !strcmp(shared_.favorites.items[chartIndex].ticker, ticker) &&
                   shared_.favorites.items[chartIndex].day == chart.day) {
                 shared_.charts[chartIndex] = chart;
                 ++shared_.revision;
               }
-              xSemaphoreGive(lock_);
+              giveMutex(lock_);
             } else
               result.error = miruba::FetchError::Protocol;
           }
@@ -1424,7 +1449,7 @@ class App {
                      bool (*decode)(const uint8_t*,size_t,int64_t,T&)) {
     auto value=disasterStorage<T>();
     if(!value||!decode(bytes,length,time(nullptr),*value))return false;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const bool allowed=ambientGeneration_==generation && homePermissionGeneration_==permission &&
         (ambientEnabledMask_.load()&mask) && !ambientAuthBlocked_ &&
         (!std::is_same_v<T,home_services::ElevationProfile> || (elevationEnabled_&&elevationRequested_));
@@ -1439,7 +1464,7 @@ class App {
       ++serviceRevision_;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     return true;
   }
   template <typename T>
@@ -1449,7 +1474,7 @@ class App {
     auto& value = *new (storage) T{};
     const bool decoded = ambient::decode(body, length, time(nullptr), value);
     if (decoded) {
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
           (!permission || permission==homePermissionGeneration_.load())) {
         if constexpr (std::is_same_v<T,ambient::Journey>) { journeyPublished_.reset(); ++serviceRevision_; }
@@ -1457,7 +1482,7 @@ class App {
         shared_.*field = value;
         ++shared_.revision;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     }
     value.~T();
     heap_caps_free(storage);
@@ -1469,7 +1494,7 @@ class App {
     auto value = disasterStorage<T>();
     const time_t now = time(nullptr);
     if (!value || now <= 0 || !scenedata::decode(body, length, static_cast<int64_t>(now), *value)) return false;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const auto& prior = this->*field;
     // A valid unavailable response can mean location use was revoked.
     constexpr bool scoped = std::is_same_v<T,scenedata::AirQuality>;
@@ -1481,7 +1506,7 @@ class App {
       ++monitorSceneRevision_;
       ++shared_.revision;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     return true;
   }
   template <typename T>
@@ -1492,7 +1517,7 @@ class App {
     if constexpr (std::is_same_v<T,dailydata::OutdoorConditions>) {
       if (value->meta.version && value->meta.version != version) return false;
     }
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const auto& prior=this->*field;
     const bool wasUsable=prior&&prior->meta.status!=dailydata::Status::Unavailable&&prior->meta.fetchedAt;
     const bool nextUsable=value->meta.status!=dailydata::Status::Unavailable&&value->meta.fetchedAt;
@@ -1503,7 +1528,7 @@ class App {
        (scoped||!prior||value->meta.fetchedAt>=prior->meta.fetchedAt)){
       this->*field=value;++monitorSceneRevision_;++shared_.revision;
     }
-    xSemaphoreGive(lock_);return true;
+    giveMutex(lock_);return true;
   }
   uint32_t refreshEarthImage(const AmbientEndpoint& endpoint, uint32_t generation,
                              const std::shared_ptr<const scenedata::Earth>& snapshot, uint32_t& failures) {
@@ -1515,9 +1540,9 @@ class App {
     for (size_t i = 0; i < 64; ++i)
       if (!((id[i] >= '0' && id[i] <= '9') || (id[i] >= 'a' && id[i] <= 'f'))) return 300000;
     if (std::strlen(id) != 64) return 300000;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const bool cached = earthImage_ && !std::strcmp(earthImageId_, id);
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if (cached) {
       failures = 0;
       return 300000;
@@ -1536,7 +1561,7 @@ class App {
       std::shared_ptr<const uint8_t> image(png, [](const uint8_t* buffer) {
         heap_caps_free(const_cast<uint8_t*>(buffer));
       });
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && earthPublished_ &&
           !std::strcmp(earthPublished_->satellite.assetId, id)) {
         earthImage_ = image;
@@ -1545,7 +1570,7 @@ class App {
         ++monitorSceneRevision_;
         ++shared_.revision;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     } else {
       heap_caps_free(png);
       if (result.error == miruba::FetchError::None) result.error = miruba::FetchError::Protocol;
@@ -1555,7 +1580,7 @@ class App {
   uint32_t refreshJourneyMap(const AmbientEndpoint& endpoint, uint32_t generation, uint32_t& failures) {
     char id[37]{};
     const auto permission=homePermissionGeneration_.load();
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (generation == ambientGeneration_.load() && shared_.journey.meta.available) {
       strlcpy(id, shared_.journey.mapId, sizeof id);
     }
@@ -1566,11 +1591,11 @@ class App {
         shared_.journeyMapId[0] = 0;
         ++shared_.revision;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       failures = 0;
       return 30000;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     constexpr size_t mapCapacity = miruba::transport::maxJourneyMapBytes;
     auto* png = static_cast<uint8_t*>(heap_caps_malloc(mapCapacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!png) return 60000;
@@ -1584,7 +1609,7 @@ class App {
         !miruba::transport::validJourneyMapPng(png, result.length)) result.error = miruba::FetchError::Protocol;
     if (result.status == 200 && result.error == miruba::FetchError::None) {
       std::shared_ptr<const uint8_t> image(png, [](const uint8_t* buffer) { heap_caps_free(const_cast<uint8_t*>(buffer)); });
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & (1u << static_cast<unsigned>(SceneId::Journey))) &&
           permission==homePermissionGeneration_ && !strcmp(id, shared_.journey.mapId)) {
         shared_.journeyMap = image;
@@ -1592,7 +1617,7 @@ class App {
         strlcpy(shared_.journeyMapId, id, sizeof shared_.journeyMapId);
         ++shared_.revision;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     } else heap_caps_free(png);
     return backoff(result, failures, 60000);
   }
@@ -1602,7 +1627,9 @@ class App {
     if(galleryRequestCancel_.load())return false;
     if(!miruba::transport::validGalleryJpeg(jpeg,jpegBytes)||artwork.imageWidth>1280||artwork.imageHeight>800||
        size_t(artwork.imageWidth)*artwork.imageHeight>1024000)return false;
-    uint8_t digest[32]{};if(mbedtls_sha256(jpeg,jpegBytes,digest,0)!=0)return false;
+    uint8_t digest[32]{};
+    { PX_TIME(GallerySha); PX_DIAG(wdt::stage(resetdiag::TaskId::ambient,43));
+      if(mbedtls_sha256(jpeg,jpegBytes,digest,0)!=0)return false; }
     char actualId[65]{};for(size_t i=0;i<32;++i)snprintf(actualId+i*2,3,"%02x",digest[i]);
     if(std::strcmp(actualId,artwork.imageId))return false;
     jpeg_dec_config_t config=DEFAULT_JPEG_DEC_CONFIG();
@@ -1630,6 +1657,7 @@ class App {
     if(ok&&!pixels)deferred=true;
     if(ok&&!pixels)ok=false;
     if(ok){io.outbuf=pixels;
+      PX_TIME(GalleryJpeg); PX_DIAG(wdt::stage(resetdiag::TaskId::ambient,44));
       ok=jpeg_dec_process(decoder,&io)==JPEG_ERR_OK&&io.out_size>=int(size_t(header.width)*header.height*2);}
     jpeg_dec_close(decoder);
     if(!ok){if(pixels)heap_caps_free(pixels);return false;}
@@ -1688,17 +1716,18 @@ class App {
   bool refreshGallery(const AmbientEndpoint& endpoint,uint32_t generation,uint8_t* body,uint32_t& failures,bool metadataDue,bool localOnly,
                       uint32_t& detailRetryAt,uint32_t& detailFailures,uint32_t& imageRetryAt,uint32_t& imageFailures,
                       bool prioritizeUnseen,bool& emptyCatalog,bool& metadataAttempted) {
+    PX_TIME(GalleryRefresh);
     const uint32_t bit=1u<<static_cast<unsigned>(SceneId::Gallery);
     if(!(ambientEnabledMask_.load()&bit))return false;
     const uint32_t settingsRevision=gallerySettingsRevision_.load();
     GallerySettings config{};std::shared_ptr<const GalleryData> current;size_t selectedIndex=0;
     char detailId[97]{},browseId[97]{},pinnedId[97]{},exhibitionId[41]{};bool favoritesOnly=false,browseEmpty=false,browsingHistory=false;uint8_t favoriteCount=0;
-    xSemaphoreTake(lock_,portMAX_DELAY);config=settings_.gallery;current=galleryPendingData_?galleryPendingData_:galleryPublished_;
+    takeMutex(lock_,portMAX_DELAY);config=settings_.gallery;current=galleryPendingData_?galleryPendingData_:galleryPublished_;
     selectedIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
     strlcpy(detailId,galleryDetailRequestId_,sizeof(detailId));strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
     if(galleryLibrary_.favoritesOnly&&!galleryBrowseArtworkId_[0]){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}
     strlcpy(browseId,galleryBrowseArtworkId_,sizeof(browseId));
-    strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;browsingHistory=galleryBrowsingHistory_;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;xSemaphoreGive(lock_);
+    strlcpy(pinnedId,galleryLibrary_.pinnedArtworkId,sizeof(pinnedId));strlcpy(exhibitionId,galleryLibrary_.exhibitionId,sizeof(exhibitionId));favoritesOnly=galleryLibrary_.favoritesOnly;browsingHistory=galleryBrowsingHistory_;favoriteCount=galleryLibrary_.favoriteCount;browseEmpty=galleryBrowseEmpty_;giveMutex(lock_);
     if(!config.enabled)return false;
     if(browseEmpty||(favoritesOnly&&!favoriteCount))return false;
     if(detailId[0]&&!localOnly){
@@ -1720,9 +1749,9 @@ class App {
       auto detailCandidate=disasterStorage<GalleryData>();
       if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate)&&
          detailCandidate->count==1&&!strcmp(detailCandidate->artworks[0].id,detailId)){
-        xSemaphoreTake(lock_,portMAX_DELAY);const auto* visible=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        takeMutex(lock_,portMAX_DELAY);const auto* visible=gallery::selected(galleryPublished_.get(),galleryIndex_);
         if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++galleryRevision_;++shared_.revision;}
-        xSemaphoreGive(lock_);failures=0;detailFailures=0;detailRetryAt=0;
+        giveMutex(lock_);failures=0;detailFailures=0;detailRetryAt=0;
       }else if(galleryRequestCancel_.load()){detailRetryAt=millis()+1000;}
       else{++galleryFailures_;detailFailures=std::min<uint32_t>(detailFailures+1,8);detailRetryAt=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(detailFailures,4));}
       return true;
@@ -1742,9 +1771,9 @@ class App {
       if(!browseId[0]&&!pinnedId[0]){
         const size_t baseLength=std::strlen(path);
         const size_t skipCapacity=baseLength+6<sizeof(path)?std::min(sizeof(skip),sizeof(path)-baseLength-6):0;
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         galleryBuildSkip(skip,skipCapacity,galleryLibrary_,prioritizeUnseen?galleryPublished_.get():nullptr,uint32_t(time(nullptr)));
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         if(skip[0]&&galleryV2Route_.useV2(millis())){
           char v2Path[257]{};strlcpy(v2Path,path,sizeof(v2Path));
           if(!std::strncmp(v2Path,"/v1/",4)&&std::strlen(v2Path)+6+std::strlen(skip)<sizeof(v2Path)){
@@ -1773,16 +1802,16 @@ class App {
       }
       if(!candidate->count){
         emptyCatalog=true;
-        std::shared_ptr<const GalleryData> base; xSemaphoreTake(lock_,portMAX_DELAY);base=galleryPublished_;xSemaphoreGive(lock_);
+        std::shared_ptr<const GalleryData> base; takeMutex(lock_,portMAX_DELAY);base=galleryPublished_;giveMutex(lock_);
         auto merged=disasterStorage<GalleryData>();
         if(merged){if(base)*merged=*base;merged->exhibitions=candidate->exhibitions;merged->exhibitionCount=candidate->exhibitionCount;merged->fetchedAt=candidate->fetchedAt;merged->valid=true;
-          xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_==base){galleryPublished_=merged;++galleryRevision_;++shared_.revision;}xSemaphoreGive(lock_);}
-        else if(!base){xSemaphoreTake(lock_,portMAX_DELAY);galleryPublished_=candidate;++galleryRevision_;++shared_.revision;xSemaphoreGive(lock_);}
+          takeMutex(lock_,portMAX_DELAY);if(galleryPublished_==base){galleryPublished_=merged;++galleryRevision_;++shared_.revision;}giveMutex(lock_);}
+        else if(!base){takeMutex(lock_,portMAX_DELAY);galleryPublished_=candidate;++galleryRevision_;++shared_.revision;giveMutex(lock_);}
         return true;
       }
       char priorId[97]{};const auto* old=gallery::selected(current.get(),selectedIndex);if(old)strlcpy(priorId,old->id,sizeof(priorId));
       size_t nextIndex=0;bool selectedValid=false;const uint32_t nowSeconds=static_cast<uint32_t>(time(nullptr));
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       const char* requestedId=browseId[0]?browseId:pinnedId;
       const auto candidateAvailable=[&](const GalleryArtwork& item) {
         return !galleryIsHidden(galleryLibrary_,item.id)&&
@@ -1796,12 +1825,12 @@ class App {
       }
       if(!selectedValid&&unseenIndex<candidate->count){nextIndex=unseenIndex;selectedValid=true;}
       if(!selectedValid)for(size_t i=0;i<candidate->count;++i)if(candidateAvailable(candidate->artworks[i])){nextIndex=i;selectedValid=true;break;}
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       if(!selectedValid){emptyCatalog=true;return true;}
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       if(ambientGeneration_.load()!=generation||gallerySettingsRevision_.load()!=settingsRevision||
          !(ambientEnabledMask_.load()&bit)){
-        xSemaphoreGive(lock_);return true;
+        giveMutex(lock_);return true;
       }
       const auto& selected=candidate->artworks[nextIndex];
       if(!prioritizeUnseen||strcmp(priorId,selected.id))galleryArtworkNextAt_=millis()+config.artworkIntervalSeconds*1000u;
@@ -1811,7 +1840,7 @@ class App {
       }else{
         galleryPendingData_=candidate;galleryPendingIndex_=nextIndex;galleryHasPendingSelection_=true;
       }
-      xSemaphoreGive(lock_);failures=0;
+      giveMutex(lock_);failures=0;
       current=candidate;selectedIndex=nextIndex;
       metadataFetched=true;
     }
@@ -1831,7 +1860,7 @@ class App {
       ++galleryFailures_;
       bool skip=false;
       if(!pinnedId[0]&&!browseId[0]&&!favoritesOnly&&!browsingHistory){
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         if(selectionStillCurrentLocked()){
           skip=galleryRecordTransientImageFailure(galleryFailedImages_,imageId,static_cast<uint32_t>(time(nullptr)));
           if(skip){
@@ -1844,7 +1873,7 @@ class App {
             if(awaitingImage)galleryArtworkNextAt_=millis()+2000u;
           }
         }
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
       }
       if(skip){imageRetryAt=0;imageFailures=0;}
       else{
@@ -1856,9 +1885,9 @@ class App {
     gallery::Compressed jpeg{};
     const GalleryArtwork* target=artwork;
     bool prefetch=false;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(!selectionStillCurrentLocked()){
-      xSemaphoreGive(lock_);return metadataFetched;
+      giveMutex(lock_);return metadataFetched;
     }
     if(galleryImage_.pixels&&!strcmp(galleryImage_.id,artwork->imageId)){
       if(galleryHasPendingSelection_)publishGallerySelectionLocked(current,selectedIndex);
@@ -1867,14 +1896,14 @@ class App {
     }
     if(!target||(prefetch&&((galleryNextImage_.pixels&&!strcmp(galleryNextImage_.id,target->imageId))||
                            (galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,target->imageId))))){
-      xSemaphoreGive(lock_);return metadataFetched;
+      giveMutex(lock_);return metadataFetched;
     }
     if(galleryNextJpeg_.bytes&&!strcmp(galleryNextJpeg_.id,target->imageId))jpeg=galleryNextJpeg_;
-    if(localOnly&&!jpeg.bytes){xSemaphoreGive(lock_);return metadataFetched;}
+    if(localOnly&&!jpeg.bytes){giveMutex(lock_);return metadataFetched;}
     // Release an unrelated spare before allocating a replacement. The visible frame stays available.
     galleryNextImage_={};
     galleryNextJpeg_={};
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(!jpeg.bytes){
       auto* buffer=static_cast<uint8_t*>(heap_caps_aligned_alloc(16,miruba::transport::maxGalleryImageBytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
       if(!buffer)return imageFailed(target->imageId);
@@ -1895,7 +1924,7 @@ class App {
     const bool cancelled=galleryRequestCancel_.load();
     if(!decodedOk&&!deferred&&!cancelled)return imageFailed(target->imageId);
     if(decodedOk)++galleryImageDecodes_;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const auto* pending=prefetch&&stillEnabledLocked()&&!galleryPendingData_&&galleryHasPendingSelection_&&
         galleryPublished_==current&&galleryIndex_==selectedIndex?gallery::selected(current.get(),galleryPendingIndex_):nullptr;
     const bool selectedWhileWarming=pending&&!strcmp(pending->imageId,target->imageId);
@@ -1910,7 +1939,7 @@ class App {
       }
     }
     if(decodedOk)galleryClearTransientImageFailure(galleryFailedImages_,target->imageId);
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(cancelled)return true;
     if(deferred&&!prefetch)return imageFailed(target->imageId);
     imageRetryAt=0;imageFailures=0;return true;
@@ -1918,11 +1947,11 @@ class App {
   bool dailyRequestPath(unsigned dailyIndex,char* output,size_t capacity){
     if(!output||!capacity)return false;
     DailyMonitorSettings daily{};unsigned selectedProduct=0;char series[97]{};
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     daily=settings_.daily;
     selectedProduct=std::min<unsigned>(3,dailyFuelUi_.product);
     strlcpy(series,costHistoryId_,sizeof(series));
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(dailyIndex==0){
       std::string path="/v1/pixovue/scenes/transit?";
       if(!daily.transitAutoRegion&&daily.transitFixedRegion[0])path+="region="+std::string(daily.transitFixedRegion)+"&";
@@ -1946,36 +1975,36 @@ class App {
     strlcpy(output,"/v1/pixovue/scenes/outdoor_conditions",capacity);return true;
   }
   bool persistDailySettings(const DailyMonitorSettings& before){
-    Settings snapshot{};xSemaphoreTake(lock_,portMAX_DELAY);snapshot=settings_;xSemaphoreGive(lock_);
+    Settings snapshot{};takeMutex(lock_,portMAX_DELAY);snapshot=settings_;giveMutex(lock_);
     if(settingsStore_.save(snapshot))return true;
-    xSemaphoreTake(lock_,portMAX_DELAY);settings_.daily=before;xSemaphoreGive(lock_);return false;
+    takeMutex(lock_,portMAX_DELAY);settings_.daily=before;giveMutex(lock_);return false;
   }
   void markGalleryLibraryDirtyLocked(){++galleryLibraryRevision_;galleryLibraryDirty_=true;galleryLibraryRetryAt_=millis();}
   bool flushGalleryLibrary(){
     const uint32_t now=millis();
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const bool due=galleryLibraryDirty_&&static_cast<int32_t>(now-galleryLibraryRetryAt_)>=0;
     const uint32_t revision=galleryLibraryRevision_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(!due)return false;
     auto* snapshot=static_cast<GalleryLibraryState*>(heap_caps_malloc(sizeof(GalleryLibraryState),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!snapshot)return false;
-    xSemaphoreTake(lock_,portMAX_DELAY);
-    if(!galleryLibraryDirty_||galleryLibraryRevision_!=revision){xSemaphoreGive(lock_);heap_caps_free(snapshot);return false;}
-    *snapshot=galleryLibrary_;xSemaphoreGive(lock_);
+    takeMutex(lock_,portMAX_DELAY);
+    if(!galleryLibraryDirty_||galleryLibraryRevision_!=revision){giveMutex(lock_);heap_caps_free(snapshot);return false;}
+    *snapshot=galleryLibrary_;giveMutex(lock_);
     const bool saved=galleryLibraryStore_.save(*snapshot);heap_caps_free(snapshot);
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(saved&&galleryLibraryRevision_==revision)galleryLibraryDirty_=false;
     else if(!saved)galleryLibraryRetryAt_=millis()+30000;
     else galleryLibraryRetryAt_=millis();
-    xSemaphoreGive(lock_);return saved;
+    giveMutex(lock_);return saved;
   }
   bool pollSpaceWeatherAlerts(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,
                               uint32_t& failures,bool& baseline,bool& recovering,uint32_t notBefore,
                               uint32_t generation,uint32_t configRevision,miruba::EntityTag& etag){
     const uint32_t tick=millis();
     SpaceWeatherAlertSettings config{};
-    xSemaphoreTake(lock_,portMAX_DELAY);config=settings_.spaceWeatherAlerts;xSemaphoreGive(lock_);
+    takeMutex(lock_,portMAX_DELAY);config=settings_.spaceWeatherAlerts;giveMutex(lock_);
     if(!config.pollingEnabled||!endpoint.configured())return false;
     if(static_cast<int32_t>(tick-next)<0||static_cast<int32_t>(tick-notBefore)<0)return false;
     if(!trusted_||(!config.nightPolling&&night_)||WiFi.status()!=WL_CONNECTED||ambientAuthBlocked_||otaBusy_||eewApiPriority_)return false;
@@ -1993,7 +2022,7 @@ class App {
     const auto fresh=response.status==200&&response.error==miruba::FetchError::None?disasterStorage<spacealert::Snapshot>():nullptr;
     const int64_t epoch=static_cast<int64_t>(time(nullptr));
     std::shared_ptr<const spacealert::Snapshot> previous;
-    xSemaphoreTake(lock_,portMAX_DELAY);previous=spaceAlertsPublished_;xSemaphoreGive(lock_);
+    takeMutex(lock_,portMAX_DELAY);previous=spaceAlertsPublished_;giveMutex(lock_);
     const bool decoded=fresh&&epoch>0&&spacealert::decodeSpaceAlerts(body,response.length,epoch,*fresh)&&fresh->snapshotAt<=epoch+60;
     const bool rolledBack=decoded&&previous&&fresh->coverage!=spacealert::Coverage::Disabled&&
         fresh->revision<previous->revision;
@@ -2025,7 +2054,7 @@ class App {
         for(size_t i=0;i<fresh->activeCount;++i){const auto& event=fresh->active[i];
           const auto expiry=newEvent(event);
           if(expiry<=epoch)continue;
-          xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualEvent_=event;spaceAlertsVisualExpiresAt_=static_cast<uint32_t>(expiry);spaceAlertsVisualPending_=true;spaceAlertsVisualShown_=false;spaceAlertsVisualShownAt_=0;xSemaphoreGive(lock_);break;
+          takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualEvent_=event;spaceAlertsVisualExpiresAt_=static_cast<uint32_t>(expiry);spaceAlertsVisualPending_=true;spaceAlertsVisualShown_=false;spaceAlertsVisualShownAt_=0;giveMutex(lock_);break;
         }
       }
       if(!silent&&config.soundEnabled){
@@ -2039,25 +2068,26 @@ class App {
           queueSpaceAlertCue(family,episode,event.level,static_cast<uint32_t>(expiry),volume);
         }}
       }
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       if(spaceAlertsVisualPending_&&!std::any_of(fresh->active,fresh->active+fresh->activeCount,[&](const auto& event){
         return !strcmp(spaceAlertsVisualEvent_.id,event.id)&&event.level>=spaceAlertsVisualEvent_.level&&
             spacealert::notificationEligible(*fresh,event,epoch);
       }))spaceAlertsVisualPending_=spaceAlertsVisualShown_=false;
       spaceAlertsPublished_=fresh;++spaceAlertsRevision_;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       etag=received;failures=0;recovering=false;next=millis()+30000;spaceAlertsFailures_=0;
     }else{
       etag.fill('\0');cancelSpaceAlertCues();recovering=true;failures=std::min<uint32_t>(failures+1,4);spaceAlertsFailures_=failures;
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       spaceAlertsVisualPending_=spaceAlertsVisualShown_=false;
       ++spaceAlertsRevision_;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       next=millis()+std::min<uint32_t>(300000,30000u<<std::min<uint32_t>(failures-1,3));
     }
     return true;
   }
   void ambientNetwork() {
+    PX_DIAG(wdt::attach(resetdiag::TaskId::ambient));
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!body) return;
     constexpr uint32_t masks[] = {1u << static_cast<unsigned>(SceneId::Indoor), 1u << static_cast<unsigned>(SceneId::News),
@@ -2107,10 +2137,11 @@ class App {
     bool spaceAlertBaseline=false,spaceAlertRecovering=false,spaceAlertWasConnected=false;
     AmbientEndpoint endpoint{};
     for (;;) {
+      PX_DIAG(wdt::stage(resetdiag::TaskId::ambient,20));
       const uint32_t now = millis(), mask = ambientEnabledMask_.load();
       processOtaRequest();
       if (ambientGeneration_ != generation) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         endpoint = ambientEndpoint_;
         generation = ambientGeneration_;
         lastDailyQueryRevision=dailyQueryRevision_.load();
@@ -2119,7 +2150,7 @@ class App {
         galleryDetailV2Route_ = {};
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         spaceAlertsPublished_.reset();++spaceAlertsRevision_;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         ambientAuthBlocked_ = false;
         notBefore = mapAt = earthImageAt = now;
         mapFailures = earthImageFailures = 0;infraNext=now;infraFailures=0;infraReadySince=0;infraLogoAt=now;
@@ -2150,7 +2181,7 @@ class App {
       const uint32_t gallerySettingsRevision=gallerySettingsRevision_.load();
       if(gallerySettingsRevision!=lastGallerySettingsRevision){galleryMetadataNext=now;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryFailures=0;galleryDetailRetryAt=now;galleryDetailFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;galleryArtworkNextAt_=now;lastGallerySettingsRevision=gallerySettingsRevision;}
       if(galleryVisible_.load()&&(mask&(1u<<static_cast<unsigned>(SceneId::Gallery)))&&static_cast<int32_t>(now-galleryArtworkNextAt_.load())>=0){
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         const auto* shown=gallery::selected(galleryPublished_.get(),galleryIndex_);
         if(shown&&!strcmp(shown->id,galleryDisplayedArtworkId_)&&galleryVisible_&&
            !night_&&settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
@@ -2172,7 +2203,7 @@ class App {
             else galleryArtworkNextAt_=now+30000u;
           }else galleryArtworkNextAt_=now+30000;
         }else{galleryArtworkNextAt_=now+30000;galleryRefillRequested=false;galleryRefillRequestedAt=0;}
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
       }
       const bool spaceAlertConnected=WiFi.status()==WL_CONNECTED;
       const uint32_t spaceAlertConfig=spaceAlertConfigRevision_;
@@ -2218,9 +2249,9 @@ class App {
              (homeSource && permission!=homePermissionGeneration_.load())) break;
           if (i==trafficIndex && home::locationUnavailable(result.status,
               {reinterpret_cast<const char*>(body),result.length})) {
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             if (generation==ambientGeneration_ && permission==homePermissionGeneration_) clearNearbyLocked();
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
           if(useV2 && route->observe(result.status,result.error==miruba::FetchError::None,
                                      {reinterpret_cast<const char*>(body),result.length},now)) {
@@ -2230,9 +2261,9 @@ class App {
           }
           if (result.status == 401 || result.status == 403) {
             ambientAuthBlocked_ = true;
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             if (generation==ambientGeneration_) clearHomeSourcesLocked();
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
@@ -2294,9 +2325,9 @@ class App {
         if ((mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - earthImageAt) >= 0) {
           std::shared_ptr<const scenedata::Earth> earth;
-          xSemaphoreTake(lock_, portMAX_DELAY);
+          takeMutex(lock_, portMAX_DELAY);
           earth = earthPublished_;
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           acquired = true;
           const uint32_t delay = refreshEarthImage(endpoint, generation, earth, earthImageFailures);
           earthImageAt = millis() + delay;
@@ -2311,7 +2342,7 @@ class App {
         }
         const uint32_t galleryBit=1u<<static_cast<unsigned>(SceneId::Gallery);
         bool needsImage=false,needsNext=false,detailPending=false,localImage=false;
-        if(mask&galleryBit){xSemaphoreTake(lock_,portMAX_DELAY);detailPending=galleryDetailRequestId_[0]!=0;
+        if(mask&galleryBit){takeMutex(lock_,portMAX_DELAY);detailPending=galleryDetailRequestId_[0]!=0;
           const auto source=galleryPendingData_?galleryPendingData_:galleryPublished_;
           const size_t sourceIndex=galleryHasPendingSelection_?galleryPendingIndex_:galleryIndex_;
           const auto* selected=gallery::selected(source.get(),sourceIndex);
@@ -2325,7 +2356,7 @@ class App {
             needsNext=next&&(!galleryNextImage_.pixels||strcmp(galleryNextImage_.id,next->imageId))&&
                 (!galleryNextJpeg_.bytes||strcmp(galleryNextJpeg_.id,next->imageId));
           }
-          xSemaphoreGive(lock_);}
+          giveMutex(lock_);}
         const uint32_t galleryNow=millis();
         const bool metadataDue=static_cast<int32_t>(galleryNow-galleryMetadataNext)>=0;
         const bool imageDue=(needsImage||needsNext)&&(!galleryImageRetryAt||static_cast<int32_t>(galleryNow-galleryImageRetryAt)>=0);
@@ -2353,18 +2384,18 @@ class App {
   }
   void requestHistory(bool detail=false,const char* id=nullptr,const char* cursor=nullptr,bool tsunami=false){
 #ifndef PIXOVUE_FIXTURE
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     historyRequest_={};historyRequest_.detail=detail;historyRequest_.tsunami=tsunami;historyRequest_.days=historyDays_;historyRequest_.local=historyLocal_;historyRequest_.minimum=historyMinimum_;
     if(id)strlcpy(historyRequest_.id,id,sizeof(historyRequest_.id));
     if(cursor)strlcpy(historyRequest_.cursor,cursor,sizeof(historyRequest_.cursor));
     ++historyRequestId_;historyBusy_=true;historyFailed_=false;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
 #endif
     dirty_=true;
   }
   void resetHistoryFilter(){historyOffset_=0;historyCursorIndex_=0;historyCursors_.clear();historyCursors_.push_back("");requestHistory();}
   void openHistoryEntry(const history::Entry& entry){quakeObservationOffset_=0;selectedHistory_=entry;historyMap_=true;quakeViewportReady_=false;requestHistory(true,entry.id);}
-  void publishInfraSnapshot(const std::shared_ptr<infra::Snapshot>& fresh){xSemaphoreTake(lock_,portMAX_DELAY);infraLastGood_=millis();if(infraBaseline_&&infraNotice_[0]==0){for(size_t i=0;i<(infraPublished_?infraPublished_->serviceCount:0)&&!infraNotice_[0];++i)for(size_t j=0;j<fresh->serviceCount;++j)if(!strcmp(infraPublished_->services[i].id,fresh->services[j].id)&&strcmp(infraPublished_->services[i].severity,fresh->services[j].severity)){const bool bad=!strcmp(fresh->services[j].severity,"major_outage")||!strcmp(fresh->services[j].severity,"partial_outage");const bool oldBad=!strcmp(infraPublished_->services[i].severity,"major_outage")||!strcmp(infraPublished_->services[i].severity,"partial_outage");const bool currentKnown=strcmp(fresh->services[j].observationKind,"fetch_error")&&strcmp(fresh->services[j].observationKind,"stale");const bool recovered=oldBad&&!strcmp(fresh->services[j].severity,"operational");if(currentKnown&&(bad||recovered)){snprintf(infraNotice_,sizeof(infraNotice_),"%s: %s",fresh->services[j].name,bad?"障害状態へ変化":"復旧状態へ変化");infraNoticeUntil_=millis()+(bad?20000:8000);}break;}}infraBaseline_=true;const bool changed=!infraPublished_||strcmp(infraPublished_->revision,fresh->revision)||strcmp(infraPublished_->quality,fresh->quality)||infra::worldChanged(infraPublished_.get(),*fresh);infraPublished_=fresh;if(changed)++infraRevision_;xSemaphoreGive(lock_);}
+  void publishInfraSnapshot(const std::shared_ptr<infra::Snapshot>& fresh){takeMutex(lock_,portMAX_DELAY);infraLastGood_=millis();if(infraBaseline_&&infraNotice_[0]==0){for(size_t i=0;i<(infraPublished_?infraPublished_->serviceCount:0)&&!infraNotice_[0];++i)for(size_t j=0;j<fresh->serviceCount;++j)if(!strcmp(infraPublished_->services[i].id,fresh->services[j].id)&&strcmp(infraPublished_->services[i].severity,fresh->services[j].severity)){const bool bad=!strcmp(fresh->services[j].severity,"major_outage")||!strcmp(fresh->services[j].severity,"partial_outage");const bool oldBad=!strcmp(infraPublished_->services[i].severity,"major_outage")||!strcmp(infraPublished_->services[i].severity,"partial_outage");const bool currentKnown=strcmp(fresh->services[j].observationKind,"fetch_error")&&strcmp(fresh->services[j].observationKind,"stale");const bool recovered=oldBad&&!strcmp(fresh->services[j].severity,"operational");if(currentKnown&&(bad||recovered)){snprintf(infraNotice_,sizeof(infraNotice_),"%s: %s",fresh->services[j].name,bad?"障害状態へ変化":"復旧状態へ変化");infraNoticeUntil_=millis()+(bad?20000:8000);}break;}}infraBaseline_=true;const bool changed=!infraPublished_||strcmp(infraPublished_->revision,fresh->revision)||strcmp(infraPublished_->quality,fresh->quality)||infra::worldChanged(infraPublished_.get(),*fresh);infraPublished_=fresh;if(changed)++infraRevision_;giveMutex(lock_);}
   miruba::FetchResult fetchInfraApi(const miruba::DeviceConfig& config,const char* path,esp_http_client_method_t method,
                                      uint8_t* body,size_t capacity,int timeout,miruba::transport::ContentMode contentMode=miruba::transport::ContentMode::Json){
     // Reuse the shared API mutex, OTA guard and EEW priority check. The
@@ -2399,10 +2430,10 @@ class App {
     infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;
   }
   bool urgentInfraDetail(){
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const bool pending=infraSelectedId_[0]&&!infraDetailReady_&&
       (!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0);
-    xSemaphoreGive(lock_);return pending;
+    giveMutex(lock_);return pending;
   }
   bool infraPollDetail(const AmbientEndpoint& endpoint,uint8_t* body){
 #ifdef PIXOVUE_FIXTURE
@@ -2410,22 +2441,22 @@ class App {
 #else
     if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||WiFi.status()!=WL_CONNECTED)return false;
     char selected[192]{},cursor[128]{};uint32_t request=0;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(infraSelectedId_[0]&&!infraDetailReady_&&(!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0)){
       strlcpy(selected,infraSelectedId_,sizeof(selected));strlcpy(cursor,infraDetailCursor_,sizeof(cursor));request=infraDetailRequest_;
     }
-    xSemaphoreGive(lock_);if(!selected[0])return false;
+    giveMutex(lock_);if(!selected[0])return false;
     char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);
     auto result=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
     auto detail=disasterStorage<infra::Detail>();
     const bool decoded=result.status==200&&result.error==miruba::FetchError::None&&detail&&infra::decodeDetail(body,result.length,*detail)&&!strcmp(detail->event.id,selected);
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(infraDetailRequest_==request){
       if(decoded){infraDetailPublished_=detail;infraDetailReady_=true;infraDetailFailed_=false;infraDetailRetryAt_=0;}
       else{infraDetailReady_=false;infraDetailFailed_=true;infraDetailRetryAt_=millis()+(result.status==429?std::max<uint32_t>(15000,result.retryAfter*1000u):result.status==0?5000:15000);}
       ++infraRevision_;
     }
-    xSemaphoreGive(lock_);return true;
+    giveMutex(lock_);return true;
 #endif
   }
   bool infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
@@ -2437,7 +2468,7 @@ class App {
     if((ambientEnabledMask_.load()&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&endpoint.configured()&&networkSettled&&!night_&&!ambientAuthBlocked_&&connected&&static_cast<int32_t>(now-next)>=0){
         auto r=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/summary",HTTP_METHOD_GET,body,32768,20000);bool ok=false;
         if(urgentInfraDetail())return true;
-        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);const bool worldOk=wr.status==200&&wr.error==miruba::FetchError::None&&infra::decodeWorld(body,wr.length,*fresh)&&fresh->worldLastSuccess[0];if(!worldOk){std::shared_ptr<const infra::Snapshot> previous;xSemaphoreTake(lock_,portMAX_DELAY);previous=infraPublished_;xSemaphoreGive(lock_);infra::preserveWorldAfterFetchFailure(*fresh,previous.get());}if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
+        if(r.status==200&&r.error==miruba::FetchError::None){auto fresh=disasterStorage<infra::Snapshot>();ok=fresh&&infra::decodeSummary(body,r.length,*fresh);for(unsigned page=0;ok&&page<5&&fresh->nextCursor[0]&&fresh->serviceCount<infra::kServices;++page){char pagePath[256];snprintf(pagePath,sizeof(pagePath),"/v1/pixovue/infra/summary?cursor=%s",fresh->nextCursor);if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto pr=fetchInfraApi(endpoint.transportConfig(),pagePath,HTTP_METHOD_GET,body,32768,20000);if(pr.status!=200||pr.error!=miruba::FetchError::None){ok=false;break;}const auto prior=fresh->serviceCount;ok=infra::decodeSummary(body,pr.length,*fresh);if(fresh->serviceCount==prior)break;}if(ok){if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto rr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/regions?service=aws",HTTP_METHOD_GET,body,32768,20000);if(rr.status!=200||rr.error!=miruba::FetchError::None||!infra::decodeRegions(body,rr.length,*fresh))fresh->partial=true;if(urgentInfraDetail())return true;vTaskDelay(pdMS_TO_TICKS(1200));auto wr=fetchInfraApi(endpoint.transportConfig(),"/v1/pixovue/infra/world",HTTP_METHOD_GET,body,32768,20000);const bool worldOk=wr.status==200&&wr.error==miruba::FetchError::None&&infra::decodeWorld(body,wr.length,*fresh)&&fresh->worldLastSuccess[0];if(!worldOk){std::shared_ptr<const infra::Snapshot> previous;takeMutex(lock_,portMAX_DELAY);previous=infraPublished_;giveMutex(lock_);infra::preserveWorldAfterFetchFailure(*fresh,previous.get());}if(fresh->nextCursor[0])fresh->partial=true;publishInfraSnapshot(fresh);}}
       if(ok){failures=0;next=millis()+60000;}else if(r.status==0){next=millis()+10000;}else {++failures;next=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures,4));}return true;
     }
     return false;
@@ -2446,20 +2477,20 @@ class App {
     const uint32_t now=millis();const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
     if(!connected)readySince=0;else if(!readySince)readySince=now;
     if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_)return false;
-    char selected[3]{};bool detailNeeded=false;xSemaphoreTake(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}xSemaphoreGive(lock_);
+    char selected[3]{};bool detailNeeded=false;takeMutex(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}giveMutex(lock_);
     const bool summaryDue=static_cast<int32_t>(now-next)>=0;const uint32_t detailRetryAt=internetHealthDetailRetryAt_.load();const bool detailRetry=detailNeeded&&!summaryDue&&(!detailRetryAt||static_cast<int32_t>(now-detailRetryAt)>=0);if(!summaryDue&&!detailRetry)return false;
     char path[96]{};if(detailRetry)snprintf(path,sizeof(path),"/v1/pixovue/internet-health/world?country=%s",selected);else strlcpy(path,"/v1/pixovue/internet-health/world",sizeof(path));
     auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
     internetHealthHttp_=result.status;
     if(result.status==401||result.status==403)ambientAuthBlocked_=true;
-    bool selectionChanged=false;bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){const time_t epoch=time(nullptr);if(detailRetry){auto fresh=disasterStorage<internet_health::WorldDetail>();ok=fresh&&epoch>0&&internet_health::decodeWorldDetail(body,result.length,static_cast<int64_t>(epoch),*fresh)&&!strcmp(fresh->code,selected);if(ok){xSemaphoreTake(lock_,portMAX_DELAY);if(!strcmp(internetHealthCountry_,selected)){internetHealthDetail_=fresh;++internetHealthRevision_;}else selectionChanged=true;internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;xSemaphoreGive(lock_);}}else{auto fresh=disasterStorage<internet_health::WorldSnapshot>();ok=fresh&&epoch>0&&internet_health::decodeWorldSummary(body,result.length,*fresh)&&fresh->fetchedAt<=epoch;if(ok){xSemaphoreTake(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;xSemaphoreGive(lock_);}}}
+    bool selectionChanged=false;bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){const time_t epoch=time(nullptr);if(detailRetry){auto fresh=disasterStorage<internet_health::WorldDetail>();ok=fresh&&epoch>0&&internet_health::decodeWorldDetail(body,result.length,static_cast<int64_t>(epoch),*fresh)&&!strcmp(fresh->code,selected);if(ok){takeMutex(lock_,portMAX_DELAY);if(!strcmp(internetHealthCountry_,selected)){internetHealthDetail_=fresh;++internetHealthRevision_;}else selectionChanged=true;internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;giveMutex(lock_);}}else{auto fresh=disasterStorage<internet_health::WorldSnapshot>();ok=fresh&&epoch>0&&internet_health::decodeWorldSummary(body,result.length,*fresh)&&fresh->fetchedAt<=epoch;if(ok){takeMutex(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;giveMutex(lock_);}}}
     internetHealthDecoded_=ok;
-    if(ok){if(!detailRetry){failures=0;next=millis()+300000u;}else{internetHealthDetailFailures_=0;if(selectionChanged)internetHealthDetailRetryAt_=0;else{xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* fresh=internetHealthDetail_.get();const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& value){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==value.supported&&(!summary.supported||summary.windowEnd==value.windowEnd);};const bool match=current&&fresh&&!strcmp(fresh->code,selected)&&matches(current->v4,fresh->v4)&&matches(current->v6,fresh->v6);xSemaphoreGive(lock_);internetHealthDetailRetryAt_=match?0:millis()+30000u;}}}else{const uint32_t retry=std::min<uint32_t>(result.retryAfter,900u)*1000u;if(detailRetry){xSemaphoreTake(lock_,portMAX_DELAY);const bool changed=strcmp(internetHealthCountry_,selected)!=0;xSemaphoreGive(lock_);if(changed)internetHealthDetailRetryAt_=0;else{internetHealthDetailFailures_=std::min<uint8_t>(internetHealthDetailFailures_+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(internetHealthDetailFailures_-1,5)),retry);internetHealthDetailRetryAt_=millis()+backoff;}}else{failures=std::min<uint32_t>(failures+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures-1,5)),retry);next=millis()+backoff;}}return true;
+    if(ok){if(!detailRetry){failures=0;next=millis()+300000u;}else{internetHealthDetailFailures_=0;if(selectionChanged)internetHealthDetailRetryAt_=0;else{takeMutex(lock_,portMAX_DELAY);const auto* current=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* fresh=internetHealthDetail_.get();const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& value){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==value.supported&&(!summary.supported||summary.windowEnd==value.windowEnd);};const bool match=current&&fresh&&!strcmp(fresh->code,selected)&&matches(current->v4,fresh->v4)&&matches(current->v6,fresh->v6);giveMutex(lock_);internetHealthDetailRetryAt_=match?0:millis()+30000u;}}}else{const uint32_t retry=std::min<uint32_t>(result.retryAfter,900u)*1000u;if(detailRetry){takeMutex(lock_,portMAX_DELAY);const bool changed=strcmp(internetHealthCountry_,selected)!=0;giveMutex(lock_);if(changed)internetHealthDetailRetryAt_=0;else{internetHealthDetailFailures_=std::min<uint8_t>(internetHealthDetailFailures_+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(internetHealthDetailFailures_-1,5)),retry);internetHealthDetailRetryAt_=millis()+backoff;}}else{failures=std::min<uint32_t>(failures+1,6);const uint32_t backoff=std::max(std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(failures-1,5)),retry);next=millis()+backoff;}}return true;
   }
   void downloadInfraLogo(const AmbientEndpoint& endpoint){
     char hash[65]{};
     size_t slot=kInfraLogoCache;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(infraPublished_){
       const uint32_t now=millis();
       const char* missing=infra::nextLogoHash(*infraPublished_,infraOffset_.load(),[&](const char* candidate){
@@ -2482,13 +2513,13 @@ class App {
         }
       }
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(slot==kInfraLogoCache)return;
     auto* data=static_cast<uint8_t*>(heap_caps_malloc(65536,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!data)return;char path[112];snprintf(path,sizeof(path),"/v1/pixovue/infra/logos/%s.png",hash);auto r=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,data,65536,20000,miruba::transport::ContentMode::InfraLogoPng);if(r.status!=200||r.error!=miruba::FetchError::None||r.length<64||r.length>65536||memcmp(data,"\x89PNG\r\n\x1a\n",8)||data[16]!=0||data[17]!=0||data[18]!=0||data[19]!=64||data[20]!=0||data[21]!=0||data[22]!=0||data[23]!=64){heap_caps_free(data);return;}
     uint8_t digest[32];if(mbedtls_sha256(data,r.length,digest,0)!=0){heap_caps_free(data);return;}char actual[65];for(size_t i=0;i<32;++i)snprintf(actual+i*2,3,"%02x",digest[i]);if(strcmp(actual,hash)){heap_caps_free(data);return;}
     if(auto* compacted=static_cast<uint8_t*>(heap_caps_realloc(data,r.length,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)))data=compacted;
     auto image=std::shared_ptr<const uint8_t>(data,[](const uint8_t* p){heap_caps_free(const_cast<uint8_t*>(p));});
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(!strcmp(infraLogos_[slot].hash,hash)){
       infraLogos_[slot].bytes=std::move(image);
       infraLogos_[slot].size=r.length;
@@ -2496,13 +2527,13 @@ class App {
       ++infraLogoDownloads_;
       ++infraRevision_;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   void drawInfra(DisplayCanvas& c,SceneId scene){
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
-    xSemaphoreTake(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
+    takeMutex(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
     if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
-    xSemaphoreGive(lock_);if(!snap){home::background(c,home::Tone::Blue);home::label(c,184,64,650,"稼働情報を待っています",32,home::ink);return;}
+    giveMutex(lock_);if(!snap){home::background(c,home::Tone::Blue);home::label(c,184,64,650,"稼働情報を待っています",32,home::ink);return;}
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
@@ -2511,21 +2542,23 @@ class App {
     if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
   }
   void historyNetwork(){
+    PX_DIAG(wdt::attach(resetdiag::TaskId::history));
     auto* body=static_cast<uint8_t*>(heap_caps_malloc(32768,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
     uint32_t handled=0;
     constexpr const char* minimum[]={"0","1","2","3","4","5-","5%2B","6-","6%2B","7"};
     for(;;){
+      PX_DIAG(wdt::stage(resetdiag::TaskId::history,20));
       const auto requestId=historyRequestId_.load();
       if(requestId!=handled&&trusted_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED){
         HistoryRequest request;AmbientEndpoint endpoint;uint32_t generation;
-        xSemaphoreTake(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;xSemaphoreGive(lock_);
+        takeMutex(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;giveMutex(lock_);
         if(endpoint.configured()){
           auto regionResult=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
           ambient::Region region{};bool regionOk=regionResult.status==200&&regionResult.error==miruba::FetchError::None&&ambient::decodeRegion(body,regionResult.length,time(nullptr),region);
-          if(regionOk){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_){
+          if(regionOk){takeMutex(lock_,portMAX_DELAY);if(generation==ambientGeneration_){
             if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicGap_=true;requestSeismicRecovery();if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}
             ambient::reduceRegion(disaster_,region);++disasterRevision_;
-          }xSemaphoreGive(lock_);}
+          }giveMutex(lock_);}
           std::string path="/v1/pixovue/seismic-history";
           if(request.detail){path+="/";path+=request.id;if(request.cursor[0])path+="?cursor="+std::string(request.cursor);}
           else if(request.tsunami){path+="?kind=tsunami&days=30&region=all";if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
@@ -2545,12 +2578,12 @@ class App {
                   strlcpy(value->nextCursor,extra->nextCursor,sizeof(value->nextCursor));
                 }
               }
-              xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyDetail_=value;xSemaphoreGive(lock_);
+              takeMutex(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyDetail_=value;giveMutex(lock_);
             }
-            else if(request.tsunami){auto value=disasterStorage<history::TsunamiPage>();ok=value&&history::decodeTsunamiPage(body,result.length,time(nullptr),*value);xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)tsunamiHistory_=value;xSemaphoreGive(lock_);}
-            else{auto value=disasterStorage<history::Page>();ok=value&&history::decodePage(body,result.length,time(nullptr),*value);xSemaphoreTake(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyPage_=value;xSemaphoreGive(lock_);}
+            else if(request.tsunami){auto value=disasterStorage<history::TsunamiPage>();ok=value&&history::decodeTsunamiPage(body,result.length,time(nullptr),*value);takeMutex(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)tsunamiHistory_=value;giveMutex(lock_);}
+            else{auto value=disasterStorage<history::Page>();ok=value&&history::decodePage(body,result.length,time(nullptr),*value);takeMutex(lock_,portMAX_DELAY);if(ok&&generation==ambientGeneration_&&requestId==historyRequestId_)historyPage_=value;giveMutex(lock_);}
           }
-          xSemaphoreTake(lock_,portMAX_DELAY);if(requestId==historyRequestId_){historyBusy_=false;historyFailed_=!ok;++historyRevision_;}xSemaphoreGive(lock_);handled=requestId;
+          takeMutex(lock_,portMAX_DELAY);if(requestId==historyRequestId_){historyBusy_=false;historyFailed_=!ok;++historyRevision_;}giveMutex(lock_);handled=requestId;
         }
       }
       vTaskDelay(pdMS_TO_TICKS(250));
@@ -2615,14 +2648,14 @@ class App {
   }
   static void processSeismic(App& app,const SeismicMessage& message){
       ambient::Region region{};const auto generation=message.generation;
-      xSemaphoreTake(app.lock_,portMAX_DELAY);region=app.disaster_.region;xSemaphoreGive(app.lock_);
+      takeMutex(app.lock_,portMAX_DELAY);region=app.disaster_.region;giveMutex(app.lock_);
       auto live=disasterStorage<ambient::LiveSeismic>();if(!live){++app.seismicAllocFailed_;app.seismicGap_=true;app.requestSeismicRecovery();return;}
       const int64_t now=time(nullptr);if(!ambient::parseLiveSeismic(message.body,message.size,message.type,region,now,*live)){app.seismicGap_=true;app.requestSeismicRecovery();return;}
       if(live->tsunami){
         app.seismicUnknownAreas_.fetch_add(live->unknownAreas);app.seismicParserOverflow_.fetch_add(live->overflowAreas);
         app.seismicParserConflict_.fetch_add(live->conflicts);app.seismicParserDuplicate_.fetch_add(live->duplicateAreas);
       }
-      xSemaphoreTake(app.lock_,portMAX_DELAY);
+      takeMutex(app.lock_,portMAX_DELAY);
       if(app.eewEnabled_&&generation==app.ambientGeneration_&&message.socketGeneration==app.socketGeneration_){
         if(strcmp(region.revision,app.disaster_.region.revision))live->quake.localObserved=false;
         region=app.disaster_.region;
@@ -2650,11 +2683,13 @@ class App {
           }
         }
       }
-      xSemaphoreGive(app.lock_);
+      giveMutex(app.lock_);
   }
   static void seismicTask(void* context){
+    PX_DIAG(wdt::attach(resetdiag::TaskId::seismic));
     auto& app=*static_cast<App*>(context);SeismicMessage message{};
     for(;;){
+      PX_DIAG(wdt::stage(resetdiag::TaskId::seismic,20));
       const bool critical=xQueueReceive(app.criticalSeismicQueue_,&message,0)==pdTRUE;
       if(!critical&&xQueueReceive(app.seismicQueue_,&message,pdMS_TO_TICKS(20))!=pdTRUE)continue;
       if(message.generation==app.ambientGeneration_&&message.socketGeneration==app.socketGeneration_){processSeismic(app,message);++app.seismicProcessed_[seismicType(message.type)];}
@@ -2665,6 +2700,8 @@ class App {
   }
   static void receiveEew(void* context,const char* type,const char* id,const uint8_t* bytes,size_t size) {
     auto& app=*static_cast<App*>(context);
+    PX_TIME(WsParse);
+    PX_DIAG(app.resetDiagnostics_.sampleTaskRuntime(resetdiag::TaskId::ws); wdt::stage(resetdiag::TaskId::ws,42));
     const uint32_t received=millis(),socketGeneration=app.socketGeneration_.load();
     if(strcmp(type,"VXSE43")&&strcmp(type,"VXSE45")){
       app.requestSeismicRecovery();
@@ -2685,22 +2722,22 @@ class App {
     const int64_t now=time(nullptr);
     std::vector<std::string> codes;
     char regionRevision[160]{};
-    xSemaphoreTake(app.lock_,portMAX_DELAY);
+    takeMutex(app.lock_,portMAX_DELAY);
     const auto& r=app.disaster_.region; int64_t until=0;
     strlcpy(regionRevision,r.revision,sizeof(regionRevision));
     const uint32_t generation=app.ambientGeneration_;
     if (app.disaster_.hasRegion && r.meta.available && !strcmp(r.eew,"resolved") && ambient::isoEpoch(r.validUntil,until) && now<until)
       for(size_t i=0;i<r.eewCount;++i)codes.emplace_back(r.eewCode[i]);
-    xSemaphoreGive(app.lock_);
+    giveMutex(app.lock_);
     auto parsed=eew::parseTelegram(bytes,size,type,id,codes,now);
     if(!parsed.valid){++app.eewInvalid_;return;}
     auto& update=parsed.update;update.receivedMs=received;update.trusted=app.trusted_;update.hypocenter=parsed.hypocenter;
-    xSemaphoreTake(app.lock_,portMAX_DELAY);
+    takeMutex(app.lock_,portMAX_DELAY);
     if(app.eewEnabled_ && generation==app.ambientGeneration_&&socketGeneration==app.socketGeneration_){
       if(strcmp(regionRevision,app.disaster_.region.revision))update.target=eew::Target::Unknown;
       auto prefs=app.eewPrefs_;prefs.night=app.nightSchedule_;
       if(!update.cancel&&update.trusted&&eew::olderPersistedVersion(app.notificationLedger_,update.eventId.c_str(),update.kind,update.serial,update.reportEpoch,now)){
-        ++app.eewStale_;xSemaphoreGive(app.lock_);return;
+        ++app.eewStale_;giveMutex(app.lock_);return;
       }
       const auto decision=app.eewState_.apply(update,millis(),now,prefs);
       if(decision.code==eew::ApplyCode::Duplicate)++app.eewDuplicate_;
@@ -2722,7 +2759,7 @@ class App {
         }
       }
     }
-    xSemaphoreGive(app.lock_);
+    giveMutex(app.lock_);
   }
   void selectEewLocked(int64_t now,uint32_t mono,bool next=false){
     if(next)manualEewSelection_=true;
@@ -2748,15 +2785,18 @@ class App {
   }
   struct SocketHeartbeat { miruba::DmdataTransport* socket;SemaphoreHandle_t control; };
   static void socketHeartbeatTask(void* context){
+    PX_DIAG(wdt::attach(resetdiag::TaskId::heartbeat));
     auto& heartbeat=*static_cast<SocketHeartbeat*>(context);
     for(;;){
-      if(xSemaphoreTake(heartbeat.control,pdMS_TO_TICKS(50))==pdTRUE){
-        heartbeat.socket->poll(millis());xSemaphoreGive(heartbeat.control);
+      PX_DIAG(wdt::stage(resetdiag::TaskId::heartbeat,20));
+      if(takeMutex(heartbeat.control,pdMS_TO_TICKS(50))==pdTRUE){
+        { PX_TIME(WsPoll); heartbeat.socket->poll(millis()); }giveMutex(heartbeat.control);
       }
       vTaskDelay(pdMS_TO_TICKS(250));
     }
   }
   void eewNetwork() {
+    PX_DIAG(wdt::attach(resetdiag::TaskId::eew));
     miruba::DmdataTransport socket(this,receiveEew,eewConnection);
     auto* body=static_cast<uint8_t*>(heap_caps_malloc(32769,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));if(!body)return;
     SocketHeartbeat heartbeat{&socket,xSemaphoreCreateMutex()};
@@ -2764,17 +2804,18 @@ class App {
     const bool heartbeatTask=heartbeat.control&&xTaskCreatePinnedToCoreWithCaps(socketHeartbeatTask,"pixovue-ws-beat",6144,&heartbeat,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS;
     socketHeartbeatIndependent_=heartbeatTask;
     if(!heartbeatTask&&heartbeat.control){vSemaphoreDelete(heartbeat.control);heartbeat.control=nullptr;}
-    auto stopSocket=[&](){if(heartbeatTask)xSemaphoreTake(heartbeat.control,portMAX_DELAY);socket.stop();if(heartbeatTask)xSemaphoreGive(heartbeat.control);};
-    auto startSocket=[&](const char* ticket){if(heartbeatTask)xSemaphoreTake(heartbeat.control,portMAX_DELAY);const bool ok=socket.start(ticket,time(nullptr));if(heartbeatTask)xSemaphoreGive(heartbeat.control);return ok;};
+    auto stopSocket=[&](){if(heartbeatTask)takeMutex(heartbeat.control,portMAX_DELAY);{ PX_TIME(WsStop); socket.stop(); }if(heartbeatTask)giveMutex(heartbeat.control);};
+    auto startSocket=[&](const char* ticket){if(heartbeatTask)takeMutex(heartbeat.control,portMAX_DELAY);bool ok;{ PX_TIME(WsStart); ok=socket.start(ticket,time(nullptr)); }if(heartbeatTask)giveMutex(heartbeat.control);return ok;};
     AmbientEndpoint endpoint{};uint32_t generation=0,next=0,regionAt=0,failures=0,started=0,snapshotAt=0,snapshotQuietAt=0,regionFailures=0,snapshotFailures=0;
     bool connecting=false,eligibleBefore=false;
     for(;;){
+      PX_DIAG(wdt::stage(resetdiag::TaskId::eew,20));
       uint32_t now=millis();
       if(generation!=ambientGeneration_){
         // Initial configuration has no subscription to interrupt.
         if(connecting)eewGap_=true;
         stopSocket();connecting=false;eewConnected_=false;seismicGap_=true;requestSeismicRecovery();eewApiPriority_=false;refreshGalleryRequestCancel();
-        xSemaphoreTake(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;xSemaphoreGive(lock_);
+        takeMutex(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;giveMutex(lock_);
         next=regionAt=snapshotAt=now;failures=0;
       }
       bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
@@ -2804,28 +2845,28 @@ class App {
         if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();requestSeismicRecovery();seismicGap_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();requestSeismicRecovery();seismicGap_=true;++disasterRevision_;}}
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
           regionAt=millis()+std::max<uint32_t>({ok?240000u:30000u,backoff(result,regionFailures,240000),result.retryAfter*1000u});
         }
         if(!eewApiPriority_ && (seismicRequested_!=seismicApplied_||static_cast<int32_t>(now-snapshotQuietAt)>=0) && static_cast<int32_t>(now-snapshotAt)>=0){
           const uint32_t request=seismicRequested_.load();
           const uint32_t requiredEpoch=seismicRequiredEpoch_.load();
-          ambient::Region region{};xSemaphoreTake(lock_,portMAX_DELAY);region=disaster_.region;xSemaphoreGive(lock_);
+          ambient::Region region{};takeMutex(lock_,portMAX_DELAY);region=disaster_.region;giveMutex(lock_);
           auto result=fetchApiGated(endpoint.transportConfig(),"/v2/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
           if(!heartbeatTask)socket.poll(millis());
           const bool legacy=result.status==404;
           if(legacy)result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
           auto snapshot=disasterStorage<ambient::SeismicSnapshot>();
           bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeSeismic(body,result.length,time(nullptr),region,*snapshot);
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           if(ok&&snapshot->meta.available&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){
             seismic_=snapshot;++disasterRevision_;const bool merged=mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr),nullptr,nullptr,snapshot.get());
             if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){seismicApplied_=request;seismicAppliedAt_=millis();seismicGap_=seismicRequested_!=request;}else seismicGap_=true;
           }else {++seismicRecoveryFailed_;seismicGap_=true;}
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
           snapshotAt=millis()+std::max<uint32_t>({legacy?300000u:60000u,backoff(result,snapshotFailures,60000),result.retryAfter*1000u});
           snapshotQuietAt=millis()+300000;
@@ -2835,6 +2876,7 @@ class App {
     }
   }
   void disasterNetwork() {
+    PX_DIAG(wdt::attach(resetdiag::TaskId::alerts));
     constexpr size_t capacity = 32768;
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     auto* value = static_cast<ambient::WeatherAlerts*>(heap_caps_malloc(sizeof(ambient::WeatherAlerts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -2844,12 +2886,13 @@ class App {
     bool eligibleBefore = false, nightBefore = false;
     AmbientEndpoint endpoint{};
     for (;;) {
+      PX_DIAG(wdt::stage(resetdiag::TaskId::alerts,20));
       const uint32_t now = millis();
       if (generation != ambientGeneration_) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         endpoint = ambientEndpoint_;
         generation = ambientGeneration_;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         due = typhoonAt = now; failures = typhoonFailures = 0;
       }
       const bool night = night_;
@@ -2874,7 +2917,7 @@ class App {
             } else if (value->meta.stale && result.retryAfter) {
               interval = std::max<uint32_t>(60000u, std::min<uint32_t>(86400u, result.retryAfter) * 1000u);
             }
-            xSemaphoreTake(lock_, portMAX_DELAY);
+            takeMutex(lock_, portMAX_DELAY);
             if (generation == ambientGeneration_ && weatherAlertsEnabled_) {
               if (!value->meta.available) {
                 const bool areaUnknown = !strcmp(value->reason, "location_unavailable") || !strcmp(value->reason, "location_accuracy_unknown") ||
@@ -2885,15 +2928,15 @@ class App {
               } else ambient::reduceAlerts(disaster_, *value);
               ++disasterRevision_;
             }
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           } else result.error = miruba::FetchError::Protocol;
         }
         if (result.error != miruba::FetchError::None || result.status != 200) {
-          xSemaphoreTake(lock_, portMAX_DELAY);
+          takeMutex(lock_, portMAX_DELAY);
           if (generation == ambientGeneration_ && disaster_.hasAlerts) {
             disaster_.alerts.meta.stale = true; disaster_.interruptPending = false; ++disasterRevision_;
           }
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
         }
         due = millis() + backoff(result, failures, interval);
       }
@@ -2902,7 +2945,7 @@ class App {
         auto snapshot=disasterStorage<ambient::TyphoonSnapshot>();
         bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeTyphoons(body,result.length,time(nullptr),*snapshot);
         if(result.status==401||result.status==403)ambientAuthBlocked_=true;
-        if(ok){xSemaphoreTake(lock_,portMAX_DELAY);if(generation==ambientGeneration_&&weatherAlertsEnabled_){typhoons_=snapshot;++disasterRevision_;}xSemaphoreGive(lock_);}
+        if(ok){takeMutex(lock_,portMAX_DELAY);if(generation==ambientGeneration_&&weatherAlertsEnabled_){typhoons_=snapshot;++disasterRevision_;}giveMutex(lock_);}
         else result.error=miruba::FetchError::Protocol;
         typhoonAt=millis()+backoff(result,typhoonFailures,900000);
       }
@@ -2943,7 +2986,7 @@ class App {
     shared_.indoor = ambient::Indoor{};
   }
   void applyAmbientEndpoint(const AmbientEndpoint& candidate) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const bool changed = ambientEndpoint_.configured() &&
         (std::strcmp(ambientEndpoint_.origin,candidate.origin) || std::strcmp(ambientEndpoint_.token,candidate.token));
     if (changed) {
@@ -2965,7 +3008,7 @@ class App {
     ++disasterRevision_;
     ++ambientGeneration_;
     ++shared_.revision;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     dirty_ = true;
   }
   bool enabled(SceneId id) const {
@@ -2974,7 +3017,7 @@ class App {
     return false;
   }
   void applyConfig(const miruba::DeviceConfig& candidate) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     config_ = candidate;
     shared_.board.~Board();
     new (&shared_.board) tab5::Board{};
@@ -2984,7 +3027,7 @@ class App {
     ++shared_.revision;
     ++generation_;
     ++ambientGeneration_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     dirty_ = true;
   }
   const miruba::WifiCredential* savedWifi(const char* ssid) const {
@@ -3003,6 +3046,7 @@ class App {
 #endif
   }
   void serviceWifi() {
+    PX_TIME(Wifi);
     const auto work = wifiWork_.load();
     if (work == WifiWork::ScanReady || work == WifiWork::ScanFailed) {
       wifiUi_.scanning = false;
@@ -3167,12 +3211,12 @@ class App {
       } else if (!overflow_ && !strcmp(serialLine_, "OTASTATUS")) {
         const esp_app_desc_t* description = esp_app_get_description();
         ota::Offer offer{};
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         offer = otaOffer_;
         const auto result = otaStatus_;
         const auto progress = otaProgress_;
         const bool offered = otaOfferValid_;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         const esp_partition_t* running = esp_ota_get_running_partition();
         const char* slot = running && running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 ? "ota_0" :
                            running && running->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_1 ? "ota_1" : "unknown";
@@ -3190,9 +3234,9 @@ class App {
         platform_.serial().println("PIXOVUE OTA cancel=requested");
       } else if (!overflow_ && !strncmp(serialLine_, "OTAINSTALL ", 11)) {
         bool matches = false;
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         matches = otaOfferValid_ && !strcmp(serialLine_ + 11, otaOffer_.version);
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         const bool queued = matches && queueOtaAction(OtaAction::Install);
         platform_.serial().printf("PIXOVUE OTA install=%s\n", queued ? "confirmed-and-queued" : "version-mismatch-or-not-ready");
       } else if (!overflow_ && !strncmp(serialLine_, "OTAROLLBACK ", 12)) {
@@ -3240,6 +3284,30 @@ class App {
       }
       else if (!overflow_ && !strcmp(serialLine_, "RESETSTATUS")) {
         resetDiagnostics_.print(platform_.serial());
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+      } else if (!overflow_ && !strcmp(serialLine_,"TASKSTATUS")) {
+        resetDiagnostics_.printTasks(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_,"MEMSTATUS")) {
+        resetDiagnostics_.printMemory(platform_.serial());
+        wdt::printMemory(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_,"CRASHQUEUE")) {
+        resetDiagnostics_.printQueue(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_,"CRASHID")) {
+        resetDiagnostics_.deviceId(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_,"CRASHEXPORT")) {
+        auto* json=static_cast<char*>(heap_caps_malloc(4097,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        char id[48]{};
+        const size_t bytes=json?resetDiagnostics_.peekJson(json,4097,id,sizeof(id)):0;
+        for(size_t i=0;i<bytes;i+=512)
+          platform_.serial().printf("PIXOVUE EXPORT %u %.*s\n",unsigned(i),int(std::min<size_t>(512,bytes-i)),json+i);
+        platform_.serial().printf("PIXOVUE EXPORT bytes=%u\n",unsigned(bytes));
+        if(json)heap_caps_free(json);
+      } else if (!overflow_ && (!strcmp(serialLine_,"WDTSTATUS") || !strcmp(serialLine_,"LCDSTATUS"))) {
+        wdt::print(platform_.serial(),frameCount_);
+      } else if (!overflow_ && !strncmp(serialLine_,"WDTMETRICS ",11) &&
+                 serialLine_[11]>='0' && serialLine_[11]<='7' && !serialLine_[12]) {
+        wdt::printMetrics(platform_.serial(),serialLine_[11]-'0');
+#endif
       } else if (!overflow_ && !strcmp(serialLine_, "CRASHSTATUS")) {
         resetDiagnostics_.printCrash(platform_.serial());
       }
@@ -3247,7 +3315,7 @@ class App {
       else if (!overflow_ && !strncmp(serialLine_,"DISASTER ",9)) {disasterFixture(serialLine_+9);platform_.serial().printf("PIXOVUE SYNTHETIC DISASTER OK selected_eew=%u selected_disaster=%u\n",unsigned(eewDetail_),unsigned(disasterDetail_));}
 #endif
       else if (!overflow_ && !strcmp(serialLine_,"INFRASTATUS")) {
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         unsigned logoTargets=0,logoReady=0,pageTargets=0,pageReady=0;size_t payloadBytes=0;
         const size_t pageStart=infraOffset_.load();
         if(infraPublished_)for(size_t i=0;i<infraPublished_->serviceCount;++i){
@@ -3259,10 +3327,10 @@ class App {
         }
         for(const auto& entry:infraLogos_)if(entry.bytes)payloadBytes+=entry.size;
         platform_.serial().printf("PIXOVUE INFRA view=%u services=%u regions=%u events=%u page=%u http=%d no_response=%u mask=%x internal_largest=%lu logos=%u detail_ready=%u detail_failed=%u logo_targets=%u logo_ready=%u page_targets=%u page_ready=%u logo_downloads=%u logo_payload_bytes=%lu\n",unsigned(infraView_),unsigned(infraPublished_?infraPublished_->serviceCount:0),unsigned(infraPublished_?infraPublished_->regionCount:0),unsigned(infraPublished_?infraPublished_->eventCount:0),unsigned(pageStart/12+1),infraHttp_.load(),infraNoResponse_.load(),unsigned(ambientEnabledMask_.load()),(unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),unsigned(std::count_if(std::begin(infraLogos_),std::end(infraLogos_),[](auto const& entry){return bool(entry.bytes);})),unsigned(infraDetailReady_),unsigned(infraDetailFailed_),logoTargets,logoReady,pageTargets,pageReady,infraLogoDownloads_,static_cast<unsigned long>(payloadBytes));
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
       }
       else if (!overflow_ && !strcmp(serialLine_,"HEALTHSTATUS")) {
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         const auto snapshot=internetHealthPublished_;
         const auto detail=internetHealthDetail_;
         const auto* family=detail&&!strcmp(detail->code,internetHealthCountry_)?(internetHealthIpv6_?&detail->v6.region:&detail->v4.region):nullptr;
@@ -3270,10 +3338,10 @@ class App {
         const unsigned roots=family?unsigned(std::count_if(std::begin(family->roots),std::end(family->roots),[](const auto& root){return root.measurement!=0;})):0;
         platform_.serial().printf("PIXOVUE HEALTH enabled=%u countries=%u unavailable=%u stale=%u synthetic=%u selected=%s af=%u root=%u roots=%u quality=%u state=%u window_end=%lld fetched_at=%lld http=%d decoded=%u\n",
           unsigned(enabled(SceneId::InternetHealth)),unsigned(snapshot?snapshot->count:0),unsigned(!snapshot||snapshot->unavailable),unsigned(windowEnd&&time(nullptr)-windowEnd>1800),unsigned(snapshot&&snapshot->synthetic),internetHealthCountry_,internetHealthIpv6_?6u:4u,unsigned(internetHealthRoot_),roots,unsigned(family?family->quality:internet_health::Quality::Unknown),unsigned(family?family->state:internet_health::State::Unknown),static_cast<long long>(windowEnd),static_cast<long long>(snapshot?snapshot->fetchedAt:0),internetHealthHttp_.load(),unsigned(internetHealthDecoded_.load()));
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
       }
       else if(!overflow_&&!strcmp(serialLine_,"SPACEWEATHERSTATUS")){
-        xSemaphoreTake(lock_,portMAX_DELAY);const auto snapshot=spaceAlertsPublished_;const auto settings=settings_.spaceWeatherAlerts;xSemaphoreGive(lock_);
+        takeMutex(lock_,portMAX_DELAY);const auto snapshot=spaceAlertsPublished_;const auto settings=settings_.spaceWeatherAlerts;giveMutex(lock_);
         platform_.serial().printf("PIXOVUE SPACEWEATHER enabled=%u visual=%u sound=%u night_poll=%u http=%u decoded=%u revision=%lu coverage=%u synthetic=%u sources=%u active=%u recent=%u truncated=%u fetched=%lu failures=%lu\n",
           unsigned(settings.pollingEnabled),unsigned(settings.visualInterruptEnabled),unsigned(settings.soundEnabled),unsigned(settings.nightPolling),
           unsigned(spaceAlertsHttp_.load()),unsigned(spaceAlertsDecoded_.load()),static_cast<unsigned long>(snapshot?snapshot->revision:0),
@@ -3291,7 +3359,7 @@ class App {
         if(!strcmp(name,"LIST"))infraView_=infra::View::Services;
         else if(!strcmp(name,"WORLD"))infraView_=infra::View::World;
         else if(!strcmp(name,"AWS"))infraView_=infra::View::Aws;
-        else if(!strcmp(name,"DETAIL")){xSemaphoreTake(lock_,portMAX_DELAY);if(infraDetailPublished_)openInfraDetailLocked(infraDetailPublished_->event.id,infra::View::Services);xSemaphoreGive(lock_);}
+        else if(!strcmp(name,"DETAIL")){takeMutex(lock_,portMAX_DELAY);if(infraDetailPublished_)openInfraDetailLocked(infraDetailPublished_->event.id,infra::View::Services);giveMutex(lock_);}
         dirty_=true;platform_.serial().println("PIXOVUE INFRA OK");
       }
 #endif
@@ -3302,7 +3370,7 @@ class App {
             static_cast<unsigned long>(customWarningPlays_.load()), unsigned(chimeFailed_.load()));
       }
       else if (!overflow_ && !strcmp(serialLine_,"SEISMICSTATUS")) {
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         const auto snapshot=seismic_;const auto live=liveTsunami_;
         const size_t active=eewNotice_.activeCount;
         const auto tombs=std::count_if(eewState_.tombstones.begin(),eewState_.tombstones.end(),[](const auto& t){return t.used;});
@@ -3311,7 +3379,7 @@ class App {
         const int64_t report=eewNotice_.reportedAt;const uint32_t receive=eewNotice_.received;
         const unsigned ledgerRecords=notificationLedger_.count;
         const auto deliveryCounts=notificationState_.counts;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         unsigned activeAreas=0;if(live)for(size_t i=0;i<live->areaCount;++i)if(ambient::tsunamiSeverity(live->areas[i]))++activeAreas;
         platform_.serial().printf("PIXOVUE SEISMIC clock=%u subscribed=%u generation=%u attempt=%u retry_ms=%u first=%s latest=%s pong_ms=%u data_ms=%u ticket_http=%d eew_gap=%u heartbeat_task=%u\n",unsigned(trusted_.load()),unsigned(eewConnected_.load()),socketGeneration_.load(),socketAttempt_.load(),socketRetryMs_.load(),socketFirstFailure_.load(),socketLatestFailure_.load(),socketLastPong_.load(),socketLastData_.load(),eewTicketStatus_.load(),unsigned(eewGap_.load()),unsigned(socketHeartbeatIndependent_.load()));
         platform_.serial().printf("PIXOVUE EEW accepted=%u duplicate=%u stale=%u invalid=%u cancel=%u conflict=%u active=%u tombstones=%u overflow=%u selected=%08x report=%lld receive_ms=%u\n",eewAccepted_.load(),eewDuplicate_.load(),eewStale_.load(),eewInvalid_.load(),eewCancel_.load(),eewConflict_.load(),unsigned(active),unsigned(tombs),overflow,selected,static_cast<long long>(report),receive);
@@ -3338,11 +3406,11 @@ class App {
         const unsigned reason=eewReasonCode_.load();const char* reasonText=reason==1?"receiving":reason==2?"subscribing":reason==3?"disconnected":reason==4?"invalid-json":reason==5?"subscription-incomplete":reason==6?"pong-failed":reason==7?"transport-error":reason==8?"ticket-rejected":reason==9?"ticket-http-error":reason==10?"disabled":reason==11?"time-untrusted":reason==12?"endpoint-missing":reason==13?"auth-blocked":reason==14?"wifi-offline":reason==15?"server-closed":reason==16?"app-pong-timeout":"starting";
         platform_.serial().printf("PIXOVUE disaster_available=%u active=%u stale=%u detail=%u tab=%d eew=%s eew_reason=%s eew_http=%d eew_error=%u eew_detail=%u rendered=%s history_map=%u last_known=%u region_last_known=%u map_land_paths=%u map_observations=%u partial=%u fetched_at=%lld expires_at=%lld\n",unsigned(displayedAlerts_.meta.available),unsigned(displayedAlerts_.count),unsigned(!disasterFresh_),disasterDetail_,disasterTab_,eewConnected_?"connected":"offline",reasonText,eewTicketStatus_.load(),unsigned(eewTicketError_.load()),unsigned(eewDetail_),renderedView_,unsigned(historyMap_),unsigned(displayedAlerts_.lastKnown),unsigned(displayedRegion_.lastKnown),landPaths,observationCount,unsigned(displayedAlerts_.meta.partial),static_cast<long long>(displayedAlerts_.meta.fetchedAt),static_cast<long long>(displayedAlerts_.meta.expiresAt));
       } else if (!overflow_ && !strcmp(serialLine_, "MAPSTATUS")) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
         const auto bytes = ready ? shared_.journeyMapSize : 0;
         const auto points = shared_.journey.pointCount;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         platform_.serial().printf("PIXOVUE MAP ready=%d bytes=%lu points=%lu\n", ready,
                                   (unsigned long)bytes, (unsigned long)points);
       } else if (!overflow_ && !strcmp(serialLine_, "SCENESTATUS")) {
@@ -3350,7 +3418,7 @@ class App {
         const std::string hour = localDate(now) + "T" + clockText(now);
         const auto date = localDate(now);
         unsigned hourly = 0, daily = 0, markets = 0, charts = 0, history = 0, trafficRoutes = 0;
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         for (unsigned i = 0; i < shared_.weather.hourlyCount; ++i) hourly += hour <= shared_.weather.hourly[i].time;
         for (unsigned i = 0; i < shared_.weather.dailyCount; ++i) daily += date <= shared_.weather.daily[i].date;
         for (unsigned i = 0; i < shared_.board.quoteCount; ++i) {
@@ -3378,7 +3446,7 @@ class App {
         const size_t galleryNextJpegBytes=galleryNextJpeg_.bytes?galleryNextJpeg_.size:0;
         const bool matching=earth&&earthImage_&&earth->satellite.assetId[0]&&!strcmp(earth->satellite.assetId,earthImageId_);
         const size_t imageBytes=matching?earthImageSize_:0;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         platform_.serial().printf("PIXOVUE EARTH satellite=%u day_night=%u image_bytes=%u\n",
           unsigned(enabled(SceneId::Satellite)),unsigned(enabled(SceneId::DayNight)),unsigned(imageBytes));
         platform_.serial().printf("PIXOVUE SCENES hourly=%u daily=%u markets=%u charts=%u indoor=%d history=%u news=%u traffic_enabled=%d routes=%u\n",
@@ -3394,20 +3462,20 @@ class App {
           static_cast<unsigned>(galleryNextImageBytes),static_cast<unsigned>(galleryNextJpegBytes),galleryFetches_.load(),
           galleryImageDecodes_.load(),galleryNextCacheHits_.load(),galleryFailures_.load());
       } else if (!overflow_ && !strcmp(serialLine_, "DAILYSTATUS")) {
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         const auto rail=railwayPublished_;const auto fuel=fuelPricesPublished_;const auto living=costOfLivingPublished_;const auto outdoor=outdoorPublished_;
         unsigned cpiYoy=0;
         if(living){for(size_t i=0;i<living->cpiSeriesCount;++i)cpiYoy+=living->cpiSeries[i].yearOverYearValid;}
         platform_.serial().printf("PIXOVUE DAILY transit=%u transit_at=%lld coverage=%u national_events=%u region_routes=%u region_page=%u/%u favorites=%u registry=%u fuel=%u fuel_at=%lld products=%u comparison=%u history=%u cost=%u cost_at=%lld cards=%u cpi=%u cpi_history=%u cpi_yoy=%u selected_history=%u outdoor=%u outdoor_at=%lld hours=%u uv_days=%u wbgt=%u alert=%u query_revision=%lu rail_page=%lu\n",
           unsigned(enabled(SceneId::Transit)),static_cast<long long>(rail?rail->meta.fetchedAt:0),unsigned(rail?rail->coverageCount:0),unsigned(rail?rail->nationwideCount:0),unsigned(rail?rail->region.routeCount:0),unsigned(rail?rail->region.page+1:0),unsigned(rail?rail->region.pageCount:0),unsigned(rail?rail->favoriteRouteCount:0),unsigned(rail&&rail->staticRegistry.available),
           unsigned(enabled(SceneId::FuelPrices)),static_cast<long long>(fuel?fuel->meta.fetchedAt:0),unsigned(fuel?fuel->productCount:0),unsigned(fuel?fuel->comparisonCount:0),unsigned(fuel?fuel->historyCount:0),unsigned(enabled(SceneId::CostOfLiving)),static_cast<long long>(living?living->meta.fetchedAt:0),unsigned(living?living->cardCount:0),unsigned(living?living->cpiSeriesCount:0),unsigned(living?living->cpiHistoryCount:0),cpiYoy,unsigned(living?living->selectedSeries.count:0),unsigned(enabled(SceneId::OutdoorConditions)),static_cast<long long>(outdoor?outdoor->meta.fetchedAt:0),unsigned(outdoor?outdoor->weather.hourCount:0),unsigned(outdoor?outdoor->weather.dailyUvMaxCount:0),unsigned(outdoor&&outdoor->wbgtObserved.valueValid),unsigned(outdoor&&outdoor->alert.level[0]),static_cast<unsigned long>(dailyQueryRevision_.load()),static_cast<unsigned long>(dailyRailServerPage_.load()));
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
       } else if (!overflow_ && !strcmp(serialLine_, "TRAFFICSTATUS")) {
-        xSemaphoreTake(lock_, portMAX_DELAY);
+        takeMutex(lock_, portMAX_DELAY);
         const bool nearby = !strcmp(shared_.restrictions.common.profileId, "nearby");
         const unsigned nearbyCount = shared_.restrictions.roadCount;
         const bool counts = shared_.restrictions.hasCounts;
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         platform_.serial().printf("PIXOVUE TRAFFIC profiles_http=%d routes_http=%d incidents_http=%d nearby=%d nearby_roads=%u counts=%d\n",
             0, 0, trafficIncidentsHttp_.load(), nearby, nearbyCount, counts);
       } else if (!overflow_ && !strcmp(serialLine_, "COSTSTATUS")) {
@@ -3541,9 +3609,9 @@ class App {
     } else lastNewsId_[0] = 0;
   }
   void changeNews(time_t now) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     selectNewsLocked(now);
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   void availability(time_t now) {
     std::fill(std::begin(available_), std::end(available_), false);
@@ -3565,7 +3633,7 @@ class App {
     return;
 #endif
     if (!trusted_) return;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     available_[static_cast<unsigned>(SceneId::Infra)] = enabled(SceneId::Infra);
     available_[static_cast<unsigned>(SceneId::InfraWorld)] = bool(infraPublished_);
     const bool expired=infraLastGood_&&millis()-infraLastGood_>120000;
@@ -3618,9 +3686,10 @@ class App {
         notExpired(spaceWeatherPublished_->meta.fetchedAt, now, 86400) &&
         (spaceWeatherPublished_->kp.valid || spaceWeatherPublished_->xrayValid || spaceWeatherPublished_->solarWindValid ||
          spaceWeatherPublished_->magneticBtValid || spaceWeatherPublished_->magneticBzValid || spaceWeatherPublished_->auroraValid);
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   SmartRotationInput smartRotationInput(time_t now,uint32_t monotonic) {
+    PX_TIME(Smart);
     SmartRotationInput input{};
     const auto& config = settings_.smartRotation;
     if (!config.enabled) {smartEvaluatedAt_=0;return input;}
@@ -3631,7 +3700,7 @@ class App {
       input=smartCachedInput_;input.suppressed|=uiSuppressed;return input;
     }
     smartEvaluatedAt_=monotonic;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     input.suppressed = uiSuppressed || seismicInterrupt_;
     const auto revision = [](const char* text) {
       uint32_t hash = 2166136261u;
@@ -3826,11 +3895,12 @@ class App {
       }
     }
     weightProfile(input,activeProfile(config,stamp,profileMotion_.moving,controller_.scheduledNight()),stamp,config);
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     smartCachedInput_=input;
     return input;
   }
   Data snapshot(time_t now) {
+    PX_TIME(Snapshot);
     Data d;
 #ifdef PIXOVUE_FIXTURE
     d = fixtureData();
@@ -3852,7 +3922,7 @@ class App {
 #ifdef PIXOVUE_FIXTURE
     return d;
 #endif
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const auto& b = shared_.board;
     const auto& tr = shared_.traffic;
     const auto scene = controller_.scene();
@@ -4034,7 +4104,7 @@ class App {
         else trafficRateLimited_ = false;
       }
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     const auto epoch = trusted_ ? now : 0;
     if (weatherFrame) home::populateWeather(d,weatherFrame_,weatherMeta,epoch,weatherAllowed);
     if (scene == SceneId::Indoor && available_[4]) {
@@ -4045,9 +4115,9 @@ class App {
         legacySiteLocality_=weatherFrame_.location;
       if (std::isfinite(d.indoorOutdoorDelta) && weatherFrame_.siteId[0] &&
           !settings_.daily.indoorSiteId[0] && !settingsOpen_) {
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         std::memcpy(settings_.daily.indoorSiteId,weatherFrame_.siteId,sizeof(weatherFrame_.siteId));
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         legacySiteLocality_.clear();
         saveSiteBinding_=true;
       }
@@ -4055,7 +4125,7 @@ class App {
     return d;
   }
   void changeMarket() {
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     const auto& board = shared_.board;
     const unsigned total = board.quoteCount + shared_.favorites.count;
     if (total) {
@@ -4071,15 +4141,15 @@ class App {
           break;
       }
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
   }
   void drawOtaInstallScreen(uint32_t now) {
     ota::Offer offer{};
     ota::Progress progress{};
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     offer = otaOffer_;
     progress = otaProgress_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     const unsigned percent = progress.total ? std::min<uint64_t>(100, uint64_t(progress.received) * 100 / progress.total) : 0;
     const bool first = !otaScreenDrawn_;
     const bool stageChanged = progress.stage != otaScreenStage_;
@@ -4122,9 +4192,9 @@ class App {
     v2::RotationView view;
     view.enabled=cfg.enabled&&cfg.profilesEnabled;
     view.automatic=cfg.automatic;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const bool moving=profileMotion_.moving;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     const bool manual=stamp&&cfg.untilEpoch>stamp&&cfg.profile!=SmartProfile::Automatic;
     view.profile=manual?cfg.profile:activeProfile(cfg,stamp,moving,controller_.scheduledNight());
     if(manual)view.until=clockText(cfg.untilEpoch);
@@ -4172,12 +4242,12 @@ class App {
       ota::Progress progress{};
       ota::Status status{};
       bool offerValid = false;
-      xSemaphoreTake(lock_, portMAX_DELAY);
+      takeMutex(lock_, portMAX_DELAY);
       offered = otaOffer_;
       progress = otaProgress_;
       status = otaStatus_;
       offerValid = otaOfferValid_;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       const esp_app_desc_t* running = esp_app_get_description();
       if(!ota::previousSlotVersion(otaPreviousVersion_))otaPreviousVersion_[0]=0;
       settings_style::updatePage(c,{running?running->version:"unknown",int(platform_.colorBits()),
@@ -4186,9 +4256,9 @@ class App {
         otaBusy_.load()&&progress.stage==ota::Stage::Downloading,otaPreviousVersion_,otaConfirmOpen_,otaRollbackConfirmOpen_});
     }
     else {
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       const std::string status=shared_.status;
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       settings_style::content(c,settingsPage_,draft_,available_,{
         chimeFailed_,bool(customWarningSamples_.load()),bool(eewEnabled_),bool(eewConnected_),
         int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight(),bool(eewGap_.load()),eewReasonCode_==2});
@@ -4213,7 +4283,7 @@ class App {
     if (footerAction>=0) {
       if (footerAction==0) {
         if (settingsStore_.save(draft_)) {
-          xSemaphoreTake(lock_,portMAX_DELAY);const bool galleryChanged=memcmp(&settings_.gallery,&draft_.gallery,sizeof(settings_.gallery))!=0;settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;xSemaphoreGive(lock_);++dailyQueryRevision_;
+          takeMutex(lock_,portMAX_DELAY);const bool galleryChanged=memcmp(&settings_.gallery,&draft_.gallery,sizeof(settings_.gallery))!=0;settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;giveMutex(lock_);++dailyQueryRevision_;
           if(galleryChanged)++gallerySettingsRevision_;
           controller_.apply(settings_);
           refreshSceneSettings();
@@ -4255,9 +4325,9 @@ class App {
       if (otaAction_.load()==OtaAction::None) {
         if (home::update::check.contains(x,y)) queueOtaAction(OtaAction::Check);
         else if (home::update::install.contains(x,y)) {
-          xSemaphoreTake(lock_, portMAX_DELAY);
+          takeMutex(lock_, portMAX_DELAY);
           const bool offerValid = otaOfferValid_;
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           if (offerValid) otaConfirmOpen_ = true;
         }
         else if (home::update::rollback.contains(x,y) && otaPreviousVersion_[0]) otaRollbackConfirmOpen_ = true;
@@ -4430,7 +4500,7 @@ class App {
       dirty_ = true;
     }
     if(displayedEewGap_!=eewGap_||displayedSeismicGap_!=seismicGap_){displayedEewGap_=eewGap_;displayedSeismicGap_=seismicGap_;dirty_=true;}
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     if (displayedDisasterRevision_ != disasterRevision_) {
       displayedAlerts_ = disaster_.alerts;
       displayedRegion_=disaster_.region;
@@ -4456,7 +4526,7 @@ class App {
     bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || touchDown_;
     if (!ui && disaster_.interruptPending) { interrupt = true; disaster_.interruptPending = false; }
     if(!ui&&seismicInterrupt_){seismicInterrupt_=false;if(disasterDetail_&&disasterTab_==2&&historyMap_&&seismicTab_==2)historyNew_=true;else seismicTab=seismicTab_;}
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     const bool fresh = trusted_ && displayedAlerts_.meta.available && !displayedAlerts_.meta.stale &&
                        epoch <= displayedAlerts_.meta.expiresAt && epoch >= displayedAlerts_.meta.fetchedAt;
     const auto& snapshot = displayedSeismic_;
@@ -4681,11 +4751,11 @@ class App {
     return minute < 360 || minute >= 1200 ? 3 : minute < 600 ? 0 : minute < 1020 ? 1 : 2;
   }
   bool handleServiceTap(SceneId scene,int x,int y,uint32_t now){
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const auto own=myInfraPublished_;
     const auto elevation=elevationPublished_;
     const bool sameRows=drawnServiceRevision_==serviceRevision_.load();
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     // Resolve a tap against the same row order and expiry cutoffs that were
     // rendered. A publication between touch-down and release requires a repaint.
     if(!sameRows&&scene==SceneId::MyInfra)return true;
@@ -4706,13 +4776,13 @@ class App {
     return true;
   }
   void drawService(DisplayCanvas& c,SceneId scene,const Data& data,int64_t stamp){
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const auto journey=journeyPublished_;
     const auto cost=costPublished_;
     const auto own=myInfraPublished_;
     const auto altitude=elevationPublished_;
     drawnServiceRevision_=serviceRevision_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&
         (data.daylightKnown?!data.daylight:data.minuteOfDay<360||data.minuteOfDay>=1200));
     home::background(c,scene==SceneId::Journey?home::Tone::Green:home::Tone::Blue,dark);
@@ -4738,7 +4808,7 @@ class App {
     // Check exact expiry boundaries without allocating a display snapshot each second.
     std::shared_ptr<const scenedata::AirQuality> air;
     std::shared_ptr<const dailydata::OutdoorConditions> outdoor;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     uint64_t key=0;
     std::shared_ptr<const home_services::MyInfraV2> own;
     if(home::usesServiceLayout(scene)){
@@ -4767,7 +4837,7 @@ class App {
       // The six-hour chart follows the rolling sample buckets.
       if (scene==SceneId::Indoor) key|=uint64_t((now/60)%60)<<48;
     }
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(own){
       if(now>=own->meta.expiresAt)key|=1ULL<<32;
       for(size_t i=0;i<own->serviceCount;++i){
@@ -4781,6 +4851,7 @@ class App {
     return key ^ (uint64_t(ambientAuthBlocked_.load())<<63);
   }
   uint64_t fingerprint(SceneId scene, const Data& d, uint32_t monitorRevision, int64_t monitorBucket) const {
+    PX_TIME(Fingerprint);
     uint64_t h = 1469598103934665603ULL;
     auto byte = [&](uint8_t v) { h = (h ^ v) * 1099511628211ULL; };
     auto str = [&](const std::string& t) {
@@ -4989,6 +5060,7 @@ class App {
   void recordFrame(uint64_t start, uint32_t now) {
     const auto ended = esp_timer_get_time();
     frameMicros_ = ended - start;
+    PX_DIAG(wdt::finish(wdt::Frame,uint32_t(start)));
     if (pendingTouchMicros_) {
       touchResponseMicros_ = ended - pendingTouchMicros_;
       pendingTouchMicros_ = 0;
@@ -5049,9 +5121,15 @@ class App {
 
  public:
   void begin() {
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    wdt::begin(resetDiagnostics_);
+    active_=this;
+#endif
     ready_ = platform_.begin();
     if (!ready_) return;
+#if !defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
     resetDiagnostics_.begin(platform_.serial());
+#endif
     platform_.setBrightness(13);
     settings_ = settingsStore_.load();
     galleryLibraryStore_.load(galleryLibrary_);
@@ -5084,7 +5162,7 @@ class App {
     previewQueue_ = xQueueCreate(4, sizeof(AudioCommand));
     if (!chimeQueue_ || !alarmQueue_ || !previewQueue_ || xTaskCreatePinnedToCore(chimeTask, "pixovue-chime", 32768, this, 1, nullptr, tskNO_AFFINITY) != pdPASS)
       chimeFailed_ = true;
-    active_ = this;
+    if (!active_) active_ = this;
     sntp_set_time_sync_notification_cb(onTime);
     platform_.beginWireless();
     wifiUi_.setScreen(tab5::d1001Screen, false);
@@ -5132,12 +5210,12 @@ class App {
     platform_.serial().println("PIXOVUE READY 2");
   }
   void reviewSpaceHome(int64_t epoch,uint32_t now) {
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     const auto observations=spaceWeatherPublished_;
     const auto alerts=spaceAlertsPublished_;
     const bool enabled=settings_.spaceWeatherAlerts.pollingEnabled;
     const bool decoded=spaceAlertsDecoded_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     static const scenedata::SpaceWeather empty{};
     const auto coverage=!enabled?spacealert::Coverage::Disabled:
         (decoded&&alerts)?alerts->coverage:spacealert::Coverage::Unknown;
@@ -5170,8 +5248,13 @@ class App {
 
   void tick(uint32_t now) {
     if (!ready_) return;
+    PX_DIAG(resetDiagnostics_.sampleTaskRuntime(resetdiag::TaskId::loop));
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 8);
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+    if (!wdt::sampling && now - resetSampleAt_ >= 1000) {
+#else
     if (now - resetSampleAt_ >= 1000) {
+#endif
       resetSampleAt_ = now;
       resetDiagnostics_.sampleHeap();
     }
@@ -5180,13 +5263,14 @@ class App {
     if (restartAt && static_cast<int32_t>(now - restartAt) >= 0) {
       // The audio task owns the flash checkpoint. Wait for a consistent image
       // before a planned reboot, including changes made while downloading OTA.
-      if(ledgerVersion_==ledgerSaved_)ESP.restart();
+      if(ledgerVersion_==ledgerSaved_){ PX_DIAG(resetDiagnostics_.markPlannedRestart(1)); ESP.restart(); }
       else if(now-restartAt>5000){otaRestartAt_=0;otaInstallScreen_=false;otaBusy_=false;otaSetResult(ota::Status::UpdateError);status("防災通知台帳の保存に失敗");}
     }
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 9);
     serviceWifi();
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 10);
     const time_t epoch = time(nullptr);
+    PX_DIAG(wdt::utc=trusted_?uint32_t(epoch):0);
     struct tm t{};
     localtime_r(&epoch, &t);
     int minute = t.tm_hour * 60 + t.tm_min;
@@ -5194,8 +5278,9 @@ class App {
     const SmartRotationInput smartInput = smartRotationInput(epoch,now);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 11);
     const bool galleryDetailVisible=controller_.scene()==SceneId::Gallery&&galleryDetailOpen_;
+    { PX_TIME(Controller);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
-                     settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active||galleryDetailVisible);
+                     settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active||galleryDetailVisible); }
     if (otaBootVerificationPending_ && !otaBootVerified_) {
       if (otaBootStableTicks_ < UINT16_MAX) ++otaBootStableTicks_;
       if (static_cast<int32_t>(now - otaBootVerifyAt_) >= 0 && otaBootStableTicks_ >= 30) {
@@ -5245,7 +5330,7 @@ class App {
       dirty_ = true;
     }
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
-    const auto touch = platform_.touch();
+    const auto touch = [&] { PX_TIME(Touch); return platform_.touch(); }();
     const bool transitFavoriteEdit=controller_.scene()==SceneId::Transit&&dailyRailUi_.view==2;
     const bool detailTimeoutSuppressed = settingsOpen_ || diagnosticOpen_ ||
         wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_ ||
@@ -5292,8 +5377,8 @@ class App {
           touchEewGenerationAtDown_!=eewGeneration_.load()||touchBannerAtDown_!=disasterBanner_||
           touchEewDetailAtDown_!=eewDetail_||touchDisasterDetailAtDown_!=disasterDetail_;
       if (touchCancelled_||contextChanged) { clockTapCandidate_ = false; return; }
-      bool spaceVisualShown=false;xSemaphoreTake(lock_,portMAX_DELAY);spaceVisualShown=spaceAlertsVisualPending_&&spaceAlertsVisualShown_;xSemaphoreGive(lock_);
-      if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252;if(closeTap){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;xSemaphoreGive(lock_);dirty_=true;}clockTapCandidate_=false;return;}
+      bool spaceVisualShown=false;takeMutex(lock_,portMAX_DELAY);spaceVisualShown=spaceAlertsVisualPending_&&spaceAlertsVisualShown_;giveMutex(lock_);
+      if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252;if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
       const bool clockShortcutScene = touchScene != SceneId::Clock;
@@ -5331,9 +5416,9 @@ class App {
       }
       if(eewDetail_){
         if(touch.y>=682&&touch.y<776&&touch.x>=40&&touch.x<760){
-          xSemaphoreTake(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;giveMutex(lock_);
         }else if(touch.y>=682&&touch.y<776&&touch.x>=780&&touch.x<988&&displayedEew_.activeCount>1){
-          xSemaphoreTake(lock_,portMAX_DELAY);selectEewLocked(time(nullptr),now,true);xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);selectEewLocked(time(nullptr),now,true);giveMutex(lock_);
         }else if(touch.y>=682&&touch.y<776&&touch.x>=1008&&touch.x<1240){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && touchTravel_ < 24 && now - downAt_ < 800 &&
@@ -5359,23 +5444,23 @@ class App {
             :home::detailRegionAt(touchScene,touch.x,touch.y);
         bool homeTargetValid=true;
         if(homeRegion>0&&touchScene==SceneId::FuelPrices){
-          std::shared_ptr<const dailydata::FuelPrices> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;xSemaphoreGive(lock_);
+          std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
           const int product=daily_render::fuelHomeProductAt(dailyFuelUi_,homeRegion-1);const auto* item=snapshot&&product>=0?(homeRegion==1?daily_render::fuelProduct(snapshot->national,snapshot->nationalCount,product):daily_render::fuelProduct(snapshot->products,snapshot->productCount,product)):nullptr;
           homeTargetValid=item&&item->valueValid;if(homeTargetValid){
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             dailyFuelUi_.product=product;
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
         }else if(homeRegion>0&&touchScene==SceneId::Transit){
-          std::shared_ptr<const dailydata::Railway> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=railwayPublished_;xSemaphoreGive(lock_);
+          std::shared_ptr<const dailydata::Railway> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=railwayPublished_;giveMutex(lock_);
           const int selected=snapshot?daily_render::railHomeRouteAt(*snapshot,dailyRailUi_,homeRegion-1):-1;homeTargetValid=selected>=0;if(homeTargetValid){
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             dailyRailUi_.selected=selected;
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
         }else if(homeRegion>=0&&touchScene==SceneId::CostOfLiving){
           std::shared_ptr<const dailydata::CostOfLiving> snapshot;
-          xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;giveMutex(lock_);
           const int selected=!snapshot?-1:homeRegion==0?daily_render::costHomeCpiSeriesIndex(*snapshot):
             daily_render::costHomeSeriesAt(dailyCostUi_,homeRegion-1,snapshot->cardCount);
           homeTargetValid=homeRegion==0||selected>=0;
@@ -5394,11 +5479,11 @@ class App {
           }
         }
         else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){homeTargetValid=scenerender::setSpaceDetail(spaceUi_,spaceTarget);}
-        else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=earthPublished_;xSemaphoreGive(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
+        else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=earthPublished_;giveMutex(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
         else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
           if(touchScene==SceneId::Infra||touchScene==SceneId::InfraWorld){
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             infraView_=touchScene==SceneId::Infra?infra::View::Services:infra::View::World;
             if(touchScene==SceneId::InfraWorld){
               infraCountry_[0]=0;
@@ -5413,7 +5498,7 @@ class App {
                 else if(!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
               }
             }
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
           dirty_ = true;
         } else if(homeRegion>=0 && touchScene!=SceneId::OutdoorConditions && touchScene!=SceneId::AirQuality) {
@@ -5432,10 +5517,10 @@ class App {
           const int worldCard=infra::worldCardAt(touch.x,touch.y);
           if(worldCard>=0){
             const size_t index=infraWorldOffset_+size_t(worldCard);
-            xSemaphoreTake(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
+            takeMutex(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
             const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
             if(index<count)openInfraDetailLocked(rows[index].event->id,infra::View::World);
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }else if(touch.y<platform_.display().height()-100){
             const char* code=infra_world::countryAt(touch.x,touch.y,infra::worldMapX,96,824,platform_.display().height()-192);
             if(code){if(!strcmp(infraCountry_,code))infraCountry_[0]=0;else strlcpy(infraCountry_,code,sizeof(infraCountry_));infraWorldOffset_=0;infraWorldPageAt_=now;}
@@ -5444,16 +5529,16 @@ class App {
         }
         else if(infraView_==infra::View::Services){
           if(touch.x>=948&&touch.y>=704&&touch.y<755){
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             const size_t count=infraPublished_?infraPublished_->serviceCount:0;
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
             infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
           }else if(infra::awsLink.contains(touch.x,touch.y)){
             infraAwsOffset_=0;
             infraView_=infra::View::Aws;
           }else if(const int card=infra::serviceCardAt(touch.x,touch.y);card>=0){
             const size_t i=infraOffset_+size_t(card);
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             if(infraPublished_&&i<infraPublished_->serviceCount){
               const auto& service=infraPublished_->services[i];
               if(!strcmp(service.id,"aws")){
@@ -5461,12 +5546,12 @@ class App {
                 infraView_=infra::View::Aws;
               }else if(service.eventId[0])openInfraDetailLocked(service.eventId,infra::View::Services);
             }
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
           }
           dirty_=true;
         }
         else if(infraView_==infra::View::Aws){
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
           if(infraAwsOffset_>=count)infraAwsOffset_=0;
           size_t selected=count;
@@ -5480,17 +5565,17 @@ class App {
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
             openInfraDetailLocked(infraPublished_->regions[selected].eventId,infra::View::Aws);
           }
-          xSemaphoreGive(lock_);dirty_=true;
+          giveMutex(lock_);dirty_=true;
         }
         else {
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           if(infra::returnLink.contains(touch.x,touch.y)){
             infraView_=infraPreviousView_;infraWorldPageAt_=now;closeInfraDetailLocked();dirty_=true;
           }else if(touch.y>=704&&touch.x>=1000&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
             strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
             ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
           }
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
         }
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
@@ -5499,33 +5584,33 @@ class App {
                   controller_.scene()==SceneId::CostOfLiving||controller_.scene()==SceneId::OutdoorConditions)){
         const SceneId scene=controller_.scene();bool handled=false;
         if(scene==SceneId::Transit){
-          std::shared_ptr<const dailydata::Railway> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=railwayPublished_;xSemaphoreGive(lock_);
+          std::shared_ptr<const dailydata::Railway> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=railwayPublished_;giveMutex(lock_);
           static const dailydata::Railway empty{};const int oldView=dailyRailUi_.view,oldPage=dailyRailUi_.page;
-          xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchRailway(snapshot?*snapshot:empty,dailyRailUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);handled=daily_render::touchRailway(snapshot?*snapshot:empty,dailyRailUi_,touch.x,touch.y);giveMutex(lock_);
           if(handled){
             if(oldView!=dailyRailUi_.view&&dailyRailUi_.view==1)dailyRailUi_.page=0;
             if(dailyRailUi_.view==1&&(dailyRailUi_.page!=oldPage||oldView!=1)){dailyRailServerPage_=static_cast<uint32_t>(dailyRailUi_.page);++dailyQueryRevision_;}
-            if(dailyRailUi_.favoriteToggle){dailyRailUi_.favoriteToggle=false;DailyMonitorSettings before{};xSemaphoreTake(lock_,portMAX_DELAY);before=settings_.daily;auto& d=settings_.daily;
+            if(dailyRailUi_.favoriteToggle){dailyRailUi_.favoriteToggle=false;DailyMonitorSettings before{};takeMutex(lock_,portMAX_DELAY);before=settings_.daily;auto& d=settings_.daily;
               const dailydata::RailRoute* route=nullptr;if(dailyRailUi_.view==1&&snapshot&&dailyRailUi_.selected>=0&&dailyRailUi_.selected<snapshot->region.routeCount)route=&snapshot->region.routes[dailyRailUi_.selected];
               else if(dailyRailUi_.view==2&&snapshot&&dailyRailUi_.selected>=0&&dailyRailUi_.selected<snapshot->favoriteRouteCount)route=&snapshot->favoriteRoutes[dailyRailUi_.selected];
               if(route){size_t found=d.favoriteRouteCount;for(size_t i=0;i<d.favoriteRouteCount;++i)if(!strcmp(d.favoriteRouteIds[i],route->canonicalRouteId)){found=i;break;}
                 if(found<d.favoriteRouteCount){for(size_t i=found+1;i<d.favoriteRouteCount;++i)strlcpy(d.favoriteRouteIds[i-1],d.favoriteRouteIds[i],sizeof(d.favoriteRouteIds[0]));d.favoriteRouteIds[--d.favoriteRouteCount][0]=0;}
                 else if(d.favoriteRouteCount<8)strlcpy(d.favoriteRouteIds[d.favoriteRouteCount++],route->canonicalRouteId,sizeof(d.favoriteRouteIds[0]));}
-              xSemaphoreGive(lock_);if(route){if(persistDailySettings(before))++dailyQueryRevision_;else editNotice_="お気に入りを保存できません";}
+              giveMutex(lock_);if(route){if(persistDailySettings(before))++dailyQueryRevision_;else editNotice_="お気に入りを保存できません";}
             }
           }
         }else if(scene==SceneId::FuelPrices){
-          std::shared_ptr<const dailydata::FuelPrices> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;xSemaphoreGive(lock_);
-          xSemaphoreTake(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=daily_render::touchFuel(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);xSemaphoreGive(lock_);
-          if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};xSemaphoreTake(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);xSemaphoreGive(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
+          std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
+          takeMutex(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=daily_render::touchFuel(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);giveMutex(lock_);
+          if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};takeMutex(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);giveMutex(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
         }else if(scene==SceneId::CostOfLiving){
-          std::shared_ptr<const dailydata::CostOfLiving> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;xSemaphoreGive(lock_);
+          std::shared_ptr<const dailydata::CostOfLiving> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;giveMutex(lock_);
           static const dailydata::CostOfLiving empty{};
           int previousView=0;
-          xSemaphoreTake(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);giveMutex(lock_);
           if(handled&&daily_render::costCpiNeedsRefresh(previousView,dailyCostUi_.view,snapshot?snapshot->cpiSeriesCount:0))++dailyQueryRevision_;
           if(handled&&dailyCostUi_.view!=0)selectCostHistory(snapshot.get());
-        }else{xSemaphoreTake(lock_,portMAX_DELAY);handled=daily_render::touchOutdoor(dailyOutdoorUi_,touch.x,touch.y);xSemaphoreGive(lock_);}
+        }else{takeMutex(lock_,portMAX_DELAY);handled=daily_render::touchOutdoor(dailyOutdoorUi_,touch.x,touch.y);giveMutex(lock_);}
         if(handled)homeDetail_.touch(now);
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
@@ -5534,7 +5619,7 @@ class App {
                  (controller_.scene() == SceneId::Earth || controller_.scene() == SceneId::AirQuality ||
                   controller_.scene() == SceneId::SpaceWeather)) {
         bool handled = false;
-        if (controller_.scene() == SceneId::Earth) { static const scenedata::Earth empty{}; xSemaphoreTake(lock_,portMAX_DELAY);auto earth=earthPublished_;xSemaphoreGive(lock_);handled=scenerender::touchEarth(earth?*earth:empty,earthUi_,touch.x,touch.y); }
+        if (controller_.scene() == SceneId::Earth) { static const scenedata::Earth empty{}; takeMutex(lock_,portMAX_DELAY);auto earth=earthPublished_;giveMutex(lock_);handled=scenerender::touchEarth(earth?*earth:empty,earthUi_,touch.x,touch.y); }
         else if (controller_.scene() == SceneId::AirQuality) handled = scenerender::touchAir(airUi_, touch.x, touch.y);
         else handled = scenerender::touchSpace(spaceUi_, touch.x, touch.y);
         if (handled) homeDetail_.touch(now);
@@ -5549,13 +5634,13 @@ class App {
         if(control.family){homeDetail_.touch(now);internetHealthIpv6_=!internetHealthIpv6_;}
         else if(control.root>=0){homeDetail_.touch(now);internetHealthRoot_=static_cast<size_t>(control.root);}
         else {
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           const auto snapshot=internetHealthPublished_;
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           static const internet_health::WorldSnapshot empty{};
           constexpr auto map=internet_health::kMapRect;
           const char* code=internet_health::mapCountryAt(snapshot?*snapshot:empty,touch.x,touch.y,map.x,map.y,map.w,map.h);
-          if(code){homeDetail_.touch(now);xSemaphoreTake(lock_,portMAX_DELAY);if(strcmp(internetHealthCountry_,code)){strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));internetHealthDetailRetryAt_.store(0);++internetHealthRevision_;}xSemaphoreGive(lock_);}else controller_.togglePause(now);
+          if(code){homeDetail_.touch(now);takeMutex(lock_,portMAX_DELAY);if(strcmp(internetHealthCountry_,code)){strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));internetHealthDetailRetryAt_.store(0);++internetHealthRevision_;}giveMutex(lock_);}else controller_.togglePause(now);
         }
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
@@ -5587,7 +5672,7 @@ class App {
         }else if(disasterTab_==3&&disasterPage_==0&&disaster_render::tsunamiMapActionAt(touch.x,touch.y)!=disaster_render::TsunamiMapAction::None){
           switch(disaster_render::tsunamiMapActionAt(touch.x,touch.y)){
             case disaster_render::TsunamiMapAction::ShowAreas:disasterPage_=2;tsunamiAreaOffset_=0;dirty_=true;break;
-            case disaster_render::TsunamiMapAction::Mute:xSemaphoreTake(lock_,portMAX_DELAY);tsunamiMuted_=true;xSemaphoreGive(lock_);dirty_=true;break;
+            case disaster_render::TsunamiMapAction::Mute:takeMutex(lock_,portMAX_DELAY);tsunamiMuted_=true;giveMutex(lock_);dirty_=true;break;
             case disaster_render::TsunamiMapAction::Acknowledge:disasterDetail_=false;disasterDetailUntil_=0;dirty_=true;break;
             case disaster_render::TsunamiMapAction::ShowHistory:disasterPage_=1;tsunamiHistoryOffset_=0;requestHistory(false,nullptr,nullptr,true);dirty_=true;break;
             case disaster_render::TsunamiMapAction::NationalView:tsunamiSelectedCode_[0]=0;tsunamiViewport_.bounds={20,122,46,154};tsunamiViewport_.zoom=1;tsunamiViewport_.panX=tsunamiViewport_.panY=0;tsunamiViewport_.mode=disaster_map::Mode::National;tsunamiViewportReady_=true;dirty_=true;break;
@@ -5631,12 +5716,12 @@ class App {
       else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else if(galleryTap&&!galleryDetailOpen_){
-        xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        takeMutex(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
         galleryDescriptionPage_=0;galleryDescriptionPages_=1;
         galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();galleryDetailRequestId_[0]='\0';
         if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
         ++galleryRevision_;++shared_.revision;
-        xSemaphoreGive(lock_);dirty_=true;
+        giveMutex(lock_);dirty_=true;
       } else if(const int page=gallery::descriptionPageAt(touch.x,touch.y);
                 galleryTap&&galleryDetailOpen_&&galleryDescriptionPages_>1&&page>=0){
         if(page==0&&galleryDescriptionPage_>0)--galleryDescriptionPage_;
@@ -5645,7 +5730,7 @@ class App {
       } else if(const int action=gallery::workActionAt(touch.x,touch.y);
                 galleryTap&&galleryDetailOpen_&&action>=0&&action<3){
         char id[97]{};bool actionOk=false;
-        xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        takeMutex(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
         if(current&&!galleryBrowseEmpty_){strlcpy(id,current->id,sizeof(id));
           if(action==0){actionOk=galleryToggleFavorite(galleryLibrary_,id);
             if(actionOk&&galleryLibrary_.favoritesOnly){bool found=false;if(galleryIsFavorite(galleryLibrary_,id)){strlcpy(galleryBrowseArtworkId_,id,sizeof(galleryBrowseArtworkId_));found=true;}
@@ -5659,32 +5744,32 @@ class App {
             galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
           }}
         if(id[0]&&actionOk){markGalleryLibraryDirtyLocked();++galleryRevision_;++shared_.revision;}
-        xSemaphoreGive(lock_);
+        giveMutex(lock_);
         if(id[0]&&action!=0&&actionOk)++gallerySettingsRevision_;
 
         if(id[0])editNotice_=actionOk?"Gallery変更を保存しています":"登録上限です";
         dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&gallery::closeDetailButton.contains(touch.x,touch.y)){
-        xSemaphoreTake(lock_,portMAX_DELAY);closeGalleryDetailLocked();xSemaphoreGive(lock_);dirty_=true;
+        takeMutex(lock_,portMAX_DELAY);closeGalleryDetailLocked();giveMutex(lock_);dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&gallery::exhibitionButton.contains(touch.x,touch.y)){
-        xSemaphoreTake(lock_,portMAX_DELAY);if(galleryPublished_&&galleryPublished_->exhibitionCount){size_t selected=galleryPublished_->exhibitionCount;
+        takeMutex(lock_,portMAX_DELAY);if(galleryPublished_&&galleryPublished_->exhibitionCount){size_t selected=galleryPublished_->exhibitionCount;
           for(size_t i=0;i<galleryPublished_->exhibitionCount;++i)if(!strcmp(galleryLibrary_.exhibitionId,galleryPublished_->exhibitions[i].id)){selected=i;break;}
           selected=(selected+1)%galleryPublished_->exhibitionCount;gallerySetExhibition(galleryLibrary_,galleryPublished_->exhibitions[selected].id);galleryBrowseEmpty_=false;galleryLibrary_.favoritesOnly=false;galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';markGalleryLibraryDirtyLocked();
           galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();}
-        xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
+        giveMutex(lock_);++gallerySettingsRevision_;dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&
                 (gallery::favoritesFilterButton.contains(touch.x,touch.y)||gallery::historyFilterButton.contains(touch.x,touch.y))){
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         galleryBrowseEmpty_=false;
         if(gallery::favoritesFilterButton.contains(touch.x,touch.y)){gallerySetFavoritesOnly(galleryLibrary_,!galleryLibrary_.favoritesOnly);galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
           if(galleryLibrary_.favoritesOnly){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}}
         else{galleryBrowsingHistory_=!galleryBrowsingHistory_;if(galleryBrowsingHistory_){galleryLibrary_.favoritesOnly=false;bool found=false;for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[i].artworkId)){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[i].artworkId,sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}else galleryBrowseArtworkId_[0]='\0';}
         markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
-        xSemaphoreGive(lock_);++gallerySettingsRevision_;dirty_=true;
+        giveMutex(lock_);++gallerySettingsRevision_;dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&
                 (gallery::previousButton.contains(touch.x,touch.y)||gallery::nextButton.contains(touch.x,touch.y))){
         const bool previous=gallery::previousButton.contains(touch.x,touch.y);
-        xSemaphoreTake(lock_,portMAX_DELAY);
+        takeMutex(lock_,portMAX_DELAY);
         if(galleryBrowsingHistory_&&galleryLibrary_.historyCount){size_t current=galleryLibrary_.historyCount;
           for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!strcmp(galleryLibrary_.history[i].artworkId,galleryBrowseArtworkId_)){current=i;break;}
           if(current==galleryLibrary_.historyCount){current=0;}
@@ -5713,7 +5798,7 @@ class App {
             galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
           }
         }
-        xSemaphoreGive(lock_);dirty_=true;
+        giveMutex(lock_);dirty_=true;
       } else {
         switch (releaseGesture) {
           case Gesture::Next:
@@ -5745,9 +5830,9 @@ class App {
     }
     const auto scene = controller_.scene();
     if(scene!=SceneId::Gallery&&galleryDetailOpen_){
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       closeGalleryDetailLocked();
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     }
     homeDetail_.sceneChanged(scene);
     if(!settingsOpen_)profileOpen_=false;
@@ -5760,18 +5845,18 @@ class App {
     if(!homeDetail_.activeFor(SceneId::CostOfLiving)&&strcmp(costHistoryId_,overallCpi)!=0)
       selectCostHistory(nullptr);
     if(!homeDetail_.active && infraView_==infra::View::Detail){
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       closeInfraDetailLocked();
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
       infraView_=infraPreviousView_;
     }
-    if(scene!=lastScene_&&infraView_==infra::View::Detail){xSemaphoreTake(lock_,portMAX_DELAY);closeInfraDetailLocked();xSemaphoreGive(lock_);infraView_=infra::View::Services;}
+    if(scene!=lastScene_&&infraView_==infra::View::Detail){takeMutex(lock_,portMAX_DELAY);closeInfraDetailLocked();giveMutex(lock_);infraView_=infra::View::Services;}
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 18);
     refreshDisaster(now, epoch, scene);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
       if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=0;}
       else if(scene==SceneId::Infra&&!homeDetail_.activeFor(scene)&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=0;infraView_=infra::View::Services;dirty_=true;}
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       if(infraView_==infra::View::World&&infraPublished_){
         infra::WorldRow rows[infra::kEvents]{};const size_t count=infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents);
         if(infraWorldOffset_&&infraWorldOffset_>=count){infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}
@@ -5781,25 +5866,25 @@ class App {
           if(now-infraWorldPageAt_>=interval){infraWorldOffset_=(infraWorldOffset_+5<count)?infraWorldOffset_+5:0;infraWorldPageAt_=now;dirty_=true;}
         }
       }
-      if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}xSemaphoreGive(lock_);}
+      if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}giveMutex(lock_);}
     if(scene==SceneId::InternetHealth){
-      xSemaphoreTake(lock_,portMAX_DELAY);
+      takeMutex(lock_,portMAX_DELAY);
       const uint64_t staleKey=internetHealthPublished_?internet_health::worldStaleKey(*internetHealthPublished_,epoch):0;
       if(internetHealthRevision_!=internetHealthDrawn_||internetHealthStaleKey_!=staleKey){
         dirty_=true;internetHealthDrawn_=internetHealthRevision_;internetHealthStaleKey_=staleKey;
       }
-      xSemaphoreGive(lock_);
+      giveMutex(lock_);
     }
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision, monitorRevision,spaceViewRevision;
-    xSemaphoreTake(lock_, portMAX_DELAY);
+    takeMutex(lock_, portMAX_DELAY);
     spaceViewRevision=spaceAlertsRevision_.load();
     revision = shared_.revision + internetHealthRevision_ + spaceViewRevision;
     // Image and detail fetches finish independently of environmental sensors.
     // Use the same generation as the data published under this lock.
     monitorRevision=scene==SceneId::Gallery?galleryRevision_:monitorSceneRevision_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
         trusted_ && settings_.motion == Motion::Gentle && settings_.transitionMs) {
       transitionAt_ = now;
@@ -5812,6 +5897,7 @@ class App {
     if (transitionActive_)
       brightness = brightness * (30 + 70 * (now - transitionAt_) / settings_.transitionMs) / 100;
     if (brightness != lastBrightness_) {
+      PX_TIME(Brightness);
       platform_.setBrightness(brightness);
       lastBrightness_ = brightness;
     }
@@ -5846,10 +5932,10 @@ class App {
     const bool monitorScene = scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight||scene==SceneId::AirQuality||spaceDetailView;
     const bool earthSolarDue = monitorScene && epoch > 0 && epoch / 300 != lastSolarBucket_;
     bool spaceVisualExpired=false,spaceVisualPending=false;
-    xSemaphoreTake(lock_,portMAX_DELAY);
+    takeMutex(lock_,portMAX_DELAY);
     if(spaceAlertsVisualPending_&&((trusted_&&epoch>=spaceAlertsVisualExpiresAt_)||(spaceAlertsVisualShown_&&now-spaceAlertsVisualShownAt_>=8000))){spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;spaceVisualExpired=true;}
     spaceVisualPending=spaceAlertsVisualPending_;
-    xSemaphoreGive(lock_);
+    giveMutex(lock_);
     if(spaceVisualExpired)dirty_=true;
     const bool patchSpaceHome=spaceHomeChanged&&spaceHomeCanPatch_&&scene==lastScene_&&!dirty_&&!phaseChanged&&
         lastTrusted_==trusted_&&!spaceVisualPending&&!disasterBanner_&&!otaBusy_&&!otaInstallScreen_&&!eewApiPriority_;
@@ -5919,7 +6005,7 @@ class App {
         else if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
           if(homeDetail_.activeFor(scene))drawInfra(canvas,scene);
           else {
-            xSemaphoreTake(lock_,portMAX_DELAY);
+            takeMutex(lock_,portMAX_DELAY);
             auto snapshot=infraPublished_;
             const bool expired=infraLastGood_&&millis()-infraLastGood_>120000;
             const auto* item=scene==SceneId::Infra&&snapshot&&infraAutoPage_&&!expired?
@@ -5930,7 +6016,7 @@ class App {
             if(item&&item->logoHash[0])for(const auto& entry:infraLogos_){
               if(entry.bytes&&!strcmp(item->logoHash,entry.hash)){logo=entry.bytes;logoBytes=entry.size;break;}
             }
-            xSemaphoreGive(lock_);
+            giveMutex(lock_);
             static const infra::Snapshot emptyInfra{};
             const auto homeView=scene==SceneId::Infra?infra::View::Services:infra::View::World;
             infra::renderHome(canvas,snapshot?*snapshot:emptyInfra,homeView,disasterBanner_,infraAutoPage_,expired,logo.get(),logoBytes);
@@ -5939,9 +6025,9 @@ class App {
           renderedView_=sceneName(scene);
         }
         else if(scene==SceneId::InternetHealth){
-          std::shared_ptr<const internet_health::WorldSnapshot> health;xSemaphoreTake(lock_,portMAX_DELAY);health=internetHealthPublished_;xSemaphoreGive(lock_);
+          std::shared_ptr<const internet_health::WorldSnapshot> health;takeMutex(lock_,portMAX_DELAY);health=internetHealthPublished_;giveMutex(lock_);
           static const internet_health::WorldSnapshot empty{};
-          std::shared_ptr<const internet_health::WorldDetail> detail;xSemaphoreTake(lock_,portMAX_DELAY);detail=internetHealthDetail_;xSemaphoreGive(lock_);
+          std::shared_ptr<const internet_health::WorldDetail> detail;takeMutex(lock_,portMAX_DELAY);detail=internetHealthDetail_;giveMutex(lock_);
           if(homeDetail_.activeFor(scene))internet_health::renderWorld(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
           else internet_health::renderHome(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),disasterBanner_);
 
@@ -5951,7 +6037,7 @@ class App {
           std::shared_ptr<const scenedata::Earth> earth;std::shared_ptr<const scenedata::AirQuality> air;std::shared_ptr<const scenedata::SpaceWeather> space;
           std::shared_ptr<const spacealert::Snapshot> alerts;SpaceWeatherAlertSettings alertSettings{};
           std::shared_ptr<const uint8_t> image;size_t imageSize=0;char imageId[65]{};
-          xSemaphoreTake(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;alerts=spaceAlertsPublished_;alertSettings=settings_.spaceWeatherAlerts;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));xSemaphoreGive(lock_);
+          takeMutex(lock_,portMAX_DELAY);earth=earthPublished_;air=airQualityPublished_;space=spaceWeatherPublished_;alerts=spaceAlertsPublished_;alertSettings=settings_.spaceWeatherAlerts;image=earthImage_;imageSize=earthImageSize_;strlcpy(imageId,earthImageId_,sizeof(imageId));giveMutex(lock_);
           const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
           if(scene==SceneId::Earth||scene==SceneId::Satellite||scene==SceneId::DayNight){
             static const scenedata::Earth empty{};
@@ -6004,13 +6090,13 @@ class App {
         else if(scene==SceneId::Transit||scene==SceneId::FuelPrices||scene==SceneId::CostOfLiving||scene==SceneId::OutdoorConditions){
           std::shared_ptr<const dailydata::Railway> rail;std::shared_ptr<const dailydata::FuelPrices> fuel;
           std::shared_ptr<const dailydata::CostOfLiving> living;std::shared_ptr<const dailydata::OutdoorConditions> outdoor;
-          xSemaphoreTake(lock_,portMAX_DELAY);rail=railwayPublished_;fuel=fuelPricesPublished_;living=costOfLivingPublished_;outdoor=outdoorPublished_;
+          takeMutex(lock_,portMAX_DELAY);rail=railwayPublished_;fuel=fuelPricesPublished_;living=costOfLivingPublished_;outdoor=outdoorPublished_;
           if(scene==SceneId::Transit&&!settings_.daily.showNationwide&&dailyRailUi_.view==0){dailyRailUi_.view=1;dailyRailUi_.page=0;dailyRailUi_.selected=-1;dailyRailServerPage_=0;++dailyQueryRevision_;}
           if(scene==SceneId::Transit&&dailyRailUi_.view==1&&rail&&rail->region.pageCount){
             if(dailyRailUi_.page>=static_cast<int>(rail->region.pageCount)){dailyRailUi_.page=static_cast<int>(rail->region.pageCount-1);dailyRailServerPage_=static_cast<uint32_t>(dailyRailUi_.page);++dailyQueryRevision_;}
             else if(rail->region.page==dailyRailServerPage_.load()&&dailyRailUi_.page!=static_cast<int>(rail->region.page)){dailyRailUi_.page=static_cast<int>(rail->region.page);}
           }
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
           const bool ambientHome=!homeDetail_.activeFor(scene);
           if(scene==SceneId::Transit){static const dailydata::Railway empty{};if(ambientHome)daily_render::railwayHome(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark,disasterBanner_);else daily_render::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark);}
@@ -6037,25 +6123,26 @@ class App {
           std::shared_ptr<const GalleryData> works,detailWorks;gallery::Image image;size_t selected=0;
           GalleryViewMode mode=GalleryViewMode::Museum;bool showClock=true,detail=false,favorite=false,pinned=false,hidden=false,favoritesOnly=false,historyMode=false,emptyFiltered=false;
           char exhibitionTitle[129]{};
-          xSemaphoreTake(lock_,portMAX_DELAY);works=galleryPublished_;detailWorks=galleryDetailData_;image=galleryImage_;selected=galleryIndex_;
+          takeMutex(lock_,portMAX_DELAY);works=galleryPublished_;detailWorks=galleryDetailData_;image=galleryImage_;selected=galleryIndex_;
           mode=settings_.gallery.viewMode;showClock=settings_.gallery.showClock;detail=galleryDetailOpen_;
           const auto* current=gallery::selected(works.get(),selected);
           favorite=current&&galleryIsFavorite(galleryLibrary_,current->id);
           pinned=current&&galleryLibrary_.pinnedArtworkId[0]&&!strcmp(galleryLibrary_.pinnedArtworkId,current->id);
           hidden=current&&galleryIsHidden(galleryLibrary_,current->id);favoritesOnly=galleryLibrary_.favoritesOnly;historyMode=galleryBrowsingHistory_;emptyFiltered=galleryBrowseEmpty_||(favoritesOnly&&galleryLibrary_.favoriteCount==0);
           if(works&&galleryLibrary_.exhibitionId[0])for(size_t i=0;i<works->exhibitionCount;++i)if(!strcmp(works->exhibitions[i].id,galleryLibrary_.exhibitionId)){strlcpy(exhibitionTitle,works->exhibitions[i].title,sizeof(exhibitionTitle));break;}
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           if(emptyFiltered)works.reset();
           const auto* detailArtwork=detail?gallery::selected(detailWorks.get(),0):nullptr;
           if(!detailArtwork||!works||!current||strcmp(current->id,detailArtwork->id)){
             detailArtwork=nullptr;
             detailWorks.reset();
           }
+          PX_TIME(GalleryDraw);
           gallery::render(canvas,works.get(),selected,&image,mode,showClock,deviceStatus_.time,
                           favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
                           exhibitionTitle,emptyFiltered,detailArtwork,detailWorks.get(),
                           galleryDescriptionPage_,&galleryDescriptionPages_);
-          if(works&&!emptyFiltered){xSemaphoreTake(lock_,portMAX_DELAY);recordGalleryDisplayedLocked(current,image);xSemaphoreGive(lock_);}
+          if(works&&!emptyFiltered){takeMutex(lock_,portMAX_DELAY);recordGalleryDisplayedLocked(current,image);giveMutex(lock_);}
           renderedView_="gallery";
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {
@@ -6069,16 +6156,16 @@ class App {
         }
         if(!ui) {
           spacealert::Event visualEvent{};bool visualPending=false,visualShown=false;uint32_t visualShownAt=0;
-          xSemaphoreTake(lock_,portMAX_DELAY);
+          takeMutex(lock_,portMAX_DELAY);
           visualPending=spaceAlertsVisualPending_&&settings_.spaceWeatherAlerts.visualInterruptEnabled;
           visualEvent=spaceAlertsVisualEvent_;visualShown=spaceAlertsVisualShown_;visualShownAt=spaceAlertsVisualShownAt_;
-          xSemaphoreGive(lock_);
+          giveMutex(lock_);
           const bool visualSafe=visualPending&&trusted_&&!controller_.night()&&!controller_.manual()&&!controller_.paused()&&
               !homeDetail_.active&&!displayedAlerts_.count&&!disasterDetail_&&!eewDetail_&&
               !(displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled)&&
               !otaBusy_.load()&&!otaInstallScreen_.load()&&!settingsOpen_&&!diagnosticOpen_&&!touchDown_&&now-downAt_>=30000&&
               (!visualShown||now-visualShownAt<8000);
-          if(visualSafe){spaceHomeCanPatch_=false;spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){xSemaphoreTake(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;xSemaphoreGive(lock_);}}
+          if(visualSafe){spaceHomeCanPatch_=false;spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;giveMutex(lock_);}}
           if(disasterBanner_)drawDisasterBanner(canvas);
 
           if(!galleryView&&!controller_.night()) {

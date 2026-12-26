@@ -23,6 +23,14 @@ file(WRITE "${PIXOVUE_STAGE}/generated/shared.sha256.json" "{\n${HEADER_HASHES}\
 configure_file("${CMAKE_CURRENT_LIST_DIR}/../../platform/d1001/DevicePlatform.hpp" "${PIXOVUE_STAGE}/DevicePlatform.hpp" COPYONLY)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/../../platform/d1001/Chime.hpp" "${PIXOVUE_STAGE}/Chime.hpp" COPYONLY)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${PIXOVUE_STAGE}")
+if(PIXOVUE_GIT_SHA MATCHES "^[a-f0-9]+$")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PIXOVUE_GIT_SHA="${PIXOVUE_GIT_SHA}")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE PIXOVUE_D1001_WDT_DIAGNOSTICS=1)
+if((PIXOVUE_FIXTURE AND PIXOVUE_DIAGNOSTIC_UPLOAD STREQUAL "fixture") OR
+   (NOT PIXOVUE_FIXTURE AND PIXOVUE_DIAGNOSTIC_UPLOAD STREQUAL "live"))
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PIXOVUE_DIAGNOSTIC_UPLOAD=1)
+endif()
 
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_hosted_sdio_set_config")
 

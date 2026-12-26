@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FirmwareVersion.hpp"
+#include "D1001Progress.hpp"
 
 #include "ConfigStore.hpp"
 #include "JourneyMapPng.hpp"
@@ -133,12 +134,15 @@ inline esp_err_t receive(esp_http_client_event_t* event) {
   auto& transfer = *static_cast<Transfer*>(event->user_data);
   switch (event->event_id) {
     case HTTP_EVENT_ON_CONNECTED:
+      PX_DIAG(pixovue::wdt::httpPhase=2);
       transfer.connected = true;
       break;
     case HTTP_EVENT_ON_HEADER:
+      PX_DIAG(pixovue::wdt::httpPhase=3);
       header(transfer, event->header_key, event->header_value);
       break;
     case HTTP_EVENT_ON_DATA:
+      PX_DIAG(pixovue::wdt::httpPhase=4);
       if (esp_http_client_get_status_code(event->client) != 200 &&
           !(transfer.contentMode == ContentMode::HomeJson &&
             (esp_http_client_get_status_code(event->client) == 404 || esp_http_client_get_status_code(event->client) == 503) &&
@@ -225,7 +229,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     bool canceled=false;
     do {
       if(cancelled&&cancelled->load()){canceled=true;break;}
-      code = esp_http_client_perform(client);
+      { PX_TIME(HttpPerform); code = esp_http_client_perform(client); }
       if (esp_timer_get_time() - started >= (transfer.connected ? connectedDeadline : 5000000)) {
         result.error = FetchError::Timeout;
         break;
@@ -234,7 +238,10 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
           transfer.invalid) break;
       delay(10);
     } while (true);
-    if(canceled){esp_http_client_cleanup(client);return {};}
+    if(canceled){
+      PX_DIAG(++pixovue::wdt::cancellations; pixovue::wdt::httpPhase=5);
+      PX_TIME(HttpCleanup); esp_http_client_cleanup(client);return {};
+    }
     if (code == ESP_ERR_HTTP_WRITE_DATA
 #ifdef ESP_ERR_HTTP_READ_TIMEOUT
         || code == ESP_ERR_HTTP_READ_TIMEOUT
@@ -287,7 +294,8 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
       if (tlsCode != 0 || tlsFlags != 0) result.error = FetchError::TLS;
     }
   }
-  esp_http_client_cleanup(client);
+  PX_DIAG(pixovue::wdt::httpPhase=5);
+  { PX_TIME(HttpCleanup); esp_http_client_cleanup(client); }
   return result;
 }
 

@@ -91,7 +91,7 @@ def build_ota_release_manifest(release_version, profiles):
         expected_hash, expected_size = artifact.get("sha256"), artifact.get("bytes")
         actual_hash = hashlib.sha256(app.read_bytes()).hexdigest()
         current_commit = manifest.get("source_commit")
-        if manifest.get("firmware_version") != release_version or manifest.get("revision") != LOCK["board_revision"] \
+        if manifest.get("diagnostic_upload", "off") != "off" or manifest.get("firmware_version") != release_version or manifest.get("revision") != LOCK["board_revision"] \
                 or manifest.get("ota_layout") != "ab-v1" or manifest.get("fixture") is not False \
                 or manifest.get("target") != expected_target or manifest.get("color_bits") != expected_bits \
                 or not isinstance(expected_size, int) or expected_size <= 0 or expected_size != app.stat().st_size \
@@ -181,7 +181,12 @@ def build(project, target, fixture=False, rgb565=False):
         config.unlink(missing_ok=True)
         marker.write_text(defaults_hash + "\n")
     env = dict(os.environ, PIXOVUE_D1001_BSP=str(bsp), IDF_TARGET=LOCK["target"])
+    git_sha = subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    upload = os.environ.get("PIXOVUE_DIAGNOSTIC_UPLOAD", "off")
+    if upload not in ("off", "fixture", "live") or (upload != "off" and (upload == "fixture") != fixture):
+        raise RuntimeError("Diagnostic upload requires an explicit matching build profile")
     command = ["idf.py", "-C", str(project), "-B", str(output),
+               "-D", f"PIXOVUE_GIT_SHA={git_sha}", "-D", f"PIXOVUE_DIAGNOSTIC_UPLOAD={upload}",
                "-D", f"PIXOVUE_DEPENDENCIES_LOCK={lock}",
                "-D", f"SDKCONFIG={config}", "-D", "SDKCONFIG_DEFAULTS=" + ";".join(map(str,defaults)), "-D", f"PIXOVUE_FIXTURE={'ON' if fixture else 'OFF'}", "build"]
     with (output / "build.log").open("w") as log:
@@ -222,7 +227,7 @@ def build(project, target, fixture=False, rgb565=False):
     for path in sorted(source_files):
         source_identity.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     flash_args = output / "flasher_args.json"
-    manifest = {"firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
+    manifest = {"diagnostic_upload": upload, "firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
                 "bsp_commit": LOCK["commit"], "source_commit": subprocess.check_output(
                     ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "source_dirty": bool(subprocess.check_output(
@@ -248,7 +253,7 @@ def in_docker():
     ]
     command = ["docker", "run", "--rm", "-w", "/project", "-e",
                f"D1001_REV={os.environ.get('D1001_REV', 'v1')}",
-               "-e", "CCACHE_DIR=/project/.board/d1001-ccache"]
+               "-e", "CCACHE_DIR=/project/.board/d1001-ccache", "-e", "PIXOVUE_DIAGNOSTIC_UPLOAD"]
     for host, container, mode in mounts:
         command.extend(["-v", f"{ROOT / host}:/project/{container}{mode}"])
     command.extend([LOCK["docker_image"], "bash", "-c",

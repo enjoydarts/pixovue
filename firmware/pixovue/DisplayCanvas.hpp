@@ -1,4 +1,5 @@
 #pragma once
+#include "D1001Progress.hpp"
 #include <esp_heap_caps.h>
 
 #include "Antialias.hpp"
@@ -168,6 +169,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
   }
   bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {
+    PX_TIME(Pixels);
     if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||w>1280||h>800||sourceW>1280||sourceH>800||
        bytes<size_t(sourceW)*size_t(sourceH)*2||x<0||y<0||x+w>width()||y+h>height())return false;
     // The decoder writes native little-endian RGB565. A uint16_t pointer
@@ -203,6 +205,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   void gradientRect(int x, int y, int w, int h, const std::vector<quality::Stop>& stops,
                     GradientOptions options = {}) override {
+    PX_TIME(Gradient);
     if (w <= 0 || h <= 0 || stops.empty()) return;
     auto q = quality_;
     if (options.interpolation >= 0)

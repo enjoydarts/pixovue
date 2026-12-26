@@ -99,6 +99,24 @@ jobs:
             build/${{ matrix.output }}/**/*.bin
             build/${{ matrix.output }}/flasher_args.json
             build/${{ matrix.output }}/manifest.json
+      # Never attach potentially sensitive build metadata to public releases.
+      - name: Preserve symbols for local crash analysis on private forks
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-symbols-${{ matrix.artifact }}-${{ github.sha }}
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            build/${{ matrix.output }}/pixovue_d1001.elf
+            build/${{ matrix.output }}/pixovue_d1001.map
+            build/${{ matrix.output }}/sdkconfig
+            build/${{ matrix.output }}/config/sdkconfig.h
+            build/${{ matrix.output }}/partition_table/partition-table.bin
+            build/${{ matrix.output }}/manifest.json
+            build/${{ matrix.output }}/dependencies.lock
+            build/${{ matrix.output }}/project_description.json
+            build/${{ matrix.output }}/build.log
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [version, host, api, d1001]
@@ -114,6 +132,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
+          pattern: pixovue-d1001-*
           path: release-input
       - name: Package firmware, manifests and flash layouts
         shell: bash
