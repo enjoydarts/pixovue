@@ -55,6 +55,12 @@ void checkWeather() {
   assert(weather.data.hourly[6].hasPrecipitation && weather.data.hourly[6].precipitationPct == 80);
   assert(std::strcmp(weather.data.hourly[6].time, "2026-12-20T20:00") == 0);
   assert(weather.data.daily[0].hasPrecipitation && weather.data.daily[0].precipitationPct == 15);
+
+  const std::string unavailable = R"({"source":"open-meteo","observedAt":null,"fetchedAt":"2026-12-20T04:41:00Z","expiresAt":"2026-12-20T04:42:00Z","status":"unavailable","payload":null})";
+  assert(decodeWeather(bytes(unavailable), unavailable.size(), kNow, weather, 2));
+  assert(!weather.meta.available && !weather.data.current.valid);
+  assert(weather.data.hourlyCount == 0 && weather.data.dailyCount == 0);
+  assert(!weather.data.location[0] && weather.data.observedAtEpoch == 0);
 }
 
 void checkOutdoor() {
@@ -71,6 +77,12 @@ void checkOutdoor() {
   assert(outdoor.weather.dailyUvMaxCount == 5 && outdoor.weather.dailyUvMax[0].uvIndexMaxValid);
   assert(outdoor.wbgtMeta.status == Status::OutOfSeason && !outdoor.wbgtObserved.valueValid);
   assert(outdoor.wbgtMeta.periodStartValid && outdoor.wbgtMeta.periodEndValid);
+
+  const std::string unavailable = R"({"source":"open-meteo-outdoor","observedAt":null,"fetchedAt":"2026-12-20T04:41:00Z","expiresAt":"2026-12-20T04:42:00Z","status":"unavailable","payload":null})";
+  assert(decode(bytes(unavailable), unavailable.size(), kNow, outdoor));
+  assert(!std::strcmp(outdoor.meta.envelopeStatus, "unavailable"));
+  assert(!outdoor.weather.currentValid && outdoor.weather.hourCount == 0);
+  assert(!outdoor.location[0] && outdoor.locationAt == 0);
 }
 
 void checkTraffic() {

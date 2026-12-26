@@ -1175,18 +1175,19 @@ class App {
     giveMutex(lock_);
     return accepted;
   }
-  bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, unsigned version, uint32_t permission) {
+  bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask,
+                      unsigned version, uint32_t permission, bool& publishedUnavailable) {
     ambient::Weather candidate{};
     if (!ambient::decodeWeather(body, length, time(nullptr), candidate, version)) return false;
     takeMutex(lock_, portMAX_DELAY);
     if (ambientGeneration_.load() == generation && permission == homePermissionGeneration_.load() && (ambientEnabledMask_.load() & mask)) {
       shared_.weather = candidate.data;
       shared_.weatherMeta = candidate.meta;
+      publishedUnavailable = !candidate.meta.available;
       ++shared_.revision;
     }
     giveMutex(lock_);
-    // A valid "unavailable" envelope may indicate revoked consent. Keep the
-    // ordinary refresh interval instead of retrying a denial as a transport error.
+    // An unavailable envelope clears prior data and is a successful response.
     return true;
   }
   bool decodeNearbyTraffic(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, uint32_t& interval, unsigned version, uint32_t permission) {
@@ -1513,7 +1514,8 @@ class App {
     return true;
   }
   template <typename T>
-  bool decodeDaily(const uint8_t* body,size_t length,std::shared_ptr<const T> App::* field,uint32_t generation,uint32_t bit,uint32_t queryRevision,unsigned version=1,uint32_t permission=0){
+  bool decodeDaily(const uint8_t* body,size_t length,std::shared_ptr<const T> App::* field,uint32_t generation,uint32_t bit,uint32_t queryRevision,unsigned version=1,uint32_t permission=0,
+                   bool* publishedUnavailable=nullptr){
     if(length>30000)return false;
     auto value=disasterStorage<T>();const int64_t now=time(nullptr);
     if(!value||now<=0||!dailydata::decode(body,length,now,*value))return false;
@@ -1530,6 +1532,10 @@ class App {
        !keepPrior&&ambientGeneration_.load()==generation&&dailyQueryRevision_.load()==queryRevision&&(ambientEnabledMask_.load()&bit)&&
        (scoped||!prior||value->meta.fetchedAt>=prior->meta.fetchedAt)){
       this->*field=value;++monitorSceneRevision_;++shared_.revision;
+      if constexpr (scoped) {
+        if (publishedUnavailable)
+          *publishedUnavailable = std::strcmp(value->meta.envelopeStatus, "unavailable") == 0;
+      }
     }
     giveMutex(lock_);return true;
   }
@@ -2175,6 +2181,7 @@ class App {
     static_assert(std::size(paths)==count && std::size(intervals)==count);
     static_assert(intervals[outdoorIndex]==intervals[weatherIndex] && intervals[trafficIndex]==1800000);
     std::array<home::ApiRoute,5> homeRoutes{};
+    home::UnavailableRetry weatherRetry{}, outdoorRetry{};
     constexpr unsigned journeyIndex=2,costIndex=4,ownIndex=14,elevationIndex=15;
     bool lastExtras=false;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
@@ -2201,6 +2208,8 @@ class App {
         generation = ambientGeneration_;
         lastDailyQueryRevision=dailyQueryRevision_.load();
         homeRoutes = {};
+        weatherRetry = {};
+        outdoorRetry = {};
         galleryV2Route_ = {};
         galleryDetailV2Route_ = {};
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
@@ -2323,6 +2332,7 @@ class App {
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
           uint32_t interval = intervals[i];
+          bool publishedUnavailable = false;
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
             switch (i) {
@@ -2344,7 +2354,7 @@ class App {
               case elevationIndex:
                 ok=decodeService(body,result.length,generation,permission,bit,&App::elevationPublished_,home_services::decodeElevationV2);
                 break;
-              case 5: ok = publishWeather(body, result.length, generation, bit, useV2 ? 2 : 1,permission); break;
+              case weatherIndex: ok = publishWeather(body, result.length, generation, bit, useV2 ? 2 : 1,permission,publishedUnavailable); break;
               case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval, useV2 ? 2 : 1,permission); break;
               case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); if(ok)earthImageAt=millis(); break;
               case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit, permission); break;
@@ -2352,9 +2362,22 @@ class App {
               case 10: ok = decodeDaily(body,result.length,&App::railwayPublished_,generation,bit,queryRevision); break;
               case 11: ok = decodeDaily(body,result.length,&App::fuelPricesPublished_,generation,bit,queryRevision); break;
               case 12: ok = decodeDaily(body,result.length,&App::costOfLivingPublished_,generation,bit,queryRevision); break;
-              case 13: ok = decodeDaily(body,result.length,&App::outdoorPublished_,generation,bit,queryRevision,useV2 ? 2 : 1,permission); break;
+              case outdoorIndex: ok = decodeDaily(body,result.length,&App::outdoorPublished_,generation,bit,queryRevision,useV2 ? 2 : 1,permission,&publishedUnavailable); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
+          }
+          if (result.status == 200 && (i == weatherIndex || i == outdoorIndex)) {
+            if (result.error != miruba::FetchError::None) {
+              // A malformed response cannot set a location retry or delay error recovery.
+              result.retryAfter = 0;
+            } else {
+              auto& retry = i == weatherIndex ? weatherRetry : outdoorRetry;
+              const bool hintAllowed = useV2 && publishedUnavailable &&
+                  generation == ambientGeneration_.load() && permission == homePermissionGeneration_.load() &&
+                  (ambientEnabledMask_.load() & bit) &&
+                  (i != outdoorIndex || queryRevision == dailyQueryRevision_.load());
+              interval = retry.interval(interval, result.retryAfter, hintAllowed);
+            }
           }
           if(i==elevationIndex&&!elevationRequested_&&result.status==200){
             // A reply abandoned on close must not lock out the next detail
