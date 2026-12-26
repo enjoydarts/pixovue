@@ -122,6 +122,16 @@ Docker can use the project's pinned ESP-IDF image:
 PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 ```
 
+### Optional D1001 cellular build
+
+The standard build is the Wi-Fi recovery image. Use the following command to build the optional EC21-J commissioning image.
+
+```sh
+PIXOVUE_CELLULAR=1 PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
+```
+
+The output is in `build/PixovueD1001Cellular/`. Use the hardware and operator checks before enabling PPP dialing. See the [D1001 cellular and GNSS guide](docs/d1001-cellular.md) for diagnostics, usage limits and recovery.
+
 ### Configure the device
 
 Swipe horizontally to change scenes, tap an interactive panel for details, or tap unused space to pause or resume. Double-tap to return to the clock. During night mode, double-tap to show the normal rotation for five minutes. Press and hold for 800 ms to open settings, then use the main menu or the previous and next buttons. The firmware update page is last. Select Wi-Fi from settings and configure a private API endpoint and device credentials over USB serial if needed.

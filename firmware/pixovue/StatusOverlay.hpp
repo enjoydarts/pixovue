@@ -17,11 +17,17 @@ struct StatusOverlayState {
   bool dim = false;
   bool home = false;
   bool detail = false;
+  bool lte = false;
+  bool limited = false;
+  bool cappedOffline = false;
+  bool dataWarning = false;
 
   bool operator==(const StatusOverlayState& other) const {
     return batteryPercent == other.batteryPercent && charging == other.charging &&
            wifiConnected == other.wifiConnected && wifiBars == other.wifiBars && time == other.time &&
-           showTime == other.showTime && dim == other.dim && home == other.home && detail == other.detail;
+           showTime == other.showTime && dim == other.dim && home == other.home && detail == other.detail &&
+           lte == other.lte && limited == other.limited && cappedOffline == other.cappedOffline &&
+           dataWarning == other.dataWarning;
   }
   bool operator!=(const StatusOverlayState& other) const { return !(*this == other); }
 };
@@ -48,6 +54,9 @@ inline StatusOverlayRect statusOverlayRect(int width, int height, bool home = fa
 inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int width, int height) {
   if (state.dim && !state.showTime) return;
   const auto box = statusOverlayRect(width, height, state.home);
+  const char* cellular = state.cappedOffline ? "受信停止" :
+                         state.lte ? (state.limited ? "LTE 制限" : state.dataWarning ? "LTE 警告" : "LTE") : nullptr;
+  const bool warn = state.cappedOffline || (state.lte && (state.limited || state.dataWarning));
   if ((state.home || state.detail) && box.w >= 330) {
     const bool large = state.home;
     const auto fg = rgb(0xf3f5f6), muted = rgb(0x8095a7);
@@ -58,7 +67,9 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
       c.text(end - (large ? 318 : 234), baseline, large ? 34 : 23,
              state.time.empty() ? "--:--" : state.time, fg);
     const int wx = end - (large ? 177 : 145);
-    if (state.wifiConnected) {
+    if (cellular) {
+      c.text(wx - 3, baseline, large ? 16 : 10, cellular, warn ? rgb(0xf0cb91) : fg, false, true);
+    } else if (state.wifiConnected) {
       c.circle({wx, cy + 9}, 3, fg);
       for (int i = 1; i <= 3; ++i) {
         const int r = i * 7;
@@ -124,6 +135,10 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   c.text(batteryX + 38, baseline, 18, percentage, foreground);
 
   const int wifiX = box.x + 285;
+  if (cellular) {
+    c.text(wifiX, baseline, 16, cellular, warn ? accent : foreground);
+    return;
+  }
   if (state.wifiConnected) {
     const int bars = std::clamp(state.wifiBars, 0, 4);
     for (int i = 0; i < 4; ++i) {

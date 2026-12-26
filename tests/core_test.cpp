@@ -40,12 +40,15 @@ int main() {
   assert(disaster_render::contains(disaster_render::kTsunamiAreasNextButton,805,666));
   assert(!disaster_render::contains(disaster_render::kTsunamiAreasNextButton,1055,690));
   assert(settings_navigation::menuPageAt(0)==0&&settings_navigation::menuPageAt(1)==11);
-  assert(settings_navigation::kPageOrder.size()==14);
-  assert(settings_navigation::menuPageAt(11)==13&&settings_navigation::menuPageAt(12)==14&&settings_navigation::menuPageAt(13)==7&&settings_navigation::menuPageAt(14)==-1);
+  assert(settings_navigation::kPageOrder.size()==16);
+  assert(settings_navigation::menuPageAt(11)==13&&settings_navigation::menuPageAt(12)==14&&settings_navigation::menuPageAt(15)==7&&settings_navigation::menuPageAt(16)==-1);
   assert(settings_navigation::adjacent(0,1)==11&&settings_navigation::adjacent(11,1)==1);
   assert(settings_navigation::adjacent(11,-1)==0&&settings_navigation::adjacent(0,-1)==0);
   assert(settings_navigation::adjacent(7,1)==7&&settings_navigation::adjacent(12,-1)==settings_navigation::kMenuPage);
-  assert(settings_navigation::adjacent(13,1)==14&&settings_navigation::adjacent(13,-1)==6&&settings_navigation::adjacent(14,1)==7);
+  assert(settings_navigation::adjacent(13,1)==14&&settings_navigation::adjacent(13,-1)==6&&settings_navigation::adjacent(14,1)==settings_navigation::kCommunicationPage);
+  assert(settings_navigation::menuItemAt(56,663)==14 && settings_navigation::menuItemAt(656,663)==15);
+  assert(settings_navigation::menuPageAt(13)==settings_navigation::kCommunicationPage);
+  assert(settings_navigation::menuPageAt(14)==settings_navigation::kLocationPage);
   assert(settings_navigation::menuItemAt(56,145)==0&&settings_navigation::menuItemAt(656,145)==1);
   assert(settings_navigation::menuItemAt(624,145)==-1&&settings_navigation::menuItemAt(56,217)==-1);
   assert(settings_navigation::menuItemAt(56,589)==12&&settings_navigation::menuItemAt(56,649)==-1);

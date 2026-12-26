@@ -33,6 +33,7 @@
 
 // The pinned Seeed BSP owns this I/O expander handle after bsp_power_init.
 extern "C" esp_io_expander_handle_t io_expander;
+extern "C" esp_err_t bsp_pixovue_lte_set_level(uint32_t, uint8_t);
 extern "C" void pixovue_battery_estimate_read(int* millivolts, int* percent);
 
 namespace miruba {
@@ -90,9 +91,9 @@ class DevicePlatform {
     ESP_LOGI("miruba-d1001", "touch initialization");
     // The touch controller retains RAM firmware across P4 warm resets.
     // Pulse its dedicated reset line before the BSP loads firmware again.
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_io_expander_set_level(io_expander, BSP_LCD_TOUCH_RST, 0));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(bsp_pixovue_lte_set_level(BSP_LCD_TOUCH_RST, 0));
     delay(30);
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_io_expander_set_level(io_expander, BSP_LCD_TOUCH_RST, 1));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(bsp_pixovue_lte_set_level(BSP_LCD_TOUCH_RST, 1));
     delay(120);
     const esp_err_t touchResult = bsp_touch_new(nullptr, &touch_);
     if (touchResult != ESP_OK) {

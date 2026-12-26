@@ -7,6 +7,16 @@
   "motion": "gentle",
   "transitionMs": 450,
   "resumeAfterSec": 120,
+  "cellular": {
+    "mode": "wifi_only",
+    "gnssMode": "off",
+    "preset": "unset",
+    "customApn": "",
+    "roamingAllowed": false,
+    "ltePaused": false,
+    "fitLimit": false,
+    "monthlyLimitBytes": 0
+  },
   "rotation": [
     {
       "id": "clock",

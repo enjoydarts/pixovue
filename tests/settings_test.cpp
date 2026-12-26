@@ -4,6 +4,7 @@
 #include <iostream>
 #include <iterator>
 
+#include "CellularUi.hpp"
 #include "SettingsStore.hpp"
 #include "SmartSettingsControls.hpp"
 
@@ -18,6 +19,87 @@ int main() {
   const std::string json((std::istreambuf_iterator<char>(input)), {});
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
+  using namespace pixovue::cellular;
+  assert(defaults.cellular.mode == LinkMode::WifiOnly && defaults.cellular.gnssMode == GnssMode::Off);
+  assert(!defaults.cellular.configured() && !defaults.cellular.roamingAllowed);
+  using ui::FixState;
+  assert(ui::fixWithHistory(FixState::Unknown, true, 1200) == FixState::Current);
+  assert(ui::fixWithHistory(FixState::Unknown, true, 1201) == FixState::Previous);
+  assert(ui::fixWithHistory(FixState::NoFix, true, 1) == FixState::Previous);
+  assert(ui::fixWithHistory(FixState::NoFix, false, 0) == FixState::NoFix);
+  assert(ui::fixWithHistory(FixState::Locating, true, 1) == FixState::Locating);
+  assert(std::string_view(ui::usageLabel(ui::UsageState::Warning)).find("警告") != std::string_view::npos);
+  assert(std::string_view(ui::usageLabel(ui::UsageState::Restricted)).find("通信制限") != std::string_view::npos);
+  {
+    Settings next = defaults;
+    next.cellular.mode = LinkMode::Automatic;
+    next.cellular.gnssMode = GnssMode::Periodic;
+    next.cellular.preset = ApnPreset::ExciteFit;
+    assert(std::strcmp(next.cellular.apn(), "vmobile.jp") == 0);
+    next.cellular.preset = ApnPreset::Custom;
+    std::strcpy(next.cellular.customApn, "example.test-apn");
+    next.cellular.monthlyLimitBytes = 3'000'000'000;
+    next.cellular.roamingAllowed = next.cellular.fitLimit = true;
+    assert(valid(next));
+
+    JsonDocument doc;
+    encodeSettings(next, doc);
+    std::string wire;
+    serializeJson(doc, wire);
+    Settings restored;
+    assert(decodeSettings(wire.data(), wire.size(), restored));
+    assert(restored.cellular.mode == LinkMode::Automatic && restored.cellular.gnssMode == GnssMode::Periodic);
+    assert(std::strcmp(restored.cellular.apn(), "example.test-apn") == 0);
+    assert(restored.cellular.monthlyLimitBytes == 3'000'000'000 && restored.cellular.fitLimit);
+    doc["cellular"]["customApn"] = "bad\"apn";
+    wire.clear();
+    serializeJson(doc, wire);
+    assert(!decodeSettings(wire.data(), wire.size(), restored));
+    doc["cellular"]["customApn"] = "valid.apn";
+    doc["cellular"]["password"] = "fixture-secret";
+    wire.clear();
+    serializeJson(doc, wire);
+    assert(!decodeSettings(wire.data(), wire.size(), restored));
+
+    SettingsStore cellularStore;
+    const char credentialCommand[] = R"({"method":"chap","password":"","username":null})";
+    assert(cellularStore.setCellularAuthentication(credentialCommand, sizeof(credentialCommand) - 1));
+    auto credentials = cellularStore.loadCellularCredentials();
+    assert(credentials.method == AuthMethod::Chap && !credentials.usernameValue());
+    assert(credentials.passwordValue() && !credentials.passwordValue()[0]);
+    const char secretCommand[] = R"({"method":"pap","username":"fixture-username","password":"fixture-secret"})";
+    assert(cellularStore.setCellularAuthentication(secretCommand, sizeof(secretCommand) - 1));
+    const char invalidCommand[] = R"({"username":"bad\rinput"})";
+    const char invalidEmbeddedNul[] = R"({"password":"bad\u0000input"})";
+    assert(!cellularStore.setCellularAuthentication(invalidCommand, sizeof(invalidCommand) - 1));
+    assert(!cellularStore.setCellularAuthentication(invalidEmbeddedNul, sizeof(invalidEmbeddedNul) - 1));
+    assert(cellularStore.save(next));
+
+    auto draft = cellularStore.load();
+    assert(ui::edit(settings_navigation::kCommunicationPage, 80, 144, draft.cellular) == ui::Action::Changed);
+    assert(draft.cellular.mode == LinkMode::LteOnly && cellularStore.load().cellular.mode == LinkMode::Automatic);
+    assert(ui::edit(settings_navigation::kCommunicationPage, 80, 144 + 5 * 68, draft.cellular) == ui::Action::PauseLte);
+    assert(draft.cellular.ltePaused && !cellularStore.load().cellular.ltePaused);
+    assert(ui::edit(settings_navigation::kLocationPage, 80, 144 + 68, draft.cellular) == ui::Action::LocateOnce);
+    assert(ui::edit(settings_navigation::kLocationPage, 80, 144 + 3 * 68, draft.cellular) == ui::Action::ToggleLocationDetails);
+    assert(cellularStore.save(draft));
+    assert(cellularStore.load().cellular.ltePaused);
+    credentials = cellularStore.loadCellularCredentials();
+    assert(std::strcmp(credentials.usernameValue(), "fixture-username") == 0);
+    assert(std::strcmp(credentials.passwordValue(), "fixture-secret") == 0);
+    for (const auto& entry : Preferences::values) {
+      if (entry.first == "pixovue/lte-auth") continue;
+      const std::string bytes(entry.second.begin(), entry.second.end());
+      assert(bytes.find("fixture-secret") == std::string::npos);
+      assert(bytes.find("fixture-username") == std::string::npos);
+    }
+    assert(cellularStore.setCellularAuthentication("CLEAR", 5));
+    assert(!cellularStore.loadCellularCredentials().passwordValue());
+    assert(cellularStore.setCellularAuthentication(secretCommand, sizeof(secretCommand) - 1));
+    assert(cellularStore.reset());
+    assert(!cellularStore.loadCellularCredentials().passwordValue());
+    assert(cellularStore.load().cellular.mode == LinkMode::WifiOnly);
+  }
   Settings profiles=defaults;
   profiles.smartRotation.profilesEnabled=true;profiles.smartRotation.profile=SmartProfile::Work;
   profiles.smartRotation.untilEpoch=1798180000;profiles.journeyExtras=true;profiles.journeyElevation=true;
@@ -287,6 +369,7 @@ int main() {
   assert(store.load().brightnessPct == 55);
   JsonDocument preDualDoc;
   encodeSettings(defaults,preDualDoc);
+  preDualDoc.remove("cellular");
   std::string preDualJson;
   serializeJson(preDualDoc,preDualJson);
   assert(preDualJson.size()>2048&&preDualJson.size()<=4096);
@@ -298,6 +381,7 @@ int main() {
   const Settings migratedPreDual=store.load();
   assert(migratedPreDual.smartRotation.outdoorForecastThreshold==31);
   assert(!strcmp(migratedPreDual.daily.transitFixedRegion,"13"));
+  assert(migratedPreDual.cellular.mode == LinkMode::WifiOnly && !migratedPreDual.cellular.configured());
   assert(Preferences::values["pixovue/b"].size()<=2048);
   Preferences migrationCheck;
   assert(migrationCheck.begin("pixovue",true));

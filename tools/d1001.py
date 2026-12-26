@@ -168,10 +168,24 @@ def build(project, target, fixture=False, rgb565=False):
     project = ROOT / project
     partition_layout = validate_ota_layout(project / "partitions.csv")
     bsp = setup()
+    cellular = os.environ.get("PIXOVUE_CELLULAR", "0")
+    approval = os.environ.get("PIXOVUE_EC21J_DIAL_APPROVED", "0")
+    if cellular not in ("0", "1") or approval not in ("0", "1"):
+        raise RuntimeError("Cellular build switches must be 0 or 1")
+    fingerprint = os.environ.get("PIXOVUE_EC21J_PROFILE_FINGERPRINT", "")
+    if (approval=="1" and (not re.fullmatch(r"[0-9A-Fa-f]{16}", fingerprint) or int(fingerprint,16)==0)) or (approval!="1" and fingerprint):
+        raise RuntimeError("A reviewed profile requires its exact 16-digit nonzero hexadecimal fingerprint")
+    if approval == "1" and (fixture or cellular != "1"):
+        raise RuntimeError("Only a cellular product can include a reviewed dial profile")
+    enabled = cellular == "1" and not fixture
+    if enabled:
+        target += "Cellular" + ("Reviewed" if approval == "1" else "")
     output = ROOT / "build" / target
     output.mkdir(parents=True, exist_ok=True)
     lock = relocated_lock(project, output, bsp)
     defaults = [project / "sdkconfig.defaults"]
+    if enabled:
+        defaults.append(project / "sdkconfig.cellular")
     if rgb565:
         defaults.append(project / "sdkconfig.rgb565")
     defaults_hash = hashlib.sha256(b"\0".join(p.read_bytes() for p in defaults)).hexdigest()
@@ -187,6 +201,8 @@ def build(project, target, fixture=False, rgb565=False):
         raise RuntimeError("Diagnostic upload requires an explicit matching build profile")
     command = ["idf.py", "-C", str(project), "-B", str(output),
                "-D", f"PIXOVUE_GIT_SHA={git_sha}", "-D", f"PIXOVUE_DIAGNOSTIC_UPLOAD={upload}",
+               "-D", f"PIXOVUE_EC21J_PROFILE_FINGERPRINT={fingerprint}",
+               "-D", f"PIXOVUE_CELLULAR={int(enabled)}", "-D", f"PIXOVUE_EC21J_DIAL_APPROVED={approval}",
                "-D", f"PIXOVUE_DEPENDENCIES_LOCK={lock}",
                "-D", f"SDKCONFIG={config}", "-D", "SDKCONFIG_DEFAULTS=" + ";".join(map(str,defaults)), "-D", f"PIXOVUE_FIXTURE={'ON' if fixture else 'OFF'}", "build"]
     with (output / "build.log").open("w") as log:
@@ -199,6 +215,12 @@ def build(project, target, fixture=False, rgb565=False):
             log.flush()
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, command)
+    if enabled:
+        lines = set(config.read_text().splitlines())
+        for line in (project / "sdkconfig.cellular").read_text().splitlines():
+            name, value = line.split("=")
+            if (line if value == "y" else f"# {name} is not set") not in lines:
+                raise RuntimeError(f"Unexpected effective sdkconfig for {name}")
     artifacts = {}
     for path in sorted(output.rglob("*.bin")):
         if path.is_file() and "CMakeFiles" not in path.parts:
@@ -222,12 +244,13 @@ def build(project, target, fixture=False, rgb565=False):
     source_files = [VERSION_FILE, ROOT / "firmware/d1001.lock.json", ROOT / "tools/d1001.py"]
     for directory in ("firmware/pixovue", "firmware/shared", "firmware/platform/d1001", "firmware/D1001/main"):
         source_files.extend(p for p in (ROOT / directory).glob("*") if p.is_file() and not p.name.endswith(".local.hpp"))
-    source_files.extend(project / name for name in ("CMakeLists.txt", "sdkconfig.defaults", "sdkconfig.rgb565", "partitions.csv", "dependencies.lock"))
+    source_files.extend(project / name for name in ("CMakeLists.txt", "sdkconfig.defaults", "sdkconfig.rgb565", "sdkconfig.cellular", "partitions.csv", "dependencies.lock"))
     source_identity = hashlib.sha256()
     for path in sorted(source_files):
         source_identity.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     flash_args = output / "flasher_args.json"
-    manifest = {"diagnostic_upload": upload, "firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
+    manifest = {"cellular": enabled, "dial_profile_reviewed": approval == "1", "profile_fingerprint": fingerprint,
+                "diagnostic_upload": upload, "firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
                 "bsp_commit": LOCK["commit"], "source_commit": subprocess.check_output(
                     ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                 "source_dirty": bool(subprocess.check_output(
@@ -253,7 +276,8 @@ def in_docker():
     ]
     command = ["docker", "run", "--rm", "-w", "/project", "-e",
                f"D1001_REV={os.environ.get('D1001_REV', 'v1')}",
-               "-e", "CCACHE_DIR=/project/.board/d1001-ccache", "-e", "PIXOVUE_DIAGNOSTIC_UPLOAD"]
+               "-e", "CCACHE_DIR=/project/.board/d1001-ccache", "-e", "PIXOVUE_DIAGNOSTIC_UPLOAD",
+               "-e", "PIXOVUE_CELLULAR", "-e", "PIXOVUE_EC21J_DIAL_APPROVED", "-e", "PIXOVUE_EC21J_PROFILE_FINGERPRINT"]
     for host, container, mode in mounts:
         command.extend(["-v", f"{ROOT / host}:/project/{container}{mode}"])
     command.extend([LOCK["docker_image"], "bash", "-c",

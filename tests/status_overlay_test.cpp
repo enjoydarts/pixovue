@@ -124,6 +124,50 @@ int main() {
   drawStatusOverlay(canvas, zero, canvas.width, canvas.height);
   assert(canvas.texts.back() == "WiFi");
 
+  auto lte = full;
+  lte.lte = true;
+  assert(lte != full);
+  auto warning = lte;
+  warning.dataWarning = true;
+  assert(warning != lte);
+  auto limited = warning;
+  limited.limited = true;
+  assert(limited != warning);
+  auto capped = limited;
+  capped.cappedOffline = true;
+  assert(capped != limited);
+
+  for (const auto layout : {0, 1, 2}) {
+    for (auto state : {lte, warning, limited, capped}) {
+      state.home = layout == 1;
+      state.detail = layout == 2;
+      canvas.texts.clear();
+      drawStatusOverlay(canvas, state, canvas.width, canvas.height);
+      const std::string expected = state.cappedOffline ? "受信停止" :
+                                   state.limited ? "LTE 制限" : state.dataWarning ? "LTE 警告" : "LTE";
+      assert(canvas.texts.size() == (layout == 0 ? 3 : 4));
+      assert(canvas.texts[0] == "12:34");
+      assert(canvas.texts[layout == 0 ? 1 : 3] == "100%");
+      assert(canvas.texts[layout == 0 ? 2 : 1] == expected);
+    }
+
+    auto offline = capped;
+    offline.home = layout == 1;
+    offline.detail = layout == 2;
+    offline.lte = false;
+    offline.limited = false;
+    offline.wifiConnected = false;
+    canvas.texts.clear();
+    drawStatusOverlay(canvas, offline, canvas.width, canvas.height);
+    assert(canvas.texts[layout == 0 ? 2 : 1] == "受信停止");
+  }
+
+  auto wifiAfterWarning = warning;
+  wifiAfterWarning.lte = false;
+  canvas.texts.clear();
+  drawStatusOverlay(canvas, wifiAfterWarning, canvas.width, canvas.height);
+  assert(canvas.texts.back() == "WiFi");
+
   auto noMiniClock = unknown;
   noMiniClock.showTime = false;
   canvas.texts.clear();

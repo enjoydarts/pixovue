@@ -68,6 +68,8 @@
 #include "generated/Traffic.hpp"
 #include "render.hpp"
 #include "ResetDiagnostics.hpp"
+#include "CellularRuntime.hpp"
+#include "CellularControls.hpp"
 
 namespace pixovue {
 inline std::string clockText(time_t epoch) {
@@ -127,6 +129,14 @@ class App {
   miruba::DevicePlatform platform_;
   miruba::ConfigStore configStore_;
   SettingsStore settingsStore_;
+  cellular::Runtime links_;
+  bool showLocalFix_=false;
+  uint32_t linkUiAt_=0;
+  void configureLinks([[maybe_unused]] bool authChanged=false) {
+#if PIXOVUE_CELLULAR
+    links_.configure(settings_.cellular,config_.wifiCount!=0,config_.origin,ambientEndpoint_.origin,authChanged);
+#endif
+  }
   RenderResources renderResources_;
   bool diagnosticOpen_ = false;
   int diagnosticPage_ = 0;
@@ -500,10 +510,14 @@ class App {
                                     miruba::ConditionalFetch conditional = {},
                                     uint32_t homeGeneration = 0, uint32_t requiredMask = 0,
                                     uint32_t permissionGeneration = 0) {
+    const auto request=cellular::classifyRequest(path?path:"");
+    const auto epoch=cellular::generation();
+    if (!cellular::can(request)) return {miruba::FetchError::Deferred};
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
     if (takeMutex(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
     ApiLease lease(*this);
+    if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
     if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) return {};
     if (requiredMask && (homeGeneration!=ambientGeneration_.load() || ambientAuthBlocked_.load() ||
         permissionGeneration!=homePermissionGeneration_.load() || !(requiredMask & ambientEnabledMask_.load()))) {
@@ -514,6 +528,12 @@ class App {
             wdt::httpPhase=1; wdt::stage(wdt::caller(),40,wdt::httpClass.load()));
     const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional);
     PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
+#if PIXOVUE_CELLULAR
+    if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
+    if (result.status>0 && result.error==miruba::FetchError::None) cellular::successEpoch=epoch;
+    else if (!result.status && (result.error==miruba::FetchError::Network || result.error==miruba::FetchError::Timeout)
+             && !(cancelled && cancelled->load())) cellular::failureEpoch=epoch;
+#endif
     return result;
   }
 
@@ -568,7 +588,7 @@ class App {
 
   bool queueOtaAction(OtaAction action) {
     if (otaBusy_.load() || otaAction_.load() != OtaAction::None || otaRestartAt_.load()) return false;
-    if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) return false;
+    if ((action == OtaAction::Check || action == OtaAction::Install) && (!ota::updateReady() || !cellular::wifiOnly())) return false;
     otaAction_ = action;
     refreshGalleryRequestCancel();
     if (lock_) {
@@ -599,7 +619,7 @@ class App {
     if (action == OtaAction::None) return;
     PX_TIME(Ota);
     PX_DIAG(wdt::stage(resetdiag::TaskId::ota,50,unsigned(action)));
-    if ((action == OtaAction::Check || action == OtaAction::Install) && !ota::updateReady()) {
+    if ((action == OtaAction::Check || action == OtaAction::Install) && (!ota::updateReady() || !cellular::wifiOnly())) {
       otaSetResult(ota::Status::UpdateError, true);
       return;
     }
@@ -1123,6 +1143,14 @@ class App {
     if (!deviceWifiAt_ || now - deviceWifiAt_ >= 1000) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kDeviceWifiStatusStage);
       deviceStatus_.wifiConnected = WiFi.status() == WL_CONNECTED;
+#if PIXOVUE_CELLULAR
+      const auto activeLink=cellular::binding().link;
+      deviceStatus_.lte=activeLink.route==cellular::Route::Lte;
+      deviceStatus_.dataWarning=activeLink.usage==cellular::UsageTier::Warning;
+      deviceStatus_.limited=activeLink.usage==cellular::UsageTier::EssentialOnly;
+      deviceStatus_.cappedOffline=activeLink.route==cellular::Route::None && activeLink.usage==cellular::UsageTier::Stopped;
+      deviceStatus_.wifiConnected=activeLink.route==cellular::Route::Wifi;
+#endif
       deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
       deviceWifiAt_ = now;
     }
@@ -1212,6 +1240,7 @@ class App {
     return decoded;
   }
   static uint32_t backoff(const miruba::FetchResult& result, uint32_t& failures, uint32_t normal) {
+    if(result.error==miruba::FetchError::Deferred)return 5000;
     return retryDelayMs(result.status == 200 && result.error == miruba::FetchError::None, result.status,
                         result.retryAfter, failures, normal, esp_random());
   }
@@ -1230,13 +1259,20 @@ class App {
     }
     auto& boardScratch = *new (boardStorage) tab5::Board{};
     WiFi.mode(WIFI_STA);
+#if PIXOVUE_CELLULAR
+    const bool linkWorker=links_.begin(trusted_,night_,otaBusy_,otaCancelRequested_,apiRequestsInFlight_);
+    if (!linkWorker) status("通信タスクの確保に失敗");
+#endif
     uint32_t gen = 0, boardAt = 0, bf = 0;
     uint32_t favoritesAt = 0, chartAt = 0, ff = 0, cf = 0;
     uint32_t signalAt = 0;
     unsigned chartIndex = 0;
     unsigned wifiIndex = 0;
-    uint32_t reconnectAt = 0, reconnectDelay = 5000;
+    [[maybe_unused]] uint32_t reconnectAt = 0;
+    uint32_t reconnectDelay = 5000;
     bool ntpStarted = false, authBlocked = false, liveConfirmed = false;
+    uint32_t activeGeneration=0,manualStarted=0;
+    bool joining=false;
     uint32_t apiNotBefore = 0;
     miruba::DeviceConfig cfg{};
     for (;;) {
@@ -1245,6 +1281,9 @@ class App {
       const uint32_t now = millis();
       const auto current = generation_.load();
       const auto work = wifiWork_.load();
+#if PIXOVUE_CELLULAR
+      links_.manualWifi=work!=WifiWork::Idle;
+#endif
       if (work == WifiWork::Scan) {
         scannedCount_ = 0;
         int result = WiFi.scanNetworks(false, true);
@@ -1271,11 +1310,15 @@ class App {
         continue;
       }
       if (work == WifiWork::Join) {
-        WiFi.disconnect(false, false);
-        WiFi.begin(pendingWifi_.ssid, pendingWifi_.password);
-        const uint32_t started = millis();
-        while (WiFi.status() != WL_CONNECTED && millis() - started < 15000u) vTaskDelay(pdMS_TO_TICKS(100));
-        wifiWork_ = WiFi.status() == WL_CONNECTED ? WifiWork::Joined : WifiWork::JoinFailed;
+        if (!joining) {
+          joining=true;manualStarted=now;
+          WiFi.disconnect(false,false);
+          WiFi.begin(pendingWifi_.ssid,pendingWifi_.password);
+        } else if (WiFi.status()==WL_CONNECTED || now-manualStarted>=15000) {
+          joining=false;
+          wifiWork_=WiFi.status()==WL_CONNECTED?WifiWork::Joined:WifiWork::JoinFailed;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
         continue;
       }
       if (work != WifiWork::Idle) {
@@ -1301,29 +1344,31 @@ class App {
         liveConfirmed = false;
         apiNotBefore = now;
       }
-      if (!cfg.wifiCount) {
-        status("USBでWi-Fiを設定");
-        vTaskDelay(pdMS_TO_TICKS(250));
-        continue;
-      }
-      if (WiFi.status() != WL_CONNECTED) {
-        wifiBars_ = 0;
-        signalAt = now;
-        status("Wi-Fi接続中");
-        if (static_cast<int32_t>(now - reconnectAt) >= 0) {
-          const auto& wifi = cfg.wifi[wifiIndex++ % cfg.wifiCount];
-          WiFi.disconnect(false, false);
-          WiFi.begin(wifi.ssid, wifi.password);
-          reconnectAt = now + 15000u + reconnectDelay;
-          reconnectDelay = std::min<uint32_t>(300000, reconnectDelay * 2);
+#if PIXOVUE_CELLULAR
+      const bool fallback=!linkWorker && links_.fallbackWifi();
+#endif
+      const auto routeGeneration=cellular::generation();
+      if (activeGeneration!=routeGeneration) {activeGeneration=routeGeneration;ntpStarted=false;}
+      if (WiFi.status()!=WL_CONNECTED) {
+        wifiBars_=0;signalAt=now;
+#if PIXOVUE_CELLULAR
+        const bool tryJoin=cellular::wifiJoin.exchange(false) || (fallback && int32_t(now-reconnectAt)>=0);
+#else
+        const bool tryJoin=int32_t(now-reconnectAt)>=0;
+#endif
+        if (cfg.wifiCount && tryJoin) {
+          const auto& wifi=cfg.wifi[wifiIndex++ % cfg.wifiCount];
+          WiFi.disconnect(false,false);
+          WiFi.begin(wifi.ssid,wifi.password);
+          reconnectAt=now+15000u+reconnectDelay;
+          reconnectDelay=std::min<uint32_t>(300000,reconnectDelay*2);
         }
-        vTaskDelay(pdMS_TO_TICKS(250));
-        continue;
+      } else {
+        reconnectDelay=5000;
+        if (int32_t(now-signalAt)>=0) {wifiBars_=wifiSignalBars(WiFi.RSSI());signalAt=now+15000;}
       }
-      reconnectDelay = 5000;
-      if (static_cast<int32_t>(now - signalAt) >= 0) {
-        wifiBars_ = wifiSignalBars(WiFi.RSSI());
-        signalAt = now + 15000;
+      if (!cellular::can(cellular::RequestClass::TimeAndConnectivity)) {
+        status(cfg.wifiCount?"接続待ち":"通信設定を確認");vTaskDelay(pdMS_TO_TICKS(250));continue;
       }
       if (!ntpStarted) {
         configTzTime("JST-9", "pool.ntp.org", "time.google.com");
@@ -1334,6 +1379,7 @@ class App {
         vTaskDelay(pdMS_TO_TICKS(250));
         continue;
       }
+      if (!cellular::light()) {vTaskDelay(pdMS_TO_TICKS(250));continue;}
       if (!cfg.token[0] || !cfg.origin[0]) {
         status("API未登録");
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -1380,7 +1426,7 @@ class App {
           } else
             result.error = miruba::FetchError::Protocol;
         }
-        boardAt = millis() + backoff(result, bf, poll);
+        boardAt = millis() + backoff(result, bf, cellular::interval("/v1/board",poll));
         status(bf ? "市場取得失敗" : "オンライン");
       } else if (liveConfirmed && static_cast<int32_t>(now - favoritesAt) >= 0) {
         auto result = fetch("/v1/favorites/summary");
@@ -1400,7 +1446,7 @@ class App {
             }
             giveMutex(lock_);
             chartIndex = 0;
-            chartAt = millis() + 15000;
+            chartAt = millis() + cellular::interval("/v1/favorites/chart",15000);
           } else
             result.error = miruba::FetchError::Protocol;
         }
@@ -1438,7 +1484,7 @@ class App {
               result.error = miruba::FetchError::Protocol;
           }
           ++chartIndex;
-          chartAt = millis() + backoff(result, cf, 15000);
+          chartAt = millis() + backoff(result, cf, cellular::interval("/v1/favorites/chart",15000));
         } else
           chartAt = favoritesAt;
       }
@@ -2016,12 +2062,12 @@ class App {
     takeMutex(lock_,portMAX_DELAY);config=settings_.spaceWeatherAlerts;giveMutex(lock_);
     if(!config.pollingEnabled||!endpoint.configured())return false;
     if(static_cast<int32_t>(tick-next)<0||static_cast<int32_t>(tick-notBefore)<0)return false;
-    if(!trusted_||(!config.nightPolling&&night_)||WiFi.status()!=WL_CONNECTED||ambientAuthBlocked_||otaBusy_||eewApiPriority_)return false;
+    if(!trusted_||(!config.nightPolling&&night_)||!cellular::disaster()||ambientAuthBlocked_||otaBusy_||eewApiPriority_)return false;
     miruba::EntityTag received{};
     const auto response=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/space-weather/alerts",HTTP_METHOD_GET,body,
                                 spacealert::kMaxResponseBytes,12000,miruba::transport::ContentMode::Json,nullptr,false,
                                 &galleryRequestCancel_,{&etag,&received});
-    if(ambientGeneration_!=generation||spaceAlertConfigRevision_!=configRevision)return true;
+    if(response.error==miruba::FetchError::Deferred || ambientGeneration_!=generation||spaceAlertConfigRevision_!=configRevision)return true;
     spaceAlertsHttp_=response.status;spaceAlertsLastFetchAt_=static_cast<uint32_t>(time(nullptr));
     if(response.status==401||response.status==403)ambientAuthBlocked_=true;
     if(response.status==304&&response.error==miruba::FetchError::None){
@@ -2114,7 +2160,7 @@ class App {
       onlineSince_=nextUpload_=uploadFailures_=0;
     }
     if (uploadBlocked_ || (nextUpload_ && !due(now,nextUpload_))) return;
-    if (!trusted_ || ambientAuthBlocked_ || uploadDeferred() || WiFi.status()!=WL_CONNECTED) {
+    if (!trusted_ || ambientAuthBlocked_ || uploadDeferred() || !cellular::wifiOnly()) {
       onlineSince_=0;
       return;
     }
@@ -2253,7 +2299,7 @@ class App {
           const bool refillDue=galleryCatalogRefillDue(*galleryPublished_,galleryLibrary_,nowSeconds,now,
               galleryMetadataLastAttempt,galleryMetadataAttempted,60000u,&galleryFailedImages_);
           const bool canRefill=refillDue&&endpoint.configured()&&trusted_&&!ambientAuthBlocked_&&
-              !galleryRequestCancel_.load()&&WiFi.status()==WL_CONNECTED;
+              !galleryRequestCancel_.load()&&cellular::wifiOnly();
           if(canRefill&&!galleryRefillRequested){
             galleryMetadataNext=now;
             galleryRefillRequested=true;
@@ -2269,7 +2315,7 @@ class App {
         }else{galleryArtworkNextAt_=now+30000;galleryRefillRequested=false;galleryRefillRequestedAt=0;}
         giveMutex(lock_);
       }
-      const bool spaceAlertConnected=WiFi.status()==WL_CONNECTED;
+      const bool spaceAlertConnected=cellular::disaster();
       const uint32_t spaceAlertConfig=spaceAlertConfigRevision_;
       if(spaceAlertConfig!=lastSpaceAlertConfig||spaceAlertWasConnected!=spaceAlertConnected){
         lastSpaceAlertConfig=spaceAlertConfig;spaceAlertNext=now;spaceAlertRecovering=true;spaceAlertTag.fill('\0');
@@ -2279,7 +2325,7 @@ class App {
       bool acquired=infraPollDetail(endpoint,body);
       if(!acquired)acquired=pollSpaceWeatherAlerts(endpoint,body,spaceAlertNext,spaceAlertFailures,spaceAlertBaseline,
           spaceAlertRecovering,notBefore,generation,spaceAlertConfig,spaceAlertTag);
-      if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && WiFi.status() == WL_CONNECTED &&
+      if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && cellular::light() &&
           static_cast<int32_t>(now - notBefore) >= 0) {
         for (unsigned i = 0; i < count; ++i) {
           const uint32_t bit = masks[i];
@@ -2304,6 +2350,7 @@ class App {
             if(i==journeyIndex)path=journeyExtras_?"/v2/pixovue/scenes/journey?extras=1":"/v2/pixovue/scenes/journey";
             if(i==costIndex)path="/v2/pixovue/scenes/cost";
           }
+          if (!cellular::can(cellular::classifyRequest(path))) {acquired=false;continue;}
           const bool homeSource = route || i==0 || i==8 || i==ownIndex || i==elevationIndex;
           if(generation!=ambientGeneration_.load() || !(ambientEnabledMask_.load()&bit)) break;
           auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000,
@@ -2331,7 +2378,7 @@ class App {
           }
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
-          uint32_t interval = intervals[i];
+          uint32_t interval = cellular::interval(path,intervals[i]);
           bool publishedUnavailable = false;
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
@@ -2387,6 +2434,7 @@ class App {
           }
           const bool unsupported=i>=ownIndex&&result.status==404&&result.error==miruba::FetchError::None&&
               std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})";
+          if (cellular::isLte()) interval=cellular::interval(path,interval);
           next[i] = millis() + (unsupported?home::ApiRoute::probeInterval:backoff(result, failures[i], interval));
           if (i == trafficIndex && result.status == 429) {
             trafficRetryDeadlineMs_ = next[i];
@@ -2394,13 +2442,13 @@ class App {
           }
           break;
         }
-        if ((mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
+        if (cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - mapAt) >= 0) {
           acquired=true;
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
         }
-        if ((mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
+        if (cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - earthImageAt) >= 0) {
           std::shared_ptr<const scenedata::Earth> earth;
           takeMutex(lock_, portMAX_DELAY);
@@ -2414,7 +2462,7 @@ class App {
       if(!acquired){
         bool backgroundAcquired=infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
         if(!backgroundAcquired)backgroundAcquired=internetHealthPoll(endpoint,body,internetHealthNext,internetHealthFailures,internetHealthReadySince);
-        if((mask&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
+        if((mask&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&cellular::wifiOnly()&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
           if(!backgroundAcquired)downloadInfraLogo(endpoint);
           infraLogoAt=millis()+3000;
         }
@@ -2438,7 +2486,7 @@ class App {
         const uint32_t galleryNow=millis();
         const bool metadataDue=static_cast<int32_t>(galleryNow-galleryMetadataNext)>=0;
         const bool imageDue=(needsImage||needsNext)&&(!galleryImageRetryAt||static_cast<int32_t>(galleryNow-galleryImageRetryAt)>=0);
-        const bool networkReady=endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED;
+        const bool networkReady=endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&cellular::wifiOnly();
         if(!backgroundAcquired&&(mask&galleryBit)&&!galleryRequestCancel_.load()&&
            ((networkReady&&(metadataDue||imageDue||detailPending))||(localImage&&imageDue&&!night_))){
           bool emptyCatalog=false,metadataAttempted=false;
@@ -2520,7 +2568,7 @@ class App {
 #ifdef PIXOVUE_FIXTURE
     (void)endpoint;(void)body;return false;
 #else
-    if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||WiFi.status()!=WL_CONNECTED)return false;
+    if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||!cellular::wifiOnly())return false;
     char selected[192]{},cursor[128]{};uint32_t request=0;
     takeMutex(lock_,portMAX_DELAY);
     if(infraSelectedId_[0]&&!infraDetailReady_&&(!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0)){
@@ -2542,7 +2590,7 @@ class App {
   }
   bool infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
     const uint32_t now=millis();
-    const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
+    const bool connected=trusted_&&cellular::wifiOnly();
     if(!connected)readySince=0;
     else if(!readySince)readySince=now;
     const bool networkSettled=readySince&&now-readySince>=15000;
@@ -2555,7 +2603,7 @@ class App {
     return false;
   }
   bool internetHealthPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
-    const uint32_t now=millis();const bool connected=trusted_&&WiFi.status()==WL_CONNECTED;
+    const uint32_t now=millis();const bool connected=trusted_&&cellular::wifiOnly();
     if(!connected)readySince=0;else if(!readySince)readySince=now;
     if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_)return false;
     char selected[3]{};bool detailNeeded=false;takeMutex(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}giveMutex(lock_);
@@ -2630,7 +2678,7 @@ class App {
     for(;;){
       PX_DIAG(wdt::stage(resetdiag::TaskId::history,20));
       const auto requestId=historyRequestId_.load();
-      if(requestId!=handled&&trusted_&&!ambientAuthBlocked_&&WiFi.status()==WL_CONNECTED){
+      if(requestId!=handled&&trusted_&&!ambientAuthBlocked_&&cellular::can(cellular::classifyRequest("/v1/pixovue/seismic-history"))){
         HistoryRequest request;AmbientEndpoint endpoint;uint32_t generation;
         takeMutex(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;giveMutex(lock_);
         if(endpoint.configured()){
@@ -2784,6 +2832,9 @@ class App {
     PX_TIME(WsParse);
     PX_DIAG(app.resetDiagnostics_.sampleTaskRuntime(resetdiag::TaskId::ws); wdt::stage(resetdiag::TaskId::ws,42));
     const uint32_t received=millis(),socketGeneration=app.socketGeneration_.load();
+#if PIXOVUE_CELLULAR
+    cellular::recordRecovery(cellular::Recovery::FirstData,received);
+#endif
     if(strcmp(type,"VXSE43")&&strcmp(type,"VXSE45")){
       app.requestSeismicRecovery();
       const int index=seismicType(type);++app.seismicInput_[index];
@@ -2861,17 +2912,21 @@ class App {
     auto& app=*static_cast<App*>(context);app.eewConnected_=connected;
     const char* value=reason?reason:(connected?"receiving":"unknown");
     app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:!strcmp(value,"app_pong_timeout")?16:7;
+#if PIXOVUE_CELLULAR
+    if (connected) cellular::recordRecovery(cellular::Recovery::Subscribed,millis());
+#endif
     if(connected)app.requestSeismicRecovery();
     else if(strcmp(value,"subscribing")){app.eewGap_=true;app.seismicGap_=true;app.requestSeismicRecovery();}
   }
-  struct SocketHeartbeat { miruba::DmdataTransport* socket;SemaphoreHandle_t control; };
+  struct SocketHeartbeat { miruba::DmdataTransport* socket;SemaphoreHandle_t control;bool enabled=false; };
   static void socketHeartbeatTask(void* context){
     PX_DIAG(wdt::attach(resetdiag::TaskId::heartbeat));
     auto& heartbeat=*static_cast<SocketHeartbeat*>(context);
     for(;;){
       PX_DIAG(wdt::stage(resetdiag::TaskId::heartbeat,20));
       if(takeMutex(heartbeat.control,pdMS_TO_TICKS(50))==pdTRUE){
-        { PX_TIME(WsPoll); heartbeat.socket->poll(millis()); }giveMutex(heartbeat.control);
+        if(heartbeat.enabled) { PX_TIME(WsPoll); heartbeat.socket->poll(millis()); }
+        giveMutex(heartbeat.control);
       }
       vTaskDelay(pdMS_TO_TICKS(250));
     }
@@ -2885,13 +2940,47 @@ class App {
     const bool heartbeatTask=heartbeat.control&&xTaskCreatePinnedToCoreWithCaps(socketHeartbeatTask,"pixovue-ws-beat",6144,&heartbeat,2,nullptr,tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS;
     socketHeartbeatIndependent_=heartbeatTask;
     if(!heartbeatTask&&heartbeat.control){vSemaphoreDelete(heartbeat.control);heartbeat.control=nullptr;}
-    auto stopSocket=[&](){if(heartbeatTask)takeMutex(heartbeat.control,portMAX_DELAY);{ PX_TIME(WsStop); socket.stop(); }if(heartbeatTask)giveMutex(heartbeat.control);};
-    auto startSocket=[&](const char* ticket){if(heartbeatTask)takeMutex(heartbeat.control,portMAX_DELAY);bool ok;{ PX_TIME(WsStart); ok=socket.start(ticket,time(nullptr)); }if(heartbeatTask)giveMutex(heartbeat.control);return ok;};
+    auto setPolling=[&](bool enabled) {
+      if (!heartbeatTask) return;
+      takeMutex(heartbeat.control,portMAX_DELAY);
+      heartbeat.enabled=enabled;
+      giveMutex(heartbeat.control);
+    };
+    uint32_t socketRoute=cellular::generation();
+    auto stopSocket=[&](){
+      setPolling(false);
+      { PX_TIME(WsStop);socket.stop(); }
+#if PIXOVUE_CELLULAR
+      cellular::socketActive=false;
+#endif
+    };
+    auto startSocket=[&](const char* ticket){
+#if PIXOVUE_CELLULAR
+      cellular::socketActive=true;
+      if (!cellular::valid(socketRoute)) {cellular::socketActive=false;return false;}
+#endif
+      bool ok;
+      { PX_TIME(WsStart);ok=socket.start(ticket,time(nullptr)); }
+      if (!ok || !cellular::valid(socketRoute)) {stopSocket();return false;}
+      setPolling(true);
+      return true;
+    };
     AmbientEndpoint endpoint{};uint32_t generation=0,next=0,regionAt=0,failures=0,started=0,snapshotAt=0,snapshotQuietAt=0,regionFailures=0,snapshotFailures=0;
     bool connecting=false,eligibleBefore=false;
     for(;;){
       PX_DIAG(wdt::stage(resetdiag::TaskId::eew,20));
       uint32_t now=millis();
+      if (socketRoute!=cellular::generation()) {
+        stopSocket();
+        socketRoute=cellular::generation();
+        connecting=eligibleBefore=false;
+        if (eewEnabled_) {eewGap_=true;seismicGap_=true;requestSeismicRecovery();}
+        eewConnected_=false;eewApiPriority_=false;refreshGalleryRequestCancel();
+        // A route change does not shorten auth or Retry-After backoff.
+        if (!failures) next=now;
+        if (!regionFailures) regionAt=now;
+        if (!snapshotFailures) snapshotAt=now;
+      }
       if(generation!=ambientGeneration_){
         // Initial configuration has no subscription to interrupt.
         if(connecting)eewGap_=true;
@@ -2899,10 +2988,10 @@ class App {
         takeMutex(lock_,portMAX_DELAY);endpoint=ambientEndpoint_;generation=ambientGeneration_;disaster_.hasRegion=false;giveMutex(lock_);
         next=regionAt=snapshotAt=now;failures=0;
       }
-      bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && WiFi.status()==WL_CONNECTED;
+      bool eligible=eewEnabled_ && trusted_ && endpoint.configured() && !ambientAuthBlocked_ && cellular::disaster();
       if(!eligible){if(connecting){stopSocket();connecting=false;eewGap_=true;seismicGap_=true;requestSeismicRecovery();}eewApiPriority_=false;refreshGalleryRequestCancel();eewConnected_=false;
         if(!eewEnabled_)eewReasonCode_=10;else if(!trusted_)eewReasonCode_=11;else if(!endpoint.configured())eewReasonCode_=12;else if(ambientAuthBlocked_)eewReasonCode_=13;else eewReasonCode_=14;}
-      if(eligible&&!eligibleBefore){next=regionAt=now;}
+      if(eligible&&!eligibleBefore){if(!failures)next=now;if(!regionFailures)regionAt=now;}
       eligibleBefore=eligible;
       if(eligible){
         if(!heartbeatTask)socket.poll(now);
@@ -2917,6 +3006,9 @@ class App {
           ++socketAttempt_;
           eewApiPriority_=true;refreshGalleryRequestCancel();
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/dmdata/socket",HTTP_METHOD_POST,body,32768,15000,miruba::transport::ContentMode::Json,nullptr,true);
+          if (!cellular::valid(socketRoute) || result.error==miruba::FetchError::Deferred) {
+            eewApiPriority_=false;refreshGalleryRequestCancel();vTaskDelay(pdMS_TO_TICKS(100));continue;
+          }
           eewTicketStatus_=result.status;eewTicketError_=result.error;
           if(result.status==200&&result.error==miruba::FetchError::None){body[result.length]=0;++socketGeneration_;connecting=startSocket(reinterpret_cast<char*>(body));memset(body,0,result.length);started=millis();if(!connecting){socketFirstFailure_=socket.firstFailure();socketLatestFailure_=socket.latestFailure();eewReasonCode_=8;eewApiPriority_=false;refreshGalleryRequestCancel();}}
           else {eewReasonCode_=result.status==401||result.status==403?13:9;eewApiPriority_=false;refreshGalleryRequestCancel();}
@@ -2925,6 +3017,9 @@ class App {
         if(socket.subscribed()){failures=0;eewApiPriority_=false;refreshGalleryRequestCancel();}
         if(!eewApiPriority_&&static_cast<int32_t>(now-regionAt)>=0){
           auto result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,10000);
+          if (!cellular::valid(socketRoute) || result.error==miruba::FetchError::Deferred) {
+            vTaskDelay(pdMS_TO_TICKS(100));continue;
+          }
           ambient::Region region{};const bool ok=result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeRegion(body,result.length,time(nullptr),region);
           takeMutex(lock_,portMAX_DELAY);
           if(generation==ambientGeneration_ && eewEnabled_){if(ok){if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();requestSeismicRecovery();seismicGap_=true;if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}ambient::reduceRegion(disaster_,region);++disasterRevision_;}else {disaster_.hasRegion=false;seismic_.reset();requestSeismicRecovery();seismicGap_=true;++disasterRevision_;}}
@@ -2940,12 +3035,21 @@ class App {
           if(!heartbeatTask)socket.poll(millis());
           const bool legacy=result.status==404;
           if(legacy)result=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/seismic-snapshot",HTTP_METHOD_GET,body,32768,35000);
+          if (!cellular::valid(socketRoute) || result.error==miruba::FetchError::Deferred) {
+            vTaskDelay(pdMS_TO_TICKS(100));continue;
+          }
           auto snapshot=disasterStorage<ambient::SeismicSnapshot>();
           bool ok=snapshot&&result.status==200&&result.error==miruba::FetchError::None&&ambient::decodeSeismic(body,result.length,time(nullptr),region,*snapshot);
           takeMutex(lock_,portMAX_DELAY);
           if(ok&&snapshot->meta.available&&generation==ambientGeneration_&&eewEnabled_&&!strcmp(region.revision,disaster_.region.revision)){
             seismic_=snapshot;++disasterRevision_;const bool merged=mergeTsunami(snapshot->current,snapshot->currentCount,region,false,time(nullptr),nullptr,nullptr,snapshot.get());
-            if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){seismicApplied_=request;seismicAppliedAt_=millis();seismicGap_=seismicRequested_!=request;}else seismicGap_=true;
+            if(merged&&!legacy&&snapshot->schemaVersion==2&&snapshot->tsunamiComplete&&!snapshot->tsunamiOverflow&&!snapshot->meta.stale&&snapshot->tsunamiLastSuccessfulAt>=requiredEpoch&&snapshot->tsunamiLastSuccessfulAt>0){
+              seismicApplied_=request;seismicAppliedAt_=millis();seismicGap_=seismicRequested_!=request;
+#if PIXOVUE_CELLULAR
+              if (!seismicGap_ && cellular::valid(socketRoute))
+                cellular::recordRecovery(cellular::Recovery::Reconciled,millis());
+#endif
+            }else seismicGap_=true;
           }else {++seismicRecoveryFailed_;seismicGap_=true;}
           giveMutex(lock_);
           if(!ok&&result.status==200)result.error=miruba::FetchError::Protocol;
@@ -2978,11 +3082,12 @@ class App {
       }
       const bool night = night_;
       const bool eligible = endpoint.configured() && trusted_ && !ambientAuthBlocked_ && weatherAlertsEnabled_ &&
-                            WiFi.status() == WL_CONNECTED && (!night || alertNightPolling_);
+                            cellular::disaster() && (!night || alertNightPolling_);
       if (eligible && (!eligibleBefore || (nightBefore && !night))) due = typhoonAt = now;
       eligibleBefore = eligible; nightBefore = night;
       if (eligible && static_cast<int32_t>(now - due) >= 0) {
         auto result = fetchApiGated(endpoint.transportConfig(), "/v1/pixovue/weather-alerts", HTTP_METHOD_GET, body, capacity, 20000);
+        if (result.error==miruba::FetchError::Deferred) {due=millis()+5000;vTaskDelay(pdMS_TO_TICKS(200));continue;}
         if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
         uint32_t interval = night ? 600000 : 300000;
         if (result.status == 200 && result.error == miruba::FetchError::None) {
@@ -3090,6 +3195,7 @@ class App {
     ++ambientGeneration_;
     ++shared_.revision;
     giveMutex(lock_);
+    configureLinks();
     dirty_ = true;
   }
   bool enabled(SceneId id) const {
@@ -3109,6 +3215,7 @@ class App {
     ++generation_;
     ++ambientGeneration_;
     giveMutex(lock_);
+    configureLinks();
     dirty_ = true;
   }
   const miruba::WifiCredential* savedWifi(const char* ssid) const {
@@ -3286,7 +3393,12 @@ class App {
         continue;
       }
       serialLine_[serialSize_] = 0;
-      if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
+      bool authChanged=false;
+      if (!overflow_ && std::strlen(serialLine_)==serialSize_ &&
+          cellular::serial(links_,platform_.serial(),serialLine_,settingsOpen_,settingsStore_,draft_.cellular,settings_.cellular,&authChanged)) {
+        if (authChanged) configureLinks(true);
+        dirty_=true;
+      } else if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
         const esp_app_desc_t* description = esp_app_get_description();
         platform_.serial().printf("PIXOVUE VERSION %s\n", description ? description->version : "unknown");
       } else if (!overflow_ && !strcmp(serialLine_, "OTASTATUS")) {
@@ -3332,7 +3444,7 @@ class App {
         platform_.serial().printf(
             "PIXOVUE wifi=%s scene=%s time=%s heap=%lu psram=%lu largest=%lu net_stack_min=%lu depth=%d "
             "frame_us=%lu transfer_us=%lu bytes=%lu fps_x10=%u diag=%d touch_us=%lu available=0x%x ambient=%s chime=%s\n",
-            WiFi.status() == WL_CONNECTED ? "connected" : "offline", sceneName(controller_.scene()),
+            cellular::disaster() ? "connected" : "offline", sceneName(controller_.scene()),
             trusted_ ? "synced" : "pending", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
@@ -3649,6 +3761,7 @@ class App {
         if (decodeSettings(serialLine_ + 9, serialSize_ - 9, candidate) && settingsStore_.save(candidate)) {
           settings_ = candidate;
           draft_ = candidate;
+          configureLinks();
           controller_.apply(settings_);
           refreshSceneSettings();
           dirty_ = true;
@@ -3657,7 +3770,7 @@ class App {
           platform_.serial().println("PIXOVUE ERR SETTINGS");
       } else
         platform_.serial().println("PIXOVUE ERR COMMAND");
-      memset(serialLine_, 0, sizeof serialLine_);
+      cellular::wipe(serialLine_,sizeof serialLine_);
       serialSize_ = 0;
       overflow_ = false;
     }
@@ -4364,7 +4477,9 @@ class App {
   void drawSettings(DisplayCanvas& c) {
     if(settingsPage_==8&&profileOpen_){drawProfile(c);return;}
     settings_style::header(c,settingsPage_);
-    if (settingsPage_ == 7) {
+    if (settingsPage_==settings_navigation::kCommunicationPage || settingsPage_==settings_navigation::kLocationPage) {
+      cellular::drawLink(links_,c,settingsPage_,draft_.cellular,settings_.cellular,showLocalFix_);
+    } else if (settingsPage_ == 7) {
       ota::Offer offered{};
       ota::Progress progress{};
       ota::Status status{};
@@ -4408,9 +4523,11 @@ class App {
     }
     const int footerAction=settings_navigation::footerActionAt(x,y,platform_.display().height());
     if (footerAction>=0) {
+      showLocalFix_=false;
       if (footerAction==0) {
         if (settingsStore_.save(draft_)) {
           takeMutex(lock_,portMAX_DELAY);const bool galleryChanged=memcmp(&settings_.gallery,&draft_.gallery,sizeof(settings_.gallery))!=0;settings_ = draft_;dailyFuelUi_.product=settings_.daily.fuelProduct;giveMutex(lock_);++dailyQueryRevision_;
+          configureLinks();
           if(galleryChanged)++gallerySettingsRevision_;
           controller_.apply(settings_);
           refreshSceneSettings();
@@ -4428,6 +4545,10 @@ class App {
     if(settingsPage_==settings_navigation::kMenuPage){
       const int item=settings_navigation::menuItemAt(x,y);
       if(item>=0)settingsPage_=settings_navigation::menuPageAt(static_cast<size_t>(item));
+      return;
+    }
+    if(settingsPage_==settings_navigation::kCommunicationPage || settingsPage_==settings_navigation::kLocationPage) {
+      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_);
       return;
     }
     if(settingsPage_==0||settingsPage_==11){
@@ -5282,6 +5403,9 @@ class App {
 #ifdef PIXOVUE_FIXTURE
     infraFixture();
 #endif
+#if PIXOVUE_CELLULAR
+    configureLinks();
+#endif
     chimeQueue_ = xQueueCreate(1, sizeof(uint8_t));
     loadNotificationLedger();
     alarmQueue_ = xQueueCreate(64, sizeof(AudioCommand));
@@ -5320,7 +5444,12 @@ class App {
       status("通信タスクの確保に失敗");
 #endif
 #ifndef PIXOVUE_FIXTURE
-    if (!config_.wifiCount) {
+    if (!config_.wifiCount
+#if PIXOVUE_CELLULAR
+        && !(cellular::reviewedProfile() && settings_.cellular.mode!=cellular::LinkMode::WifiOnly &&
+             !settings_.cellular.ltePaused && settings_.cellular.configured())
+#endif
+       ) {
       settingsOpen_ = true;
       draft_ = settings_;
       settingsPage_ = 12;
@@ -5951,6 +6080,9 @@ class App {
       }
       if(galleryTap&&controller_.scene()==SceneId::Gallery)controller_.restartSceneTimer(now);
     }
+    if(!settingsOpen_ || settingsPage_!=settings_navigation::kLocationPage)showLocalFix_=false;
+    if(settingsOpen_ && (settingsPage_==settings_navigation::kLocationPage || settingsPage_==settings_navigation::kCommunicationPage)
+       && now-linkUiAt_>=1000) {linkUiAt_=now;dirty_=true;}
     if (settingsOpen_ && wifiUi_.page == miruba::WifiSettings::Page::Closed && !otaConfirmOpen_ && !otaRollbackConfirmOpen_ && now - editAt_ >= 60000) {
       settingsOpen_ = false;
       dirty_ = true;

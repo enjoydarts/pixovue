@@ -4,6 +4,10 @@
 #include "D1001Progress.hpp"
 
 #include "ConfigStore.hpp"
+#if PIXOVUE_CELLULAR
+#include "CellularRoute.hpp"
+#include "CellularProbe.hpp"
+#endif
 #include "JourneyMapPng.hpp"
 
 #include <Arduino.h>
@@ -20,7 +24,7 @@
 
 namespace miruba {
 
-enum class FetchError { None, Network, TLS, Timeout, Protocol };
+enum class FetchError { None, Network, TLS, Timeout, Protocol, Deferred };
 
 using EntityTag = std::array<char, 67>;
 struct ConditionalFetch {
@@ -185,11 +189,34 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
 
   char url[sizeof(config.origin) + 258];
   snprintf(url, sizeof url, "%s%s", config.origin, path);
+#if PIXOVUE_CELLULAR
+  namespace cell=pixovue::cellular;
+  auto route=cell::binding();
+  if (!cell::valid(route.epoch)||!route.allows(cell::classifyRequest(path))) return {FetchError::Deferred};
+  const bool isLte=route.link.route==cell::Route::Lte;
+  cell::ProbeTarget server{};
+  char ip[INET_ADDRSTRLEN]{}, authority[170]{};
+  if (isLte) {
+    if (!cell::makeProbeTarget(config.origin,server)) return {FetchError::Deferred};
+    if (!cell::publicAddress(config.origin,ip)) return {};
+    if (!cell::valid(route.epoch)) return {FetchError::Deferred};
+    snprintf(url,sizeof(url),"https://%s:%u%s",ip,unsigned(server.port),path);
+    if (server.port==443) snprintf(authority,sizeof(authority),"%s",server.host);
+    else snprintf(authority,sizeof(authority),"%s:%u",server.host,unsigned(server.port));
+  }
+#endif
   transport::Transfer transfer{buffer, capacity};
   transfer.contentMode = contentMode;
   transfer.readEntityTag = conditional.received != nullptr;
   esp_http_client_config_t options{};
   options.url = url;
+#if PIXOVUE_CELLULAR
+  options.if_name=&route.iface;
+  if (isLte) {
+    options.addr_type=HTTP_ADDR_TYPE_INET;
+    options.common_name=server.host;
+  }
+#endif
   options.method = method;
   options.transport_type = HTTP_TRANSPORT_OVER_SSL;
   options.timeout_ms = timeoutMs;
@@ -210,7 +237,11 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
 
   char authorization[7 + sizeof config.token];
   snprintf(authorization, sizeof authorization, "Bearer %s", config.token);
-  const bool headersSet = esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
+  const bool headersSet =
+#if PIXOVUE_CELLULAR
+                          (!isLte || esp_http_client_set_header(client, "Host", authority)==ESP_OK) &&
+#endif
+                          esp_http_client_set_header(client, "Authorization", authorization) == ESP_OK &&
                           esp_http_client_set_header(client, "Accept-Encoding", "identity") == ESP_OK &&
                           esp_http_client_set_header(client, "Accept",
                               contentMode == transport::ContentMode::GalleryJpeg ? "image/jpeg" :
@@ -230,6 +261,9 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
     bool canceled=false;
     do {
       if(cancelled&&cancelled->load()){canceled=true;break;}
+#if PIXOVUE_CELLULAR
+      if(!cell::valid(route.epoch)){canceled=true;break;}
+#endif
       { PX_TIME(HttpPerform); code = esp_http_client_perform(client); }
       if (esp_timer_get_time() - started >= (transfer.connected ? connectedDeadline : 5000000)) {
         result.error = FetchError::Timeout;

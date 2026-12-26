@@ -64,6 +64,54 @@ inline bool copyCostSeries(JsonVariantConst value,char* output,size_t capacity){
     i+=count;}
   strlcpy(output,text,capacity);return true;
 }
+inline constexpr const char* kCellularModes[] = {"wifi_only", "auto", "lte_only"};
+inline constexpr const char* kGnssModes[] = {"off", "on_demand", "periodic"};
+inline constexpr const char* kApnPresets[] = {"unset", "excite_fit", "custom"};
+
+template<typename T, size_t N>
+inline bool decodeCellularChoice(JsonVariantConst value, const char* const (&names)[N], T& output) {
+  const auto text = value.as<JsonString>();
+  if (!text) return false;
+  const std::string_view choice(text.c_str(), text.size());
+  for (size_t i = 0; i < N; ++i) if (choice == names[i]) {
+    output = static_cast<T>(i);
+    return true;
+  }
+  return false;
+}
+
+inline bool decodeCellularSettings(JsonVariantConst input, cellular::Config& config) {
+  if (input.isUnbound()) return true;
+  const auto object = input.as<JsonObjectConst>();
+  if (object.isNull()) return false;
+  for (const JsonPairConst entry : object) {
+    const auto key = entry.key();
+    const auto value = entry.value();
+    if (key == "mode") {
+      if (!decodeCellularChoice(value, kCellularModes, config.mode)) return false;
+    } else if (key == "gnssMode") {
+      if (!decodeCellularChoice(value, kGnssModes, config.gnssMode)) return false;
+    } else if (key == "preset") {
+      if (!decodeCellularChoice(value, kApnPresets, config.preset)) return false;
+    } else if (key == "customApn") {
+      const auto text = value.as<JsonString>();
+      if (!text || !cellular::validApn({text.c_str(), text.size()})) return false;
+      std::memcpy(config.customApn, text.c_str(), text.size());
+    } else if (key == "monthlyLimitBytes") {
+      if (!value.is<uint64_t>()) return false;
+      config.monthlyLimitBytes = value.as<uint64_t>();
+    } else if (key == "roamingAllowed" || key == "ltePaused" || key == "fitLimit") {
+      if (!value.is<bool>()) return false;
+      auto& field = key == "roamingAllowed" ? config.roamingAllowed :
+                    key == "ltePaused" ? config.ltePaused : config.fitLimit;
+      field = value.as<bool>();
+    } else {
+      return false;
+    }
+  }
+  return cellular::valid(config);
+}
+
 inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["schemaVersion"] = s.schemaVersion;
   d["locale"] = "ja-JP";
@@ -75,6 +123,15 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["brightnessPct"] = s.brightnessPct;
   d["transitionMs"] = s.transitionMs;
   d["resumeAfterSec"] = s.resumeAfterSec;
+  auto cellular = d["cellular"].to<JsonObject>();
+  cellular["mode"] = kCellularModes[static_cast<unsigned>(s.cellular.mode)];
+  cellular["gnssMode"] = kGnssModes[static_cast<unsigned>(s.cellular.gnssMode)];
+  cellular["preset"] = kApnPresets[static_cast<unsigned>(s.cellular.preset)];
+  cellular["customApn"] = s.cellular.customApn;
+  cellular["monthlyLimitBytes"] = s.cellular.monthlyLimitBytes;
+  cellular["roamingAllowed"] = s.cellular.roamingAllowed;
+  cellular["ltePaused"] = s.cellular.ltePaused;
+  cellular["fitLimit"] = s.cellular.fitLimit;
   auto services=d["services"].to<JsonObject>();
   services["journeyExtras"]=s.journeyExtras;services["journeyElevation"]=s.journeyElevation;
   services["costBudgetUsd"]=s.costBudgetUsd;services["profilesEnabled"]=s.smartRotation.profilesEnabled;
@@ -199,6 +256,7 @@ inline void encodeLegacySettings(const Settings& s, JsonDocument& d) {
   encodeSettings(s, d);
   d.remove("smartRotation");
   d.remove("services");
+  d.remove("cellular");
   d.remove("transit");
   d.remove("fuelPrices");
   d.remove("costOfLiving");
@@ -221,6 +279,7 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   JsonDocument d;
   if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
   Settings s;
+  if (!decodeCellularSettings(d["cellular"].as<JsonVariantConst>(), s.cellular)) return false;
   if (!d["schemaVersion"].is<uint16_t>() || d["schemaVersion"].as<uint16_t>() != 1 ||
       !d["brightnessPct"].is<uint8_t>() || !d["transitionMs"].is<uint16_t>() ||
       !d["resumeAfterSec"].is<uint16_t>())
@@ -527,6 +586,14 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
 class SettingsStore {
   using ByteBuffer=std::unique_ptr<char,decltype(&std::free)>;
   static constexpr size_t kLegacyMaxBytes=2048,kFullMaxBytes=4096;
+  static constexpr const char* kCellularAuthKey = "lte-auth";
+  struct CellularAuthRecord {
+    uint8_t version = 1;
+    uint8_t method = 0;
+    uint8_t flags = 0;
+    char username[cellular::kCredentialCapacity]{};
+    char password[cellular::kCredentialCapacity]{};
+  };
   const char* lastSaveStage_="idle";
   uint8_t lastSaveAttempt_=0;
   size_t lastLegacyBytes_=0,lastExtensionBytes_=0;
@@ -585,6 +652,7 @@ class SettingsStore {
     destination.daily=source.daily;
     destination.gallery=source.gallery;
     destination.spaceWeatherAlerts=source.spaceWeatherAlerts;
+    destination.cellular=source.cellular;
     std::array<RotationEntry,kRotationCount> ordered{};
     for(size_t i=0;i<source.rotation.size();++i){
       const auto& sourceRow=source.rotation[i];
@@ -643,6 +711,72 @@ class SettingsStore {
   }
 
  public:
+  cellular::Credentials loadCellularCredentials() const {
+    cellular::Credentials credentials{};
+    Preferences p;
+    if (!p.begin("pixovue", true)) return credentials;
+    CellularAuthRecord record{};
+    const bool read = p.getBytesLength(kCellularAuthKey) == sizeof(record) &&
+                      p.getBytes(kCellularAuthKey, &record, sizeof(record)) == sizeof(record);
+    p.end();
+    if (read && record.version == 1 && record.flags <= 3) {
+      credentials.method = static_cast<cellular::AuthMethod>(record.method);
+      credentials.usernameSet = (record.flags & 1) != 0;
+      credentials.passwordSet = (record.flags & 2) != 0;
+      std::memcpy(credentials.username, record.username, sizeof(record.username));
+      std::memcpy(credentials.password, record.password, sizeof(record.password));
+      if (!cellular::valid(credentials)) credentials = {};
+    }
+    cellular::wipe(&record, sizeof(record));
+    return credentials;
+  }
+
+  bool setCellularAuthentication(const char* bytes, size_t length) {
+    if (!bytes || !length || length > 1024) return false;
+    if (length == 5 && std::memcmp(bytes, "CLEAR", 5) == 0) {
+      Preferences p;
+      if (!p.begin("pixovue", false)) return false;
+      const bool cleared = !p.isKey(kCellularAuthKey) || p.remove(kCellularAuthKey);
+      p.end();
+      return cleared;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, bytes, length, DeserializationOption::NestingLimit(2))) return false;
+    const auto object = doc.as<JsonObjectConst>();
+    if (object.isNull()) return false;
+    CellularAuthRecord record{};
+    bool valid = true;
+    for (const JsonPairConst entry : object) {
+      const auto key = entry.key();
+      const auto value = entry.value();
+      if (key == "method") {
+        const auto method = value.as<JsonString>();
+        if (method == "chap") record.method = static_cast<uint8_t>(cellular::AuthMethod::Chap);
+        else valid = method == "pap";
+      } else if (key == "username" || key == "password") {
+        if (value.isNull()) continue;
+        const auto text = value.as<JsonString>();
+        valid = text && cellular::validCredential({text.c_str(), text.size()});
+        if (valid) {
+          const bool username = key == "username";
+          std::memcpy(username ? record.username : record.password, text.c_str(), text.size());
+          record.flags |= username ? 1 : 2;
+        }
+      } else {
+        valid = false;
+      }
+      if (!valid) break;
+    }
+    bool saved = false;
+    Preferences p;
+    if (valid && p.begin("pixovue", false)) {
+      saved = p.putBytes(kCellularAuthKey, &record, sizeof(record)) == sizeof(record);
+      p.end();
+    }
+    cellular::wipe(&record, sizeof(record));
+    return saved;
+  }
+
   const char* lastSaveStage() const {return lastSaveStage_;}
   uint8_t lastSaveAttempt() const {return lastSaveAttempt_;}
   size_t lastLegacyBytes() const {return lastLegacyBytes_;}

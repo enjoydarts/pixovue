@@ -5,7 +5,20 @@ CXX ?= c++
 
 test: test-pixovue
 
-test-pixovue:
+.PHONY: test-cellular fw-pixovue-d1001-cellular
+fw-pixovue-d1001-cellular:
+	PIXOVUE_CELLULAR=1 $(MAKE) fw-pixovue-d1001
+
+test-cellular:
+	mkdir -p build/host
+	$(PYTHON) tests/test_cellular_runtime.py
+	$(PYTHON) -m unittest discover -s tests -p 'test_d1001_cellular*.py'
+	for src in $(filter-out tests/cellular_runtime_test.cpp,$(wildcard tests/cellular_*_test.cpp)); do \
+	  exe="build/host/$$(basename "$$src" .cpp)"; \
+	  $(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ifirmware/platform/d1001 "$$src" -o "$$exe" && "$$exe" || exit 1; \
+	done
+
+test-pixovue: test-cellular
 	mkdir -p build/host
 	$(PYTHON) -m unittest discover -s tests -p 'test_d1001_wdt_*.py'
 	for test in timing crash lcd; do $(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ifirmware/platform/d1001 tests/d1001_$$test"_test.cpp" -o build/host/$$test && build/host/$$test || exit 1; done

@@ -54,6 +54,42 @@ void pixovue_battery_estimate_read(int *millivolts, int *percent)
 
 int bsp_usb_voltage_read(void)]=] "battery display accessor")
 
+# The v1 BSP enables Mini PCIe and pulses PERST# unconditionally. Preload the
+# PCA9535 output latch before changing the pin direction, also on recovery builds.
+bsp_replace_required([=[    esp_io_expander_set_level(io_expander, BSP_LTE_PWR_EN, 1); // trun on lte power
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_io_expander_set_level(io_expander, BSP_LTE_AIRPLANE_MODE, 1);
+    esp_io_expander_set_level(io_expander, BSP_LTE_DTR, 1);
+    esp_io_expander_set_level(io_expander, BSP_LTE_RESET, 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    esp_io_expander_set_level(io_expander, BSP_LTE_RESET, 0);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    esp_io_expander_set_level(io_expander, BSP_LTE_RESET, 1);
+    vTaskDelay(pdMS_TO_TICKS(50));]=] "    /* The modem owner requests power explicitly. */" "LTE startup")
+string(REPLACE "esp_io_expander_set_level(io_expander, " "bsp_pixovue_lte_set_level(" bsp_code "${bsp_code}")
+bsp_replace_required("esp_io_expander_handle_t io_expander = NULL;" [=[
+#include "freertos/semphr.h"
+esp_io_expander_handle_t io_expander = NULL;
+static SemaphoreHandle_t pixovue_expander_lock;
+esp_err_t bsp_pixovue_lte_set_level(uint32_t mask, uint8_t level)
+{
+    if (!io_expander || !pixovue_expander_lock) return ESP_ERR_INVALID_STATE;
+    if (!xSemaphoreTake(pixovue_expander_lock, pdMS_TO_TICKS(100))) return ESP_ERR_TIMEOUT;
+    esp_err_t result = esp_io_expander_set_level(io_expander, mask, level);
+    xSemaphoreGive(pixovue_expander_lock);
+    return result;
+}
+]=] "shared expander transaction lock")
+bsp_replace_required("esp_io_expander_set_dir(io_expander, 0xffff, IO_EXPANDER_OUTPUT);" [=[
+    pixovue_expander_lock = xSemaphoreCreateMutex();
+    if (!pixovue_expander_lock) return ESP_ERR_NO_MEM;
+    uint32_t latch = 0;
+    BSP_ERROR_CHECK_RETURN_ERR(io_expander->read_output_reg(io_expander, &latch));
+    latch &= ~(BSP_LTE_PWR_EN | BSP_LTE_AIRPLANE_MODE);
+    latch |= BSP_LTE_DTR | BSP_LTE_RESET;
+    BSP_ERROR_CHECK_RETURN_ERR(io_expander->write_output_reg(io_expander, latch));
+    BSP_ERROR_CHECK_RETURN_ERR(esp_io_expander_set_dir(io_expander, 0xffff, IO_EXPANDER_OUTPUT));]=] "safe LTE latch")
+
 set(patched_file "${CMAKE_BINARY_DIR}/d1001_bsp_patched.c")
 file(WRITE "${patched_file}" "${bsp_code}")
 set_source_files_properties("${bsp_source}" TARGET_DIRECTORY ${bsp_lib} PROPERTIES HEADER_FILE_ONLY TRUE)

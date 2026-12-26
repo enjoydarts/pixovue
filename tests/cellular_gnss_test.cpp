@@ -1,0 +1,217 @@
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+#include "../firmware/pixovue/CellularGnss.hpp"
+#include "../firmware/pixovue/CellularPolicy.hpp"
+
+using namespace pixovue::cellular;
+using namespace pixovue::cellular::gnss;
+
+namespace {
+
+constexpr std::string_view fixLine =
+    "AT+QGPSLOC=2\r\n+CREG: 1\r\n+QGPSLOC: 120000.123,-33.123456,-151.234567,0.8,20.3,3,180.0,18.52,10.0,290224,08\r\nOK\r\n";
+constexpr int64_t fixUtc = 1709208000;
+
+void parser() {
+  assert(timestamp("120000.123", "290224") == fixUtc);
+  assert(timestamp("120000", "290223") == 0);
+  assert(timestamp("120000", "290200") == 951825600);
+  assert(timestamp("235959", "311226") + 1 == timestamp("000000", "010127"));
+  assert(timestamp("240000", "311226") == 0);
+  assert(timestamp("125960", "311226") == 0);
+  assert(timestamp("120000.", "311226") == 0);
+  assert(timestamp("120000", "311126") == 0);
+
+  LocalFix fix{};
+  assert(parse(fixLine, fixUtc + 120, 5, fix));
+  assert(fix.utc == fixUtc && fix.dimension == 3 && fix.satellites == 8);
+  assert(std::abs(fix.latitude + 33.123456) < 1e-7);
+  assert(std::abs(fix.longitude + 151.234567) < 1e-7);
+  assert(std::abs(fix.speedKmh - 18.52) < 1e-7);
+  constexpr std::string_view zero = "+QGPSLOC: 120000,0,0,1,0,2,0,0,0,290224,01";
+  assert(parse(zero, fixUtc - 5, 7, fix));
+  assert(fix.latitude == 0 && fix.longitude == 0);
+  assert(fix.current(7 + 20 * 60000));
+  assert(!fix.current(8 + 20 * 60000));
+
+  assert(!parse(fixLine, fixUtc + 121, 9, fix));
+  assert(!parse(fixLine, fixUtc - 6, 9, fix));
+  assert(!parse(fixLine, std::numeric_limits<int64_t>::min(), 9, fix));
+  assert(!parse(fixLine, std::numeric_limits<int64_t>::max(), 9, fix));
+  assert(!parse("+QGPSLOC: 120000,90.1,0,1,0,3,0,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,-180.1,1,0,3,0,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,NaN,0,1,0,3,0,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,,1,0,3,0,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,0,1,0,1,0,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,0,1,0,3,360,0,0,290224,01", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,0,1,0,3,0,0,0,290224,00", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,0,1,0,3,0,0,0,290224,01,0", 0, 9, fix));
+  assert(!parse("+QGPSLOC: 120000,0,0,1,0,3,0,0,0,290224,01\n+QGPSLOC: junk", 0, 9, fix));
+  assert(fix.receivedMs == 7 && fix.latitude == 0);
+}
+
+void complete(Session& session, uint32_t now, Command command, uint32_t id,
+              bool ok = true, int cme = 0, std::string_view response = {}) {
+  assert(session.poll(now) == command);
+  session.sent(id);
+  assert(session.poll(now) == Command::None);
+  session.complete(now, id, ok, cme, response, fixUtc);
+}
+
+void staleFixAcrossWrap() {
+  Session session;
+  const uint32_t received = std::numeric_limits<uint32_t>::max() - 50;
+  session.start(received);
+  complete(session, received, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(session, received, Command::State, 2, true, 0, "+QGPS: 1");
+  complete(session, received, Command::Location, 3, true, 0, fixLine);
+  assert(session.fix.current(received + LocalFix::maxAgeMs));
+  session.poll(received + LocalFix::maxAgeMs + 1);
+  assert(!session.fix.current(received + LocalFix::maxAgeMs + 1));
+  assert(!session.fix.current(received));  // Same numeric time in a later millis cycle.
+  assert(session.fix.utc == fixUtc);
+
+  const auto retry = received + LocalFix::maxAgeMs + 100;
+  session.start(retry);
+  complete(session, retry, Command::Capabilities, 4, true, 0, "+QGPS: (1-4)");
+  complete(session, retry, Command::State, 5, true, 0, "+QGPS: 1");
+  complete(session, retry, Command::Location, 6, true, 0, fixLine);
+  assert(session.state == State::Locating && !session.fix.current(retry));
+  assert(session.fix.receivedMs == received);
+
+  constexpr std::string_view newer = "+QGPSLOC: 120001,0,0,1,0,2,0,0,0,290224,01";
+  complete(session, retry + Session::interval, Command::Location, 7, true, 0, newer);
+  assert(session.state == State::Fixed && session.fix.current(retry + Session::interval));
+  assert(session.fix.utc == fixUtc + 1);
+}
+
+void ownedAndBorrowedGnss() {
+  Session owned;
+  const uint32_t start = std::numeric_limits<uint32_t>::max() - 1000;
+  owned.start(start);
+  complete(owned, start, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(owned, start, Command::State, 2, true, 0, "+QGPS: 0");
+  complete(owned, start, Command::Start, 3);
+  assert(owned.owned());
+  assert(owned.poll(start + Session::interval - 1) == Command::None);
+  complete(owned, start + Session::interval, Command::Location, 4, false, 516);
+  assert(owned.active() && owned.owned() && owned.state == State::Locating);
+  assert(owned.poll(start + 2 * Session::interval - 1) == Command::None);
+  complete(owned, start + 2 * Session::interval, Command::Location, 5, true, 0, fixLine);
+  assert(owned.state == State::Fixed && owned.fix.utc == fixUtc);
+  complete(owned, start + 2 * Session::interval, Command::End, 6);
+  assert(!owned.active() && !owned.owned());
+  assert(owned.elapsed(start + 2 * Session::interval) == 2 * Session::interval);
+  assert(!owned.due(start + 2 * Session::interval + kGnssIntervalSeconds * 1000u - 1));
+  assert(owned.due(start + 2 * Session::interval + kGnssIntervalSeconds * 1000u));
+
+  Session borrowed;
+  borrowed.start(100);
+  complete(borrowed, 100, Command::Capabilities, 7, true, 0, "+QGPS: (1-4)");
+  complete(borrowed, 100, Command::State, 8, true, 0, "+QGPS: 1");
+  complete(borrowed, 100, Command::Location, 9, true, 0, fixLine);
+  assert(!borrowed.owned() && !borrowed.active() && borrowed.state == State::Fixed);
+  assert(borrowed.poll(100) == Command::None);
+}
+
+void cancellationAndBackoff() {
+  Session cancelled;
+  cancelled.start(50);
+  complete(cancelled, 50, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(cancelled, 50, Command::State, 2, true, 0, "+QGPS: 0");
+  assert(cancelled.poll(50) == Command::Start);
+  cancelled.sent(3);
+  cancelled.clear(51);
+  cancelled.complete(51, 2, true, 0, "+QGPS: 1", fixUtc);
+  assert(cancelled.poll(51) == Command::None);
+  cancelled.complete(52, 3, true, 0, {}, fixUtc);
+  assert(cancelled.owned() && cancelled.state == State::Idle);
+  complete(cancelled, 52, Command::End, 4);
+  assert(!cancelled.owned() && !cancelled.active() && !cancelled.fix.utc);
+  cancelled.start(53);
+  assert(cancelled.poll(53) == Command::Capabilities);
+  cancelled.sent(5);
+  cancelled.complete(54, 3, true, 0, fixLine, fixUtc);
+  assert(cancelled.poll(54) == Command::None);
+  cancelled.disconnected(55);
+  cancelled.complete(56, 5, true, 0, "+QGPS: (1-4)", fixUtc);
+  assert(cancelled.state == State::NoFix && !cancelled.active() && !cancelled.fix.utc);
+
+  Session periodic;
+  uint32_t now = 100;
+  for (unsigned multiplier : {2u, 4u, 8u, 8u}) {
+    assert(periodic.due(now));
+    periodic.start(now);
+    complete(periodic, now, Command::Capabilities, multiplier, false, 4);
+    assert(periodic.state == State::Unsupported);
+    now += multiplier * kGnssIntervalSeconds * 1000u;
+    assert(!periodic.due(now - 1));
+  }
+  assert(periodic.due(now));
+}
+
+void timeoutDoesNotStopPpp() {
+  LinkInputs input;
+  input.mode = LinkMode::LteOnly;
+  input.lteConfigured = true;
+  LinkPolicy ppp;
+  const auto dial = ppp.update(0, input);
+  assert(dial.startLte);
+  input.lteStage = LteStage::IpReady;
+  input.lteSession = dial.lteSession;
+  auto first = ppp.update(1, input);
+  assert(ppp.reportProbe(1, first.probe, ProbeResult::Success, true));
+  assert(!ppp.update(1, input).stopLte);
+  const auto generation = ppp.snapshot().generation;
+
+  Session gnss;
+  gnss.start(5);
+  complete(gnss, 5, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(gnss, 5, Command::State, 2, true, 0, "+QGPS: 0");
+  complete(gnss, 5, Command::Start, 3);
+  complete(gnss, 5 + Session::interval, Command::Location, 4, false, 516);
+  complete(gnss, 5 + Session::timeout, Command::End, 5);
+  assert(gnss.state == State::NoFix && !gnss.owned());
+  assert(!ppp.update(5 + Session::timeout, input).stopLte);
+  assert(ppp.snapshot().route == Route::Lte && ppp.snapshot().generation == generation);
+}
+
+void capabilityErrors() {
+  Session rejected;
+  rejected.start(0);
+  complete(rejected, 0, Command::Capabilities, 1, false, 4);
+  assert(rejected.state == State::Unsupported && !rejected.active());
+
+  for (const int error : {-1, 3, 14, 516}) {
+    Session interrupted;
+    interrupted.start(0);
+    complete(interrupted, 0, Command::Capabilities, 1, false, error);
+    assert(interrupted.state == State::NoFix && !interrupted.active());
+    assert(!interrupted.due(1));
+  }
+
+  Session incomplete;
+  incomplete.start(0);
+  complete(incomplete, 0, Command::Capabilities, 1, true, 0, "OK");
+  assert(incomplete.state == State::NoFix && !incomplete.active());
+
+  Session laterFailure;
+  laterFailure.start(0);
+  complete(laterFailure, 0, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(laterFailure, 0, Command::State, 2, false, 4);
+  assert(laterFailure.state == State::NoFix && !laterFailure.active());
+}
+
+} // namespace
+
+int main() {
+  parser();
+  staleFixAcrossWrap();
+  ownedAndBorrowedGnss();
+  cancellationAndBackoff();
+  timeoutDoesNotStopPpp();
+  capabilityErrors();
+}

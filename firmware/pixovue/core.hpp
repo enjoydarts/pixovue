@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "CellularSettings.hpp"
 #include "Quality.hpp"
 
 namespace pixovue {
@@ -25,13 +26,15 @@ inline constexpr size_t kRotationCount = kSceneCount - 1;
 enum class GallerySettingAction : uint8_t { None, ToggleEnabled, NextTheme, NextViewMode, NextInterval, ToggleTranslation, ToggleAiDescription, ToggleClock, ToggleProvider0, ToggleProvider1, ToggleProvider2, ToggleProvider3, ToggleProvider4, ToggleProvider5, ToggleProvider6, ToggleProvider7 };
 namespace settings_navigation {
 inline constexpr int kMenuPage=12;
-inline constexpr std::array<int,14> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,14,7};
+inline constexpr int kCommunicationPage=15;
+inline constexpr int kLocationPage=16;
+inline constexpr std::array<int,16> kPageOrder{0,11,1,2,8,9,10,3,4,5,6,13,14,kCommunicationPage,kLocationPage,7};
 constexpr int menuPageAt(size_t index){return index<kPageOrder.size()?kPageOrder[index]:-1;}
 struct MenuTile {int x=0,y=0,w=0,h=0; constexpr bool contains(int px,int py)const{return px>=x&&px<x+w&&py>=y&&py<y+h;}};
 constexpr MenuTile menuTile(size_t index){
   if(index>=kPageOrder.size())return {};
   const bool lastUnpaired=index+1==kPageOrder.size()&&index%2==0;
-  return {56+int(index%2)*600,145+int(index/2)*74,lastUnpaired?1168:568,60};
+  return {56+int(index%2)*600,145+int(index/2)*74,lastUnpaired?1168:568,index/2==7?56:60};
 }
 constexpr int menuItemAt(int x,int y){
   if(y<145)return -1;
@@ -371,6 +374,7 @@ struct Settings {
   ChimeConfig chime{};
   DisasterConfig disaster{};
   GallerySettings gallery{};
+  cellular::Config cellular{};
   SpaceWeatherAlertSettings spaceWeatherAlerts{};
   bool allowHeadlines = true;
   bool hidePreciseLocation = true;
@@ -426,7 +430,7 @@ inline bool valid(const Settings& s) {
   if(!validCode(s.daily.transitFixedRegion)||!validCode(s.daily.fuelFixedPrefecture))return false;
   for(size_t i=0;i<s.daily.favoriteRouteCount;++i)if(!s.daily.favoriteRouteIds[i][0]||
     !terminated(s.daily.favoriteRouteIds[i]))return false;
-  if (s.schemaVersion != 1 || s.brightnessPct < 1 || s.brightnessPct > 100 || s.nightBrightnessPct < 1 ||
+  if (!cellular::valid(s.cellular) || s.schemaVersion != 1 || s.brightnessPct < 1 || s.brightnessPct > 100 || s.nightBrightnessPct < 1 ||
       s.nightBrightnessPct > 100 || s.resumeAfterSec < 10 || s.resumeAfterSec > 600 ||
       s.transitionMs > 5000 || s.nightFromMinute >= 1440 || s.nightUntilMinute >= 1440 ||
       s.nightFromMinute == s.nightUntilMinute || s.chime.volumePct > 100 || s.chime.fromMinute >= 1440 ||

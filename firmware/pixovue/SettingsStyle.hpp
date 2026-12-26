@@ -21,14 +21,14 @@ inline int pageNumber(int page) {
 inline constexpr const char* titles[]={
   "表示順・時間 1 / 2","画面・夜間・連携","描画品質","チャイム","防災情報",
   "緊急地震速報の音","津波の音","ファームウェア更新","スマートローテーション",
-  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery","宇宙天気通知"};
+  "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery","宇宙天気通知","通信","位置情報"};
 
 inline void header(Canvas& c,int page) {
   home::background(c,home::Tone::Blue);
   c.rect(56,48,5,36,accent);
   c.text(80,82,40,titles[page],ink);
   const int n=pageNumber(page);
-  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / 14":"Pixovue",muted,true);
+  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / "+std::to_string(settings_navigation::kPageOrder.size()):"Pixovue",muted,true);
   if(n)c.alphaRect(56,106,1168,2,muted,55);
 }
 
@@ -58,7 +58,7 @@ inline void footer(Canvas& c,int page,const char* notice) {
   if(page!=0&&page!=11)c.alphaRect(56,top-16,1168,2,muted,55);
   for(size_t i=0;i<kFooterX.size();++i){
     const int x=kFooterX[i];
-    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==14));
+    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(kPageOrder.size())));
     const bool current=i==2&&!n;
     panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x1a2a3c):current?selected:surface);
     if(current)c.rect(x+84,top+3,52,3,accent);

@@ -13,6 +13,9 @@
 #include <atomic>
 #include <cstring>
 #include "AmbientData.hpp"
+#if PIXOVUE_CELLULAR
+#include "CellularRoute.hpp"
+#endif
 
 namespace miruba {
 class DmdataTransport {
@@ -60,6 +63,13 @@ class DmdataTransport {
     if (!url_ || !buffer_) { cleanup(); return rejectStart("ticket_memory"); }
     esp_log_level_set("esp_websocket_client", ESP_LOG_NONE);
     esp_websocket_client_config_t cfg{};
+#if PIXOVUE_CELLULAR
+    route_=pixovue::cellular::binding();
+    if (!route_.allows(pixovue::cellular::RequestClass::Disaster) || !pixovue::cellular::valid(route_.epoch)) {
+      cleanup(); return rejectStart("route_changed");
+    }
+    cfg.if_name=&route_.iface;
+#endif
     cfg.uri=url_; cfg.subprotocol="dmdata.v2"; cfg.crt_bundle_attach=esp_crt_bundle_attach;
     cfg.disable_auto_reconnect=true; cfg.enable_close_reconnect=false;
     cfg.ping_interval_sec=10; cfg.pingpong_timeout_sec=60;
@@ -80,6 +90,9 @@ class DmdataTransport {
   uint32_t lastAppPong() const { return lastAppPong_.load(); }
   uint32_t lastData() const { return lastData_.load(); }
   void poll(uint32_t now) {
+#if PIXOVUE_CELLULAR
+    if (!pixovue::cellular::valid(route_.epoch)) return;
+#endif
     clock_=now;
     if (!subscribed_ || failed_) return;
     const uint32_t outstanding=pingOutstanding_.load();
@@ -127,6 +140,9 @@ class DmdataTransport {
   }
   static void event(void* arg,esp_event_base_t,int32_t id,void* data) {
     auto& self=*static_cast<DmdataTransport*>(arg);
+#if PIXOVUE_CELLULAR
+    if(!pixovue::cellular::valid(self.route_.epoch))return;
+#endif
     if(id==WEBSOCKET_EVENT_CONNECTED){if(self.state_)self.state_(self.context_,false,"subscribing");return;}
     if(id==WEBSOCKET_EVENT_CLOSED){self.fail("server_closed");return;}
     if(id==WEBSOCKET_EVENT_DISCONNECTED||id==WEBSOCKET_EVENT_ERROR){self.fail("disconnected");return;}
@@ -204,6 +220,9 @@ class DmdataTransport {
     heap_caps_free(compressed);
   }
   void cleanup(){free(url_);url_=nullptr;heap_caps_free(buffer_);buffer_=nullptr;used_=fragmentLength_=fragmentOffset_=0;fragmented_=false;failed_=subscribed_=failureClaimed_=false;pingOutstanding_=0;}
+#if PIXOVUE_CELLULAR
+  pixovue::cellular::Binding route_{};
+#endif
   void* context_;DataCallback data_;StateCallback state_;
   esp_websocket_client_handle_t client_=nullptr;
   std::atomic<bool> subscribed_{false},failed_{false},failureClaimed_{false};

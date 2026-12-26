@@ -14,6 +14,9 @@
 #include <esp_http_client.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
+#if PIXOVUE_CELLULAR
+#include "CellularRoute.hpp"
+#endif
 #include <esp_partition.h>
 #include <mbedtls/sha256.h>
 #include <strings.h>
@@ -244,6 +247,11 @@ inline Status httpsGet(const char* startUrl, size_t limit, esp_err_t (*consume)(
     HttpSink sink{context, consume, 0, limit, {}, Status::Available, false};
     esp_http_client_config_t config{};
     config.url = url;
+#if PIXOVUE_CELLULAR
+    auto route=cellular::binding();
+    if (!cellular::valid(route.epoch)||!route.allows(cellular::RequestClass::WifiOnly)) return Status::Cancelled;
+    config.if_name=&route.iface;
+#endif
     config.method = HTTP_METHOD_GET;
     config.timeout_ms = 30000;
     // GitHub release redirects carry ~1 KiB signed request targets and CSP headers
@@ -261,6 +269,9 @@ inline Status httpsGet(const char* startUrl, size_t limit, esp_err_t (*consume)(
     const esp_err_t performed = cancel && cancel->load() ? ESP_FAIL : esp_http_client_perform(client);
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
+#if PIXOVUE_CELLULAR
+    if (!cellular::valid(route.epoch)) return Status::Cancelled;
+#endif
     if (cancel && cancel->load()) return Status::Cancelled;
     if (sink.failed) return sink.failure;
     if (performed != ESP_OK) return Status::NetworkError;

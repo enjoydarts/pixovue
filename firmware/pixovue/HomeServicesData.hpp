@@ -151,8 +151,9 @@ inline bool decodeJourneyV2(const uint8_t* bytes, size_t length, int64_t now, Jo
     char previousDate[11]{};
     for (JsonVariantConst item : days) {
       if (!item.is<JsonObjectConst>()) return false;
+      if (x.dayCount >= std::size(x.days)) return false;
       auto& d = x.days[x.dayCount];
-      if (!text(item["date"], d.date, sizeof(d.date)) || !dateOnly(d.date) || (previousDate[0] && std::strcmp(previousDate, d.date) >= 0) ||
+      if (!text(item["date"], d.date, sizeof(d.date)) || !dateOnly(d.date) || (previousDate[0] && std::memcmp(previousDate, d.date, sizeof(previousDate)) >= 0) ||
           !number(item["distanceKm"], 0., 100000., d.distanceKm) ||
           !number(item["validPoints"], uint32_t(0), uint32_t(100000000), d.validPoints) || !freshness(item["status"], d.status)) return false;
       int64_t dayEpoch;
