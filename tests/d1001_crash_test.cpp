@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -26,6 +27,17 @@ struct MemoryStore {
     if (slot >= records.size() || !present[slot]) return false;
     present[slot] = false;
     return true;
+  }
+};
+
+struct CapturingConsole {
+  std::string output;
+  template <typename... Args>
+  int printf(const char* format, Args... args) {
+    char buffer[256]{};
+    const int size = std::snprintf(buffer, sizeof(buffer), format, args...);
+    if (size > 0) output.append(buffer, static_cast<size_t>(size));
+    return size;
   }
 };
 
@@ -81,25 +93,60 @@ int main() {
   char small[8]{};
   assert(writeCrashJson(valid, small, sizeof(small)) == 0);
 
+  CrashRecord trace = sample(42);
+  trace.taskCount = 2;
+  trace.tasks[0].reserved = 0x0107;
+  trace.tasks[1] = CrashTask{8, 11, -1, 1, 0, UINT16_MAX, 0x0203};
+  sealCrashRecord(trace);
+  CapturingConsole console;
+  assert(printCrashTrace(console, trace));
+  assert(console.output ==
+      "PIXOVUE CRASHTASK sequence=42 id=3 stage=7 op=7 cpu=1 progress_ms=120 stack_free=1024\n"
+      "PIXOVUE CRASHTASK sequence=42 id=8 stage=11 op=-1 cpu=-1 progress_ms=0 stack_free=-1\n");
+  assert(console.output.find("1234567890abcdef") == std::string::npos);
+  assert(console.output.find("reset_reason") == std::string::npos);
+  CapturingConsole corruptConsole;
+  trace.crc ^= 1;
+  assert(!printCrashTrace(corruptConsole, trace));
+  assert(corruptConsole.output.empty());
+
   MemoryStore storage;
   CrashQueue<MemoryStore> queue(storage);
+  uint32_t newestSequence = 99;
+  assert(queue.count(&newestSequence) == 0 && newestSequence == 0);
   assert(queue.count() == 0);
   assert(queue.append(sample(1)));
   assert(queue.append(sample(2)));
   assert(queue.append(sample(3)));
   assert(queue.count() == 3);
   assert(queue.append(sample(4)));
-  assert(queue.count() == 3);
+  assert(queue.count(&newestSequence) == 3 && newestSequence == 4);
   CrashRecord next{};
   assert(queue.peek(next));
   assert(next.sequence == 2);
+  assert(queue.peek(next, true) && next.sequence == 4);
+  assert(next.droppedRecords == 1);
+  assert(queue.count(&newestSequence) == 3 && newestSequence == 4);
   assert(!queue.ack("1234567890abcdef-aabbccdd-00000001"));
   char nextId[35]{};
   assert(makeRecordId(next, nextId, sizeof(nextId)));
   assert(queue.ack(nextId));
   assert(queue.count() == 2);
+  assert(queue.peek(next) && next.sequence == 2);
+  assert(makeRecordId(next, nextId, sizeof(nextId)));
+  assert(queue.ack(nextId));
   assert(queue.peek(next) && next.sequence == 3);
   assert(makeRecordId(next, nextId, sizeof(nextId)));
   assert(queue.ack(nextId));
-  assert(queue.peek(next) && next.sequence == 4 && next.droppedRecords == 1);
+  assert(queue.count() == 0);
+
+  MemoryStore invalidStorage;
+  CrashQueue<MemoryStore> invalidQueue(invalidStorage);
+  invalidStorage.records[0] = sample(90);
+  invalidStorage.records[0].crc ^= 1;
+  invalidStorage.present[0] = true;
+  newestSequence = 77;
+  assert(invalidQueue.count(&newestSequence) == 0 && newestSequence == 0);
+  assert(!invalidQueue.peek(next) && !invalidQueue.peek(next, true));
+  assert(invalidStorage.present[0] && invalidStorage.records[0].sequence == 90);
 }

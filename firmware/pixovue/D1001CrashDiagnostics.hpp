@@ -254,15 +254,16 @@ class CrashQueue {
     return store_.write(full ? oldest : empty, record);
   }
 
-  bool peek(CrashRecord& out) {
+  bool peek(CrashRecord& out, bool newest = false) {
     std::lock_guard<std::mutex> guard(mutex_);
     bool found = false;
-    uint32_t sequence = UINT32_MAX;
+    uint32_t selectedSequence = 0;
     for (size_t i = 0; i < kCrashQueueCapacity; ++i) {
       CrashRecord record{};
-      if (store_.read(i, record) && validCrashRecord(record) && (!found || record.sequence < sequence)) {
+      if (store_.read(i, record) && validCrashRecord(record) &&
+          (!found || (newest ? record.sequence > selectedSequence : record.sequence < selectedSequence))) {
         out = record;
-        sequence = record.sequence;
+        selectedSequence = record.sequence;
         found = true;
       }
     }
@@ -281,13 +282,18 @@ class CrashQueue {
     return false;
   }
 
-  size_t count() {
+  size_t count(uint32_t* newestSequence = nullptr) {
     std::lock_guard<std::mutex> guard(mutex_);
     size_t total = 0;
+    uint32_t maxSequence = 0;
     for (size_t i = 0; i < kCrashQueueCapacity; ++i) {
       CrashRecord record{};
-      if (store_.read(i, record) && validCrashRecord(record)) ++total;
+      if (store_.read(i, record) && validCrashRecord(record)) {
+        ++total;
+        maxSequence = std::max(maxSequence, record.sequence);
+      }
     }
+    if (newestSequence) *newestSequence = maxSequence;
     return total;
   }
 
@@ -295,5 +301,21 @@ class CrashQueue {
   Store& store_;
   std::mutex mutex_;
 };
+
+template <typename Console>
+bool printCrashTrace(Console& out, const CrashRecord& record) {
+  if (!validCrashRecord(record)) return false;
+  for (uint8_t i = 0; i < record.taskCount; ++i) {
+    const CrashTask& task = record.tasks[i];
+    const int operation = (task.reserved & 0xFF00u) == 0x0100u ? int(task.reserved & 0x00FFu) : -1;
+    const int cpu = (task.valid & 0x04u) && task.cpu >= 0 ? int(task.cpu) : -1;
+    const long long progress = (task.valid & 0x01u) ? static_cast<long long>(task.progressMs) : -1LL;
+    const int stackFree = (task.valid & 0x02u) && task.stackFree != UINT16_MAX ? int(task.stackFree) : -1;
+    out.printf("PIXOVUE CRASHTASK sequence=%u id=%u stage=%u op=%d cpu=%d progress_ms=%lld stack_free=%d\n",
+               static_cast<unsigned>(record.sequence), unsigned(task.id), unsigned(task.stage), operation,
+               cpu, progress, stackFree);
+  }
+  return true;
+}
 
 }  // namespace pixovue::resetdiag

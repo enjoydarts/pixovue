@@ -46,6 +46,15 @@ inline void stage(TaskId id, uint8_t value, uint8_t op = 0) {
   if (value==20) diagnostics->sampleTaskRuntime(id);
   diagnostics->taskProgress(id,value,op);
 }
+// esp_http_client_perform delivers these events synchronously in the caller.
+// Record transitions only, never every chunk or header. Do not touch a WS slot
+// when a transport is used outside the registered application tasks.
+inline void httpProgress(uint8_t phase, uint8_t taskStage) {
+  if (!diagnostics) return;
+  if (httpPhase.exchange(phase, std::memory_order_relaxed) == phase && phase != 1) return;
+  const auto id = caller();
+  if (id != TaskId::ws) stage(id, taskStage, uint8_t(httpClass.load(std::memory_order_relaxed)));
+}
 inline BaseType_t take(SemaphoreHandle_t sem, TickType_t ticks, unsigned i) {
   const TaskId id=caller();
   auto& lock=locks[i];

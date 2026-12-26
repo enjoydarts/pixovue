@@ -23,6 +23,13 @@ class SanitizerTests(unittest.TestCase):
         self.assertIsNone(parse("credential: Saved PC:0x12345678"))
         self.assertIsNone(parse("Saved PC:0x0123456789abcdef"))
 
+    def test_last_trace_is_numeric_and_excludes_identifiers(self):
+        parse = monitor.sanitize_pixovue_line
+        self.assertEqual(parse("PIXOVUE CRASHTASK sequence=25 id=2 stage=45 op=-1 cpu=1 "
+                               "progress_ms=200 stack_free=-1 device_id=123 token=private"),
+                         ("CRASHTASK", {"sequence": 25, "id": 2, "stage": 45, "cpu": 1, "progress_ms": 200}))
+        self.assertIsNone(parse("PIXOVUE EXPORT 0 device_id=123"))
+
     def test_keeps_only_expected_numeric_fields(self):
         line = (
             "I (123) PIXOVUE WDTSTATUS uptime_ms=12345 idle0=900 idle1=850 frames=18 "
@@ -100,6 +107,23 @@ class SerialLineTests(unittest.TestCase):
 
 
 class SchedulerTests(unittest.TestCase):
+    def test_reads_newest_only_when_supported_and_rechecks_queue_on_restart(self):
+        scheduler = monitor.CommandScheduler()
+        scheduler.observe("CRASHQUEUE", {"pending": 1, "oldest_seq": 5})
+        self.assertEqual(scheduler.due(0), "WDTSTATUS")
+        scheduler.observe("CRASHQUEUE", {"pending": 3, "newest_seq": 7})
+        self.assertIsNone(scheduler.due(1))
+        self.assertEqual(scheduler.due(2), "CRASHLAST")
+        scheduler.observe("CRASHLAST", {"available": 1, "sequence": 7})
+        scheduler.observe("CRASHQUEUE", {"pending": 3, "newest_seq": 7})
+        self.assertEqual(scheduler.due(4), "WDTMETRICS 0")
+        scheduler.observe("WDTSTATUS", {"uptime_ms": 30000})
+        scheduler.observe("WDTSTATUS", {"uptime_ms": 100})
+        self.assertEqual(scheduler.due(6), "RESETSTATUS")
+        self.assertEqual(scheduler.due(8), "CRASHQUEUE")
+        scheduler.observe("CRASHQUEUE", {"pending": 3, "newest_seq": 8})
+        self.assertEqual(scheduler.due(10), "CRASHLAST")
+
     def test_sends_at_most_one_small_command_per_interval(self):
         scheduler = monitor.CommandScheduler(2.0)
         self.assertEqual(scheduler.due(10.0), "WDTSTATUS")

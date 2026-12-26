@@ -520,9 +520,9 @@ class Diagnostics {
     out.printf("PIXOVUE DEVICEID %016llx\n", static_cast<unsigned long long>(deviceId_));
   }
 
-  size_t peekJson(char* out, size_t cap, char* recordId, size_t idCap) {
+  size_t peekJson(char* out, size_t cap, char* recordId, size_t idCap, bool newest = false) {
     CrashRecord record{};
-    if (!queue_.peek(record) || !makeRecordId(record, recordId, idCap)) return 0;
+    if (!queue_.peek(record, newest) || !makeRecordId(record, recordId, idCap)) return 0;
     return writeCrashJson(record, out, cap);
   }
 
@@ -552,8 +552,24 @@ class Diagnostics {
   void printQueue(Console& out) {
     CrashRecord record{};
     const bool available = queue_.peek(record);
-    out.printf("PIXOVUE CRASHQUEUE pending=%u errors=%u oldest_seq=%u\n",unsigned(queue_.count()),
-               unsigned(storageErrors_),available?unsigned(record.sequence):0);
+    uint32_t newest = 0;
+    const size_t count = queue_.count(&newest);
+    out.printf("PIXOVUE CRASHQUEUE pending=%u errors=%u oldest_seq=%u newest_seq=%u\n",
+               unsigned(count), unsigned(storageErrors_), available ? unsigned(record.sequence) : 0, unsigned(newest));
+  }
+
+  // Do not hold the queue mutex during USB output or expose a device identifier.
+  template <typename Console>
+  void printLastCrash(Console& out) {
+    CrashRecord record{};
+    if (!queue_.peek(record, true)) {
+      out.printf("PIXOVUE CRASHLAST available=0\n");
+      return;
+    }
+    out.printf("PIXOVUE CRASHLAST available=1 sequence=%u code=%u tasks=%u dropped=%u\n",
+               unsigned(record.sequence), unsigned(record.resetReason), unsigned(record.taskCount),
+               unsigned(record.droppedRecords));
+    printCrashTrace(out, record);
   }
 #endif
 
@@ -701,7 +717,9 @@ class Diagnostics {
       snapshot.bootId = slot.bootId;
       if (!previousBootId_ || !validTaskBreadcrumb(snapshot, i) || snapshot.bootId != previousBootId_) continue;
       CrashTask& task = record.tasks[record.taskCount++];
-      task.id = snapshot.id; task.stage = snapshot.stage; task.cpu = snapshot.cpu; task.valid = 7;
+      task.id = snapshot.id; task.stage = snapshot.stage; task.cpu = snapshot.cpu;
+      // Older version-1 records have zero here. Mark known operation zero separately.
+      task.reserved = 0x0100u | snapshot.operation;
       task.progressMs = snapshot.progressMs;
       task.valid = static_cast<uint8_t>((task.progressMs != kUnknown32 ? 1 : 0) | (snapshot.stackFree != UINT16_MAX ? 2 : 0) | (snapshot.cpu >= 0 ? 4 : 0));
       task.stackFree = snapshot.stackFree;

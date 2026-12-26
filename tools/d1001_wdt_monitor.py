@@ -33,7 +33,9 @@ NUMERIC_FIELDS = {
         "alloc_bytes", "alloc_caps", "sampler_stack",
     },
     "TASK": {"id", "valid", "stage", "op", "cpu", "progress_age_ms", "stack_free", "twdt"},
-    "CRASHQUEUE": {"pending", "errors", "oldest_seq"},
+    "CRASHQUEUE": {"pending", "errors", "oldest_seq", "newest_seq"},
+    "CRASHLAST": {"available", "sequence", "code", "tasks", "dropped"},
+    "CRASHTASK": {"sequence", "id", "stage", "op", "cpu", "progress_ms", "stack_free"},
     "RESETSTATUS": {"uptime_ms", "scene_id", "internal_free", "internal_largest", "min_internal_free", "min_internal_largest"},
     "RESETHISTORY": {"count", "newest_first"},
     "RESET": {"index", "sequence", "code", "prior_scene"},
@@ -180,20 +182,39 @@ class CommandScheduler:
         self.commands = ["WDTSTATUS"] + [f"WDTMETRICS {page}" for page in range(8)]
         self.index = 0
         self.next_command_at = 0.0
+        self.last_trace = None
+        self.trace_pending = False
+        self.last_uptime = None
         self.next_due = {
             "MEMSTATUS": 120.0,
             "TASKSTATUS": 120.0,
             "RESETSTATUS": 600.0,
-            "CRASHQUEUE": 600.0,
+            "CRASHQUEUE": 30.0,
             "SEISMICSTATUS": 600.0,
         }
         self.low_frequency = ("MEMSTATUS", "TASKSTATUS", "RESETSTATUS", "CRASHQUEUE", "SEISMICSTATUS")
+
+    def observe(self, kind: str, values: dict[str, int | str]) -> None:
+        if kind == "WDTSTATUS" and isinstance(uptime := values.get("uptime_ms"), int):
+            if self.last_uptime is not None and uptime < self.last_uptime:
+                self.next_due["CRASHQUEUE"] = self.next_due["RESETSTATUS"] = 0.0
+            self.last_uptime = uptime
+        if kind == "CRASHQUEUE":
+            # Earlier diagnostic builds lack this field and command.
+            newest = values.get("newest_seq")
+            if isinstance(newest, int) and values.get("pending") and newest != self.last_trace:
+                self.trace_pending = True
+        if kind == "CRASHLAST" and values.get("available") == 1:
+            self.last_trace = values.get("sequence")
 
     def due(self, now: float) -> str | None:
         if now < self.next_command_at:
             return None
         command = next((item for item in self.low_frequency if now >= self.next_due[item]), None)
-        if command is not None:
+        if self.trace_pending:
+            self.trace_pending = False
+            command = "CRASHLAST"
+        elif command is not None:
             self.next_due[command] = now + (600.0 if command in {"RESETSTATUS", "CRASHQUEUE", "SEISMICSTATUS"} else 120.0)
         else:
             command = self.commands[self.index]
@@ -327,6 +348,7 @@ def run(args: argparse.Namespace) -> int:
                     item = sanitize_pixovue_line(line)
                     if item is not None:
                         kind, values = item
+                        scheduler.observe(kind, values)
                         output.write(time.monotonic() - started, kind, values)
             except (OSError, termios.error):
                 if fd is not None:

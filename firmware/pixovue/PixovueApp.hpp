@@ -3350,12 +3350,15 @@ class App {
         wdt::printMemory(platform_.serial());
       } else if (!overflow_ && !strcmp(serialLine_,"CRASHQUEUE")) {
         resetDiagnostics_.printQueue(platform_.serial());
+      } else if (!overflow_ && !strcmp(serialLine_,"CRASHLAST")) {
+        resetDiagnostics_.printLastCrash(platform_.serial());
       } else if (!overflow_ && !strcmp(serialLine_,"CRASHID")) {
         resetDiagnostics_.deviceId(platform_.serial());
-      } else if (!overflow_ && !strcmp(serialLine_,"CRASHEXPORT")) {
+      } else if (!overflow_ && (!strcmp(serialLine_,"CRASHEXPORT") || !strcmp(serialLine_,"CRASHEXPORT LATEST"))) {
+        const bool newest = !strcmp(serialLine_,"CRASHEXPORT LATEST");
         auto* json=static_cast<char*>(heap_caps_malloc(4097,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         char id[48]{};
-        const size_t bytes=json?resetDiagnostics_.peekJson(json,4097,id,sizeof(id)):0;
+        const size_t bytes=json?resetDiagnostics_.peekJson(json,4097,id,sizeof(id),newest):0;
         for(size_t i=0;i<bytes;i+=512)
           platform_.serial().printf("PIXOVUE EXPORT %u %.*s\n",unsigned(i),int(std::min<size_t>(512,bytes-i)),json+i);
         platform_.serial().printf("PIXOVUE EXPORT bytes=%u\n",unsigned(bytes));
@@ -5431,6 +5434,7 @@ class App {
     }
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
     const auto touch = [&] { PX_TIME(Touch); return platform_.touch(); }();
+    PX_DIAG(wdt::stage(wdt::TaskId::loop,54));  // BSP returned, input dispatch follows.
     const bool transitFavoriteEdit=controller_.scene()==SceneId::Transit&&dailyRailUi_.view==2;
     const bool detailTimeoutSuppressed = settingsOpen_ || diagnosticOpen_ ||
         wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_ ||

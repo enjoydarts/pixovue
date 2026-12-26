@@ -26,11 +26,12 @@ python3 tools/d1001_wdt_monitor.py --port-pattern /dev/cu.usbmodemEXAMPLE \
 | MEMSTATUS | internal / DMA / PSRAM の空き、最低値、最大連続領域、確保失敗、サンプラーのスタック余裕 |
 | TASKSTATUS | 処理段階、CPU、経過時間、スタック余裕（バイト）、タスク自身の TWDT 購読 |
 | WDTMETRICS 0 ～ 7 | 各ページ 4 指標。直近 128 件の近似分位点、起動後の最大値と閾値以上の件数 |
-| CRASHQUEUE | 保存件数、記録失敗、最古の番号 |
-| CRASHEXPORT | 先頭の要約 JSON を 512 バイトずつ取得。端末識別子を含むため非公開で扱う。削除は行わない |
+| CRASHQUEUE | 保存件数、記録失敗、最古と最新の番号 |
+| CRASHLAST | 一番新しい有効な記録の番号、理由、欠落数、タスクごとの数値情報。端末の識別子は含まない |
+| CRASHEXPORT / CRASHEXPORT LATEST | 既定は最古、LATEST は最新の要約 JSON を 512 バイトずつ取得。端末識別子を含むため非公開で扱う。どちらも削除は行わない |
 | SEISMICSTATUS | 購読、pong、復旧、津波の網羅性と各キューの件数 |
 
-タスク ID は 0 から順に loop、ambient、net、eew、heartbeat、seismic、history、alerts、chime、WS callback、LCD、通知台帳、OTA。後ろの処理区分には専用タスクがない。処理段階 20 はループ進行、30〜32 はロック待ち・失敗・取得、40〜44 は HTTP 開始・終了、WS 受信、画像ハッシュ、JPEG、50〜53 は OTA、台帳、LCD 提出・結果を示す。ロック ID は 0 がアプリ共通、1 が API、2 が heartbeat。owner 255 は所有者なし。HTTP は経路種別のみを記録する。SDK 内で DNS、TCP、TLS の時間を個別に区別できない区間は接続処理として扱う。
+タスク ID は 0 から順に loop、ambient、net、eew、heartbeat、seismic、history、alerts、chime、WS callback、LCD、通知台帳、OTA。後ろの処理区分には専用タスクがない。処理段階 20 はループ進行、30〜32 はロック待ち・失敗・取得、40〜44 は HTTP 開始・終了、WS 受信、画像ハッシュ、JPEG、45〜49 は HTTP 実行開始、接続、ヘッダー、本文、後処理を示す。50〜53 は OTA、台帳、LCD 提出・結果。通常画面の 17 はタッチ取得開始、54 は取得から戻った後の入力処理。操作番号は旧記録では不明。ロック ID は 0 がアプリ共通、1 が API、2 が heartbeat。owner 255 は所有者なし。HTTP は経路種別のみを記録する。SDK 内で DNS、TCP、TLS の時間を個別に区別できない区間は接続処理として扱う。
 
 | ページ | 左から順に ID 昇順 |
 | --- | --- |
@@ -44,6 +45,16 @@ python3 tools/d1001_wdt_monitor.py --port-pattern /dev/cu.usbmodemEXAMPLE \
 | 7 | 台帳書き込み、OTA、RGB565 描画、グラデーション |
 
 所要時間はマイクロ秒単位の実時間で、待機も含む。閾値は共通ロック 5 ms、HTTP 全体と API ロック 5 秒、その他 100 ms。idle は進捗の目安で CPU 使用率を示す値ではない。最後の stage、表示シーン、リセットコードだけで発火元を断定しない。
+
+## 記録の集計
+
+```sh
+python3 tools/d1001_wdt_summary.py build/diagnostics/monitor.csv
+```
+
+指定した CSV と番号付きの過去ファイルを古い順に読む。ホストの UTC、単調時計、端末の起動経過の差を比較し、再起動、欠測、長い空白、時刻の不一致がある区間を除外する。既定で 30 秒を超える間隔を欠測として扱う。画面の更新間隔が長いとフレーム数がしばらく同じ場合がある。固定表示や夜間制御の状況も確認する。積算時間は連続稼働の証明にはならない。RESET は履歴の再出力を含むので同じ番号を重複集計しない。
+
+モニターは対応版が返す最新の保存番号が変わったときに CRASHLAST を読み取る。各行の sequence と RESET の番号を照合する。最新のキュー項目が最新の起動と対応するとは限らない。保存用 JSON の読み出し、確認応答、消去、書き込みは行わない。
 
 ## 障害時
 

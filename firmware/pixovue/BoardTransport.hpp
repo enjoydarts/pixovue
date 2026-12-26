@@ -134,15 +134,15 @@ inline esp_err_t receive(esp_http_client_event_t* event) {
   auto& transfer = *static_cast<Transfer*>(event->user_data);
   switch (event->event_id) {
     case HTTP_EVENT_ON_CONNECTED:
-      PX_DIAG(pixovue::wdt::httpPhase=2);
+      PX_DIAG(pixovue::wdt::httpProgress(2,46));
       transfer.connected = true;
       break;
     case HTTP_EVENT_ON_HEADER:
-      PX_DIAG(pixovue::wdt::httpPhase=3);
+      PX_DIAG(pixovue::wdt::httpProgress(3,47));
       header(transfer, event->header_key, event->header_value);
       break;
     case HTTP_EVENT_ON_DATA:
-      PX_DIAG(pixovue::wdt::httpPhase=4);
+      PX_DIAG(pixovue::wdt::httpProgress(4,48));
       if (esp_http_client_get_status_code(event->client) != 200 &&
           !(transfer.contentMode == ContentMode::HomeJson &&
             (esp_http_client_get_status_code(event->client) == 404 || esp_http_client_get_status_code(event->client) == 503) &&
@@ -224,6 +224,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
   FetchResult result;
   if (headersSet) {
     const int64_t started = esp_timer_get_time();
+    PX_DIAG(pixovue::wdt::httpProgress(1,45));
     const int64_t connectedDeadline = timeoutMs > 12000 ? int64_t(timeoutMs) * 1000 : 12000000;
     esp_err_t code;
     bool canceled=false;
@@ -239,7 +240,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
       delay(10);
     } while (true);
     if(canceled){
-      PX_DIAG(++pixovue::wdt::cancellations; pixovue::wdt::httpPhase=5);
+      PX_DIAG(++pixovue::wdt::cancellations; pixovue::wdt::httpProgress(5,49));
       PX_TIME(HttpCleanup); esp_http_client_cleanup(client);return {};
     }
     if (code == ESP_ERR_HTTP_WRITE_DATA
@@ -294,7 +295,7 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
       if (tlsCode != 0 || tlsFlags != 0) result.error = FetchError::TLS;
     }
   }
-  PX_DIAG(pixovue::wdt::httpPhase=5);
+  PX_DIAG(pixovue::wdt::httpProgress(5,49));
   { PX_TIME(HttpCleanup); esp_http_client_cleanup(client); }
   return result;
 }
