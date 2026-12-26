@@ -130,7 +130,7 @@ The standard build is the Wi-Fi recovery image. Use the following command to bui
 PIXOVUE_CELLULAR=1 PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 ```
 
-The output is in `build/PixovueD1001Cellular/`. Settings default to Wi-Fi only and GNSS off. This build blocks PPP dialing. Check the board revision, card, power and antenna compatibility before powering the modem. A power-up can trigger network registration. [Initial checks in Japanese](docs/d1001-ec21j-start.ja.md) · [Driver choice and USB diagnostic tool](docs/d1001-cellular-driver.md) · [Network and watchdog audit](docs/d1001-network-audit.md)
+The output is in `build/PixovueD1001Cellular/`. Settings default to Wi-Fi only and GNSS off. This build blocks PPP dialing. Check the board revision, card, power and antenna compatibility before powering the modem. A power-up can trigger network registration. [Initial checks in Japanese](docs/d1001-ec21j-start.ja.md) · [Driver choice and USB diagnostic tool](docs/d1001-cellular-driver.md) · [Network and watchdog audit](docs/d1001-network-audit.md) · [Build and host test results](docs/d1001-cellular-verification.md)
 
 | USB serial command, 115200 baud | Expected result |
 | --- | --- |
