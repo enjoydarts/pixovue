@@ -77,6 +77,42 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result["input_issues"], {"invalid_row": 1})
         self.assertNotIn("credential", json.dumps(result))
 
+    def test_baseline_history_change_excludes_preceding_interval_without_uptime_drop(self):
+        def boot_poll(elapsed, sequence):
+            return (
+                (elapsed, elapsed, "RESETSTATUS", {
+                    "uptime_ms": 100000 + elapsed * 1000, "scene_id": 2,
+                    "internal_free": 700, "min_internal_free": 600,
+                    "internal_largest": 500, "min_internal_largest": 400,
+                    "frames": 10,
+                }),
+                (elapsed + 0.1, elapsed + 0.1, "RESETHISTORY", {"count": 2}),
+                (elapsed + 0.2, elapsed + 0.2, "RESET", {"index": 0, "sequence": sequence, "code": 3}),
+                (elapsed + 0.3, elapsed + 0.3, "RESET", {"index": 1, "sequence": sequence - 1, "code": 3}),
+            )
+
+        changed = boot_poll(40, 9)
+        self.write(1, *boot_poll(0, 8), *boot_poll(20, 8), *changed[:2])
+        self.write(0, *changed[2:], *boot_poll(60, 9))
+        result = summary.summarize(self.path, baseline=True)
+        self.assertEqual(result["coverage"]["source"], "RESETSTATUS")
+        self.assertEqual(result["coverage"]["intervals"], {"covered": 2, "reset_sequence_changed": 1})
+        self.assertEqual(result["coverage"]["covered_s"], 40)
+        self.assertIsNone(result["frames"])
+        self.assertEqual(result["counts"]["resetstatus"], 4)
+        reset_status = result["endpoints"]["RESETSTATUS"]
+        self.assertEqual(reset_status["scene_id"]["samples"], 4)
+        self.assertEqual(reset_status["internal_free"]["first"], 700)
+        self.assertEqual(reset_status["min_internal_free"]["last"], 600)
+        self.assertEqual(reset_status["internal_largest"]["last"], 500)
+        self.assertEqual(reset_status["min_internal_largest"]["last"], 400)
+        self.assertEqual([record["sequence"] for record in result["reset_records"]], [8, 7, 9])
+
+        default_result = summary.summarize(self.path)
+        self.assertEqual(default_result["coverage"]["source"], "WDTSTATUS")
+        self.assertEqual(default_result["coverage"]["covered_s"], 0)
+        self.assertEqual(default_result["coverage"]["intervals"], {})
+
     def test_endpoints_reset_markers_and_allowlist(self):
         self.write(0, self.status(0, 0, 100, 2), (1, 1, "ROM", {"savedpc": 0x400C489E, "raw": "secret"}),
                    (1, 1, "RESET", {"code": 7, "reason": "secret"}),

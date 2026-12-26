@@ -18,6 +18,7 @@ DEFAULT_MAX_GAP_SECONDS = 30.0
 CLOCK_TOLERANCE_SECONDS = 1.0
 ENDPOINT_FIELDS = {
     "WDTSTATUS": "uptime_ms idle0 idle1 frames sampler metrics order",
+    "RESETSTATUS": "uptime_ms scene_id internal_free min_internal_free internal_largest min_internal_largest",
     "LCDSTATUS": "submits completed timeout stale result",
     "MEMORY": "alloc_hook alloc_fail alloc_bytes alloc_caps",
     "EEW": "accepted duplicate stale invalid cancel conflict active tombstones overflow receive_ms",
@@ -83,6 +84,30 @@ def _numbers(values, fields):
             if type(values.get(field)) is int and 0 <= values[field] <= 9_000_000_000_000_000}
 
 
+def _baseline_records(records):
+    # The RESETSTATUS command emits its uptime before the newest history entry.
+    # Read index 0 before committing coverage for that poll.
+    pending = None
+    for record, issue in records:
+        if pending is not None:
+            if record is not None and record[2] == "RESETHISTORY":
+                yield record, issue
+                continue
+            if record is not None and record[2] == "RESET" and _numbers(record[3], "index").get("index") == 0:
+                yield record, issue
+                yield pending, None
+                pending = None
+                continue
+            yield pending, None
+            pending = None
+        if record is not None and record[2] == "RESETSTATUS":
+            pending = record
+        else:
+            yield record, issue
+    if pending is not None:
+        yield pending, None
+
+
 def _interval(previous, current, boundary, covered_end, max_gap_seconds):
     prev_utc, prev_elapsed, prev_status = previous
     utc, elapsed, status = current
@@ -103,15 +128,19 @@ def _interval(previous, current, boundary, covered_end, max_gap_seconds):
     return "covered", min(deltas)
 
 
-def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=72.0) -> dict:
+def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=72.0, *, baseline=False) -> dict:
     files = _rotations(path)
+    source = "RESETSTATUS" if baseline else "WDTSTATUS"
+    records = _baseline_records(_records(files)) if baseline else _records(files)
     counts, issues, intervals, frames, tsunami_coverage = (Counter() for _ in range(5))
     endpoints, memory_minima, task_stack_minima = {}, {}, {}
     reset_records = []
+    reset_sequences = set()
+    latest_reset_sequence = None
     first_utc = last_utc = covered_end = previous = boundary = None
     covered = flat = longest_flat = 0.0
 
-    for record, issue in _records(files):
+    for record, issue in records:
         if issue:
             issues[issue] += 1
             boundary = "missing_observation"
@@ -143,18 +172,26 @@ def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=
         if kind in RESET_FIELDS:
             event = _numbers(values, RESET_FIELDS[kind])
             if event:
-                reset_records.append({"utc": utc.isoformat(), "kind": kind, **event})
-                if kind == "ROM" or ("index" not in event and "sequence" not in event):
+                sequence = event.get("sequence")
+                if sequence not in reset_sequences:
+                    reset_records.append({"utc": utc.isoformat(), "kind": kind, **event})
+                    if sequence is not None:
+                        reset_sequences.add(sequence)
+                if kind == "ROM" or ("index" not in event and sequence is None):
                     boundary = "reset_record"
+                if baseline and event.get("index") == 0 and sequence is not None:
+                    if latest_reset_sequence is not None and latest_reset_sequence != sequence:
+                        boundary = "reset_sequence_changed"
+                    latest_reset_sequence = sequence
 
-        if kind != "WDTSTATUS":
+        if kind != source:
             continue
         status = observed
-        counts["wdtstatus"] += 1
-        if "frames" not in status:
+        counts[source.lower()] += 1
+        if not baseline and "frames" not in status:
             counts["wdtstatus_missing_frames"] += 1
         if "uptime_ms" not in status:
-            counts["wdtstatus_missing_uptime"] += 1
+            counts[f"{source.lower()}_missing_uptime"] += 1
             boundary = "missing_observation"
             continue
         current = utc, elapsed, status
@@ -166,16 +203,17 @@ def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=
             if duration:
                 covered += duration
                 covered_end = utc
-                first_frames, last_frames = previous[2].get("frames"), status.get("frames")
-                if first_frames is None or last_frames is None:
-                    frame_state = "missing"
-                elif last_frames == first_frames:
-                    frame_state = "unchanged"
-                elif last_frames < first_frames:
-                    frame_state = "decreased"
-                else:
-                    frame_state = "advanced"
-                frames[frame_state] += 1
+                if not baseline:
+                    first_frames, last_frames = previous[2].get("frames"), status.get("frames")
+                    if first_frames is None or last_frames is None:
+                        frame_state = "missing"
+                    elif last_frames == first_frames:
+                        frame_state = "unchanged"
+                    elif last_frames < first_frames:
+                        frame_state = "decreased"
+                    else:
+                        frame_state = "advanced"
+                    frames[frame_state] += 1
         flat = flat + duration if frame_state == "unchanged" else 0.0
         longest_flat = max(longest_flat, flat)
         previous = current
@@ -185,6 +223,7 @@ def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=
     return {
         "files": len(files), "counts": dict(counts), "input_issues": dict(issues),
         "coverage": {
+            "source": source,
             "first_utc": first_utc.isoformat() if first_utc is not None else None,
             "last_utc": last_utc.isoformat() if last_utc is not None else None,
             "observed_span_s": round(span, 3), "covered_s": round(covered, 3),
@@ -194,7 +233,7 @@ def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=
             "max_gap_s": max_gap_seconds, "clock_tolerance_s": CLOCK_TOLERANCE_SECONDS,
             "intervals": dict(intervals),
         },
-        "frames": {"intervals": dict(frames), "longest_unchanged_s": round(longest_flat, 3)},
+        "frames": None if baseline else {"intervals": dict(frames), "longest_unchanged_s": round(longest_flat, 3)},
         "endpoints": endpoints, "memory_minima_bytes": memory_minima,
         "task_stack_minima_bytes": task_stack_minima, "reset_records": reset_records,
         "tsunami_coverage_counts": dict(tsunami_coverage),
@@ -204,6 +243,7 @@ def summarize(path: Path, max_gap_seconds=DEFAULT_MAX_GAP_SECONDS, target_hours=
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path, help="monitor CSV base path (includes numbered rotations)")
+    parser.add_argument("--baseline", action="store_true", help="use legacy RESETSTATUS uptime for coverage")
     parser.add_argument("--max-gap-seconds", type=float, default=DEFAULT_MAX_GAP_SECONDS)
     parser.add_argument("--target-hours", type=float, default=72.0)
     args = parser.parse_args(argv)
@@ -212,7 +252,7 @@ def main(argv=None) -> int:
     if not 0 < args.target_hours <= 720:
         parser.error("--target-hours must be greater than 0 and at most 720")
     try:
-        result = summarize(args.csv, args.max_gap_seconds, args.target_hours)
+        result = summarize(args.csv, args.max_gap_seconds, args.target_hours, baseline=args.baseline)
     except OSError as error:
         print(f"summary error: {type(error).__name__}", file=sys.stderr)
         return 2

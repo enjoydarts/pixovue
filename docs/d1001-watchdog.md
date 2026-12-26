@@ -18,6 +18,20 @@ python3 tools/d1001_wdt_monitor.py --port-pattern /dev/cu.usbmodemEXAMPLE \
 
 記録は許可した項目に限定し、CSV は容量でローテーションする。中止するには指定した stop ファイルを作成する。切断、スリープ、再起動の前後は時刻と uptime を照合し、欠測を稼働実績に加算しない。手動操作のリセットは別集計する。診断サンプラーは PSRAM に 4096 バイトのスタックを持ち、監視対象への feed は行わない。
 
+### 診断版への更新前と自動切り戻し後
+
+旧版の対照観測には `--baseline` を使う。監視コマンドは RESETSTATUS、SEISMICSTATUS、各起動で一度の CRASHSTATUS に限る。通常の診断モードとは別の CSV に記録する。
+
+```sh
+umask 077
+python3 tools/d1001_wdt_monitor.py --baseline --duration-hours 24 \
+  --port-pattern /dev/cu.usbmodemEXAMPLE --output build/diagnostics/baseline.csv \
+  --stop-file build/diagnostics/baseline.stop
+python3 tools/d1001_wdt_summary.py --baseline --target-hours 24 build/diagnostics/baseline.csv
+```
+
+集計は RESETSTATUS の起動経過を照合し、履歴の最新番号が変わる区間を除外する。フレーム数とタスクごとの進捗は旧版では取得できない。起動確認に失敗した場合は、VERSION と OTASTATUS で実際の起動先を確認する。新旧で記録形式が異なるときは欠測値を使って原因を推定しない。
+
 ## 読み方
 
 | コマンド | 観測項目 |

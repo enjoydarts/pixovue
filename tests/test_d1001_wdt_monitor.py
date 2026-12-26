@@ -124,6 +124,24 @@ class SchedulerTests(unittest.TestCase):
         scheduler.observe("CRASHQUEUE", {"pending": 3, "newest_seq": 8})
         self.assertEqual(scheduler.due(10), "CRASHLAST")
 
+    def test_baseline_avoids_diagnostic_commands_and_reads_dump_once_per_boot(self):
+        scheduler = monitor.BaselineScheduler()
+        self.assertEqual(scheduler.due(0), "RESETSTATUS")
+        scheduler.observe("RESET", {"index": 0, "sequence": 10})
+        self.assertEqual(scheduler.due(2), "SEISMICSTATUS")
+        self.assertEqual(scheduler.due(4), "CRASHSTATUS")
+        self.assertIsNone(scheduler.due(6))
+        self.assertEqual(scheduler.due(20), "RESETSTATUS")
+        scheduler.observe("RESET", {"index": 0, "sequence": 10})
+        scheduler.observe("RESET", {"index": 1, "sequence": 9})
+        self.assertIsNone(scheduler.due(22))
+        scheduler.observe("RESET", {"index": 0, "sequence": 11})
+        self.assertEqual(scheduler.due(24), "SEISMICSTATUS")
+        self.assertEqual(scheduler.due(26), "CRASHSTATUS")
+        self.assertEqual(monitor.sanitize_pixovue_line("PIXOVUE COREDUMP valid=1 image_size=122 address=42 token=x"),
+                         ("COREDUMP", {"valid": 1, "image_size": 122}))
+        self.assertTrue(monitor.parse_args(["--baseline"]).baseline)
+
     def test_sends_at_most_one_small_command_per_interval(self):
         scheduler = monitor.CommandScheduler(2.0)
         self.assertEqual(scheduler.due(10.0), "WDTSTATUS")

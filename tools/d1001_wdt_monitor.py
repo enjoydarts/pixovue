@@ -34,6 +34,8 @@ NUMERIC_FIELDS = {
     },
     "TASK": {"id", "valid", "stage", "op", "cpu", "progress_age_ms", "stack_free", "twdt"},
     "CRASHQUEUE": {"pending", "errors", "oldest_seq", "newest_seq"},
+    "CRASH": {"sequence", "code", "rom0", "rom1", "internal_free", "internal_largest"},
+    "COREDUMP": {"valid", "result", "image_size"},
     "CRASHLAST": {"available", "sequence", "code", "tasks", "dropped"},
     "CRASHTASK": {"sequence", "id", "stage", "op", "cpu", "progress_ms", "stack_free"},
     "RESETSTATUS": {"uptime_ms", "scene_id", "internal_free", "internal_largest", "min_internal_free", "min_internal_largest"},
@@ -223,6 +225,33 @@ class CommandScheduler:
         return command
 
 
+class BaselineScheduler:
+    """Uninstrumented firmware has reset history but no sampler or frame counters."""
+
+    def __init__(self, interval_s: float = 2.0) -> None:
+        self.interval_s = interval_s
+        self.next_command_at = 0.0
+        self.next_due = {"RESETSTATUS": 0.0, "SEISMICSTATUS": 0.0, "CRASHSTATUS": 0.0}
+        self.last_sequence = None
+
+    def observe(self, kind: str, values: dict[str, int | str]) -> None:
+        if kind == "RESET" and values.get("index") == 0 and isinstance(values.get("sequence"), int):
+            if values["sequence"] != self.last_sequence:
+                self.last_sequence = values["sequence"]
+                self.next_due["CRASHSTATUS"] = self.next_due["SEISMICSTATUS"] = 0.0
+
+    def due(self, now: float) -> str | None:
+        if now < self.next_command_at:
+            return None
+        # Read the core dump header only once per observed boot.
+        cmd = min(self.next_due, key=self.next_due.get)
+        if now < self.next_due[cmd]:
+            return None
+        self.next_due[cmd] = now + {"RESETSTATUS": 20, "SEISMICSTATUS": 60, "CRASHSTATUS": math.inf}[cmd]
+        self.next_command_at = now + self.interval_s
+        return cmd
+
+
 class SerialLines:
     def __init__(self) -> None:
         self.buffer = bytearray()
@@ -282,7 +311,7 @@ def _safe_port_name(path: str) -> str:
 
 def run(args: argparse.Namespace) -> int:
     output = BoundedCsv(args.output, args.max_csv_bytes, args.backups)
-    scheduler = CommandScheduler(args.command_interval)
+    scheduler = (BaselineScheduler if args.baseline else CommandScheduler)(args.command_interval)
     lines = SerialLines()
     started = time.monotonic()
     deadline = started + args.duration_hours * 3600
@@ -373,6 +402,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--port-pattern", default="/dev/cu.usbmodem*", help="serial path or reconnect glob")
     parser.add_argument("--output", type=Path, default=Path("build/d1001_wdt_monitor.csv"))
     parser.add_argument("--duration-hours", type=float, default=72.0)
+    parser.add_argument("--baseline", action="store_true", help="poll only commands supported by the original D1001 firmware")
     parser.add_argument("--stop-file", type=Path, default=None)
     parser.add_argument("--baud", type=int, choices=(9600, 19200, 38400, 57600, 115200), default=115200)
     parser.add_argument("--command-interval", type=float, default=2.0)
