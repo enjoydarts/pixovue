@@ -525,7 +525,7 @@ inline void LinkPolicy::scheduleProbe(uint32_t now, bool wifiAllowed, const Link
     pending_ = {};
   }
   if (pending_ || !input.probeEnabled) return;
-  if (snapshot_.route == Route::Lte && snapshot_.lteHasIp && !snapshot_.lteVerified &&
+  if ((snapshot_.route == Route::Lte || input.manualLte) && snapshot_.lteHasIp && !snapshot_.lteVerified &&
       detail::deadlineReached(now, lteProbeAt_)) {
     actions.probe = {Route::Lte, lteSession_, ++probeId_, ProbeKind::Verify};
     lteProbeAt_ = now + diagnosticIntervalMs;
@@ -593,7 +593,13 @@ inline LinkActions LinkPolicy::update(uint32_t now, const LinkInputs& input) {
   const bool lteAvailable = lteAllowed && snapshot_.lteHasIp;
   const bool canReturnToWifi = usableWifi && (!wasLte || !lteAvailable ||
       (!input.manualWifi && wifiProofCount_ >= 2 && now - lteSelectedAt_ >= minimumLteStayMs));
-  if (canReturnToWifi) {
+  // The manual test is a bound PPP probe. Keep an existing Wi-Fi route and
+  // its live disaster socket throughout, even while registration is pending.
+  const bool keepWifi = input.manualLte && lteAllowed && input.mode != LinkMode::LteOnly &&
+      snapshot_.route == Route::Wifi && snapshot_.wifiHasIp && !wifiRouteFailed_;
+  if (keepWifi) {
+    changeRoute(now, Route::Wifi, snapshot_.state);
+  } else if (canReturnToWifi) {
     changeRoute(now, Route::Wifi, wifiDiagnosing_ ? LinkState::Degraded : LinkState::Ready);
     stopLte(actions);
   } else if (lteAvailable) {

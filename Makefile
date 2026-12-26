@@ -107,6 +107,8 @@ test-settings:
 	build/host/disaster-data
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/dmdata -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/dmdata_transport_test.cpp -o build/host/dmdata-transport
 	build/host/dmdata-transport
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -DPIXOVUE_CELLULAR=1 -Itests/support/dmdata -Itests/support/cellular -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/dmdata_transport_test.cpp -o build/host/dmdata-transport-cellular
+	build/host/dmdata-transport-cellular
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/scene_data_test.cpp -o build/host/scene-data

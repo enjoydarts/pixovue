@@ -66,6 +66,16 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertTrue(result["profiles"]["rgb888"]["url"].endswith("/pixovue-d1001-v1-2.1.0.bin"))
             self.assertTrue(result["profiles"]["rgb565"]["url"].endswith("/pixovue-d1001-v1-rgb565-2.1.0.bin"))
 
+            # A commissioning artifact cannot enter regular OTA packaging even
+            # if its target label is mistakenly copied from a Wi-Fi build.
+            metadata = profiles["rgb888"]["manifest"]
+            ordinary = json.loads(metadata.read_text())
+            for key, value in (("cellular", True), ("dial_profile_reviewed", True),
+                               ("profile_fingerprint", "a" * 16)):
+                metadata.write_text(json.dumps({**ordinary, key: value}))
+                with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "Invalid or mismatched"):
+                    build_ota_release_manifest("2.1.0", profiles)
+
     def test_rejects_dirty_or_inconsistent_release_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             profiles = {}

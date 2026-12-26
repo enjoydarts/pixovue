@@ -60,9 +60,9 @@ inline uint64_t profileFingerprint(const Descriptor& descriptor, std::string_vie
   const auto byte = [&checksum](uint8_t value) {
     checksum = (checksum ^ value) * 1099511628211ULL;
   };
-  const auto word = [&byte](uint16_t value) { byte(value & 0xff); byte(value >> 8); };
-  word(descriptor.vid);
-  word(descriptor.pid);
+  const auto appendWord = [&byte](uint16_t value) { byte(value & 0xff); byte(value >> 8); };
+  appendWord(descriptor.vid);
+  appendWord(descriptor.pid);
   byte(descriptor.configuration);
   byte(descriptor.declaredInterfaces);
   byte(descriptor.count);
@@ -77,9 +77,9 @@ inline uint64_t profileFingerprint(const Descriptor& descriptor, std::string_vie
     byte(item.bulkInputs);
     byte(item.bulkOutputs);
     byte(item.in.address);
-    word(item.in.packetSize);
+    appendWord(item.in.packetSize);
     byte(item.out.address);
-    word(item.out.packetSize);
+    appendWord(item.out.packetSize);
   }
   for (char character : model) byte(static_cast<uint8_t>(character));
   byte(0);
@@ -299,6 +299,8 @@ inline Terminal terminal(std::string_view line, int& cmeError) {
   if (line.substr(0, 11) == "+CME ERROR:") {
     const auto message = trim(line.substr(11));
     cmeError = unsignedNumber(message);
+    if (message == "operation not supported" || message == "Operation not supported") cmeError = 4;
+    if (message == "Not fixed now" || message == "not fixed now") cmeError = 516;
     if (message == "SIM not inserted") cmeError = 10;
     if (message == "SIM PIN required") cmeError = 11;
     if (message == "SIM PUK required") cmeError = 12;

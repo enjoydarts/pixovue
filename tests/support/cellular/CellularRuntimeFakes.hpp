@@ -27,7 +27,7 @@ inline constexpr int ESP_OK = 0;
 inline constexpr int ESP_FAIL = -1;
 inline constexpr int ESP_ERR_NVS_NOT_FOUND = 1;
 inline constexpr int ESP_IPADDR_TYPE_V4 = 0;
-inline constexpr int ESP_NETIF_DNS_MAIN = 0;
+inline constexpr int ESP_NETIF_DNS_MAIN = 0, ESP_NETIF_DNS_BACKUP = 1;
 inline constexpr int ERR_OK = 0;
 inline constexpr int pdTRUE = 1;
 inline constexpr int pdPASS = 1;
@@ -42,7 +42,7 @@ struct FakeClock {
 struct esp_netif_obj {
   char name[6]{};
   uint32_t ip = 0;
-  uint32_t dns = 0;
+  uint32_t dns = 0, backup = 0;
 };
 struct esp_netif_ip_info_t { struct { uint32_t addr = 0; } ip; };
 struct esp_netif_dns_info_t {
@@ -183,8 +183,8 @@ inline int esp_netif_get_netif_impl_name(esp_netif_t* iface, char* name) {
   std::strcpy(name, iface->name);
   return ESP_OK;
 }
-inline int esp_netif_get_dns_info(esp_netif_t* iface, int, esp_netif_dns_info_t* info) {
-  info->ip.u_addr.ip4.addr = iface->dns;
+inline int esp_netif_get_dns_info(esp_netif_t* iface, int slot, esp_netif_dns_info_t* info) {
+  info->ip.u_addr.ip4.addr = slot == ESP_NETIF_DNS_MAIN ? iface->dns : iface->backup;
   return ESP_OK;
 }
 inline int esp_netif_set_default_netif(esp_netif_t* iface) {
@@ -259,7 +259,7 @@ struct ProbeTarget { char host[161]{}; uint16_t port = 443; };
 struct ProbeJob {
   ProbeTicket ticket{};
   struct ifreq iface{};
-  uint32_t dns = 0;
+  uint32_t dns = 0, backup = 0;
   ProbeTarget targets[2]{};
   bool trusted = false;
 };

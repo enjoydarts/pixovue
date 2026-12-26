@@ -56,6 +56,9 @@ void printStatus(Runtime& runtime, Port& port) {
   const auto& observed = modem.enumerated ? modem : diagnostic;
   const auto& descriptor = observed.descriptor;
   const auto revision = safeRevision(observed);
+  port.printf("MODEM test=%s step=%s cause=%u dial_result=%s gnss=%u elapsed_s=%lu\n",
+    stageName(view.test),stageName(view.lastStep),unsigned(view.testReason),resultName(view.dialResult),
+    unsigned(view.state),static_cast<unsigned long>(view.elapsed));
   port.printf("MODEM observation=%s diag_sim=%u diag_reg=%d diag_csq=%d\n",
     modem.enumerated?"live":"last",unsigned(diagnostic.sim),int(diagnostic.registration),int(diagnostic.signal));
   port.printf("MODEM power=%u enumerated=%u at=%u ppp=%u ip=%u sim=%u registration=%d csq=%d dials=%lu drops=%lu\n",

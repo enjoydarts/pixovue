@@ -19,7 +19,9 @@ struct Diagnostics {
   LinkSnapshot link{};
   LocalFix fix{};
   gnss::State state{};
-  TestStage test{};
+  TestStage test{}, lastStep{};
+  Reason testReason=Reason::None;
+  Usb::Result dialResult=Usb::Result::None;
   Usb::Operation lastOperation{};
   Usb::Result result{};
   uint64_t bytes=0;
@@ -147,6 +149,17 @@ class Runtime {
       vTaskDelay(pdMS_TO_TICKS(10));
     }
   }
+  static uint32_t resolver(esp_netif_t* netif) {
+    if (!netif) return 0;
+    esp_netif_dns_info_t dns{};
+    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_MAIN,&dns)==ESP_OK &&
+        dns.ip.type==ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr) return dns.ip.u_addr.ip4.addr;
+    // IPCP may negotiate only secondary DNS. Use this netif's IPv4 backup
+    // for bound probes without changing the SDK resolver order.
+    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_BACKUP,&dns)==ESP_OK &&
+        dns.ip.type==ESP_IPADDR_TYPE_V4) return dns.ip.u_addr.ip4.addr;
+    return 0;
+  }
   void submitProbe(ProbeTicket ticket,esp_netif_t* netif) {
     if (!netif || !jobs_ || !answers_) return;
     if (!checker_ && xTaskCreatePinnedToCoreWithCaps(checkTask,"px-link-check",16384,this,1,&checker_,
@@ -155,10 +168,11 @@ class Runtime {
     job.ticket=ticket;
     job.trusted=online();
     for (int i=0;i<2;++i) job.targets[i]=options_.targets[i];
-    esp_netif_dns_info_t dns{};
     if (esp_netif_get_netif_impl_name(netif,job.iface.ifr_name)!=ESP_OK) return;
-    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_MAIN,&dns)==ESP_OK && dns.ip.type==ESP_IPADDR_TYPE_V4)
-      job.dns=dns.ip.u_addr.ip4.addr;
+    job.dns=resolver(netif);
+    esp_netif_dns_info_t backup{};
+    if (esp_netif_get_dns_info(netif,ESP_NETIF_DNS_BACKUP,&backup)==ESP_OK &&
+        backup.ip.type==ESP_IPADDR_TYPE_V4) job.backup=backup.ip.u_addr.ip4.addr;
     if (xQueueSend(jobs_,&job,0)!=pdTRUE) ++dropped_;
   }
   void consumeReports(uint32_t now) {
@@ -172,6 +186,8 @@ class Runtime {
       if (policy_.reportProbe(now,answer.ticket,answer.result,answer.bound,answer.independent) &&
           answer.ticket.route==Route::Lte && manual_) {
         status_.test=answer.result==ProbeResult::Success?TestStage::Passed:TestStage::Failed;
+        status_.testReason=detail::probeReason(answer.result);
+        if (answer.result==ProbeResult::DnsFailure) status_.lastStep=TestStage::Dns;
         manual_=false;
         stopped_=true;
       }
@@ -237,6 +253,7 @@ class Runtime {
       else gnss_.complete(now,reply.id,ok,reply.result==Usb::Result::AtError?reply.cmeError:-1,
                           reply.response,online()?time(nullptr):0);
     } else if (reply.operation==Usb::Operation::Start && !needStop_) {
+      if (manual_) status_.dialResult=reply.result;
       if (ok && m.pppOnline) {needStart_=false;input_.lteStage=LteStage::IpReady;}
       else if (reply.result==Usb::Result::Registration && m.registration!=3 && m.registration!=5) {
         input_.lteStage=LteStage::Registration; dialDue_=now+5000;
@@ -277,6 +294,10 @@ class Runtime {
              options_.config.configured() && !options_.config.ltePaused && !stopped_ &&
              input_.usage!=UsageTier::Stopped && options_.targets[0].host[0]) {
       manual_=true;status_.test=TestStage::Pending;status_.testAt=now;
+      status_.testReason=Reason::None;status_.dialResult=Usb::Result::None;
+    } else if (act==Action::Test && !manual_ && reviewedProfile()) {
+      status_.test=TestStage::Failed;status_.lastStep=TestStage::Pending;
+      status_.testReason=Reason::SettingsRequired;status_.dialResult=Usb::Result::None;
     } else if (act==Action::Once && options_.config.gnssMode!=GnssMode::Off) {
       fixInhibited_=false;once_=true;
     } else if (act==Action::Enumerate || act==Action::Sim || act==Action::Probe) {
@@ -287,6 +308,8 @@ class Runtime {
         outstanding_==Usb::Operation::Enumerate || outstanding_==Usb::Operation::Sim)) usb_.cancel();
     if (manual_ && (now-status_.testAt>=150000 || input_.lteStage==LteStage::Failed ||
                     input_.usage==UsageTier::Stopped || storageError_)) {
+      status_.testReason=input_.usage==UsageTier::Stopped || storageError_ ? Reason::UsageLimit :
+        input_.lteStage==LteStage::Failed ? input_.lteFailure : Reason::TcpFailure;
       status_.test=TestStage::Failed;manual_=false;stopped_=true;
     }
     if (!fixInhibited_ && (once_ || (options_.config.gnssMode==GnssMode::Periodic && gnss_.due(now)))) {
@@ -386,7 +409,7 @@ class Runtime {
     if (actions.connectWifi) wifiJoin=true;
     if (actions.stopLte) {
       needStart_=false;needStop_=true;
-      if (manual_) {manual_=false;stopped_=true;status_.test=TestStage::Failed;}
+      if (manual_) {manual_=false;stopped_=true;status_.test=TestStage::Failed;status_.testReason=next.lteReason;}
     }
     if (actions.startLte && !needStop_) {
       needStart_=true;input_.lteSession=actions.lteSession;input_.lteStage=LteStage::Usb;
@@ -394,13 +417,12 @@ class Runtime {
     }
     auto* ppp=usb_.netif();
     auto* selected=next.route==Route::Wifi?sta:next.route==Route::Lte?ppp:nullptr;
-    esp_netif_dns_info_t dns{};
-    if (selected) esp_netif_get_dns_info(selected,ESP_NETIF_DNS_MAIN,&dns);
+    const uint32_t dns=resolver(selected);
     auto session=next.route==Route::Wifi?input_.wifiSession:next.route==Route::Lte?input_.lteSession:0;
-    const bool routed=selectRoute(next,selected,session,dns.ip.u_addr.ip4.addr);
+    const bool routed=selectRoute(next,selected,session,dns);
     if (routed && actions.probe && (online() || actions.probe.route==Route::Wifi))
       submitProbe(actions.probe,actions.probe.route==Route::Wifi?sta:ppp);
-    if (manual_) status_.test=modem.pppOnline?(!dns.ip.u_addr.ip4.addr?TestStage::Dns:!online()?TestStage::Clock:TestStage::Https)
+    if (manual_) status_.lastStep=status_.test=modem.pppOnline?(!resolver(ppp)?TestStage::Dns:!online()?TestStage::Clock:TestStage::Https)
       :modem.pppStarted?TestStage::Ppp:modem.atReady?TestStage::Sim:TestStage::Usb;
     service(now,modem,routed);
     if (!needStop_ && !modem.pppStarted) configuring_=false;

@@ -70,8 +70,76 @@ static void connectAndStart(miruba::DmdataTransport& transport, Client*& client,
   send(client, start(formats, complete));
 }
 
+#if PIXOVUE_CELLULAR
+static void publishRoute(pixovue::cellular::Route route, const char* interface) {
+  namespace cell = pixovue::cellular;
+  cell::Binding binding{};
+  binding.link.route = route;
+  binding.link.state = cell::LinkState::Ready;
+  binding.epoch = cell::generation();
+  std::strcpy(binding.iface.ifr_name, interface);
+  cell::publish(binding);
+}
+
+static void testRouteHandover() {
+  namespace cell = pixovue::cellular;
+  Run run;
+  miruba::DmdataTransport transport(&run, onData, onState);
+  Client* old = nullptr;
+  connectAndStart(transport, old);
+  assert(old->interface == "wlan0");
+  transport.poll(30000);
+  assert(ws_last_sent == R"({"type":"ping","pingId":"pixovue-1"})");
+
+  const size_t stateCount = run.states.size();
+  const unsigned sends = ws_send_count;
+  const unsigned clients = ws_client_create_count;
+  cell::switching = true;
+  transport.poll(90000);
+  assert(!transport.failed() && ws_send_count == sends);
+  ++cell::epoch;
+  cell::publish({});
+  cell::switching = false;
+
+  // The old client is still alive and can dispatch an already queued event.
+  transport.poll(90001);
+  send(old, R"({"type":"pong","pingId":"pixovue-1"})");
+  send(old, R"({"type":"ping","pingId":"old-peer"})");
+  const std::string telegram = R"({"type":"data","head":{"type":"VXSE43","test":false},"classification":"eew.warning","format":"xml","encoding":"utf-8","id":"fixture-telegram","body":"<Report/>"})";
+  send(old, telegram);
+  old->handler(old->arg, "ws", WEBSOCKET_EVENT_DISCONNECTED, nullptr);
+  assert(run.states.size() == stateCount && !transport.failed());
+  assert(run.data == 0 && transport.lastData() == 0 && transport.lastAppPong() == 0);
+  assert(ws_send_count == sends);
+
+  assert(!transport.start(ticket().c_str(), 1798041000));
+  assert(!std::strcmp(transport.firstFailure(), "route_changed"));
+  assert(ws_client_create_count == clients);
+  cell::switching = true;
+  publishRoute(cell::Route::Lte, "ppp0");
+  assert(!transport.start(ticket().c_str(), 1798041000));
+  assert(!std::strcmp(transport.firstFailure(), "route_changed"));
+  assert(ws_client_create_count == clients);
+
+  cell::switching = false;
+  Client* next = nullptr;
+  connectAndStart(transport, next);
+  assert(next->interface == "ppp0" && ws_client_create_count == clients + 1);
+  assert(transport.subscribed() && !transport.failed() && !std::strcmp(transport.firstFailure(), "none"));
+  transport.poll(120000);
+  assert(ws_send_count == sends + 1 && ws_last_sent == R"({"type":"ping","pingId":"pixovue-1"})");
+  send(next, R"({"type":"pong","pingId":"pixovue-1"})");
+  send(next, telegram);
+  assert(run.data == 1 && transport.lastData() == 120000 && transport.lastAppPong() == 120000);
+  assert(run.states.back() == "subscribed:receiving");
+}
+#endif
+
 int main() {
   int checks = 0;
+#if PIXOVUE_CELLULAR
+  publishRoute(pixovue::cellular::Route::Wifi, "wlan0");
+#endif
   {
     Run run;
     miruba::DmdataTransport transport(&run, onData, onState);
@@ -223,6 +291,10 @@ int main() {
     }
     ++checks;
   }
+#if PIXOVUE_CELLULAR
+  testRouteHandover();
+  ++checks;
+#endif
   std::cout << "dmdata_transport_host_checks=" << checks
             << " repeated_disconnect_start=100 product_equivalence=not_claimed\n";
 }

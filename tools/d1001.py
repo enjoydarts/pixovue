@@ -91,7 +91,8 @@ def build_ota_release_manifest(release_version, profiles):
         expected_hash, expected_size = artifact.get("sha256"), artifact.get("bytes")
         actual_hash = hashlib.sha256(app.read_bytes()).hexdigest()
         current_commit = manifest.get("source_commit")
-        if manifest.get("diagnostic_upload", "off") != "off" or manifest.get("firmware_version") != release_version or manifest.get("revision") != LOCK["board_revision"] \
+        if manifest.get("cellular") or manifest.get("dial_profile_reviewed") or manifest.get("profile_fingerprint") \
+                or manifest.get("diagnostic_upload", "off") != "off" or manifest.get("firmware_version") != release_version or manifest.get("revision") != LOCK["board_revision"] \
                 or manifest.get("ota_layout") != "ab-v1" or manifest.get("fixture") is not False \
                 or manifest.get("target") != expected_target or manifest.get("color_bits") != expected_bits \
                 or not isinstance(expected_size, int) or expected_size <= 0 or expected_size != app.stat().st_size \
@@ -163,11 +164,7 @@ def relocated_lock(project, output, bsp):
     return lock
 
 
-def build(project, target, fixture=False, rgb565=False):
-    release_version = firmware_version()
-    project = ROOT / project
-    partition_layout = validate_ota_layout(project / "partitions.csv")
-    bsp = setup()
+def cellular_profile(fixture=False):
     cellular = os.environ.get("PIXOVUE_CELLULAR", "0")
     approval = os.environ.get("PIXOVUE_EC21J_DIAL_APPROVED", "0")
     if cellular not in ("0", "1") or approval not in ("0", "1"):
@@ -178,6 +175,15 @@ def build(project, target, fixture=False, rgb565=False):
     if approval == "1" and (fixture or cellular != "1"):
         raise RuntimeError("Only a cellular product can include a reviewed dial profile")
     enabled = cellular == "1" and not fixture
+    return enabled, approval, fingerprint
+
+
+def build(project, target, fixture=False, rgb565=False):
+    release_version = firmware_version()
+    project = ROOT / project
+    partition_layout = validate_ota_layout(project / "partitions.csv")
+    enabled, approval, fingerprint = cellular_profile(fixture)
+    bsp = setup()
     if enabled:
         target += "Cellular" + ("Reviewed" if approval == "1" else "")
     output = ROOT / "build" / target
@@ -219,7 +225,7 @@ def build(project, target, fixture=False, rgb565=False):
         lines = set(config.read_text().splitlines())
         for line in (project / "sdkconfig.cellular").read_text().splitlines():
             name, value = line.split("=")
-            if (line if value == "y" else f"# {name} is not set") not in lines:
+            if (f"# {name} is not set" if value == "n" else line) not in lines:
                 raise RuntimeError(f"Unexpected effective sdkconfig for {name}")
     artifacts = {}
     for path in sorted(output.rglob("*.bin")):

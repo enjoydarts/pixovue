@@ -130,7 +130,19 @@ The standard build is the Wi-Fi recovery image. Use the following command to bui
 PIXOVUE_CELLULAR=1 PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001
 ```
 
-The output is in `build/PixovueD1001Cellular/`. Use the hardware and operator checks before enabling PPP dialing. See the [D1001 cellular and GNSS guide](docs/d1001-cellular.md) for diagnostics, usage limits and recovery.
+The output is in `build/PixovueD1001Cellular/`. Settings default to Wi-Fi only and GNSS off. This build blocks PPP dialing. Check the board revision, card, power and antenna compatibility before powering the modem. A power-up can trigger network registration. [Initial checks in Japanese](docs/d1001-ec21j-start.ja.md) · [Driver choice and USB diagnostic tool](docs/d1001-cellular-driver.md) · [Network and watchdog audit](docs/d1001-network-audit.md)
+
+| USB serial command, 115200 baud | Expected result |
+| --- | --- |
+| `MODEM STATUS` | Read status without powering the card. Check the build and link mode. |
+| `MODEM ENUMERATE` | Power the card and read USB descriptors. Check the rail and USB HS if missing. |
+| `MODEM PROBE` | Enumerate and check AT and firmware in one operation. Match the diagnostic completion ID and look for `diag_result=ok` and `dials=0`. |
+| `MODEM SIM` / `MODEM STOP` | Inspect SIM, registration and signal or cancel the standalone diagnostic. Check SIM insertion, PIN and coverage. |
+| `GNSS ONCE` / `GNSS STOP` | With On Demand saved, request or cancel a local fix. Check the antenna, acquisition timeout and AT availability. |
+| `LTE TEST CONFIRM` / `LTE STOP` | A reviewed profile permits one connection test. Check PPP, DNS, time and TLS. Stop also inhibits redial. |
+| `LINK LOG` | Check recent transitions, queues, memory and disaster recovery times. |
+
+To disable switching, send `LTE STOP` and `GNSS STOP`, save Wi-Fi only and GNSS off, then verify Wi-Fi and disaster reception. Keep the standard Wi-Fi build and its flash arguments for USB recovery. The [D1001 cellular and GNSS guide](docs/d1001-cellular.md) covers costs, settings, profile review, backups and H01–H16.
 
 ### Configure the device
 

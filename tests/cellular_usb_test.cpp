@@ -1,4 +1,7 @@
+// The Arduino compatibility header defines this macro before the App includes the protocol.
+#define word(...) incompatibleArduinoWord(__VA_ARGS__)
 #include "CellularUsbProtocol.hpp"
+#undef word
 
 #include <cassert>
 #include <vector>
@@ -127,6 +130,8 @@ int main() {
   const auto first = feed("IN: READY\r\n+CREG: 1\r\nOK\r\n");
   assert((first == std::vector<Terminal>{Terminal::None, Terminal::None, Terminal::Ok}));
   assert(simStatus("+CPIN: READY", -1) == Sim::Ready);
+  assert(feed("+CME ERROR: operation not supported\r\n").front() == Terminal::Error && error == 4);
+  assert(feed("+CME ERROR: Not fixed now\r\n").front() == Terminal::Error && error == 516);
   assert(feed("+CME ERROR: 516\r\n").front() == Terminal::Error && error == 516);
   assert(feed("+CME ERROR: SIM not inserted\r\n").front() == Terminal::Error);
   assert(simStatus({}, error) == Sim::Missing);

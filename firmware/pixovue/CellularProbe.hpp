@@ -22,7 +22,7 @@ struct ProbeTarget {
 struct ProbeJob {
   ProbeTicket ticket{};
   struct ifreq iface{};
-  uint32_t dns = 0;  // Network byte order.
+  uint32_t dns = 0, backup = 0;  // Network byte order, same interface.
   ProbeTarget targets[2]{};
   bool trusted = false;
 };
@@ -93,7 +93,7 @@ inline bool networkFailure(ProbeResult result) {
       result == ProbeResult::CaptivePortal;
 }
 
-inline dns::Result resolveOn(const ProbeJob& job, const ProbeTarget& target, bool& bound) {
+inline dns::Result resolveOn(const ProbeJob& job, const ProbeTarget& target, bool& bound, uint32_t server) {
   const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd < 0) return {};
   const struct timeval timeout {0, 800000};
@@ -110,7 +110,7 @@ inline dns::Result resolveOn(const ProbeJob& job, const ProbeTarget& target, boo
   struct sockaddr_in resolver{};
   resolver.sin_family = AF_INET;
   resolver.sin_port = htons(53);
-  resolver.sin_addr.s_addr = job.dns;
+  resolver.sin_addr.s_addr = server;
   int received = -1;
   if (used && connect(fd, reinterpret_cast<const struct sockaddr*>(&resolver), sizeof resolver) == 0 &&
       send(fd, buffer, used, 0) == static_cast<int>(used)) {
@@ -125,7 +125,10 @@ inline Attempt attempt(const ProbeJob& job, const ProbeTarget& target, int64_t d
   Attempt result;
   if (!target.host[0] || strnlen(target.host, sizeof target.host) == sizeof target.host || !target.port ||
       esp_timer_get_time() >= deadline) return result;
-  const auto resolved = resolveOn(job, target, result.bound);
+  auto resolved = resolveOn(job, target, result.bound, job.dns);
+  if (result.bound && resolved.status == dns::Status::Invalid && job.backup && job.backup != job.dns &&
+      deadline - esp_timer_get_time() > 1700000)
+    resolved = resolveOn(job, target, result.bound, job.backup);
   if (!result.bound) return result;
   if (resolved.status == dns::Status::PrivateAddress) {
     result.result = ProbeResult::CaptivePortal;

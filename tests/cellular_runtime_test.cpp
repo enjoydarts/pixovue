@@ -198,6 +198,74 @@ void fallbackWifi() {
   assert(wifiOnly() == !reviewedProfile());
 }
 
+void lteColdClock() {
+  Harness io(false);
+  io.config(cellularConfig(LinkMode::LteOnly));
+  io.tick(0);
+  assert(requests(Op::Start)==1);
+  fake.modem.generation = 1;
+  fake.modem.pppStarted = fake.modem.pppOnline = fake.modem.powered = fake.modem.atReady = true;
+  usbComplete(Result::Ok);
+  io.tick(20);
+  assert(binding().link.route==Route::Lte && fake.defaultNetif==&fake.ppp);
+  assert(can(RequestClass::TimeAndConnectivity) && !disaster() && !light());
+  assert(fake.queues.front()->items.empty());
+  io.trusted=true;
+  io.tick(10020);
+  const auto job=RuntimeTest::job(io.runtime);
+  assert(job.trusted && job.ticket.route==Route::Lte);
+  io.answer(job,ProbeResult::Success);
+  io.tick(10021);
+  assert(disaster() && can(RequestClass::Weather) && can(RequestClass::Market) && !wifiOnly());
+  assert(requests(Op::Start)==1 && requests(Op::Stop)==0);
+}
+
+void manualTestOnWifi() {
+  Harness io;
+  io.config(cellularConfig(LinkMode::WifiOnly), true);
+  setWifi(0x0100100a);
+  io.tick(0);
+  const auto original = binding().epoch;
+  socketActive = true;
+  assert(io.runtime.request(Action::Test));
+  io.tick(1);
+  assert(requests(Op::Start) == 1 && binding().epoch == original && wifiOnly());
+  fake.ppp.backup = fake.ppp.dns;
+  fake.ppp.dns = 0;
+  fake.modem.generation = 1;
+  fake.modem.pppStarted = fake.modem.pppOnline = fake.modem.powered = fake.modem.atReady = true;
+  usbComplete(Result::Ok);
+  io.tick(2);
+  const auto job = RuntimeTest::job(io.runtime);
+  assert(job.ticket.route == Route::Lte && job.dns == fake.ppp.backup && job.dns != fake.wifi.dns);
+  assert(std::string_view(job.iface.ifr_name) == "pp0");
+  assert(fake.defaultNetif == &fake.wifi && wifiOnly() && binding().epoch == original);
+  io.answer(job, ProbeResult::Success);
+  io.tick(3);
+  assert(io.runtime.view().test == TestStage::Passed && socketActive && !switching);
+  assert(requests(Op::Stop) == 1 && wifiOnly() && binding().epoch == original);
+}
+
+void manualFailureIsRetained() {
+  Harness io;
+  io.config(cellularConfig(LinkMode::WifiOnly));
+  assert(io.runtime.request(Action::Test));
+  io.tick(0);
+  fake.modem.generation = 1;
+  fake.modem.pppStarted = fake.modem.pppOnline = fake.modem.powered = fake.modem.atReady = true;
+  usbComplete(Result::Ok);
+  io.tick(1);
+  io.answer(RuntimeTest::job(io.runtime),ProbeResult::DnsFailure);
+  io.tick(2);
+  assert(requests(Op::Stop) == 1);
+  fake.modem.pppStarted = fake.modem.pppOnline = false;
+  usbComplete(Result::Ok);
+  io.tick(3);
+  const auto status=io.runtime.view();
+  assert(status.paused && status.test==TestStage::Failed && status.lastStep==TestStage::Dns);
+  assert(status.testReason==Reason::DnsFailure && status.dialResult==Result::Ok);
+}
+
 void manualTestAndPause() {
   Harness io;
   io.config(cellularConfig(LinkMode::WifiOnly));
@@ -363,6 +431,9 @@ constexpr Case cases[] = {
   {"diagnostic-defers-dial", diagnosticDefersDial, Approval::Approved},
   {"diagnostic-with-active-ppp", diagnosticWithActivePpp, Approval::Approved},
   {"manual-test-and-pause", manualTestAndPause, Approval::Approved},
+  {"manual-on-wifi", manualTestOnWifi, Approval::Approved},
+  {"lte-cold-clock", lteColdClock, Approval::Approved},
+  {"manual-failure-retained", manualFailureIsRetained, Approval::Approved},
   {"pause-while-dial-queued", pauseWhileDialQueued, Approval::Approved},
   {"stale-usb-start", staleUsbStart, Approval::Approved},
   {"stale-probe-after-pause", staleProbeAfterPause, Approval::Approved},
