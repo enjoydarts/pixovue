@@ -104,8 +104,8 @@ export async function readSpaceWeatherProton(db:D1Database,now:number):Promise<P
     return {observedAt:latest.at,pfu:latest.value,history:history.slice(-48)};
   }catch{return null;}
 }
-/** Read the explicit owner-imported archive only; this performs no fetch. */
-export async function readNictWdcManualSnapshot(db:D1Database,now:number):Promise<NictPublicSnapshot|null>{
+/** Read the normalized WDC archive from either collection path. */
+export async function readNictWdcArchiveSnapshot(db:D1Database,now:number):Promise<NictPublicSnapshot|null>{
   try{
     const row=await db.prepare("SELECT json,expires_at FROM scene_cache WHERE scene='space-weather:nict-wdc'")
       .first<{json:string|null;expires_at:number}>();
@@ -115,7 +115,7 @@ export async function readNictWdcManualSnapshot(db:D1Database,now:number):Promis
     const item=envelope as Record<string,unknown>;
     const envelopeExpiry=typeof item.expiresAt==='string'?Date.parse(item.expiresAt):NaN;
     const newestAt=typeof item.observedAt==='string'?Date.parse(item.observedAt)/1000:NaN;
-    if(item.source!=='nict-wdc-archive-manual'||!Number.isFinite(envelopeExpiry)||envelopeExpiry<=now*1000
+    if((item.source!=='nict-wdc-archive-manual'&&item.source!=='nict-wdc-archive-scheduled')||!Number.isFinite(envelopeExpiry)||envelopeExpiry<=now*1000
       ||!Number.isFinite(newestAt)||newestAt>now+60||Math.floor(envelopeExpiry/1000)!==row.expires_at
       ||!item.payload||typeof item.payload!=='object'||Array.isArray(item.payload))return null;
     const payload=item.payload as Record<string,unknown>;

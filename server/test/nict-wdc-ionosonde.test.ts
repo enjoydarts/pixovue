@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   nictWdcFixture,
-  nictWdcIonosondeEnabled,
   normalizeNictWdcIonosondeFixture,
   parseNictWdcIonosondeFixture,
 } from '../src/providers/nict-wdc-ionosonde.ts';
@@ -26,11 +25,10 @@ test('keeps four stations distinct and converts explicitly JST timestamps to UTC
   assert.ok(result.observations.every(row => row.parameter === 'foF2' && row.unit === 'MHz'));
 });
 
-test('rejects non-synthetic payloads and keeps acquisition hard-disabled', () => {
+test('rejects non-synthetic payloads in the fixture parser', () => {
   assert.equal(normalizeNictWdcIonosondeFixture({ ...synthetic, synthetic: false }, now), null);
   assert.equal(parseNictWdcIonosondeFixture(JSON.stringify({ ...synthetic, synthetic: false }), now), null);
   assert.equal(parseNictWdcIonosondeFixture('{broken', now), null);
-  assert.equal(nictWdcIonosondeEnabled(), false);
 });
 
 test('fails closed on unknown station, bad quality, and malformed missing-value combinations', () => {

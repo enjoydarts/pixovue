@@ -22,6 +22,19 @@ export interface NictPublicSource {
 }
 
 const checked = '2026-12-26';
+export const NICT_WDC_INTERVAL_MINUTES = 60;
+export const NICT_WDC_COLLECTION_MINUTE = 30;
+const wdcDailyRequests = 24 * 60 / NICT_WDC_INTERVAL_MINUTES * NICT_WDC_STATIONS.length;
+const nictWdcArchive = {
+  id: 'nict_wdc_archive', flag: 'PIXOVUE_NICT_WDC_ARCHIVE_ENABLED',
+  sourceUrl: 'https://wdc.nict.go.jp/Ionosphere/archive/isdj_auto_txt.html',
+  evidenceUrl: 'https://wdc.nict.go.jp/Ionosphere/conditions/04.html',
+  policyCheckedAt: checked, usageScope: 'private_observations', automationStatus: 'not_confirmed',
+  verifiedEndpoint: 'https://wdc.nict.go.jp/Ionosphere/archive/observation-history/scaled-parameters-a.html',
+  schemaVersion: 1, retentionDays: 7,
+  dailyRequestCeiling: wdcDailyRequests, monthlyRequestCeiling: wdcDailyRequests * 30, state: 'verification_pending',
+} as const satisfies NictPublicSource;
+
 export const NICT_PUBLIC_SOURCES = [
   {
     id: 'nict_seda_public_files', flag: 'PIXOVUE_NICT_SEDA_ENABLED',
@@ -31,14 +44,7 @@ export const NICT_PUBLIC_SOURCES = [
     verifiedEndpoint: null, schemaVersion: null, retentionDays: 0,
     dailyRequestCeiling: 97, monthlyRequestCeiling: 2910, state: 'verification_pending',
   },
-  {
-    id: 'nict_wdc_archive', flag: 'PIXOVUE_NICT_WDC_ARCHIVE_ENABLED',
-    sourceUrl: 'https://wdc.nict.go.jp/Ionosphere/archive/isdj_auto_txt.html',
-    evidenceUrl: 'https://wdc.nict.go.jp/Ionosphere/conditions/04.html',
-    policyCheckedAt: checked, usageScope: 'private_observations', automationStatus: 'not_confirmed',
-    verifiedEndpoint: null, schemaVersion: null, retentionDays: 0,
-    dailyRequestCeiling: 192, monthlyRequestCeiling: 5760, state: 'verification_pending',
-  },
+  nictWdcArchive,
   {
     id: 'nict_wdc_status', flag: 'PIXOVUE_NICT_WDC_STATUS_ENABLED',
     sourceUrl: 'https://wdc.nict.go.jp/Ionosphere/realtime/ISDJ/ionospheric-alert.html',
@@ -71,6 +77,13 @@ export function nictScheduledFileAllowed(source: NictPublicSource, requested: bo
   return requested && source.usageScope === 'private_observations' && source.automationStatus === 'confirmed' &&
     source.verifiedEndpoint !== null && source.schemaVersion !== null && source.retentionDays > 0 &&
     source.dailyRequestCeiling > 0 && source.monthlyRequestCeiling > 0;
+}
+
+export function nictWdcScheduleAllowed(requested: boolean, personalPilot = false): boolean {
+  const operatorApprovedPilot = requested && personalPilot && nictWdcArchive.usageScope === 'private_observations' &&
+    nictWdcArchive.verifiedEndpoint !== null && nictWdcArchive.schemaVersion !== null && nictWdcArchive.retentionDays > 0;
+  return (nictScheduledFileAllowed(nictWdcArchive, requested) || operatorApprovedPilot) &&
+    nictWdcArchive.dailyRequestCeiling >= wdcDailyRequests && nictWdcArchive.monthlyRequestCeiling >= wdcDailyRequests * 30;
 }
 
 export interface NictStationSnapshot {

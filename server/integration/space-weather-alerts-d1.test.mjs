@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { Miniflare } from 'miniflare';
 import { handle, hashToken } from '../src/index.ts';
-import { pollSpaceWeatherAlerts, readNictWdcManualSnapshot, readSpaceWeatherProton, spaceWeatherAlertFeedUrls } from '../src/space-weather-alerts-store.ts';
+import { pollSpaceWeatherAlerts, readNictWdcArchiveSnapshot, readSpaceWeatherProton, spaceWeatherAlertFeedUrls } from '../src/space-weather-alerts-store.ts';
 import { nictWdcManualSnapshot } from '../src/nict-public-sources.ts';
 import { NICT_WDC_STATIONS } from '../src/providers/nict-wdc-ionosonde.ts';
 
@@ -154,7 +154,7 @@ test('D1 leases, conditional polling and stale authenticated snapshots use the r
     assert.equal(scene.payload.nict.stations.length, 4);
     assert.equal(scene.payload.nict.radiation.length, 0);
     assert.equal(scene.payload.nict.reports.length, 0);
-    assert.equal(await readNictWdcManualSnapshot(db, nictExpires), null, 'manual observations expire seven days after source observation');
+    assert.equal(await readNictWdcArchiveSnapshot(db, nictExpires), null, 'manual observations expire seven days after source observation');
     assert.equal((await handle(new Request('https://example.invalid/v1/pixovue/scenes/space_weather'),
       { ...env, PIXOVUE_SPACE_WEATHER_ENABLED: 'true' }, now)).status, 401);
     const gappy = [sceneAt - 7_200, sceneAt - 3_600, sceneAt - 60].map((at, index) => ({

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { handle, hashToken } from '../src/index.ts';
-import { NICT_PUBLIC_SOURCES, nictPublicSnapshot, nictScheduledFileAllowed } from '../src/nict-public-sources.ts';
+import worker, { handle, hashToken, type Env } from '../src/index.ts';
+import { NICT_PUBLIC_SOURCES, NICT_WDC_COLLECTION_MINUTE, nictPublicSnapshot, nictScheduledFileAllowed, nictWdcScheduleAllowed } from '../src/nict-public-sources.ts';
 
 const now = new Date('2026-12-25T15:00:00Z');
 const epoch = now.getTime() / 1000;
@@ -11,9 +11,18 @@ test('NICT source gates keep unverified sources out of the HTTP scheduler', () =
   for (const source of NICT_PUBLIC_SOURCES) {
     assert.equal(nictScheduledFileAllowed(source, false), false);
     assert.equal(nictScheduledFileAllowed(source, true), false);
-    assert.equal(source.verifiedEndpoint, null);
-    assert.equal(source.retentionDays, 0);
   }
+  assert.equal(nictWdcScheduleAllowed(true), false);
+  assert.equal(nictWdcScheduleAllowed(false, true), false);
+  assert.equal(nictWdcScheduleAllowed(true, true), true);
+});
+
+test('an hourly live tick cannot enable WDC acquisition with the flag alone', async () => {
+  let reads = 0;
+  const DB = { prepare() { ++reads; throw new Error('WDC collection unexpectedly attempted'); } } as unknown as Env['DB'];
+  await worker.scheduled({ scheduledTime: now.getTime() + NICT_WDC_COLLECTION_MINUTE * 60_000 },
+    { MODE: 'live', DB, PIXOVUE_NICT_WDC_ARCHIVE_ENABLED: 'true' }, {} as Parameters<typeof worker.scheduled>[2]);
+  assert.equal(reads, 0);
 });
 
 test('only synthetic snapshots contain the four stations, SEDA and report examples', () => {

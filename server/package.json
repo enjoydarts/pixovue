@@ -11,7 +11,7 @@
     "build": "cf build",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "test:space-weather-d1": "node --test integration/space-weather-alerts-d1.test.mjs"
+    "test:space-weather-d1": "node --test integration/space-weather-alerts-d1.test.mjs integration/nict-wdc-collection.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",

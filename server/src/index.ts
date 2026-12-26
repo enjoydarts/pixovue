@@ -48,8 +48,9 @@ import { pruneGalleryWorkSources } from './gallery/work-sources.ts';
 import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
 import { emptySpaceWeatherAlertSnapshot, snapshotForResponse, spaceWeatherAlertFixture, SPACE_WEATHER_ALERTS_MAX_BYTES } from './space-weather-alerts.ts';
-import { pollSpaceWeatherAlerts, readNictWdcManualSnapshot, readSpaceWeatherAlertSnapshot, readSpaceWeatherProton, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
-import { nictPublicSnapshot } from './nict-public-sources.ts';
+import { pollSpaceWeatherAlerts, readNictWdcArchiveSnapshot, readSpaceWeatherAlertSnapshot, readSpaceWeatherProton, spaceWeatherAlertsEnabled } from './space-weather-alerts-store.ts';
+import { NICT_WDC_COLLECTION_MINUTE, NICT_WDC_INTERVAL_MINUTES, nictPublicSnapshot, nictWdcScheduleAllowed } from './nict-public-sources.ts';
+import { collectNictWdcArchive } from './nict-wdc-collection.ts';
 
 export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNews>[0] & SatelliteEnv &
   Parameters<typeof fetchSiftoCost>[0] &
@@ -67,6 +68,8 @@ export type Env = Parameters<typeof fetchIndoor>[0] & Parameters<typeof fetchNew
     AIR_QUALITY_NONCOMMERCIAL_CONFIRMED?: string;
     PIXOVUE_SPACE_WEATHER_ENABLED?: string;
     PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED?: string;
+    PIXOVUE_NICT_WDC_ARCHIVE_ENABLED?: string;
+    PIXOVUE_NICT_WDC_PERSONAL_PILOT?: string;
     PIXOVUE_DAILY_MAFF_ENABLED?: string;
     PIXOVUE_DAILY_FUEL_ENABLED?: string;
     PIXOVUE_DAILY_CPI_ENABLED?: string;
@@ -586,7 +589,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='space_weather'){
       const epoch=Math.floor(now.getTime()/1000);
-      const [proton,nict]=await Promise.all([readSpaceWeatherProton(env.DB,epoch),readNictWdcManualSnapshot(env.DB,epoch)]);
+      const [proton,nict]=await Promise.all([readSpaceWeatherProton(env.DB,epoch),readNictWdcArchiveSnapshot(env.DB,epoch)]);
       if((proton||nict)&&data?.payload&&typeof data.payload==='object'&&!Array.isArray(data.payload))
         data={...data,payload:{...(data.payload as Record<string,unknown>),...(proton?{proton}:{}),...(nict?{nict}:{})}};
       return await cachedSceneResponse(request,data);
@@ -631,6 +634,10 @@ export default {
     if(fiveMinuteTick&&(env.PIXOVUE_EARTH_ENABLED==='true'||env.PIXOVUE_SATELLITE_ENABLED==='true'))ambientJobs.push(readScene(env.DB,'earth','nasa-eonet',now,(previous)=>fetchEarth(env,now,fetch,previous)));
     if(fiveMinuteTick&&env.PIXOVUE_SPACE_WEATHER_ENABLED==='true')ambientJobs.push(readScene(env.DB,'space_weather','noaa-swpc',now,()=>fetchSpaceWeather(env.DB!,now)));
     if(spaceWeatherAlertsEnabled(env))ambientJobs.push(pollSpaceWeatherAlerts(env.DB!,now,fetch));
+    if(tickMinute%NICT_WDC_INTERVAL_MINUTES===NICT_WDC_COLLECTION_MINUTE&&
+      nictWdcScheduleAllowed(env.PIXOVUE_NICT_WDC_ARCHIVE_ENABLED==='true',env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true'))
+      ambientJobs.push(collectNictWdcArchive(env.DB,Math.floor(now.getTime()/1000),fetch,true)
+        .then(({status})=>console.log('nict_wdc_archive_poll',{status})));
     if(dailyTick){
       ambientJobs.push(env.DB.prepare("DELETE FROM scene_cache WHERE scene='space-weather:nict-wdc' AND expires_at<=?1")
         .bind(Math.floor(now.getTime()/1000)).run());

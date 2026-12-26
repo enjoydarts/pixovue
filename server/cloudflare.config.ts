@@ -1,5 +1,6 @@
 import { bindings, defineConfig, triggers } from 'cf/config';
 import { sharedCron } from './src/internet-health/contract.ts';
+import { nictWdcScheduleAllowed } from './src/nict-public-sources.ts';
 const fixtureDb='00000000-0000-4000-8000-000000000001';
 export default defineConfig(({mode})=>{
   const live=mode==='live';
@@ -22,6 +23,8 @@ export default defineConfig(({mode})=>{
   const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
   const dailyTransitAutoEnabled=enabled('daily-transit-auto');
   const spaceWeatherAlertsEnabled=enabled('space-weather-alerts');
+  const nictWdcPersonalPilot=process.env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true';
+  const nictWdcArchiveEnabled=nictWdcScheduleAllowed(enabled('space-weather')&&enabled('nict-wdc-archive'),nictWdcPersonalPilot);
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
@@ -55,6 +58,8 @@ export default defineConfig(({mode})=>{
       AIR_QUALITY_NONCOMMERCIAL_CONFIRMED:bindings.text(String(airQualityEnabled)),
       PIXOVUE_SPACE_WEATHER_ENABLED:bindings.text(String(enabled('space-weather'))),
       PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED:bindings.text(String(spaceWeatherAlertsEnabled)),
+      PIXOVUE_NICT_WDC_ARCHIVE_ENABLED:nictWdcArchiveEnabled?bindings.text('true'):undefined,
+      PIXOVUE_NICT_WDC_PERSONAL_PILOT:nictWdcArchiveEnabled&&nictWdcPersonalPilot?bindings.text('true'):undefined,
       PIXOVUE_SATELLITE_ENABLED:bindings.text(String(satelliteEnabled)),
       PIXOVUE_DAILY_MAFF_ENABLED:bindings.text(String(dailyMaffEnabled)),
       PIXOVUE_DAILY_FUEL_ENABLED:bindings.text(String(dailyFuelEnabled)),

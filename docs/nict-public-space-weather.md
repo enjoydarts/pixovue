@@ -1,10 +1,10 @@
 # NICT public space weather sources
 
-Pixovue shows independent source status for domestic ionosonde observations, Himawari SEDA and NICT reports. An operator can import a recent excerpt from the official WDC text archives for display on an authenticated personal device. The fixture profile supplies synthetic WDC station observations, SEDA samples and mail receipts. NICT entries do not participate in NOAA alert decisions or trigger interruptions or audio.
+Pixovue shows independent source status for domestic ionosonde observations, Himawari SEDA and NICT reports. The WDC archive supports manual imports and has an hourly collection path for authenticated personal devices. The fixture profile supplies synthetic WDC station observations, SEDA samples and mail receipts. NICT entries do not participate in NOAA alert decisions or trigger interruptions or audio.
 
 ## Source manifest
 
-Official pages checked on 26 December 2026 JST. Runtime collection remains disabled for each source listed here. A source needs its own verified endpoint, format, automation scope, retention and request budget before it can run.
+Official pages checked on 26 December 2026 JST. Runtime collection is off by default. A source needs its own verified endpoint, format, usage scope, retention and request budget before it can run.
 
 | Source | Evidence | Current state |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Official pages checked on 26 December 2026 JST. Runtime collection remains disab
 
 The Space Weather detail screen has a domestic observations tab. Its fixture shows four stations and a 24-hour foF2 trend. A missing station has an empty value, and a missing interval breaks the line. SEDA entries retain their signed values and units, including negative samples. For physical SEDA data, account for documented electron-channel baseline effects and electron contamination in the proton sensor. Report examples distinguish receipt time from issue time. [NICT SEDA notes](https://himawari-seda.nict.go.jp/en/)
 
-The authenticated Space Weather observation scene returns optional `payload.nict` station data from a current import. The domestic detail displays the measurement time and archive status, and distinguishes foF2 measured at the four stations from official I-scale. The authenticated `GET /v1/pixovue/space-weather/alerts` endpoint continues to carry separate NICT source metadata. NOAA coverage uses NOAA sources. Older firmware can ignore the additive payload. Invalid optional observations do not block the NOAA display.
+The authenticated Space Weather observation scene returns optional `payload.nict` station data from the WDC archive. The domestic detail displays the measurement time and archive status, and distinguishes foF2 measured at the four stations from official I-scale. The authenticated `GET /v1/pixovue/space-weather/alerts` endpoint continues to carry separate NICT source metadata. NOAA coverage uses NOAA sources. Older firmware can ignore the additive payload. Invalid optional observations do not block the NOAA display.
 
 ![Synthetic WDC station trends, SEDA observations and report receipts](screenshots/space-weather-nict.png)
 
@@ -36,7 +36,9 @@ node server/tools/import-nict-wdc-snapshot.mjs \
 
 Keep the excerpts and SQL outside the repository. Review the generated upsert before running it against the Worker’s private D1 cache. The device shows each station’s observation time and labels the source as an archive. The API serves the stored snapshot for seven days from its newest source row. Public repository fixtures and screenshots use synthetic values.
 
-The manifest in [nict-public-sources.ts](../server/src/nict-public-sources.ts) reserves independent flags, scheduling ceilings and source URLs. The archive usage notes do not address periodic unattended downloads, so WDC scheduled acquisition stays disabled. Candidate ceilings are 2,910 SEDA requests and 5,760 WDC requests per 30 days.
+The optional hourly collector requests one byte range per station from the official yearly files. It reads only recent JST dates through the current quarter hour, with an upper limit of 96 KiB per response. The yearly files may contain placeholder rows through December and the displayed time comes from an actual measurement. The collector makes at most four sequential requests per hour and keeps the last good snapshot if the fetch or parse fails. The maximum is 96 requests per day, or 2,880 per 30 days. The private cache stores the condensed snapshot for seven days and the device uses the existing observation API.
+
+The WDC data policy describes attribution and congestion. Its published guidance does not specify a permitted polling interval. The operator can opt into a limited personal pilot by including `nict-wdc-archive` alongside `space-weather` in live `PIXOVUE_PROVIDERS` and setting `PIXOVUE_NICT_WDC_PERSONAL_PILOT=true`. Omitting the pilot setting keeps the schedule off where automation permission is unconfirmed. The pilot takes one measurement snapshot on the half hour for authenticated personal display. Use the WDC contact to confirm the interval and any applicable conditions. [WDC data policy](https://wdc.nict.go.jp/Ionosphere/conditions/04.html) · [WDC contact](https://wdc.nict.go.jp/wdc-top/contact_j.html)
 
 One possible mail route uses a dedicated subdomain and a recipient-specific rule. A trusted receiver must verify the envelope and use the first Cloudflare-generated authentication result from the ordered MIME data. Validate the actual authenticated sender and obtain owner authorization before adding an email handler or changing routing. [Cloudflare subdomain support](https://developers.cloudflare.com/email-service/configuration/subdomains/) · [Email Worker authentication](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/)
 

@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { readFile, stat } from 'node:fs/promises';
-import { nictWdcManualSnapshot } from '../src/nict-public-sources.ts';
+import { buildNictWdcArchiveEnvelope, NICT_WDC_ARCHIVE_UPSERT_SQL, NICT_WDC_CACHE_KEY } from '../src/nict-wdc-collection.ts';
 import { NICT_WDC_STATIONS, parseNictWdcArchiveText } from '../src/providers/nict-wdc-ionosonde.ts';
 
 const MAX_FILE_BYTES = 96 * 1024;
-const RETENTION_SECONDS = 7 * 24 * 3600;
 function fail(message) { process.stderr.write(`${message}\n`); process.exitCode = 2; }
 function parseArgs(argv) {
   const values = new Map();
@@ -42,23 +41,11 @@ try {
     if (!latest || now - latest.at > 24 * 3600) throw new Error(`${station}: newest source row is older than 24 hours`);
     rows.set(station, parsed);
   }
-  const payload = nictWdcManualSnapshot(rows, now);
-  if (!payload) throw new Error('station slices do not form a fresh 24-hour WDC snapshot');
-  const newestAt = Math.max(...[...rows.values()].map((items) => items.at(-1).at));
-  const expiresAt = newestAt + RETENTION_SECONDS;
-  if (expiresAt <= now) throw new Error('WDC source slice is past its seven-day retention window');
-  const envelope = {
-    source: 'nict-wdc-archive-manual',
-    observedAt: new Date(newestAt * 1000).toISOString().replace('.000Z', 'Z'),
-    fetchedAt: new Date(now * 1000).toISOString().replace('.000Z', 'Z'),
-    expiresAt: new Date(expiresAt * 1000).toISOString().replace('.000Z', 'Z'),
-    status: payload.stations.every((station) => station.quality === 'valid') ? 'ok' : 'partial',
-    payload,
-  };
-  const json = JSON.stringify(envelope);
-  if (Buffer.byteLength(json) > 12 * 1024) throw new Error('normalized WDC snapshot exceeds the device 12 KiB response cap');
-  const sql = `INSERT INTO scene_cache(scene,json,expires_at,lease_until,lease_token) VALUES('space-weather:nict-wdc',${sqlString(json)},${expiresAt},0,NULL) ON CONFLICT(scene) DO UPDATE SET json=excluded.json,expires_at=excluded.expires_at,lease_until=0,lease_token=NULL WHERE COALESCE(json_extract(scene_cache.json,'$.observedAt'),'')<=json_extract(excluded.json,'$.observedAt');`;
-  process.stdout.write(`${sql}\n`);
+  const built = buildNictWdcArchiveEnvelope(rows, now, 'manual');
+  if (!built) throw new Error('station slices do not form a fresh 24-hour WDC snapshot');
+  const sqlParameters = [sqlString(NICT_WDC_CACHE_KEY), sqlString(built.envelope), String(built.expiresAt)];
+  const sql = NICT_WDC_ARCHIVE_UPSERT_SQL.replace(/\?([123])\b/g, (_, index) => sqlParameters[Number(index) - 1]);
+  process.stdout.write(`${sql};\n`);
 } catch (error) {
   fail(error instanceof Error ? error.message : 'invalid WDC import input');
 }

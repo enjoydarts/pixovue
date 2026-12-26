@@ -82,10 +82,7 @@ export function normalizeNictWdcIonosondeFixture(input: unknown, now: number): N
   return { synthetic: true, observations: [...deduped.values()] };
 }
 
-/** Automated WDC acquisition remains disabled; archive reads are manual-only. */
-export function nictWdcIonosondeEnabled(): false { return false; }
-
-/** Parse an owner-supplied WDC 15-minute text slice; this never fetches data. */
+/** Parse a bounded WDC 15-minute text slice; this never fetches data. */
 export function parseNictWdcArchiveText(text: unknown, station: NictWdcStation, now: number): NictWdcArchiveObservation[] | null {
   if (typeof text !== 'string' || !text || text.length > ARCHIVE_MAX_BYTES || !Number.isSafeInteger(now)
     || !STATIONS.has(station) || /[^\x00-\x7f]/.test(text)) return null;
