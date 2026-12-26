@@ -10,7 +10,9 @@ These 1280 × 800 screenshots come from the current firmware renderers. The prev
 | --- | --- |
 | ![Synthetic artwork in Gallery's image-first layout](screenshots/gallery.png) | ![Details, source, and controls for the synthetic artwork](screenshots/gallery-detail.png) |
 
-![Settings menu with aligned entries and firmware update last](screenshots/settings.png)
+| Settings menu | Space weather notifications |
+| --- | --- |
+| ![Settings menu with fourteen destinations and firmware update last](screenshots/settings.png) | ![Space weather polling, interruptions, night polling, chime and volume controls](screenshots/space-weather-settings.png) |
 
 The [Gallery guide](gallery.md) covers the viewing modes, artwork controls and collection settings.
 
@@ -50,7 +52,7 @@ The gallery uses the native home renderer with synthetic world and country data.
 | --- | --- |
 | ![Synthetic Earth natural events](screenshots/earth-events.png) | ![Synthetic outdoor AQI and forecasts](screenshots/air-quality.png) |
 | **Earth day and night** | **Space weather** |
-| ![Calculated day and night boundary](screenshots/earth-day-night.png) | ![Synthetic space weather observations](screenshots/space-weather.png) |
+| ![Calculated day and night boundary](screenshots/earth-day-night.png) | ![Space Weather home with synthetic observations](screenshots/space-weather.png) |
 
 | Satellite image (synthetic test pattern) | Aurora forecast |
 | --- | --- |
@@ -58,11 +60,15 @@ The gallery uses the native home renderer with synthetic world and country data.
 
 | Space weather overview | Space weather alerts |
 | --- | --- |
-| ![Space weather home with a synthetic geomagnetic storm, five status rows and observation values](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and Pixovue detections](screenshots/space-weather-alerts.png) |
+| ![Space Weather home with a synthetic geomagnetic storm, five status rows and observation values](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and Pixovue detections](screenshots/space-weather-alerts.png) |
 
-[Space weather alert history with synthetic forecast and observed entries](screenshots/space-weather-history.png)
+| Kp and X-ray detail | Domestic detail |
+| --- | --- |
+| ![Synthetic Kp and X-ray trends](screenshots/space-weather-detail.png) | ![Synthetic WDC station trends and NICT daily report receipt metadata](screenshots/space-weather-nict.png) |
 
-[Domestic ionosonde trends, SEDA observations and report receipts using synthetic values](screenshots/space-weather-nict.png)
+| Alert history | Visual interruption |
+| --- | --- |
+| ![Synthetic forecast and observed entries in alert history](screenshots/space-weather-history.png) | ![Synthetic space weather alert over the home screen](screenshots/space-weather-interrupt.png) |
 
 ### Daily life monitors
 

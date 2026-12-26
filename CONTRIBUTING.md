@@ -26,17 +26,20 @@ PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001-rgb565
 PIXOVUE_D1001_DOCKER=1 make fw-pixovue-d1001-fixture
 ```
 
-For Worker changes:
+For Worker and RIPE Atlas collector changes, use Node.js 24 or later. The D1 integration tests need local loopback networking.
 
 ```sh
 cd server
 npm ci
 npm run typecheck
+npx tsc -p ../collector/tsconfig.json
 npm test
+npm run test:space-weather-d1
+node --experimental-strip-types --test ../collector/test/*.test.ts
 npm run build
 ```
 
-GitHub Actions runs the host tests, API checks, and three D1001 firmware builds. Test changes against the CI compiler as well as your local toolchain when modifying firmware C++.
+GitHub Actions checks the firmware version, manifest and alert audio, runs host, API and collector tests, and builds all three D1001 targets. Test changes against the CI compiler as well as your local toolchain when modifying firmware C++.
 
 ## Display and provider changes
 

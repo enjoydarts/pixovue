@@ -12,9 +12,9 @@ Pixovue provides supplemental space weather information for the reTerminal D1001
 | [GOES integral proton flux](https://services.swpc.noaa.gov/json/goes/primary/integral-protons-1-day.json) | 5 min | Proton observations in pfu at the ≥10 MeV channel |
 | [Planetary K-index forecast product](https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json) | 5 min | Observations, estimates and forecasts distinguished by the source's type |
 
-An anonymous check on 25 December 2026 JST returned HTTP 200, JSON, an ETag and a 60-second cache directive for each feed. The bodies measured approximately 44, 163, 1, 241 and 7 kB respectively. A read-only smoke test passed all five normalizers against live responses. The sample provides a point-in-time compatibility check. Use the official product codes, honor retry delays and retain attribution when translating or deriving values. Follow the newer SWPC schemas and endpoints described in SCN 26-21. [NOAA SWPC data access](https://www.spaceweather.gov/content/data-access) · [NWS terms and appropriate use](https://www.weather.gov/disclaimer) · [SCN 26-21](https://www.weather.gov/media/notification/pdf_2026/scn26-21_Data_Format_Changes_Impacting_SWPC_Products.pdf) · [SWPC bulletin codes](https://www.spaceweather.gov/content/subscription-services)
+Check the current upstream schemas, freshness and response sizes before enabling collection. Use the official product codes, honor retry delays and retain attribution when translating or deriving values. Follow the SWPC schema and endpoint updates described in SCN 26-21. [NOAA SWPC data access](https://www.spaceweather.gov/content/data-access) · [NWS terms and appropriate use](https://www.weather.gov/disclaimer) · [SCN 26-21](https://www.weather.gov/media/notification/pdf_2026/scn26-21_Data_Format_Changes_Impacting_SWPC_Products.pdf) · [SWPC bulletin codes](https://www.spaceweather.gov/content/subscription-services)
 
-Japan's ionospheric condition is an independent source. The domestic tab reports the status of WDC, SEDA and report-mail verification individually. Pixovue keeps foF2 observations and the official I-scale separate. [NICT public source manifest](nict-public-space-weather.md) · [NICT ionospheric observations](https://swc.nict.go.jp/trend/ionosphere.html)
+The domestic tab shows four WDC ionosonde station trends when archive data is available and displays issue and receipt timestamps for verified NICT daily reports. It also reports SEDA and official I-scale availability. [NICT public source manifest](nict-public-space-weather.md) · [NICT ionospheric observations](https://swc.nict.go.jp/trend/ionosphere.html)
 
 ## API and data flow
 
@@ -35,13 +35,19 @@ The full body is capped at 12 KiB. Event `issuedAt` and `evidenceAt` track sourc
 
 ## Device
 
-The Space Weather home shows a large primary value, five fixed phenomenon rows, and three observation columns. Tap a value or row to open its related detail. The proton column displays GOES flux in PFU and opens the radiation detail with its 24-hour trend. Tap the footer to open alert history. The scene keeps the aurora view and Smart Rotation behavior. To receive alerts, enable alert polling in the D1001 settings, then separately choose visual interruption or sound. Earthquake and tsunami audio keep priority. Field latency and power-loss delivery require a physical-device comparison.
+The Space Weather home shows a large primary value, five phenomenon rows, and three observation columns for GOES proton flux, solar wind and magnetic field. Tap a value or row to open its related detail. The proton column displays GOES flux in PFU and opens the radiation detail with its 24-hour trend. Tap the footer to open alert history. The scene also includes the aurora view and supports Smart Rotation. To receive alerts, enable alert polling in the D1001 settings, then separately choose visual interruption or sound. Earthquake and tsunami audio keep priority.
+
+The radio blackout row (電波障害) uses `X線換算` for a level derived from current GOES X-ray flux. If the observation ages, `前回換算` identifies the last estimate. An active official bulletin takes priority.
 
 | Overview | Alert detail |
 | --- | --- |
 | ![Space Weather home with synthetic observations](screenshots/space-weather-overview.png) | ![Synthetic NOAA bulletins and observation-based detections](screenshots/space-weather-alerts.png) |
 
-[Synthetic alert history](screenshots/space-weather-history.png) · [Synthetic visual interruption](screenshots/space-weather-interrupt.png)
+[Synthetic Kp and X-ray detail](screenshots/space-weather-detail.png) · [Synthetic alert history](screenshots/space-weather-history.png) · [Synthetic visual interruption](screenshots/space-weather-interrupt.png)
+
+### Notification settings
+
+Press and hold the display to open settings. Choose [宇宙天気通知](screenshots/space-weather-settings.png) at the bottom left of the menu, adjust the controls and tap **保存** to save.
 
 | Setting | Default |
 | --- | --- |
@@ -56,7 +62,7 @@ The device limits new sound cues to level 3 and above within 120 seconds of the 
 
 ## Deployment and rollback
 
-Apply `0020_space_weather_alerts.sql` in a separate test environment before enabling collection there. To enable it in a live-mode Worker, add `space-weather-alerts` to the existing comma-separated `PIXOVUE_PROVIDERS` list. The Worker derives `PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED` from that list. The independent `space-weather` provider still controls the observation screen and charts. Confirm the authorized NOAA usage and account budget. Validate the flag with both legacy and current firmware, and confirm the existing 5-minute, 15-minute and daily jobs retain their cadence. Keep scheduled NICT acquisition disabled pending source-policy confirmation. Local WDC archive imports can be displayed on an authenticated personal device. [WDC import](nict-public-space-weather.md)
+Apply `0020_space_weather_alerts.sql` in a separate test environment before enabling collection there. To enable it in a live-mode Worker, add `space-weather-alerts` to the existing comma-separated `PIXOVUE_PROVIDERS` list. The Worker derives `PIXOVUE_SPACE_WEATHER_ALERTS_ENABLED` from that list. Enable the independent `space-weather` provider for the observation screen and charts. Confirm the authorized NOAA usage and account budget. Validate collection with both legacy and current firmware, and check the existing 5-minute, 15-minute and daily jobs. Scheduled WDC archive collection is off by default and requires explicit opt-in to the hourly personal pilot. Manual WDC imports and daily report receipts have their own setup. [NICT source configuration](nict-public-space-weather.md)
 
 Disable sound and visual interrupts on the device first when rolling back. Then disable the alert collection flag. The original Space Weather endpoint and existing tables have separate lifecycles. Follow the normal OTA rollback procedure if a firmware rollback is required. [D1001 configuration and recovery](getting-started.md)
 
@@ -70,8 +76,15 @@ On a Workers Paid account with spare included quotas, these request and row coun
 
 ### Validation and release gates
 
-The candidate has passed the Worker type check, server tests, two local D1 tests, and the firmware host tests. The D1 replay covers competing collectors, an expired lease, stale reads, 304 handling and 429 backoff. Firmware screenshots use synthetic data in both RGB888 and RGB565. The reTerminal serial command `SPACEWEATHERSTATUS` reports the snapshot and chime status.
+Run these checks from the repository root after installing the dependencies in `server/`.
 
-Before enabling the feature on a device, compare the same synthetic earthquake and tsunami sequences on baseline and candidate firmware. The 24-hour device soak, 7-day shadow run or equivalent recurrence replay, end-to-end timing, and measured production cost remain release gates. The initial version uses a short synthesized cue. Japanese spoken notices need a distributable voice asset and hardware validation. Per-family notification settings and a full correction archive remain follow-up work.
+```sh
+npm --prefix server run typecheck
+npm --prefix server test
+npm --prefix server run test:space-weather-d1
+make test-pixovue
+```
 
-Run `npm run test:space-weather-d1` from `server/` to replay concurrent collection, stale reads and conditional requests with local D1. The test starts a loopback runtime and uses synthetic upstream responses.
+The local D1 replay uses loopback fixtures and covers competing collectors, expired leases, stale reads, conditional responses, rate-limit backoff and WDC archive collection. Firmware screenshots use synthetic data in RGB888 and RGB565. The reTerminal serial command `SPACEWEATHERSTATUS` reports snapshot and chime status. [Screenshot reproduction](screenshots.md#regenerate)
+
+Before enabling interruptions or sound in the field, compare the same synthetic earthquake and tsunami sequences on baseline and candidate firmware. Record a 24-hour device soak, a 7-day shadow run or equivalent recurrence replay, end-to-end timing, recovery after power loss, and operating cost. The device uses a short synthesized cue.

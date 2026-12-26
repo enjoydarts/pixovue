@@ -30,6 +30,8 @@ Every measurement group has an observation or forecast time. Missing, expired an
 
 The optional alert feed adds separately labeled NOAA bulletins and Pixovue detections to the Space Weather scene. Collection, visual interruptions and sound each require configuration. [Sources, settings and release checks](space-weather-alerts.md)
 
+The home view includes GOES proton flux at ≥10 MeV when collected, with up to 24 hours of measurements in the radiation detail. The domestic tab shows four NICT WDC station trends from an archive import or the opt-in hourly personal pilot. With daily report intake configured, it also displays the latest verified report's issue and receipt times. [NICT source configuration and retention](nict-public-space-weather.md)
+
 ## Configuration and operation
 
 Enable the desired scenes in device Settings. In the self-hosted Worker, the new sources have separate configuration flags and require a configured D1 database. Use the normal authenticated API and avoid storing provider credentials on the device. The fixture API provides synthetic values independently of upstream access.

@@ -47,10 +47,12 @@ For the legacy single-factory layout through firmware 2.0.0, an app-only write a
 
 CI artifacts are named `pixovue-d1001-<profile>-<VERSION>`. A `v<VERSION>` Git tag builds the same RGB888, RGB565 and fixture profiles, then publishes a GitHub release with one ZIP per profile, standalone RGB888/RGB565 OTA `.bin` files, `pixovue-d1001-ota.json` and `SHA256SUMS.txt`. Each ZIP contains its firmware binaries, `manifest.json` and `flasher_args.json`. The OTA index only includes the two production profiles and is generated from their validated manifests and binary hashes.
 
-Before flashing a downloaded ZIP, verify it from the extracted release directory:
+Run these commands in the directory containing the release ZIP and its `SHA256SUMS.txt`. Enter the tag of the downloaded release when prompted.
 
 ```sh
-version=2.4.0  # Replace with the tagged release you selected.
+printf 'Release tag (vX.Y.Z) '
+read -r release_tag
+version="${release_tag#v}"
 sha256sum -c --ignore-missing SHA256SUMS.txt
 unzip "pixovue-d1001-v1-${version}.zip"
 cat "pixovue-d1001-v1-${version}/manifest.json"
@@ -79,7 +81,9 @@ The USB commands above are for the initial migration or full recovery. After mig
 
 ### Add persistent core dumps to an existing OTA installation
 
-Updating an existing `ab-v1` device to firmware 2.10.8 uses the existing OTA slots and remains compatible with its current partition table. Its existing table does not include coredump storage. A one-time USB write of the 2.10.8 partition table enables persistent dumps. Update the app to 2.10.8 first and confirm it starts normally. Keep the firmware image and manifest for that exact build available for recovery.
+Firmware 2.10.8 added persistent core dumps to the `ab-v1` partition table. Devices with an older OTA table can still update the app in the existing slots. Check `CRASHSTATUS` over USB first. If the device already reports the partition and capacity shown below, skip this migration.
+
+For an older table, install a compatible app with core-dump support (2.10.8 or later) and confirm it starts normally. Use the matching build's partition table for the one-time USB update. Keep the firmware image and manifest for that exact build available for recovery.
 
 Before replacing the table, send `OTASTATUS` over USB to identify which firmware occupies `ota_1`. Check the matching image in its build or release manifest. The image at `0x800000` must fit within `0x7B0000` bytes, the space below the new coredump partition.
 
@@ -144,6 +148,7 @@ These commands write the partition table and audio data only. Do not use whole-c
 - During night mode, a tap can temporarily brighten the screen. Double-tap to show the normal rotating scenes for five minutes, after which the display returns to night mode.
 - Swipe left or right on Service Status to change scenes. Use its on-screen controls to switch between the service list, world map and AWS views.
 - Enable Earth Monitor, Air Quality and Space Weather independently in scene settings. Their subviews use on-screen tabs and controls. Smart Rotation is an opt-in normal-scene selection mode in Settings. See [the monitors guide](earth-air-space.md) for provider configuration and interpretation.
+- In Space Weather, tap a phenomenon or observation to open its detail. Use the domestic tab for NICT WDC observations and daily report receipts where configured. Enable alert polling in Settings for the alert feed, then choose whether to allow visual interruptions or chimes. [Space weather alert controls](space-weather-alerts.md) · [NICT sources](nict-public-space-weather.md)
 - Enable Railway Monitor, Fuel Prices, Cost of Living and Outdoor Conditions independently in scene settings. Their availability depends on the deployment's configured sources. The [daily life monitors guide](daily-life-monitors.md) describes coverage, units, source conditions and the railway registry.
 - Gallery is an optional D1001 scene. Enable it in Settings → Gallery, then choose a theme, display mode and artwork interval. The artwork interval and the main scene rotation duration control different transitions. See the [Gallery guide](gallery.md) for provider setup, caching and source-version behavior.
 - Hold for approximately 800 milliseconds to open Settings. The settings menu links to related pages, and the footer provides previous/next navigation. Choose Wi-Fi, screen brightness, scenes, rotation durations, night hours, quality and optional disaster-information settings. Save your changes.

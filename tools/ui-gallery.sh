@@ -17,6 +17,7 @@ for scene in transit transit-favorites transit-coverage fuel-prices fuel-compari
 done
 cp "$src/daily/transit-local-light-rgb888.png" "$dest/transit-regional.png"
 cp "$src/earth/earth-satellite-fixture-light-rgb888.png" "$dest/earth-satellite.png"
+cp "$src/earth/space-weather-detail-light-rgb888.png" "$dest/space-weather-detail.png"
 cp "$src/daily/cost-cpi-light-rgb888.png" "$dest/cpi.png"
 cp "$src/audit-health/internet-health-ipv4-rgb888.png" "$dest/internet-health.png"
 cp "$src/artwork/gallery.png" "$dest/gallery.png"
@@ -29,3 +30,4 @@ if [ -d "$src/space-alerts" ]; then
   cp "$src/space-alerts/space-weather-nict-light-rgb888.png" "$dest/space-weather-nict.png"
 fi
 cp build/ui-audit/settings/12.png "$dest/settings.png"
+cp build/ui-audit/settings/14.png "$dest/space-weather-settings.png"

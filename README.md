@@ -15,6 +15,8 @@ Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor
 
 ## At a glance
 
+All screenshots use the firmware's 1280 × 800 renderers with synthetic data and artwork. [Browse the full gallery and reproduce the screenshots](docs/screenshots.md).
+
 | Gallery | Gallery artwork details |
 | --- | --- |
 | ![Gallery displaying a synthetic artwork with a compact caption](docs/screenshots/gallery.png) | ![Gallery artwork details with navigation, favorites, and pin controls](docs/screenshots/gallery-detail.png) |
@@ -30,10 +32,10 @@ Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor
 | Earth Monitor | Air Quality |
 | --- | --- |
 | ![Synthetic global natural events](docs/screenshots/earth-events.png) | ![Synthetic outdoor air quality forecast](docs/screenshots/air-quality.png) |
-| **Space Weather** | **Day and night** |
-| ![Synthetic solar and geomagnetic conditions](docs/screenshots/space-weather.png) | ![Calculated geometric daylight map](docs/screenshots/earth-day-night.png) |
-| **Internet Health** | **Aurora forecast** |
-| ![Synthetic RIPE Atlas communication observations](docs/screenshots/internet-health.png) | ![Synthetic aurora forecast](docs/screenshots/space-aurora.png) |
+| **Day and night** | **Aurora forecast** |
+| ![Calculated geometric daylight map](docs/screenshots/earth-day-night.png) | ![Synthetic aurora forecast](docs/screenshots/space-aurora.png) |
+| **Internet Health** | **Service incident** |
+| ![Synthetic RIPE Atlas communication observations](docs/screenshots/internet-health.png) | ![Details of a synthetic service incident](docs/screenshots/service-incident.png) |
 
 | Railway Monitor | Fuel Prices |
 | --- | --- |
@@ -47,7 +49,17 @@ Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor
 | **Consumer Price Index** | **Retail price history** |
 | ![Synthetic CPI index and year-on-year series](docs/screenshots/cpi.png) | ![Synthetic retail price history](docs/screenshots/cost-history.png) |
 
-*These 1280 × 800 screenshots use the current firmware renderers and synthetic fixtures, including the artwork. [Browse all screenshots and reproduce them](docs/screenshots.md).*
+## Space weather
+
+Follow solar activity, geomagnetic storms and the ionosphere from one screen. Each row shows its source and time when available. Tap a row to explore the observations, or tap the footer for [alert history](docs/screenshots/space-weather-history.png).
+
+| Quiet conditions | Geomagnetic storm |
+| --- | --- |
+| ![Kp, solar wind speed, magnetic field and GOES proton flux](docs/screenshots/space-weather.png) | ![A synthetic NOAA G3 bulletin alongside observation-based estimates and archived station readings](docs/screenshots/space-weather-overview.png) |
+| **Kp and GOES X-ray trends** | **Ionospheric observations in Japan** |
+| ![Observed and forecast Kp with measured X-ray flux](docs/screenshots/space-weather-detail.png) | ![Four WDC station trends and separate NICT daily report issue and receipt times](docs/screenshots/space-weather-nict.png) |
+
+[Space weather alerts](docs/space-weather-alerts.md) distinguish official NOAA bulletins from levels estimated by Pixovue. Alert polling, visual interruptions and sound are opt-in. The [NICT guide](docs/nict-public-space-weather.md) covers the four-station WDC archive and optional daily report intake. Archive readings can lag, so check the observation time shown for each station.
 
 ## Disaster information and alerts (Japan)
 
@@ -72,7 +84,6 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional infrastructure monitoring with service status, AWS regions, and a world map of reported cloud outages and traffic anomalies.
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
-- Optional [space weather alerts](docs/space-weather-alerts.md) for NOAA bulletins and observation-based detections, with independent visual and sound settings.
 - Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
 - Optional digital museum with four viewing modes, collection and theme filters, Japanese localization, and on-device favorites, history and pinning. [Gallery guide](docs/gallery.md)
 - Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
@@ -129,10 +140,11 @@ cd server
 npm ci
 npm run typecheck
 npm test
+npm run test:space-weather-d1
 npm run build
 ```
 
-Local fixture mode provides synthetic responses. A live deployment needs an operator-managed D1 database, device-token hashes, and credentials for the providers that are enabled.
+Local fixture mode provides synthetic responses. The D1 integration tests run locally and require loopback networking. A live deployment needs an operator-managed D1 database, device-token hashes, and credentials for the providers that are enabled.
 
 ## Data, privacy, and provider terms
 
@@ -153,9 +165,10 @@ Operators should review each provider's current terms and configure only sources
 - `firmware/pixovue/` contains rendering, scenes, settings, and shared firmware logic.
 - `firmware/D1001/` contains the ESP-IDF D1001 application and board integration.
 - `server/` contains the optional API and provider adapters.
+- [`collector/`](collector/README.md) contains the optional RIPE Atlas streaming service for Internet Health.
 - `tests/` contains host-side C++ tests. `server/test/` contains API tests.
 - `tools/` contains data-generation and preview utilities.
-- `docs/` contains public source and license information.
+- `docs/` contains the setup guides, screenshot gallery, data sources and license information.
 
 ## Contributing
 

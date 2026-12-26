@@ -41,7 +41,7 @@ The firmware defines 24 scenes, including the scheduled night clock. The screens
 | Satellite | `earth-satellite.png` | Infrared image and observation time | NASA GIBS when configured, synthetic pattern in the gallery |
 | Day and night | `earth-day-night.png` | Solar position and illuminated areas | Local calculation and Natural Earth outlines |
 | Air Quality | `air-quality.png` | AQI, PM2.5 and PM10 forecast views | Open-Meteo and CAMS model data |
-| Space Weather | `space-weather.png`, `space-aurora.png` | Space-weather products and aurora model | NOAA Space Weather Prediction Center |
+| Space Weather | `space-weather.png`, `space-weather-overview.png`, `space-weather-detail.png`, `space-aurora.png`, `space-weather-alerts.png`, `space-weather-history.png`, `space-weather-nict.png` | Five phenomenon rows and three observation columns, Kp and X-ray charts, aurora forecast, alert detail and history, domestic station trends and daily report receipt | NOAA Space Weather Prediction Center, NICT WDC archive and NICT daily report metadata |
 | Transit | `transit.png`, `transit-coverage.png`, `transit-regional.png`, `transit-favorites.png` | Nationwide coverage, regional list and saved favorites | MLIT railway registry; eligible operator reports when configured |
 | Fuel Prices | `fuel-prices.png`, `fuel-comparison.png` | Fuel types, history and regional comparison | Weekly gasoline-kakaku.com CSV, based on the Agency for Natural Resources and Energy survey |
 | Cost of Living | `cost-of-living.png`, `cpi.png`, `cost-history.png` | National all-items CPI, year-over-year change and individual price histories | Configured MAFF, ENECHO, Ministry of the Environment and CPI sources |
@@ -55,6 +55,7 @@ The firmware defines 24 scenes, including the scheduled night clock. The screens
 - Indoor charts connect consecutive samples with solid segments and separated samples with dashes. No intermediate readings are generated. The sparse test uses six observations over 24 bins.
 - Traffic uses measured line widths and available height. A delay or restriction graphic reserves its own column. Without that graphic the description can use the full width.
 - Emergency overlays keep urgency colors, attribution and separate stop/acknowledge actions. The intensity map has a dedicated synthetic preview in both color modes.
+- Space Weather has a dedicated [visual interruption preview](screenshots/space-weather-interrupt.png) and uses synthetic observations, bulletins and receipt timestamps in its public images.
 
 ### Disaster overlays (four additional gallery images)
 
@@ -69,9 +70,9 @@ These overlays have their own display and controls. For safety decisions, follow
 
 ### Settings and auxiliary UI
 
-| Page | Controls and verification scope |
+| Internal page ID | Controls and verification scope |
 | --- | --- |
-| 12 | Main menu, thirteen destinations, and gesture help. The firmware update tile spans both columns at the bottom. |
+| 12 | [Main menu](screenshots/settings.png) with fourteen destinations in two columns and gesture help. Space weather notifications and firmware update share the bottom row. |
 | 0, 11 | Twenty-three rotation entries across two pages, with enable controls, availability, durations and reordering |
 | 1 | Display, brightness, scheduled night, Wi-Fi, integration and reset |
 | 2 | Quality mode, dithering, output and diagnostic entry |
@@ -81,6 +82,7 @@ These overlays have their own display and controls. For safety decisions, follow
 | 4 | Alert reception preferences and connection status |
 | 5, 6 | Day and night levels, preview and alert classes for EEW and tsunami |
 | 13 | Gallery theme, viewing mode, artwork interval, localization, clock and providers |
+| 14 | [Space weather notifications](screenshots/space-weather-settings.png) with independent polling, visual interruption, night polling, chime and day/night volume controls |
 | 7 | Available and rollback versions, confirmation, cancel, progress and error |
 
 The preview renders the menu and settings pages using the shared firmware renderer and synthetic state. The Wi-Fi and installation dialogs require separate interaction checks. The diagnostic pages also use synthetic statistics. The satellite previews cover missing, corrupt and stale images.

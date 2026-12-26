@@ -314,13 +314,13 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
   };
   for(bool low:{false,true})for(bool dark:{false,true}) {
     const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
-    auto save=[&](Preview& preview,const char* name,bool ambient=false){
+    auto save=[&](Preview& preview,const char* name,bool ambient=false,bool syntheticLabel=true){
 #if PIXOVUE_HOME_PREVIEW
       overlay.home=ambient;
       overlay.detail=!ambient;
       if(!ambient)preview.detailNav();
 #endif
-      preview.text(ambient?1216:850,ambient?757:51,20,"合成データ",rgb(0xffdf96),true);
+      if(syntheticLabel)preview.text(ambient?1216:850,ambient?757:51,20,"合成データ",rgb(0xffdf96),true);
       drawStatusOverlay(preview,overlay,Preview::W,Preview::H);
       return preview.save(output+"/"+name+suffix);
     };
@@ -384,10 +384,18 @@ static bool earthAirSpaceScreenshots(const std::string& input,const std::string&
 #if PIXOVUE_HOME_PREVIEW
       if(view==0){
         Preview ambient(low);
+#if __has_include("SpaceWeatherHomeModel.hpp")
+        spacealert::Snapshot offline{};
+        offline.coverage=spacealert::Coverage::Disabled;
+        offline.synthetic=true;
+        scenerender::spaceHome(ambient,space,ui,now,dark,false,&offline);
+        if(!save(ambient,names[0],true,false))return false;
+#else
         scenerender::spaceHome(ambient,space,ui,now,dark);
         ambient.homeActions(SceneId::SpaceWeather);
-        if(!save(ambient,names[0],true)||
-           !save(preview,(std::string(names[0])+"-detail").c_str()))return false;
+        if(!save(ambient,names[0],true))return false;
+#endif
+        if(!save(preview,(std::string(names[0])+"-detail").c_str()))return false;
         continue;
       }
 #endif
@@ -819,18 +827,28 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
   if(!spacealert::decodeSpaceAlerts(reinterpret_cast<const uint8_t*>(json.data()),json.size(),now,snapshot)||
       !snapshot.synthetic)return false;
   scenedata::SpaceWeather observations{};
+  observations.meta.available=true;
+  observations.meta.fetchedAt=now-20;
+  observations.meta.observedAt=now-60;
+  observations.meta.expiresAt=now+900;
   observations.kp={now-3600,6.7f,scenedata::KpKind::Observed,true};
-  constexpr float kpSamples[]={1.0f,2.7f,2.0f,3.3f,3.7f,2.7f,3.3f,5.0f,5.3f,6.7f};
+  constexpr float kpSamples[]={1.0f,1.3f,2.0f,1.7f,2.7f,2.0f,3.3f,3.7f,2.7f,3.3f,4.0f,5.0f,4.7f,5.3f,6.0f,6.7f};
   observations.historyCount=std::size(kpSamples);
   for(size_t i=0;i<observations.historyCount;++i)
-    observations.history[i]={now-3600-14400*int64_t(observations.historyCount-1-i),
+    observations.history[i]={observations.kp.time-3*3600*int64_t(observations.historyCount-1-i),
       kpSamples[i],scenedata::KpKind::Observed,true};
   observations.xrayValid=observations.solarWindValid=observations.magneticBtValid=observations.magneticBzValid=true;
   observations.xrayAt=observations.solarWindAt=observations.magneticAt=now-60;
   std::strcpy(observations.xrayClass,"X1.2");
+  observations.xrayFlux=1.2e-4f;
   observations.solarWindSpeed=510.0f;
   observations.magneticBt=10.8f;
   observations.magneticBz=-4.7f;
+  observations.protonValid=true;
+  observations.protonObservedAt=now-300;
+  observations.protonPfu=120.0f;
+  // Fabricated samples use the imported-data branch to show its production layout.
+  // Label the full preview as synthetic where that branch uses live source labels.
   observations.nict.valid=true;observations.nict.synthetic=false;observations.nict.sourceCount=1;
   std::snprintf(observations.nict.sources[0].id,sizeof(observations.nict.sources[0].id),"nict_wdc_archive");
   std::snprintf(observations.nict.sources[0].state,sizeof(observations.nict.sources[0].state),"imported");
@@ -839,38 +857,59 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
   for(size_t i=0;i<observations.nict.stationCount;++i){
     auto& station=observations.nict.stations[i];
     std::snprintf(station.station,sizeof(station.station),"%s",stationIds[i]);
-    std::snprintf(station.quality,sizeof(station.quality),"missing");
+    station.hasFoF2=i<2;
+    std::snprintf(station.quality,sizeof(station.quality),"%s",station.hasFoF2?"valid":"missing");
     station.observedAt=now-12*3600;
     station.pointCount=12;
     for(size_t j=0;j<station.pointCount;++j){
       auto& point=station.points[j];point.epoch=station.observedAt-int64_t(station.pointCount-1-j)*2*3600;
-      point.hasValue=j!=4&&j!=9&&j!=11;point.value=2.1f+float((j+i)%7)*.13f;
+      point.hasValue=j!=4&&j!=9&&(j!=11||station.hasFoF2);point.value=2.1f+float((j+i)%7)*.13f;
     }
+    if(station.hasFoF2)station.foF2MHz=station.points[station.pointCount-1].value;
   }
+  observations.nict.reportCount=1;
+  auto& report=observations.nict.reports[0];
+  std::strcpy(report.label,"宇宙天気日報（合成データ）");
+  std::strcpy(report.category,"daily");
+  report.issuedAt=now-70*60;
+  report.receivedAt=now-66*60;
+  auto testObservations=observations;
+  testObservations.nict=snapshot.nict;
+  StatusOverlayState status{};
+  status.showTime=true;
+  status.time=spacehome::localTime(now);
+  status.batteryPercent=86;
+  status.wifiConnected=true;
+  status.wifiBars=4;
   for(bool low:{false,true}){
     for(bool dark:{false,true}){
       const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
+      status.home=true;status.detail=false;
       Preview overview(low);
       scenerender::spaceHome(overview,observations,{},now,dark,false,&snapshot);
-      overview.synthetic();
+      drawStatusOverlay(overview,status,Preview::W,Preview::H);
       if(!overview.save(output+"/space-weather-overview"+suffix))return false;
       Preview interrupt(low);
       scenerender::spaceHome(interrupt,observations,{},now,dark,false,&snapshot);
       spacealert::render::interrupt(interrupt,snapshot.active[1]);
-      interrupt.synthetic();
+      drawStatusOverlay(interrupt,status,Preview::W,Preview::H);
       if(!interrupt.save(output+"/space-weather-interrupt"+suffix))return false;
-      const auto draw=[&](const char* name,int mode,const spacealert::Snapshot& value){
+      status.home=false;status.detail=true;
+      const auto draw=[&](const char* name,int mode,const scenedata::SpaceWeather& space,const spacealert::Snapshot& value){
         Preview c(low);
         scenerender::SpaceUi ui;
         ui.view=mode;
-        scenerender::space(c,mode==4?observations:scenedata::SpaceWeather{},ui,now,dark,&value);
+        scenerender::space(c,space,ui,now,dark,&value);
         c.detailNav();
+        c.text(840,72,18,"合成データ",rgb(0xffdf96),true);
+        drawStatusOverlay(c,status,Preview::W,Preview::H);
         return c.save(output+"/"+name+suffix);
       };
       auto stale=snapshot;
       stale.coverage=spacealert::Coverage::Unknown;
-      if(!draw("space-weather-alerts",2,snapshot)||!draw("space-weather-history",3,snapshot)||
-         !draw("space-weather-nict",4,snapshot)||!draw("space-weather-stale",2,stale))return false;
+      if(!draw("space-weather-alerts",2,observations,snapshot)||!draw("space-weather-history",3,observations,snapshot)||
+         !draw("space-weather-nict",4,observations,snapshot)||!draw("space-weather-nict-test",4,testObservations,snapshot)||
+         !draw("space-weather-stale",2,observations,stale))return false;
     }
   }
 
@@ -920,7 +959,7 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
     event.issuedAt=origin==spacealert::Origin::Official?at:0;
     event.evidenceAt=at;
   };
-  const auto observationsFor=[&](const char* xrayClass,float flux,float kp,bool stale){
+  const auto observationsFor=[&](const char* xrayClass,float flux,float kp,float pfu,bool stale){
     scenedata::SpaceWeather value{};
     const int64_t at=stale?now-7200:now-60;
     std::snprintf(value.meta.source,sizeof(value.meta.source),"noaa-swpc");
@@ -941,6 +980,9 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
     value.solarWindSpeed=510.0f;
     value.magneticBt=10.8f;
     value.magneticBz=-4.7f;
+    value.protonValid=!stale;
+    value.protonObservedAt=at+15;
+    value.protonPfu=pfu;
     value.xrayHistoryCount=24;
     for(size_t i=0;i<value.xrayHistoryCount;++i){
       auto& point=value.xrayHistory[i];
@@ -975,33 +1017,19 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
   addEvent(homeCases[3].snapshot,"fixture-g2","geomagnetic",spacealert::Origin::Official,spacealert::Kind::Published,
            spacealert::Lifecycle::Alert,2,now-7200,"前回確認した地磁気嵐 G2","ALTK06");
   for(const auto& item:homeCases){
-    const auto observations=observationsFor(item.xrayClass,item.xrayFlux,item.kp,item.stale);
+    const float pfu=std::strcmp(item.name,"multiple")==0?14.0f:1.4f;
+    const auto observations=observationsFor(item.xrayClass,item.xrayFlux,item.kp,pfu,item.stale);
     for(bool low:{false,true}){
       for(bool dark:{false,true}){
         const std::string suffix=std::string(dark?"-dark":"-light")+(low?"-rgb565.png":"-rgb888.png");
         Preview home(low);
         spacehome::Focus focus{};
         if(std::strcmp(item.name,"stale")==0){
-          const auto lastKnown=observationsFor("M1.2",1.2e-5f,6.0f,false);
+          const auto lastKnown=observationsFor("M1.2",1.2e-5f,6.0f,1.4f,false);
           (void)spacehome::select(lastKnown,&homeCases[1].snapshot,spacealert::Coverage::Fresh,now,0,focus,true);
         }
-        auto model=spacehome::select(observations,&item.snapshot,item.snapshot.coverage,now,
+        const auto model=spacehome::select(observations,&item.snapshot,item.snapshot.coverage,now,
                                      std::strcmp(item.name,"stale")==0?60'000:0,focus,true);
-        if(std::strcmp(item.name,"stale")!=0){
-          const bool multiple=std::strcmp(item.name,"multiple")==0;
-          auto& proton=model.auxiliary[2];
-          proton.state=spacehome::ValueState::Current;
-          std::snprintf(proton.value,sizeof(proton.value),"%s",multiple?"14.0":"1.4");
-          std::snprintf(proton.secondary,sizeof(proton.secondary),">=10 MeV / 合成");
-          proton.observedAt=now-45;
-          if(!multiple){
-            auto& radiation=model.rows[3];
-            radiation.state=spacehome::ValueState::Below;
-            radiation.observedAt=proton.observedAt;
-            std::snprintf(radiation.value,sizeof(radiation.value),"閾値未満");
-            std::snprintf(radiation.status,sizeof(radiation.status),"陽子観測");
-          }
-        }
         spacehome::render(home,model,dark,false);
         StatusOverlayState status;
         status.home=true;
