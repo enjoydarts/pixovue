@@ -23,11 +23,11 @@ The firmware defines 24 scenes, including the scheduled night clock. The screens
 
 | Scene | Public screenshot(s) | Main controls or subviews | Data source or basis |
 | --- | --- | --- | --- |
-| Clock | `clock.png` | Clock home; status overlay | Device time; optional weather context from Open-Meteo |
-| Weather | `weather.png` | Current weather and hourly outlook | Open-Meteo |
-| Forecast | `forecast.png` | Five-day forecast | Open-Meteo |
+| Clock | `clock.png` | Clock, weather icon and four upcoming hourly slots | Device time; optional weather context from Open-Meteo |
+| Weather | `weather.png` | Current temperature, hourly temperature and rain probability, wind and sea-level pressure | Open-Meteo |
+| Forecast | `forecast.png` | Today’s high and up to six following temperature ranges with daily rain probability | Open-Meteo |
 | Markets | `markets.png` | Market value and history | Configured Miruba-compatible board API |
-| Indoor | `indoor.png` | Temperature, humidity, history | Vistink |
+| Indoor | `indoor.png` | Temperature, humidity, six-hour history and an outdoor comparison when the location is verified | Vistink |
 | News | Local preview | Headline, summary, publisher | Sifto |
 | Journey | Local preview | Daily distance, valid GNSS route segments and map | GeoLogKit |
 | Traffic | Local preview | Road overview, incidents, restrictions and closures | TomTom Incident Details |
@@ -40,19 +40,19 @@ The firmware defines 24 scenes, including the scheduled night clock. The screens
 | Earth | `earth-events.png` | Natural events and individual observations | NASA EONET |
 | Satellite | `earth-satellite.png` | Infrared image and observation time | NASA GIBS when configured, synthetic pattern in the gallery |
 | Day and night | `earth-day-night.png` | Solar position and illuminated areas | Local calculation and Natural Earth outlines |
-| Air Quality | `air-quality.png` | AQI, PM2.5 and PM10 forecast views | Open-Meteo and CAMS model data |
+| Air Quality | `air-quality.png` | Current AQI, hourly forecast, PM2.5, PM10 and ozone | Open-Meteo and CAMS model data |
 | Space Weather | `space-weather.png`, `space-weather-overview.png`, `space-weather-detail.png`, `space-aurora.png`, `space-weather-alerts.png`, `space-weather-history.png`, `space-weather-nict.png` | Five phenomenon rows and three observation columns, Kp and X-ray charts, aurora forecast, alert detail and history, domestic station trends and daily report receipt | NOAA Space Weather Prediction Center, NICT WDC archive and NICT daily report metadata |
 | Transit | `transit.png`, `transit-coverage.png`, `transit-regional.png`, `transit-favorites.png` | Nationwide coverage, regional list and saved favorites | MLIT railway registry; eligible operator reports when configured |
 | Fuel Prices | `fuel-prices.png`, `fuel-comparison.png` | Fuel types, history and regional comparison | Weekly gasoline-kakaku.com CSV, based on the Agency for Natural Resources and Energy survey |
 | Cost of Living | `cost-of-living.png`, `cpi.png`, `cost-history.png` | National all-items CPI, year-over-year change and individual price histories | Configured MAFF, ENECHO, Ministry of the Environment and CPI sources |
-| Outdoor Conditions | `outdoor-conditions.png` | Outdoor forecast and seasonal WBGT context | Configured weather and environmental data sources |
+| Outdoor Conditions | `outdoor-conditions.png` | Apparent temperature, hourly forecast, wind, UV and seasonal context | Configured weather and environmental data sources |
 | Gallery | `gallery.png`, `gallery-detail.png` | Image-first viewing, artwork details, favorites, pin, history and exhibition selection | Configured museum and cultural heritage collections |
 
 ### Detail views and data gaps
 
 - Weather, weekly forecasts, markets, indoor conditions, news and travel have no separate detail screen. Shared ambient detail headers reserve a 128 × 68 px close button at the top left and start titles at x 184. Gallery keeps its close and work navigation buttons in the detail footer.
 - The Earth and day/night scenes use separate 736 × 368 px maps. The satellite image retains a square aspect ratio.
-- Indoor charts connect consecutive samples with solid segments and separated samples with dashes. No intermediate readings are generated. The sparse test uses six observations over 24 bins.
+- Indoor charts use 24 fifteen-minute bins. Solid lines connect consecutive observations. A dashed line marks one missing bin, and longer gaps remain open.
 - Traffic uses measured line widths and available height. A delay or restriction graphic reserves its own column. Without that graphic the description can use the full width.
 - Emergency overlays keep urgency colors, attribution and separate stop/acknowledge actions. The intensity map has a dedicated synthetic preview in both color modes.
 - Space Weather has a dedicated [visual interruption preview](screenshots/space-weather-interrupt.png) and uses synthetic observations, bulletins and receipt timestamps in its public images.
@@ -98,7 +98,7 @@ The preview renders the menu and settings pages using the shared firmware render
 - Host traces cannot verify touch response, physical panel contrast, real-world legibility, timing or live provider availability.
 - Repository sources and fixtures contain no production credentials or private provider responses. Availability and freshness of live providers depend on deployment configuration.
 
-In the current host traces, the Outdoor Conditions light-theme chart flags the `12` and `15` hour labels as contrast candidates in RGB888 and RGB565. The Gallery and settings traces have no recorded findings.
+The home observations audit at `73d70e3` and the updated renderers use the same synthetic scenarios. Each phase includes 160 images covering normal, stale and partial data, extreme primary values and two outdoor temperature controls. The modes combine light and dark themes, RGB888 and RGB565 output, and a training notification on or off. The trace CSV records text position, font size, glyph coverage and contrast. The render CSV records host draw time and image size. The controls render the updated apparent-temperature digits with the original metric settings for a like-for-like font measurement.
 
 ## Reproduction
 
@@ -113,7 +113,13 @@ sh tools/ui-audit.sh before
 sh tools/ui-audit.sh after
 node tools/ui-audit-compare.mjs
 sh tools/ui-gallery.sh
+sh tools/home-observations-preview.sh before
+sh tools/home-observations-preview.sh after
+python3 tools/home-measure.py
+sh tools/ui-gallery.sh --home
 ```
+
+The home measurement command writes `build/home-check/metrics.csv` and `metrics-summary.csv`. It draws a digit-only mask with the same font, positions and sizes, using a fixed coverage threshold of 128/255. Sign, decimal point, colon and units are excluded from the digit height. The contrast column uses the renderer's contrast against the background under the glyphs. For a visual comparison with local design references, run `node tools/home-compare.mjs <reference-directory>`. It expects the ten case names declared in the script and writes the HTML gallery under `build/home-check/comparisons/`. Each pair is available at panel widths of 1280, 640 and 320 pixels.
 
 The after run also writes synthetic Gallery views, settings previews and earthquake intensity maps. The overview sheets include `home.png`, `all-scenes.png`, `details.png`, `alerts.png` and `settings.png`. The comparison command writes side-by-side 1280 px and 640 px images and an index under `build/ui-audit/comparisons/`. It uses `sharp` from `build/screenshot-tools/node_modules/` or `server/node_modules/`. For another installation, set `SHARP_MODULE` to its module path:
 
@@ -127,4 +133,4 @@ To compare local design references, pass a directory as the second argument. It 
 SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mjs build/ui-audit /path/to/local-mocks
 ```
 
-`sh tools/ui-gallery.sh` copies the explicitly listed synthetic images into `docs/screenshots/`.
+`sh tools/ui-gallery.sh` copies the explicitly listed synthetic images into `docs/screenshots/`. Its `--home` option refreshes just the six home observation images from `build/home-check/after/`.

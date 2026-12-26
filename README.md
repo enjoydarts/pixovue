@@ -11,7 +11,7 @@ Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor
 >
 > **Firmware:** [`VERSION`](VERSION) identifies builds from the current source. Download published firmware and OTA packages from [GitHub Releases](https://github.com/enjoydarts/pixovue/releases/latest).
 
-![Pixovue clock, current weather and device status](docs/screenshots/clock.png)
+![Pixovue clock, weather icon and next four hourly forecasts](docs/screenshots/clock.png)
 
 ## At a glance
 
@@ -23,15 +23,15 @@ All screenshots use the firmware's 1280 × 800 renderers with synthetic data and
 
 | Weather | Forecast |
 | --- | --- |
-| ![Current weather with hourly outlook](docs/screenshots/weather.png) | ![Five-day forecast](docs/screenshots/forecast.png) |
+| ![Current temperature with hourly temperature and rain probability](docs/screenshots/weather.png) | ![Seven-day forecast with today’s high and shared temperature ranges](docs/screenshots/forecast.png) |
 | **Markets** | **Indoor conditions** |
-| ![Exchange rate and market history](docs/screenshots/markets.png) | ![Indoor temperature and humidity chart](docs/screenshots/indoor.png) |
+| ![Exchange rate and market history](docs/screenshots/markets.png) | ![Indoor temperature, humidity dial and six-hour history](docs/screenshots/indoor.png) |
 | **Service status** | **World connectivity** |
 | ![Infrastructure services with synthetic statuses](docs/screenshots/services.png) | ![World map with synthetic outage and anomaly reports](docs/screenshots/world.png) |
 
 | Earth Monitor | Air Quality |
 | --- | --- |
-| ![Synthetic global natural events](docs/screenshots/earth-events.png) | ![Synthetic outdoor air quality forecast](docs/screenshots/air-quality.png) |
+| ![Synthetic global natural events](docs/screenshots/earth-events.png) | ![Synthetic current AQI with hourly forecast and pollutants](docs/screenshots/air-quality.png) |
 | **Day and night** | **Aurora forecast** |
 | ![Calculated geometric daylight map](docs/screenshots/earth-day-night.png) | ![Synthetic aurora forecast](docs/screenshots/space-aurora.png) |
 | **Internet Health** | **Service incident** |
@@ -45,7 +45,7 @@ All screenshots use the firmware's 1280 × 800 renderers with synthetic data and
 | **Saved railway favorites** | **Fuel price comparison** |
 | ![Synthetic saved railway favorites](docs/screenshots/transit-favorites.png) | ![Synthetic prefectural fuel price comparison](docs/screenshots/fuel-comparison.png) |
 | **Cost of Living** | **Outdoor Conditions** |
-| ![Synthetic national CPI and individual prices](docs/screenshots/cost-of-living.png) | ![Synthetic outdoor weather and seasonal WBGT state](docs/screenshots/outdoor-conditions.png) |
+| ![Synthetic national CPI and individual prices](docs/screenshots/cost-of-living.png) | ![Synthetic apparent temperature and an overnight forecast](docs/screenshots/outdoor-conditions.png) |
 | **Consumer Price Index** | **Retail price history** |
 | ![Synthetic CPI index and year-on-year series](docs/screenshots/cpi.png) | ![Synthetic retail price history](docs/screenshots/cost-history.png) |
 

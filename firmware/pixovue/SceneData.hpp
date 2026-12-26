@@ -49,11 +49,13 @@ struct AirHour {
   int64_t time = 0;
   float aqiUs = 0, pm25 = 0, pm10 = 0;
   bool aqiValid = false, pm25Valid = false, pm10Valid = false;
+  float ozone = 0, nitrogenDioxide = 0, sulphurDioxide = 0, carbonMonoxide = 0;
+  bool ozoneValid = false, nitrogenDioxideValid = false, sulphurDioxideValid = false, carbonMonoxideValid = false;
 };
 struct AirQuality {
   Meta meta{};
   char location[97]{}, model[25]{}, category[33]{};
-  int64_t validAt = 0, issuedAt = 0, modelUpdatedAt = 0;
+  int64_t validAt = 0, issuedAt = 0, modelUpdatedAt = 0, locationAt = 0;
   uint16_t resolutionKm = 0;
   float aqiUs = 0, pm25 = 0, pm10 = 0, ozone = 0, nitrogenDioxide = 0, sulphurDioxide = 0, carbonMonoxide = 0;
   bool aqiValid = false, pm25Valid = false, pm10Valid = false, ozoneValid = false;
@@ -220,6 +222,10 @@ inline bool decodeAirQuality(JsonObjectConst root, int64_t now, AirQuality& outp
       !timestamp(p["valid_at"], now + 72 * 3600, candidate.validAt) || !timestamp(p["issued_at"], now, candidate.issuedAt) ||
       !timestamp(p["model_updated_at"], now, candidate.modelUpdatedAt) ||
       (!p["resolution_km"].isNull() && (!p["resolution_km"].is<uint16_t>() || p["resolution_km"].as<uint16_t>() > 500))) return false;
+  if (const char* at = p["location"]["observed_at"] | static_cast<const char*>(nullptr)) {
+    int64_t locationAt = 0;
+    if (ambient::isoEpoch(at, locationAt) && locationAt > 0 && locationAt <= now) candidate.locationAt = locationAt;
+  }
   candidate.resolutionKm = p["resolution_km"] | uint16_t(0);
   const JsonVariantConst pollutants = p["pollutants"];
   if (!pollutants.is<JsonObjectConst>()) return false;
@@ -236,16 +242,24 @@ inline bool decodeAirQuality(JsonObjectConst root, int64_t now, AirQuality& outp
   for (JsonVariantConst item : hourly) {
     if (!item.is<JsonObjectConst>()) return false;
     auto& hour = candidate.hourly[candidate.count];
-    if (!timestamp(item["time"], now + 72 * 3600, hour.time, true) || hour.time < previous ||
+    if (!timestamp(item["time"], now + 72 * 3600, hour.time, true) ||
+        hour.time <= previous || hour.time % 3600 != 0 ||
         !number(item["aqi_us"], 0, 500, hour.aqiUs, hour.aqiValid) ||
         !number(item["pm2_5"], 0, 10000, hour.pm25, hour.pm25Valid) ||
-        !number(item["pm10"], 0, 10000, hour.pm10, hour.pm10Valid)) return false;
+        !number(item["pm10"], 0, 10000, hour.pm10, hour.pm10Valid) ||
+        !number(item["ozone"], 0, 10000, hour.ozone, hour.ozoneValid) ||
+        !number(item["nitrogen_dioxide"], 0, 10000, hour.nitrogenDioxide, hour.nitrogenDioxideValid) ||
+        !number(item["sulphur_dioxide"], 0, 10000, hour.sulphurDioxide, hour.sulphurDioxideValid) ||
+        !number(item["carbon_monoxide"], 0, 100000, hour.carbonMonoxide, hour.carbonMonoxideValid)) return false;
     previous = hour.time;
     ++candidate.count;
   }
   bool validForecast = false;
-  for (size_t i = 0; i < candidate.count; ++i)
-    validForecast |= candidate.hourly[i].aqiValid || candidate.hourly[i].pm25Valid || candidate.hourly[i].pm10Valid;
+  for (size_t i = 0; i < candidate.count; ++i) {
+    const auto& hour=candidate.hourly[i];
+    validForecast |= hour.aqiValid || hour.pm25Valid || hour.pm10Valid || hour.ozoneValid ||
+      hour.nitrogenDioxideValid || hour.sulphurDioxideValid || hour.carbonMonoxideValid;
+  }
   if (!candidate.aqiValid && !candidate.pm25Valid && !candidate.pm10Valid && !candidate.ozoneValid &&
       !candidate.nitrogenDioxideValid && !candidate.sulphurDioxideValid && !candidate.carbonMonoxideValid && !validForecast) return false;
   output = candidate;

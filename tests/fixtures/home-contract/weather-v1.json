@@ -1,0 +1,51 @@
+{
+  "source": "open-meteo",
+  "observedAt": "2026-12-20T04:30:00Z",
+  "fetchedAt": "2026-12-20T04:41:00Z",
+  "expiresAt": "2026-12-20T05:11:00Z",
+  "status": "ok",
+  "payload": {
+    "version": 1,
+    "status": "ok",
+    "location": {"label":"千葉県合成市周辺","observed_at":"2026-12-20T03:56:00Z"},
+    "current": {"temperature_c":14,"weather_code":0,"humidity_pct":58},
+    "hourly": [
+      {"time":"2026-12-20T13:00","temperature_c":14,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T14:00","temperature_c":14,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T15:00","temperature_c":13,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T16:00","temperature_c":13,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T17:00","temperature_c":13,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T18:00","temperature_c":12,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T19:00","temperature_c":12,"precipitation_pct":0,"weather_code":0},
+      {"time":"2026-12-20T20:00","temperature_c":12,"precipitation_pct":0,"weather_code":0}
+    ],
+    "daily": [
+      {"date":"2026-12-20","min_c":2,"max_c":14,"weather_code":0,"precipitation_pct":20},
+      {"date":"2026-12-21","min_c":2,"max_c":14,"weather_code":0,"precipitation_pct":20},
+      {"date":"2026-12-22","min_c":2,"max_c":14,"weather_code":0,"precipitation_pct":20},
+      {"date":"2026-12-23","min_c":2,"max_c":14,"weather_code":0,"precipitation_pct":20},
+      {"date":"2026-12-24","min_c":2,"max_c":14,"weather_code":0,"precipitation_pct":20}
+    ],
+    "jma": null,
+    "metrics": {
+      "current": {"wind_mps_x10":23,"wind_direction_deg":270,"gust_mps_x10":47,"feels_like_c":11,"pressure_hpa":1013,"precipitation_mm_x10":0},
+      "hourly": [
+        {"time":"2026-12-20T13:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T14:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T15:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T16:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T17:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T18:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T19:00","humidity_pct":58,"wind_mps_x10":23},
+        {"time":"2026-12-20T20:00","humidity_pct":58,"wind_mps_x10":23}
+      ],
+      "daily": [
+        {"date":"2026-12-20","max_wind_mps_x10":46},
+        {"date":"2026-12-21","max_wind_mps_x10":46},
+        {"date":"2026-12-22","max_wind_mps_x10":46},
+        {"date":"2026-12-23","max_wind_mps_x10":46},
+        {"date":"2026-12-24","max_wind_mps_x10":46}
+      ]
+    }
+  }
+}

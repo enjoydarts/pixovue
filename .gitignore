@@ -24,6 +24,7 @@ firmware/**/managed_components/
 firmware/**/sdkconfig
 firmware/**/sdkconfig.old
 **/TrustAnchor.local.hpp
+**/HomeSite.local.hpp
 
 __pycache__/
 

@@ -1,9 +1,10 @@
 #pragma once
-#include "HomeRender.hpp"
+#include "ClassicHomeCharts.hpp"
+#include "HomePrimary.hpp"
 
 namespace pixovue {
 inline void drawHomeTime(Canvas& c,const Data& d) {
-  home::metric(c,d.time,{},64,395,770,232);
+  home::primary(c,d.time,{},395,232,834);
 }
 
 // Draw the two silhouettes by scanline so their shading remains continuous
@@ -41,19 +42,122 @@ inline void skyIcon(Canvas& c,Point p,int r,int code,bool night,Color bg) {
   }
 }
 
+inline void classicHeader(Canvas& c,std::string title,std::string subtitle,
+                          const home::LocationFreshness& location,bool stale=false) {
+  using namespace home;
+  label(c,edge,87,750,title,36,ink);
+  if(!location.status.empty()) {
+    if(!subtitle.empty())subtitle+="　・　";
+    subtitle+=location.status;
+  }
+  label(c,edge,131,750,subtitle,25,location.warning||stale?caution:classic::chartCaption);
+}
+
+inline std::string weatherFooter(const Data& d,std::string_view detail={}) {
+  std::string source="Open-Meteo";
+  if(!detail.empty())source+="　"+std::string(detail);
+  if(d.weatherModelAt>0)source+="　気象モデル "+classic::timeLabel(d.weatherModelAt);
+  if(d.weatherFetchedAt>0)source+="　取得 "+classic::timeLabel(d.weatherFetchedAt);
+  if(d.weatherStale)source+="　旧データ";
+  return source;
+}
+
 inline void hourStrip(Canvas& c,const Data& d) {
   using namespace home;
   divider(c);
+  const auto hours=classic::hourWindow(d);
+  const auto start=classic::nextHour(d.nowEpoch);
   for(size_t i=0;i<d.hours.size();++i) {
-    const auto& h=d.hours[i];
-    columnSeparator(c,i,4);
-    const int x=columnRect(i,4).x;
-    label(c,x,574,165,h.valid?h.label:"--",28);
-    if(h.valid && h.weatherCode>=0)
-      skyIcon(c,{x+197,572},32,h.weatherCode,false,rgb(0x17283a));
-    label(c,x,658,120,h.valid?number(h.temp)+"°":"--",56,ink);
-    label(c,x+124,654,134,h.valid?"降水 "+number(h.rainPct)+"%":"予報なし",23,info);
+    const auto* h=hours[i];
+    columnSeparator(c,int(i),4);
+    const int x=columnRect(int(i),4).x;
+    label(c,x,575,165,d.nowEpoch?classic::hourLabel(d.nowEpoch,start+i*classic::hourSeconds):"--",28);
+    if(h&&h->weatherCode>=0)
+      skyIcon(c,{x+196,569},30,h->weatherCode,classic::isNight(*h),rgb(0x17283a));
+    label(c,x,660,117,h&&std::isfinite(h->temp)?number(h->temp)+"°":"--",52,ink);
+    label(c,x+113,655,143,h&&classic::validRain(h->rainPct)?"降水 "+number(h->rainPct)+"%":
+          h?"降水未取得":"予報なし",22,info);
   }
+}
+
+inline bool currentWeather(const Data& d) {
+  return d.weatherValid&&!d.weatherLocation.expired&&std::isfinite(d.temperature);
+}
+
+inline std::string weatherPlace(std::string_view title,const Data& d) {
+  const auto place=home::locationTitle(d.location,d.weatherLocation);
+  return place.empty()?std::string(title):std::string(title)+"　"+place;
+}
+
+inline void weatherHome(Canvas& c,const Data& d,bool notificationVisible) {
+  using namespace home;
+  using namespace classic;
+  const bool valid=currentWeather(d);
+  const bool hasLocation=!d.weatherLocation.expired;
+  const bool apparent=hasLocation&&std::isfinite(d.weatherFeelsLike);
+  const bool humidity=hasLocation&&d.weatherHumidityValid&&std::isfinite(d.weatherHumidity);
+  std::string subtitle=valid?"現在気温":"現在気温未取得";
+  if(valid&&d.weatherStale)subtitle="現在気温の旧データ";
+  if(hasLocation&&d.weatherCode>=0&&!d.condition.empty())subtitle+="　"+d.condition;
+  classicHeader(c,weatherPlace("天気",d),subtitle,d.weatherLocation,d.weatherStale);
+  const int panel=primary(c,valid?number(d.temperature):"--",valid?"°C":"",375,226,640);
+  if(!valid&&!apparent&&!humidity)
+    label(c,68,462,520,hasLocation?"現在気温を取得できません":"位置の再取得待ち",37,muted);
+  else {
+    std::string context="体感 "+(apparent?number(d.weatherFeelsLike)+"°":"--");
+    context+="　湿度 "+(humidity?number(d.weatherHumidity)+"%":"--");
+    label(c,68,462,520,context,39,ink);
+  }
+  const auto hours=hourWindow(d);
+  weatherChart(c,d,hours,panel);
+  divider(c);
+  const auto peak=panel<=right-320?rainPeak(hours):RainPeak{};
+  const auto period=peak.value>0?rainInterval(d.nowEpoch,nextHour(d.nowEpoch)+peak.index*classic::hourSeconds):"表示期間内";
+  int expectedPoints=0;
+  for(size_t i=0;i<hours.size();++i) {
+    if(hours[i]&&(std::isfinite(hours[i]->temp)||validRain(hours[i]->rainPct)))expectedPoints=int(i)+1;
+  }
+  if(d.weatherForecastDays==7)expectedPoints=hours.size();
+  const bool partial=peak.count<expectedPoints;
+  column(c,0,3,"降水確率のピーク",peak.count?number(peak.value)+"%":"未取得",
+         peak.count?period+(partial?"　取得分の最大":""):"表示期間内",chartBlue);
+  const bool wind=hasLocation&&std::isfinite(d.weatherWindSpeed);
+  constexpr const char* directions[]={"北","北東","東","南東","南","南西","西","北西"};
+  const auto windLabel=wind&&d.weatherWindDirection>=0&&d.weatherWindDirection<=360?
+    std::string(directions[((d.weatherWindDirection+22)/45)%8])+"の風":"風向未取得";
+  column(c,1,3,"風速",wind?number(d.weatherWindSpeed,1)+" m/s":"未取得",windLabel);
+  const bool pressure=hasLocation&&std::isfinite(d.weatherPressure);
+  const auto pressureLabel=pressure&&d.weatherModelAt>0?timeLabel(d.weatherModelAt)+" のモデル値":"モデル値";
+  column(c,2,3,"海面気圧",pressure?number(d.weatherPressure)+" hPa":"未取得",pressureLabel);
+  footer(c,weatherFooter(d),notificationVisible);
+}
+
+inline void forecastHome(Canvas& c,const Data& d,bool notificationVisible) {
+  using namespace home;
+  using namespace classic;
+  const auto& today=d.forecast.front();
+  const bool present=dayPresent(today)&&!d.weatherLocation.expired;
+  const bool high=present&&std::isfinite(today.high),low=present&&std::isfinite(today.low);
+  const int days=d.weatherForecastDays==7?7:5;
+  const auto known=std::count_if(d.forecast.begin(),d.forecast.begin()+days,[](const ForecastPoint& day) {
+    return day.valid && std::isfinite(day.high) && std::isfinite(day.low) && validRain(day.precipitationPct);
+  });
+  const std::string duration=std::to_string(days)+"日間予報";
+  auto subtitle=d.date+(days==7&&known<days?"　予報は一部未取得":"");
+  if(d.weatherStale)subtitle+="　旧データ";
+  classicHeader(c,weatherPlace("週間予報",d),subtitle,d.weatherLocation,d.weatherStale);
+  const int panel=primary(c,high?number(today.high):"--",high?"°C":"",370,216,648);
+  label(c,68,high?462:430,555,"今日の最高気温",40,ink);
+  if(!high)label(c,68,475,555,"今日の予報未取得",24,muted);
+  forecastRanges(c,d,panel,days);
+  divider(c);
+  column(c,0,3,"今日の最低気温",low?number(today.low)+"°C":"未取得",
+         low&&high?"日較差 "+number(today.high-today.low)+"°C":"日較差未取得",chartBlue);
+  column(c,1,3,"今日の天気",present&&!today.condition.empty()?today.condition:"未取得",
+         present&&std::isfinite(today.windSpeed)?"最大風速 "+number(today.windSpeed,1)+" m/s":"最大風速未取得");
+  column(c,2,3,"今日の最大降水確率",present&&validRain(today.precipitationPct)?number(today.precipitationPct)+"%":"未取得",
+         "日別予報の最大値",chartBlue);
+  footer(c,weatherFooter(d,duration),notificationVisible);
 }
 
 inline void humidityDial(Canvas& c,const Data& d) {
@@ -69,7 +173,7 @@ inline void humidityDial(Canvas& c,const Data& d) {
       c.line(p,{954+(p.x-954)*9/10,295+(p.y-295)*9/10},
              valid && i<=std::round(d.humidity)?normal:rgb(0x44635f),5);
     }
-  c.text(954,264,28,"湿度",muted,false,true);
+  c.text(954,264,28,"相対湿度",muted,false,true);
   c.text(954,356,82,valid?number(d.humidity)+"%":"--",ink,false,true);
 }
 
@@ -83,39 +187,22 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
   background(c,tone,dark);
   switch(s) {
     case SceneId::Clock:
-      header(c,d.date,d.location);
-      if(d.weatherValid) {
+      classicHeader(c,d.date.empty()?"時計":d.date,locationTitle(d.location,d.weatherLocation),
+                    d.weatherLocation,d.weatherStale);
+      if(!d.weatherLocation.expired&&(currentWeather(d)||d.weatherCode>=0)) {
         skyIcon(c,{1000,294},176,d.weatherCode,night,rgb(0x17283a));
-        label(c,68,471,680,d.condition+"　"+number(d.temperature)+"°",38,ink);
+        std::string condition=d.weatherCode>=0?d.condition:std::string{};
+        if(currentWeather(d))condition+=(condition.empty()?"":"　")+number(d.temperature)+"°";
+        label(c,68,471,680,condition+(d.weatherStale?"　旧データ":""),38,d.weatherStale?caution:ink);
       }
-      if(std::any_of(d.hours.begin(),d.hours.end(),[](auto& h){return h.valid;}))hourStrip(c,d);
-      if(d.weatherValid)footer(c,"Open-Meteo",notificationVisible);
+      hourStrip(c,d);
+      if(d.weatherFetchedAt>0||std::any_of(d.weatherHours.begin(),d.weatherHours.end(),classic::validHour))
+        footer(c,weatherFooter(d),notificationVisible);
       c.clockBackdrop();
       drawHomeTime(c,d);
       break;
-    case SceneId::Weather:
-      header(c,d.location.empty()?"天気":d.location,"現在の天気　"+d.observedAt);
-      metric(c,d.weatherValid?number(d.temperature):"--","°",64,375,650,226);
-      label(c,68,462,655,d.weatherValid?d.condition:"天気を取得できません",46,ink);
-      if(d.weatherValid)skyIcon(c,{978,298},186,d.weatherCode,night,rgb(0x17283a));
-      hourStrip(c,d);
-      footer(c,"Open-Meteo",notificationVisible);
-      break;
-    case SceneId::Forecast: {
-      const auto& f=d.forecast.front();
-      header(c,d.location+"　週間予報",f.day);
-      metric(c,f.valid?number(f.high):"--","°",64,370,615,216);
-      label(c,68,458,630,f.valid?"最低 "+number(f.low)+"°　"+f.condition:"予報を取得できません",40,ink);
-      if(f.valid)skyIcon(c,{955,292},168,f.weatherCode,false,rgb(0x17283a));
-      divider(c);
-      for(int i=0;i<4;++i) {
-        const auto& next=d.forecast[i+1];
-        column(c,i,4,next.day,next.valid?number(next.high)+"° / "+number(next.low)+"°":"--");
-        if(next.valid)skyIcon(c,{columnRect(i,4).x+200,574},30,next.weatherCode,false,rgb(0x17283a));
-      }
-      footer(c,"Open-Meteo",notificationVisible);
-      break;
-    }
+    case SceneId::Weather:weatherHome(c,d,notificationVisible);break;
+    case SceneId::Forecast:forecastHome(c,d,notificationVisible);break;
     case SceneId::Markets: {
       header(c,d.marketName,d.marketObserved+"　"+d.marketStatus);
       metric(c,d.marketValid?number(d.marketValue,2):"--",{},64,360,605,182);
@@ -134,22 +221,26 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       footer(c,n?"直近 "+std::to_string(n)+" 営業日":"系列データなし",notificationVisible);
       break;
     }
-    case SceneId::Indoor:
-      header(c,"室内環境",d.indoorObserved);
-      metric(c,d.indoorValid?number(d.indoorTemperature,1):"--","°",64,376,640,216);
-      label(c,68,459,620,d.indoorValid?"室温":"室温未取得",42,ink);
-      humidityDial(c,d);
-      divider(c);
-      label(c,64,601,260,"室温の推移",30,ink);
-      label(c,64,656,260,d.indoorSeriesCount?"過去6時間":"履歴なし",26);
-      if(graph(c,d.indoorSeries,d.indoorSeriesCount,326,550,882,110,normal,true))
-        label(c,64,697,252,"破線は未観測区間",21);
-      if(d.indoorSeriesCount>=2){
-        c.text(326,699,20,"6時間前",muted);
-        c.text(1208,699,20,"現在",muted,true);
+    case SceneId::Indoor: {
+      const bool temperature=d.indoorValid&&std::isfinite(d.indoorTemperature);
+      const bool compare=temperature&&!d.indoorStale&&std::isfinite(d.indoorOutdoorDelta);
+      const std::string subtitle=d.indoorObserved.empty()?"室温":
+        "室温　・　"+d.indoorObserved;
+      label(c,edge,87,750,"室内環境",36,ink);
+      label(c,edge,131,750,subtitle,25,d.indoorStale?caution:muted);
+      primary(c,temperature?number(d.indoorTemperature,1):"--",temperature?"°C":"",376,216,720);
+      std::string context=temperature?comparisonMessage(d.indoorComparison):"室温未取得";
+      if(compare) {
+        const auto difference=std::round(d.indoorOutdoorDelta*10)/10;
+        context="外気 "+number(d.temperature)+"°　"+
+          (difference==0?"同じ温度":"室内が "+number(std::abs(difference),1)+"° "+(difference>0?"高い":"低い"));
       }
-      footer(c,"室内センサー",notificationVisible);
+      label(c,68,462,650,context,38,temperature?ink:muted);
+      humidityDial(c,d);
+      classic::indoorChart(c,d);
+      footer(c,compare?"Vistink　・　外気は Open-Meteo モデル値　・　外気は整数のため推定差":"Vistink",notificationVisible);
       break;
+    }
     case SceneId::News:
       header(c,d.publisher.empty()?"Sifto":d.publisher,"ニュース");
       paragraph(c,64,250,57,1152,3,d.headline.empty()?"記事未取得":d.headline,ink);
@@ -182,12 +273,15 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       break;
     }
     case SceneId::Traffic: {
-      header(c,d.trafficArea.empty()?"交通情報":d.trafficArea,d.trafficObserved);
-      const auto* road=d.trafficRoads.empty()?nullptr:&d.trafficRoads.front();
-      const bool visual=(road&&road->delayValid)||(d.trafficRestrictionCountValid&&d.trafficRestrictions);
+      const auto area=trafficAreaLabel(d);
+      classicHeader(c,area.empty()?"交通情報":"交通情報　"+area,d.trafficObserved,d.trafficLocation);
+      const bool expired=d.trafficOverviewValid&&d.trafficLocation.expired;
+      const auto* road=expired||d.trafficRoads.empty()?nullptr:&d.trafficRoads.front();
+      const bool restrictions=!expired&&d.trafficRestrictionCountValid&&d.trafficRestrictions;
+      const bool visual=(road&&road->delayValid)||restrictions;
       const int width=visual?680:contentWidth;
       if(road)label(c,64,227,width,road->name,56,ink);
-      const auto& text=d.traffic.empty()?d.trafficWait:d.traffic;
+      const auto text=expired?std::string("位置の再取得待ち"):trafficLocationText(d,d.traffic.empty()?d.trafficWait:d.traffic);
       const int first=road?294:218;
       // Preserve the provider's section breaks. Use every available line before truncating.
       for(int size:{40,36,32,28,24}){
@@ -204,7 +298,7 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       if(road && road->delayValid) {
         metric(c,std::to_string(road->delayMinutes),"分",791,346,420,146);
         label(c,795,435,390,"遅延",32);
-      } else if(d.trafficRestrictionCountValid && d.trafficRestrictions) {
+      } else if(restrictions) {
         c.circle({970,290},135,issue);
         c.rect(875,270,190,40,rgb(0x182941));
       }
@@ -212,7 +306,7 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
       const char* names[]={"渋滞","事故","規制","通行止め"};
       const unsigned counts[]={d.trafficCongestion,d.trafficAccident,d.trafficRestrictions,d.trafficClosures};
       for(int i=0;i<4;++i) {
-        const bool valid=i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid;
+        const bool valid=!expired&&(i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid);
         column(c,i,4,names[i],valid?std::to_string(counts[i])+"件":"--",{},valid&&counts[i]?caution:ink);
       }
       footer(c,d.trafficAttribution,notificationVisible);

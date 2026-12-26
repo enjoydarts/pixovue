@@ -1,7 +1,7 @@
 import { isoSeconds, makeEnvelope, requestJson, SourceError, type Envelope } from '../types.ts';
 import { resolveCoarseLocality } from './locality.ts';
 import type { AstronomyEnv } from './astronomy.ts';
-import { readAuthorizedLocation } from './location.ts';
+import { readAuthorizedLocation, type AuthorizedLocation } from './location.ts';
 
 export type WeatherPayload = {
   version: 1;
@@ -19,6 +19,21 @@ export type WeatherPayload = {
   };
   outdoor?: {currentUvIndex:number|null;hourly:Array<{time:string;temperatureC:number|null;apparentTemperatureC:number|null;humidityPct:number|null;windKmh:number|null;windGustKmh:number|null;precipitationPct:number|null;uvIndex:number|null}>;
     dailyUvMax:Array<{date:string;uvIndexMax:number|null}>};
+  home?: WeatherArchive;
+  scope?: string;
+};
+
+type HourV2 = { time: string; temperature_c: number | null; precipitation_pct: number | null; weather_code: number | null; is_day: boolean | null };
+type DayV2 = { date: string; min_c: number | null; max_c: number | null; weather_code: number | null; precipitation_pct: number | null };
+export type WeatherPayloadV2 = Omit<WeatherPayload, 'version' | 'current' | 'hourly' | 'daily' | 'outdoor' | 'home' | 'scope'> & {
+  version: 2;
+  location: WeatherPayload['location'] & { site_id?: string };
+  current: { temperature_c: number | null; weather_code: number | null; humidity_pct: number | null } | null;
+  hourly: HourV2[];
+  daily: DayV2[];
+};
+type WeatherArchive = Pick<WeatherPayloadV2, 'current' | 'hourly' | 'daily' | 'metrics'> & {
+  outdoorHourly: NonNullable<WeatherPayload['outdoor']>['hourly'];
 };
 
 type RecordValue = Record<string, unknown>;
@@ -67,10 +82,10 @@ function indexedRows(section: RecordValue, fields: string[], limit: number): Rec
   return times.map((time, i) => Object.fromEntries([['time', time], ...fields.map((field, j) => [field, arrays[j]![i]])]));
 }
 
-export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof fetch = fetch): Promise<Envelope<WeatherPayload> | null> {
+export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof fetch = fetch, verifiedLocation?: AuthorizedLocation): Promise<Envelope<WeatherPayload> | null> {
   try {
     const nowMs = now.getTime();
-    const location = await readAuthorizedLocation(env, now, fetcher, 24 * HOUR);
+    const location = verifiedLocation ?? await readAuthorizedLocation(env, now, fetcher, 24 * HOUR);
     if (!location) return null;
     const {latitude:lat, longitude:lon} = location;
     const locationTime = Date.parse(location.observedAt);
@@ -79,12 +94,12 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     url.searchParams.set('latitude', lat.toFixed(2));
     url.searchParams.set('longitude', lon.toFixed(2));
     url.searchParams.set('timezone', 'Asia/Tokyo');
-    url.searchParams.set('forecast_days', '5');
+    url.searchParams.set('forecast_days', '7');
     url.searchParams.set('temperature_unit', 'celsius');
     url.searchParams.set('wind_speed_unit', 'ms');
     url.searchParams.set('precipitation_unit', 'mm');
     url.searchParams.set('current', Object.keys(currentUnits).join(','));
-    url.searchParams.set('hourly', Object.keys(hourlyUnits).join(','));
+    url.searchParams.set('hourly', [...Object.keys(hourlyUnits), 'is_day'].join(','));
     url.searchParams.set('daily', Object.keys(dailyUnits).join(','));
     const root = record(await requestJson(url.href, { headers: { Accept: 'application/json' } }, fetcher, 65536, 8000));
     const c = record(root?.current), h = record(root?.hourly), d = record(root?.daily);
@@ -97,40 +112,55 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     const temp = rounded(c.temperature_2m, -100, 100), humidity = rounded(c.relative_humidity_2m, 0, 100), code = weatherCode(c.weather_code);
     const current = temp === null || humidity === null || code === null ? null :
       { temperature_c: temp, weather_code: code, humidity_pct: humidity };
-    const currentMetrics = current ? {
+    const modeledMetrics = {
       wind_mps_x10: rounded(c.wind_speed_10m, 0, 200, 10), wind_direction_deg: rounded(c.wind_direction_10m, 0, 360),
       gust_mps_x10: rounded(c.wind_gusts_10m, 0, 300, 10), feels_like_c: rounded(c.apparent_temperature, -100, 100),
       pressure_hpa: rounded(c.pressure_msl, 0, 2000), precipitation_mm_x10: rounded(c.precipitation, 0, 1000, 10),
-    } : null;
-    const rawHours = indexedRows(h, Object.keys(hourlyUnits), 120);
-    const rawDays = indexedRows(d, Object.keys(dailyUnits), 5);
+    };
+    const currentMetrics = current ? modeledMetrics : null;
+    const hasDaylight = h.is_day != null;
+    const daylightUnit = record(root.hourly_units)?.is_day;
+    if (hasDaylight && daylightUnit !== '' && daylightUnit !== 'dimensionless') return null;
+    const rawHours = indexedRows(h, hasDaylight ? [...Object.keys(hourlyUnits), 'is_day'] : Object.keys(hourlyUnits), 168);
+    const rawDays = indexedRows(d, Object.keys(dailyUnits), 7);
     if (!rawHours || !rawDays) return null;
     const hourly: WeatherPayload['hourly'] = [], hourlyMetrics: WeatherPayload['metrics']['hourly'] = [];
     const outdoorHourly:NonNullable<WeatherPayload['outdoor']>['hourly']=[];
     const currentUv=rounded(c.uv_index,0,50,10);
     const daily: WeatherPayload['daily'] = [], dailyMetrics: WeatherPayload['metrics']['daily'] = [];
+    const home: WeatherArchive = {
+      current: temp === null && humidity === null && code === null ? null : { temperature_c: temp, humidity_pct: humidity, weather_code: code },
+      hourly: [], daily: [], metrics: { current: modeledMetrics, hourly: [], daily: [] }, outdoorHourly: [],
+    };
     const start = Math.floor(nowMs / HOUR) * HOUR;
     let previous = -Infinity;
     for (const row of rawHours) {
       const epoch = jstEpoch(row.time);
       if (epoch === null || epoch <= previous || epoch % HOUR !== 0) return null;
       previous = epoch;
-      if(epoch>=start&&epoch<start+24*HOUR){
-        const time=isoSeconds(new Date(epoch)),temp=rounded(row.temperature_2m,-100,100),apparent=rounded(row.apparent_temperature,-120,120),
-          humidity=rounded(row.relative_humidity_2m,0,100),wind=rounded(row.wind_speed_10m,0,200),gust=rounded(row.wind_gusts_10m,0,300),
+      // Three extra hours let the stale-grace cache continue to serve a rolling 24-hour window.
+      if(epoch>=start&&epoch<start+27*HOUR){
+        const time=isoSeconds(new Date(epoch)),temp=rounded(row.temperature_2m,-100,70),apparent=rounded(row.apparent_temperature,-120,80),
+          humidity=rounded(row.relative_humidity_2m,0,100),wind=rounded(row.wind_speed_10m,0,500/3.6,10),gust=rounded(row.wind_gusts_10m,0,600/3.6,10),
           rain=rounded(row.precipitation_probability,0,100),rawUv=rounded(row.uv_index,0,50,10),uv=rawUv===null?null:rawUv/10;
-        outdoorHourly.push({time,temperatureC:temp,apparentTemperatureC:apparent,humidityPct:humidity,windKmh:wind===null?null:wind*3.6,
-          windGustKmh:gust===null?null:gust*3.6,precipitationPct:rain,uvIndex:uv});
+        const point = {time,temperatureC:temp,apparentTemperatureC:apparent,humidityPct:humidity,windKmh:wind===null?null:wind*0.36,
+          windGustKmh:gust===null?null:gust*0.36,precipitationPct:rain,uvIndex:uv};
+        if (epoch < start + 24 * HOUR) outdoorHourly.push(point);
+        home.outdoorHourly.push(point);
       }
-      if (epoch < start || epoch >= start + 8 * HOUR) continue;
+      if (epoch < start || epoch >= start + 16 * HOUR) continue;
       const temperature = rounded(row.temperature_2m, -100, 100), rain = rounded(row.precipitation_probability, 0, 100), wmo = weatherCode(row.weather_code);
-      if (temperature === null || rain === null || wmo === null) continue;
       const time = jstTime(epoch);
-      hourly.push({ time, temperature_c: temperature, precipitation_pct: rain, weather_code: wmo });
       const rh = rounded(row.relative_humidity_2m, 0, 100), wind = rounded(row.wind_speed_10m, 0, 200, 10);
+      home.hourly.push({ time, temperature_c: temperature, precipitation_pct: rain, weather_code: wmo,
+        is_day: row.is_day === 0 ? false : row.is_day === 1 ? true : null });
+      home.metrics.hourly.push({ time, humidity_pct: rh, wind_mps_x10: wind });
+      if (epoch >= start + 8 * HOUR || temperature === null || rain === null || wmo === null) continue;
+      hourly.push({ time, temperature_c: temperature, precipitation_pct: rain, weather_code: wmo });
       if (rh !== null || wind !== null) hourlyMetrics.push({ time, humidity_pct: rh, wind_mps_x10: wind });
     }
     const today = jstTime(nowMs).slice(0, 10);
+    const todayStart = jstEpoch(`${today}T00:00`)!;
     previous = -Infinity;
     const dailyUvMax:NonNullable<WeatherPayload['outdoor']>['dailyUvMax']=[];
     for (const row of rawDays) {
@@ -138,23 +168,51 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
       const epoch = jstEpoch(`${row.time}T00:00`);
       if (epoch === null || epoch <= previous) return null;
       previous = epoch;
-      if(row.time>=today&&epoch<jstEpoch(`${today}T00:00`)!+5*24*HOUR){const rawUv=rounded(row.uv_index_max,0,50,10);dailyUvMax.push({date:row.time,uvIndexMax:rawUv===null?null:rawUv/10});}
-      if (row.time < today || epoch >= jstEpoch(`${today}T00:00`)! + 5 * 24 * HOUR) continue;
+      if (epoch < todayStart || epoch >= todayStart + 7 * 24 * HOUR) continue;
+      const maxWind = rounded(row.wind_speed_10m_max, 0, 200, 10);
       const min = rounded(row.temperature_2m_min, -100, 100), max = rounded(row.temperature_2m_max, -100, 100);
       const rain = rounded(row.precipitation_probability_max, 0, 100), wmo = weatherCode(row.weather_code);
-      if (min === null || max === null || min > max || rain === null || wmo === null) continue;
+      const reversed = finite(row.temperature_2m_min, -100, 100) && finite(row.temperature_2m_max, -100, 100) && row.temperature_2m_min > row.temperature_2m_max;
+      home.daily.push({ date: row.time, min_c: reversed ? null : min, max_c: reversed ? null : max, weather_code: wmo, precipitation_pct: rain });
+      home.metrics.daily.push({ date: row.time, max_wind_mps_x10: maxWind });
+      if (epoch >= todayStart + 5 * 24 * HOUR) continue;
+      const rawUv = rounded(row.uv_index_max, 0, 50, 10);
+      dailyUvMax.push({ date: row.time, uvIndexMax: rawUv === null ? null : rawUv / 10 });
+      if (min === null || max === null || reversed || rain === null || wmo === null) continue;
       daily.push({ date: row.time, min_c: min, max_c: max, weather_code: wmo, precipitation_pct: rain });
-      dailyMetrics.push({ date: row.time, max_wind_mps_x10: rounded(row.wind_speed_10m_max, 0, 200, 10) });
+      dailyMetrics.push({ date: row.time, max_wind_mps_x10: maxWind });
     }
-    if (!current && !hourly.length && !daily.length) return null;
+    if (!home.current && !home.hourly.length && !home.daily.length && currentUv === null && Object.values(modeledMetrics).every(value => value === null)) return null;
     const label = await resolveCoarseLocality(lat, lon, fetcher);
     const status = current && hourly.length === 8 && daily.length === 5 ? 'ok' : 'partial';
     const payload: WeatherPayload = { version: 1, status, location: { label, observed_at: isoSeconds(new Date(locationTime)) },
       current, hourly, daily, jma: null, metrics: { current: currentMetrics, hourly: hourlyMetrics, daily: dailyMetrics },
-      outdoor:{currentUvIndex:currentUv===null?null:currentUv/10,hourly:outdoorHourly,dailyUvMax} };
+      outdoor:{currentUvIndex:currentUv===null?null:currentUv/10,hourly:outdoorHourly,dailyUvMax}, home };
     return makeEnvelope('open-meteo', isoSeconds(new Date(ct)), now, 1800, payload, status);
   } catch (error) {
     if (error instanceof SourceError && [401, 403, 429].includes(error.status)) throw error;
     return null;
   }
+}
+
+export function projectWeatherV2(data: Envelope<WeatherPayload>, now: Date, siteId?: string): Envelope<WeatherPayloadV2> {
+  const p = data.payload;
+  if (!p) return { ...data, payload: null };
+  const start = Math.floor(now.getTime() / HOUR) * HOUR + HOUR;
+  const firstHour = jstTime(start), endHour = jstTime(start + 12 * HOUR);
+  const today = jstTime(now.getTime()).slice(0, 10);
+  const endDate = jstTime(now.getTime() + 7 * 24 * HOUR).slice(0, 10);
+  const hourInWindow = (item: { time: string }) => item.time >= firstHour && item.time < endHour;
+  const dayInWindow = (item: { date: string }) => item.date >= today && item.date < endDate;
+  const hourly = (p.home?.hourly ?? p.hourly.map(item => ({ ...item, is_day: null }))).filter(hourInWindow);
+  const daily = (p.home?.daily ?? p.daily).filter(dayInWindow);
+  const current = p.home ? p.home.current : p.current;
+  const metrics = p.home?.metrics ?? p.metrics;
+  const status = current && Object.values(current).every(value => value !== null) &&
+    hourly.length === 12 && hourly.every(item => item.temperature_c !== null && item.precipitation_pct !== null && item.weather_code !== null) &&
+    daily.length === 7 && daily.every(item => item.min_c !== null && item.max_c !== null && item.precipitation_pct !== null && item.weather_code !== null) ? 'ok' : 'partial';
+  return { ...data, status: data.status === 'stale' ? 'stale' : status, payload: {
+    version: 2, status, location: siteId ? { ...p.location, site_id: siteId } : p.location, current, hourly, daily, jma: null,
+    metrics: { current: metrics.current, hourly: metrics.hourly.filter(hourInWindow), daily: metrics.daily.filter(dayInWindow) },
+  } };
 }

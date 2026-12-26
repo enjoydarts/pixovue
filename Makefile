@@ -14,6 +14,10 @@ test-pixovue:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_layout_test.cpp -o build/host/home-layout
 	build/host/home-layout
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_freshness_test.cpp -o build/host/home-freshness
+	build/host/home-freshness
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_api_test.cpp -o build/host/home-api
+	build/host/home-api
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/framebuffer_region_test.cpp -o build/host/framebuffer-region
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board
@@ -68,6 +72,10 @@ test-settings:
 	build/host/gallery-data
 	build/host/gallery-render
 	build/host/ambient-data
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/home_snapshot_test.cpp -o build/host/home-snapshot
+	build/host/home-snapshot
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/home_contract_test.cpp -o build/host/home-contract
+	build/host/home-contract
 	build/host/ota-update
 	build/host/space-alert-data
 	build/host/space-weather-home-model

@@ -22,7 +22,10 @@ struct Sample : Canvas {
   void rect(int,int,int,int,Color) override {}
   int dashed=0,solid=0;
   void line(Point a,Point b,Color,int w) override {
-    if(a.y>=550&&b.y>=550){dashed+=w==4;solid+=w==5;}
+    if(a.x>=378 && a.y>=547 && b.y>=547 && a.x<b.x) {
+      dashed+=w==2 && b.x-a.x<16;
+      solid+=w==4;
+    }
   }
   void circle(Point,int r,Color) override { if(r==7)++markers; }
   bool mapPng(int,int,int,int,const uint8_t* data,size_t size) override { return data&&size; }
@@ -33,6 +36,14 @@ struct Sample : Canvas {
   }
 };
 int main() {
+  constexpr std::array<int,4> before{{0,-1,1,3}}, after{{0,-1,1,0}};
+  const auto outdoor = SceneId::OutdoorConditions;
+  assert(tapMetric(outdoor,outdoor,3,before,before)==3);
+  assert(tapMetric(outdoor,outdoor,3,before,after)==-1);
+  assert(tapMetric(outdoor,outdoor,1,before,before)==-1);
+  assert(tapMetric(outdoor,outdoor,2,before,after)==1);
+  assert(tapMetric(outdoor,SceneId::AirQuality,2,before,after)==-1);
+  for(int region : {-1,4}) assert(tapMetric(outdoor,outdoor,region,before,before)==-1);
   for(auto scene:{SceneId::Weather,SceneId::Forecast,SceneId::Markets,SceneId::Indoor,SceneId::News,SceneId::Journey}){
     DetailState detail;
     assert(!detail.enter(scene) && !detail.active);
@@ -134,8 +145,12 @@ int main() {
   data.indoorSeriesCount=24;
   for(int i=3;i<24;i+=4)data.indoorSeries[i]=20.f+i*.1f;
   assert(renderHome(indoor,SceneId::Indoor,data));
-  assert(indoor.dashed>5&&indoor.solid==0);
+  assert(indoor.dashed==0 && indoor.solid==0);
+  assert(std::find(indoor.textRuns.begin(),indoor.textRuns.end(),"未観測")!=indoor.textRuns.end());
+  data.indoorSeries[5]=20.6f;
+  assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.dashed==8&&indoor.solid==0);
   assert(std::find(indoor.textRuns.begin(),indoor.textRuns.end(),"破線は未観測区間")!=indoor.textRuns.end());
+  data.indoorSeries[5]=NAN;
   data.indoorSeries[4]=20.5f;
   assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.solid==1);
   assert(renderHome(c,SceneId::Clock,data));

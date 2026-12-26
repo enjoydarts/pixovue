@@ -19,6 +19,37 @@ int main() {
   assert(read(weatherJson, weather));
   assert(weather.data.current.valid && weather.data.current.weatherCode == 61 && weather.data.dailyCount == 1);
   assert(weather.meta.fetchedAt == NOW - 60);
+  auto changed=[](std::string s,const std::string& from,const std::string& to){
+    const auto at=s.find(from);assert(at!=std::string::npos);return s.replace(at,from.size(),to);
+  };
+  auto v2=changed(weatherJson,"\"version\":1","\"version\":2");
+  v2=changed(v2,"19:00\",\"temperature_c\":12","20:00\",\"is_day\":false,\"temperature_c\":null");
+  assert(!read(v2.c_str(),weather));
+  const auto readV2=[&](const std::string& json) {
+    return decodeWeather(reinterpret_cast<const uint8_t*>(json.data()),json.size(),NOW,weather,2);
+  };
+  assert(!readV2(weatherJson));
+  assert(readV2(v2)&&weather.data.hourly[0].daylightKnown&&!weather.data.hourly[0].daylight);
+  assert(!weather.data.hourly[0].hasTemperature && weather.data.hourly[0].hasPrecipitation);
+  assert(weather.data.hourly[0].at==NOW+3600 && weather.data.observedAtEpoch==NOW-3600);
+  const auto bound=changed(v2,"\"observed_at\":","\"site_id\":\"0123456789abcdef\",\"observed_at\":");
+  assert(readV2(bound) && !std::strcmp(weather.data.siteId,"0123456789abcdef"));
+  assert(!readV2(changed(bound,"0123456789abcdef","invalid")));
+  for (const char* invalid : {"null","\"future\"","\"2026-12-21T09:00:00Z\""}) {
+    assert(readV2(changed(v2,"\"2026-12-20T09:00:00Z\"",invalid)));
+    assert(weather.data.observedAtEpoch==0 && weather.data.current.valid);
+  }
+  assert(!readV2(changed(v2,"20:00","20:01")));
+  assert(!readV2(changed(v2,"20:00","24:00")));
+  assert(!readV2(changed(v2,"\"is_day\":false","\"is_day\":0")));
+  assert(!readV2(changed(v2,"\"precipitation_pct\":80","\"precipitation_pct\":101")));
+  assert(!readV2(changed(v2,"\"is_day\":false","\"is_day\":false,\"unexpected\":1")));
+  assert(readV2(changed(v2,"\"temperature_c\":12","\"temperature_c\":0"))&&weather.data.current.valid);
+  assert(readV2(changed(v2,"\"temperature_c\":12","\"temperature_c\":null"))&&!weather.data.current.valid);
+  const auto row=v2.substr(v2.find("[{")+1,v2.find("}]")-v2.find("[{"));
+  assert(!readV2(changed(v2,row,row+","+row)));
+  assert(!readV2(changed(v2,row,row+","+changed(row,"20:00","19:00"))));
+  assert(!readV2(std::string(32769,' ')+v2));
   std::string staleWeather = weatherJson;
   staleWeather.replace(staleWeather.find("\"status\":\"ok\""), 13, "\"status\":\"stale\"");
   assert(read(staleWeather.c_str(), weather) && weather.meta.stale && weather.meta.fetchedAt == NOW - 60);

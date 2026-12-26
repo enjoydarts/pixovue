@@ -182,6 +182,8 @@ struct OutdoorAlert {
 };
 struct OutdoorConditions {
   PayloadMeta meta{};
+  char location[97]{};
+  int64_t locationAt = 0;
   OutdoorWeather weather{};
   WbgtValue wbgtObserved{};
   WbgtForecast wbgtForecast[kOutdoorWbgtForecast]{};
@@ -285,7 +287,7 @@ inline bool sourceMeta(JsonVariantConst value, int64_t now, SourceMeta& out) {
   out = parsed;
   return true;
 }
-inline bool envelope(JsonObjectConst root, int64_t now, PayloadMeta& out, JsonObjectConst& payload) {
+inline bool envelope(JsonObjectConst root, int64_t now, PayloadMeta& out, JsonObjectConst& payload, uint8_t maxVersion) {
   PayloadMeta parsed{};
   const char* availability = root["status"] | static_cast<const char*>(nullptr);
   if (!availability || (std::strcmp(availability,"ok") && std::strcmp(availability,"partial") &&
@@ -304,12 +306,13 @@ inline bool envelope(JsonObjectConst root, int64_t now, PayloadMeta& out, JsonOb
     return true;
   }
   payload = root["payload"].as<JsonObjectConst>();
-  if (payload.isNull() || !payload["version"].is<uint8_t>() || payload["version"].as<uint8_t>() != 1 ||
+  const auto version = payload["version"] | uint8_t(0);
+  if (payload.isNull() || !payload["version"].is<uint8_t>() || version < 1 || version > maxVersion ||
       !dailyStatus(payload["status"], parsed.status) ||
       !copy(payload["attribution"], parsed.attribution, sizeof(parsed.attribution), 160) ||
       !copy(payload["revision"], parsed.revision, sizeof(parsed.revision), 96) ||
       !sourceMeta(payload["meta"], now, parsed.source)) return false;
-  parsed.version = 1;
+  parsed.version = version;
   out = parsed;
   return true;
 }
@@ -403,7 +406,7 @@ inline bool dailyStatusOnly(const char* status){return status&&(!std::strcmp(sta
 
 namespace detail {
 template <typename Output, typename ReadPayload>
-inline bool decodeEnvelope(const uint8_t* bytes,size_t length,int64_t now,Output& output,ReadPayload readPayload){
+inline bool decodeEnvelope(const uint8_t* bytes,size_t length,int64_t now,Output& output,ReadPayload readPayload,uint8_t maxVersion=1){
   // Output is supplied by its owner (firmware integration will allocate it in PSRAM).
   // Zero in place to avoid a 10–52 KB temporary or copy on the task stack.
   output.~Output();
@@ -413,7 +416,7 @@ inline bool decodeEnvelope(const uint8_t* bytes,size_t length,int64_t now,Output
   if(deserializeJson(document,bytes,length,DeserializationOption::NestingLimit(12)))return false;
   if(!document.is<JsonObjectConst>())return false;
   PayloadMeta meta{};JsonObjectConst payload{};
-  if(!envelope(document.as<JsonObjectConst>(),now,meta,payload))return false;
+  if(!envelope(document.as<JsonObjectConst>(),now,meta,payload,maxVersion))return false;
   output.meta=meta;
   if(meta.status==Status::Unavailable)return true;
   if(!readPayload(payload,output,now)){
@@ -563,9 +566,17 @@ inline bool decode(const uint8_t* bytes,size_t length,int64_t now,CostOfLiving& 
 
 inline bool decode(const uint8_t* bytes,size_t length,int64_t now,OutdoorConditions& output){
   return detail::decodeEnvelope(bytes,length,now,output,[](JsonObjectConst payload,OutdoorConditions& out,int64_t time){
-    if(!detail::payloadHeader(payload,out.meta)||!detail::dailyStatus(payload["status"],out.meta.status)||
+    if(!detail::dailyStatus(payload["status"],out.meta.status)||
        !detail::copy(payload["attribution"],out.meta.attribution,sizeof(out.meta.attribution),160)||!detail::copy(payload["revision"],out.meta.revision,sizeof(out.meta.revision),96)||
        !detail::sourceMeta(payload["meta"],time,out.meta.source))return false;
+    if(out.meta.version==2){
+      auto location=payload["location"].as<JsonObjectConst>();
+      if(location.isNull()||location["observed_at"].isUnbound()||
+         location["label"].isUnbound()||
+         !detail::copy(location["label"],out.location,sizeof(out.location),96,false))return false;
+      int64_t locationAt=0;
+      if(detail::utc(location["observed_at"],time,locationAt,true)&&locationAt>0)out.locationAt=locationAt;
+    }
     auto weather=payload["weather"].as<JsonObjectConst>(),wbgt=payload["wbgt"].as<JsonObjectConst>(),alert=payload["alert"].as<JsonObjectConst>();
     if(weather.isNull()||wbgt.isNull()||alert.isNull()||!detail::dailyStatus(weather["status"],out.weather.status)||!detail::sourceMeta(weather["meta"],time,out.weather.meta))return false;
     if(weather["current"].isNull())out.weather.currentValid=false;else{if(!detail::outdoorPoint(weather["current"],time,out.weather.current))return false;out.weather.currentValid=true;}
@@ -590,7 +601,7 @@ inline bool decode(const uint8_t* bytes,size_t length,int64_t now,OutdoorConditi
     out.alert.issuedAtValid=!alert["issuedAt"].isNull();out.alert.validUntilValid=!alert["validUntil"].isNull();
     if(out.alert.status!=Status::Fresh&&out.alert.level[0])return false;
     return true;
-  });
+  },2);
 }
 
 static_assert(kRailNationalEvents == 8 && kRailRegionRoutes == 10 && kRailFavoriteEvents == 8);

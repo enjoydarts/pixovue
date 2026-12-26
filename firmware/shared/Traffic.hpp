@@ -47,6 +47,7 @@ struct TrafficRoadSummary {
   bool hasMaxDelay = false, hasMaxAffected = false;
 };
 struct TrafficIncidentSnapshot {
+  int64_t locationAt = 0;
   TrafficSnapshot common{};
   char areaId[33]{}, areaName[97]{};
   bool hasCounts = false, truncated = false;
@@ -108,12 +109,12 @@ inline bool mode(const detail::Json& root, TrafficMode& out) {
   else return false;
   return true;
 }
-inline bool common(const detail::Json& root, TrafficSnapshot& out) {
+inline bool common(const detail::Json& root, TrafficSnapshot& out, unsigned expectedVersion = 1) {
   const char* value = nullptr;
   if (!detail::text(root.get("version"), value)) {
     const auto* version = root.get("version");
-    if (!version || version->type != detail::Json::Number || version->number != 1) return false;
-  } else if (std::strcmp(value, "1")) return false;
+    if (!version || version->type != detail::Json::Number || version->number != expectedVersion) return false;
+  } else if (expectedVersion != 1 || std::strcmp(value, "1")) return false;
   if (!detail::text(root.get("source"), value) || std::strcmp(value, "tomtom") || !mode(root, out.mode) ||
       !copyText(root.get("profile_id"), out.profileId, sizeof(out.profileId)) ||
       !copyText(root.get("fetched_at"), out.fetchedAt, sizeof(out.fetchedAt), true) ||
@@ -205,10 +206,21 @@ inline bool decodeTrafficProfiles(const char* data,size_t size,TrafficProfiles& 
   if(!found) return false;
   parsed.valid=true; result=parsed; return true;
 }
-inline bool decodeTrafficIncidents(const char* data,size_t size,TrafficIncidentSnapshot& result, bool nearby = false) {
+inline bool decodeTrafficIncidents(const char* data,size_t size,TrafficIncidentSnapshot& result,
+                                   bool nearby = false, unsigned version = 1) {
+  if (version != 1 && (version != 2 || !nearby)) return false;
   detail::Json root; detail::Parser parser(data,size);
   if(!parser.parse(root)||root.type!=detail::Json::Object) return false;
-  if (nearby) {
+  int64_t locationAt = 0;
+  if (version == 2) {
+    if (!detail::exactKeys(root,{"version","source","mode","profile_id","status","fetched_at","display_until","next_fetch_at","attribution","area_id","area_name","counts","items","truncated","roads","roads_truncated","restriction_count","location"})) return false;
+    const auto* location = root.get("location");
+    if (!location || !detail::exactKeys(*location, {"observed_at"})) return false;
+    const auto* stamp = location->get("observed_at");
+    const char* observed = nullptr;
+    if (!stamp) return false;
+    if (!detail::text(stamp, observed) || !detail::timestamp(observed, locationAt)) locationAt=0;
+  } else if (nearby) {
     if (!detail::exactKeys(root,{"version","source","mode","profile_id","status","fetched_at","display_until","next_fetch_at","attribution","area_id","area_name","counts","items","truncated","roads","roads_truncated","restriction_count"})) return false;
   } else if(!detail::exactKeys(root,{"version","source","mode","profile_id","status","fetched_at","display_until","next_fetch_at","attribution","area_id","area_name","counts","items","truncated"})) return false;
   // A complete snapshot can exceed the local task's stack budget. Keep the
@@ -216,9 +228,12 @@ inline bool decodeTrafficIncidents(const char* data,size_t size,TrafficIncidentS
   std::unique_ptr<TrafficIncidentSnapshot> storage(new (std::nothrow) TrafficIncidentSnapshot{});
   if (!storage) return false;
   auto& parsed = *storage;
-  if(!traffic_detail::common(root,parsed.common) ||
+  if(!traffic_detail::common(root,parsed.common,version) ||
      !traffic_detail::copyText(root.get("area_id"),parsed.areaId,sizeof(parsed.areaId),true) ||
      !traffic_detail::copyText(root.get("area_name"),parsed.areaName,sizeof(parsed.areaName),true)) return false;
+  int64_t fetchedAt=0;
+  if (locationAt>0 && detail::timestamp(parsed.common.fetchedAt,fetchedAt) && locationAt<=fetchedAt)
+    parsed.locationAt=locationAt;
   const auto* counts=root.get("counts");
   if(!counts) return false;
   if(counts->type==detail::Json::Object) {

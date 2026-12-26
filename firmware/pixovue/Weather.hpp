@@ -21,9 +21,13 @@ struct WeatherCurrent {
   bool hasFeelsLike = false;
   bool hasPressure = false;
   bool hasPrecipitation = false;
+  bool hasHumidity = false, hasCode = false;
 };
 
 struct WeatherHour {
+  int64_t at = 0;
+  bool hasTemperature = false, hasPrecipitation = false, hasCode = false;
+  bool daylightKnown = false, daylight = false;
   char time[25]{};
   int16_t temperatureC = 0;
   uint8_t precipitationPct = 0;
@@ -43,6 +47,7 @@ struct WeatherDay {
   uint8_t precipitationPct = 0;
   int16_t maxWindMpsX10 = 0;
   bool hasMaxWind = false;
+  bool hasMin = false, hasMax = false, hasPrecipitation = false, hasCode = false;
 };
 
 struct WeatherJma {
@@ -56,11 +61,13 @@ struct WeatherJma {
 struct WeatherData {
   enum class Status : uint8_t { Ok, Partial, Unavailable } status = Status::Unavailable;
   char location[64]{};
+  char siteId[17]{};
   char observedAt[21]{};
   int64_t observedAtEpoch = 0;
   WeatherCurrent current{};
-  WeatherHour hourly[8]{};
-  WeatherDay daily[5]{};
+  WeatherHour hourly[12]{};
+  WeatherDay daily[7]{};
+  uint8_t version = 1;
   bool hasDetailedMetrics = false;
   WeatherJma jma{};
   uint8_t hourlyCount = 0;
@@ -68,7 +75,7 @@ struct WeatherData {
   bool hasLocation = false;
 };
 
-inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
+inline bool parseWeather(const char* json, size_t size, WeatherData& result, unsigned expectedVersion = 1) {
   using namespace tab5::detail;
   Json root;
   Parser parser(json, size);
@@ -78,52 +85,74 @@ inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
     return false;
 
   int64_t numberValue = 0;
-  if (!number(root.get("version"), numberValue) || numberValue != 1) return false;
+  if (expectedVersion < 1 || expectedVersion > 2 ||
+      !number(root.get("version"), numberValue) || numberValue != expectedVersion) return false;
+  const bool extended = expectedVersion == 2;
+  const size_t maxHours = extended ? 12 : 8, maxDays = extended ? 7 : 5;
+  auto field = [extended](const Json* item, int lo, int hi, auto& output, bool& available) {
+    if (!item) return false;
+    if (extended && item->type == Json::Null) { available = false; return true; }
+    int64_t v = 0;
+    if (!number(item, v) || v < lo || v > hi) return false;
+    output = v;
+    available = true;
+    return true;
+  };
   static const char* const statuses[] = {"ok", "partial", "unavailable"};
   WeatherData parsed;
+  parsed.version = expectedVersion;
   if (!parseEnum(root.get("status"), statuses, parsed.status)) return false;
 
   const Json* location = root.get("location");
   if (!location) return false;
   if (location->type == Json::Object) {
-    const char* observed;
-    int64_t epoch;
-    if (!exactKeys(*location, {"label", "observed_at"}) ||
-        !text(location->get("observed_at"), observed) || std::strlen(observed) >= sizeof(parsed.observedAt) ||
-        !timestamp(observed, epoch)) return false;
+    const char* observed = nullptr;
+    int64_t epoch = 0;
+    if (!exactKeys(*location, {"label", "observed_at"}) &&
+        !(extended && exactKeys(*location, {"label", "observed_at", "site_id"}))) return false;
+    if (const auto* site = location->get("site_id")) {
+      const char* id = nullptr;
+      if (!text(site,id) || std::strlen(id)!=16 || std::strspn(id,"0123456789abcdef")!=16) return false;
+      std::memcpy(parsed.siteId,id,17);
+    }
+    const bool timed = text(location->get("observed_at"), observed) &&
+        std::strlen(observed)<sizeof(parsed.observedAt) && timestamp(observed,epoch);
+    if (!extended && !timed) return false;
     const Json* label = location->get("label");
     if (label && label->type == Json::String)
       copyUtf8(parsed.location, sizeof(parsed.location), label->string.c_str());
     else if (!label || label->type != Json::Null) return false;
-    std::strncpy(parsed.observedAt, observed, sizeof(parsed.observedAt) - 1);
-    parsed.observedAtEpoch = epoch;
+    if (timed) {
+      std::strncpy(parsed.observedAt, observed, sizeof(parsed.observedAt) - 1);
+      parsed.observedAtEpoch = epoch;
+    }
     parsed.hasLocation = true;
   } else if (location->type != Json::Null) return false;
 
   const Json* current = root.get("current");
   if (!current) return false;
   if (current->type == Json::Object) {
-    int64_t temp, code, humidity;
+    auto& c = parsed.current;
     if (!exactKeys(*current, {"temperature_c", "weather_code", "humidity_pct"}) ||
-        !number(current->get("temperature_c"), temp) || temp < -100 || temp > 100 ||
-        !number(current->get("weather_code"), code) || code < 0 || code > 99 ||
-        !number(current->get("humidity_pct"), humidity) || humidity < 0 || humidity > 100)
-      return false;
-    parsed.current = {static_cast<int16_t>(temp), static_cast<int16_t>(code),
-                      static_cast<uint8_t>(humidity), true};
+        !field(current->get("temperature_c"), -100, 100, c.temperatureC, c.valid) ||
+        !field(current->get("weather_code"), 0, 99, c.weatherCode, c.hasCode) ||
+        !field(current->get("humidity_pct"), 0, 100, c.humidityPct, c.hasHumidity)) return false;
   } else if (current->type != Json::Null) return false;
 
   const Json* hourly = root.get("hourly");
-  if (!hourly || hourly->type != Json::Array || hourly->array.size() > 8) return false;
+  if (!hourly || hourly->type != Json::Array || hourly->array.size() > maxHours) return false;
   for (const Json& item : hourly->array) {
     const char* time;
-    int64_t temp, precipitation, code;
-    if (!exactKeys(item, {"time", "temperature_c", "precipitation_pct", "weather_code"}) ||
+    const bool shape = extended
+        ? exactKeys(item, {"time", "temperature_c", "precipitation_pct", "weather_code", "is_day"})
+        : exactKeys(item, {"time", "temperature_c", "precipitation_pct", "weather_code"});
+    auto& output = parsed.hourly[parsed.hourlyCount];
+    if (!shape ||
         !text(item.get("time"), time) || std::strlen(time) != 16 || time[4] != '-' || time[7] != '-' ||
         time[10] != 'T' || time[13] != ':' ||
-        !number(item.get("temperature_c"), temp) || temp < -100 || temp > 100 ||
-        !number(item.get("precipitation_pct"), precipitation) || precipitation < 0 || precipitation > 100 ||
-        !number(item.get("weather_code"), code) || code < 0 || code > 99) return false;
+        !field(item.get("temperature_c"), -100, 100, output.temperatureC, output.hasTemperature) ||
+        !field(item.get("precipitation_pct"), 0, 100, output.precipitationPct, output.hasPrecipitation) ||
+        !field(item.get("weather_code"), 0, 99, output.weatherCode, output.hasCode)) return false;
     char localDateText[11];
     std::memcpy(localDateText, time, 10);
     localDateText[10] = 0;
@@ -134,33 +163,40 @@ inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
       if (time[i] < '0' || time[i] > '9') return false;
     const int hour = (time[11] - '0') * 10 + time[12] - '0';
     const int minute = (time[14] - '0') * 10 + time[15] - '0';
-    if (hour > 23 || minute > 59) return false;
-    auto& output = parsed.hourly[parsed.hourlyCount++];
-    std::strncpy(output.time, time, sizeof(output.time) - 1);
-    output.temperatureC = static_cast<int16_t>(temp);
-    output.precipitationPct = static_cast<uint8_t>(precipitation);
-    output.weatherCode = static_cast<int16_t>(code);
+    if (hour > 23 || minute > 59 || (extended && minute != 0)) return false;
+    char local[21];
+    std::memcpy(local, time, 16);
+    std::memcpy(local+16, ":00Z", 5);
+    if (!timestamp(local, output.at)) return false;
+    output.at -= 9 * 3600;
+    if (extended) {
+      const Json* day = item.get("is_day");
+      if (!day || (day->type != Json::Null && day->type != Json::Bool)) return false;
+      output.daylightKnown = day->type == Json::Bool;
+      output.daylight = day->boolean;
+      if (parsed.hourlyCount && parsed.hourly[parsed.hourlyCount-1].at >= output.at) return false;
+    }
+    std::memcpy(output.time, time, 17);
+    ++parsed.hourlyCount;
   }
 
   const Json* daily = root.get("daily");
-  if (!daily || daily->type != Json::Array || daily->array.size() > 5) return false;
+  if (!daily || daily->type != Json::Array || daily->array.size() > maxDays) return false;
   for (const Json& item : daily->array) {
     const char* dateText;
     int32_t dateValue;
-    int64_t min, max, code, precipitation;
+    auto& output = parsed.daily[parsed.dailyCount];
     if (!exactKeys(item, {"date", "min_c", "max_c", "weather_code", "precipitation_pct"}) ||
         !text(item.get("date"), dateText) || !date(dateText, dateValue) ||
-        !number(item.get("min_c"), min) || min < -100 || min > 100 ||
-        !number(item.get("max_c"), max) || max < -100 || max > 100 || min > max ||
-        !number(item.get("weather_code"), code) || code < 0 || code > 99 ||
-        !number(item.get("precipitation_pct"), precipitation) || precipitation < 0 || precipitation > 100)
+        !field(item.get("min_c"), -100, 100, output.minC, output.hasMin) ||
+        !field(item.get("max_c"), -100, 100, output.maxC, output.hasMax) ||
+        (output.hasMin && output.hasMax && output.minC > output.maxC) ||
+        !field(item.get("weather_code"), 0, 99, output.weatherCode, output.hasCode) ||
+        !field(item.get("precipitation_pct"), 0, 100, output.precipitationPct, output.hasPrecipitation) ||
+        (extended && parsed.dailyCount && std::strcmp(parsed.daily[parsed.dailyCount-1].date, dateText) >= 0))
       return false;
-    auto& output = parsed.daily[parsed.dailyCount++];
-    std::strncpy(output.date, dateText, sizeof(output.date) - 1);
-    output.minC = static_cast<int16_t>(min);
-    output.maxC = static_cast<int16_t>(max);
-    output.weatherCode = static_cast<int16_t>(code);
-    output.precipitationPct = static_cast<uint8_t>(precipitation);
+    std::memcpy(output.date, dateText, sizeof(output.date));
+    ++parsed.dailyCount;
   }
 
   const Json* jma = root.get("jma");
@@ -180,7 +216,7 @@ inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
   } else if (jma->type != Json::Null) return false;
 
   if (parsed.status == WeatherData::Status::Ok &&
-      (!parsed.hasLocation || !parsed.current.valid || !parsed.dailyCount)) return false;
+      (!parsed.hasLocation || (!extended && !parsed.current.valid) || !parsed.dailyCount)) return false;
   if (parsed.status == WeatherData::Status::Unavailable &&
       (parsed.current.valid || parsed.hourlyCount || parsed.dailyCount)) return false;
   const Json* metrics = root.get("metrics");
@@ -210,13 +246,16 @@ inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
     } else if (metricCurrent->type != Json::Null) return false;
     const Json* metricHourly = metrics->get("hourly");
     const Json* metricDaily = metrics->get("daily");
-    if (!metricHourly || metricHourly->type != Json::Array || metricHourly->array.size() > 8 ||
-        !metricDaily || metricDaily->type != Json::Array || metricDaily->array.size() > 5) return false;
+    if (!metricHourly || metricHourly->type != Json::Array || metricHourly->array.size() > maxHours ||
+        !metricDaily || metricDaily->type != Json::Array || metricDaily->array.size() > maxDays) return false;
+    const char* previous = nullptr;
     for (const Json& item : metricHourly->array) {
       const char* timeText;
       int64_t humidity = 0, wind = 0;
       if (!exactKeys(item, {"time", "humidity_pct", "wind_mps_x10"}) ||
           !text(item.get("time"), timeText) || std::strlen(timeText) != 16) return false;
+      if (extended && previous && std::strcmp(previous,timeText) >= 0) return false;
+      previous = timeText;
       const Json* humidityValue = item.get("humidity_pct");
       const Json* windValue = item.get("wind_mps_x10");
       if (!humidityValue || !windValue ||
@@ -230,17 +269,21 @@ inline bool parseWeather(const char* json, size_t size, WeatherData& result) {
           hour.windMpsX10 = static_cast<int16_t>(wind);
           hour.hasHumidity = humidityValue->type != Json::Null;
           hour.hasWind = windValue->type != Json::Null;
-          hour.hasMetrics = matched = hour.hasHumidity || hour.hasWind;
+          hour.hasMetrics = hour.hasHumidity || hour.hasWind;
+          matched = extended || hour.hasMetrics;
           break;
         }
       }
       if (!matched) return false;
     }
+    previous = nullptr;
     for (const Json& item : metricDaily->array) {
       const char* dateText;
       int64_t wind = 0;
       if (!exactKeys(item, {"date", "max_wind_mps_x10"}) ||
           !text(item.get("date"), dateText) || std::strlen(dateText) != 10) return false;
+      if (extended && previous && std::strcmp(previous,dateText) >= 0) return false;
+      previous = dateText;
       const Json* windValue = item.get("max_wind_mps_x10");
       if (!windValue || (windValue->type != Json::Null &&
                          (!number(windValue, wind) || wind < 0 || wind > 2000))) return false;

@@ -11,6 +11,9 @@
 #include "SmoothFont.hpp"
 #include "UiControls.hpp"
 #include "HomeRender.hpp"
+#include "HomePrimary.hpp"
+#include "HomeFreshness.hpp"
+#include "HomeSeries.hpp"
 #include "render.hpp"
 #include <array>
 #include <cmath>
@@ -395,12 +398,13 @@ inline Color aqiColor(float value) {
 }
 struct ChartPoint { int64_t time=0; float value=0; bool valid=false; bool forecast=false; };
 inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,size_t count,int64_t now,
-                  float minimum,float maximum,Color color,bool logarithmic=false,int64_t maxGap=0) {
+                  float minimum,float maximum,Color color,bool logarithmic=false,int64_t maxGap=0,bool allowSingle=false) {
   if(maximum<=minimum) maximum=minimum+1;
   int64_t start=0,end=0;
   for(size_t i=0;i<count;++i) if(values[i].time>0) {if(!start||values[i].time<start)start=values[i].time;end=std::max(end,values[i].time);}
   const int x0=area.x+(logarithmic?100:70),x1=area.x+area.w-22,y0=area.y+18,y1=area.y+area.h-44;
-  if(!start||end<=start) {c.text(area.x+area.w/2,area.y+area.h/2,22,"系列データなし",p.ink,false,true);return;}
+  if(!start||(!allowSingle&&end<=start)) {c.text(area.x+area.w/2,area.y+area.h/2,22,"系列データなし",p.ink,false,true);return;}
+  if(end==start)end+=3600;
   const int ticks=!logarithmic&&minimum==0&&maximum==9?3:4;
   for(int i=0;i<=ticks;++i) {
     const float value=minimum+(maximum-minimum)*i/float(ticks);
@@ -432,76 +436,135 @@ inline void chart(Canvas& c,const Palette& p,Rect area,const ChartPoint* values,
   c.text(x0,y1+30,20,timeText(start),p.muted);
   c.text(x1,y1+30,20,timeText(end),p.muted,true);
 }
+inline bool airDataFresh(const scenedata::AirQuality& data,int64_t now) {
+  const auto& meta=data.meta;
+  return meta.available&&!meta.stale&&now>0&&meta.fetchedAt>0&&meta.fetchedAt<=now&&
+    now-meta.fetchedAt<=86400&&meta.expiresAt>0&&now<=meta.expiresAt;
+}
+inline scenedata::AirHour airCurrent(const scenedata::AirQuality& data,int64_t now) {
+  if (!airDataFresh(data,now)||home::locationExpired(now,data.locationAt))return {};
+  const int64_t hour=home::hourStart(now);
+  for(size_t i=0;i<data.count;++i)if(data.hourly[i].time==hour)return data.hourly[i];
+  if(data.validAt!=hour)return {};
+  return {data.validAt,data.aqiUs,data.pm25,data.pm10,data.aqiValid,data.pm25Valid,data.pm10Valid,
+          data.ozone,data.nitrogenDioxide,data.sulphurDioxide,data.carbonMonoxide,
+          data.ozoneValid,data.nitrogenDioxideValid,data.sulphurDioxideValid,data.carbonMonoxideValid};
+}
+inline float airMetric(const scenedata::AirHour& hour,int metric) {
+  return metric==1?hour.pm25:metric==2?hour.pm10:hour.aqiUs;
+}
+inline bool airMetricValid(const scenedata::AirHour& hour,int metric) {
+  return metric==1?hour.pm25Valid:metric==2?hour.pm10Valid:hour.aqiValid;
+}
+inline int airHomeMetric(const scenedata::AirQuality& data,int64_t now,int region) {
+  if(region<0||region>2||!airDataFresh(data,now)||home::locationExpired(now,data.locationAt))return -1;
+  if(airMetricValid(airCurrent(data,now),region))return region;
+  const auto start=home::hourStart(now);
+  for(size_t i=0;i<data.count;++i) {
+    const auto& hour=data.hourly[i];
+    if(hour.time>=start&&hour.time<start+home::daySeconds&&airMetricValid(hour,region))return region;
+  }
+  return -1;
+}
+inline uint64_t airRenderState(const scenedata::AirQuality& data,int64_t now) {
+  const auto place=home::locationFreshness(now,data.locationAt);
+  const uint64_t time=now>0?uint64_t(now/60):0;
+  const unsigned location=(place.expired?3:place.lastKnown?2:place.warning?1:0);
+  return (time<<3)|(location<<1)|unsigned(airDataFresh(data,now));
+}
+inline Color airHomeColor(float value) {
+  return rgb(value<=50?0xa8e2c4:value<=100?0xffe08b:value<=150?0xffd49e:
+             value<=200?0xffb8a9:value<=300?0xecc1ee:0xf9b7cc);
+}
+inline const char* airMissingReason(const scenedata::AirQuality& data,int64_t now,bool locationExpired) {
+  if(locationExpired)return "地点を再取得待ち";
+  if(now<=0)return "モデル時刻未確認";
+  if(data.meta.available&&!airDataFresh(data,now))return "大気質データが古いため未表示";
+  return "現在値未取得";
+}
 inline void air(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,bool dark) {
   const auto p=palette(dark);
   heading(c,p,"屋外大気質 / AIR QUALITY","Open-Meteo / CAMS global / モデル予報グリッド（約45 km）");
-  const bool available=s.meta.available&&s.meta.fetchedAt>0&&now>=s.meta.fetchedAt&&now-s.meta.fetchedAt<=86400;
-  const bool current=available&&s.validAt>0&&now>=s.validAt&&now-s.validAt<3600;
-  home::label(c,48,160,346,s.location[0]?s.location:"地域未確認",29,p.ink);
-  c.text(48,213,24,"現在のUS AQI",p.muted);
-  c.text(48,326,100,current&&s.aqiValid?number(s.aqiUs):"--",p.ink);
-  home::label(c,48,379,346,current&&s.aqiValid?aqiLabel(s.aqiUs):"現在値未取得",32,
-              current&&s.aqiValid?mix(aqiColor(s.aqiUs),p.ink,.5f):p.muted);
-  c.text(48,445,22,"予報対象 "+timeText(s.validAt),p.muted);
+  const auto place=home::locationFreshness(now,s.locationAt);
+  const bool available=airDataFresh(s,now)&&!place.expired;
+  const auto current=airCurrent(s,now);
+  home::label(c,48,160,350,home::locationTitle(s.location[0]?s.location:"地点未確認",place),29,p.ink);
+  c.text(48,213,24,"現在の米国 AQI",p.muted);
+  c.text(48,326,100,current.aqiValid?number(current.aqiUs):"--",p.ink);
+  home::label(c,48,379,346,current.aqiValid?aqiLabel(std::round(current.aqiUs)):airMissingReason(s,now,place.expired),32,
+              current.aqiValid?airHomeColor(std::round(current.aqiUs)):p.muted);
+  c.text(48,445,22,current.time?"モデル値 "+timeText(current.time):"モデル時刻未確認",p.muted);
   c.rect(410,130,2,330,p.grid);
   struct Pollutant {const char* label;float value;bool valid;};
-  const Pollutant entries[]={{"PM2.5",s.pm25,s.pm25Valid},{"PM10",s.pm10,s.pm10Valid},{"O3",s.ozone,s.ozoneValid},
-                             {"NO2",s.nitrogenDioxide,s.nitrogenDioxideValid},{"SO2",s.sulphurDioxide,s.sulphurDioxideValid},{"CO",s.carbonMonoxide,s.carbonMonoxideValid}};
+  const Pollutant entries[]={{"PM2.5",current.pm25,current.pm25Valid},{"PM10",current.pm10,current.pm10Valid},
+    {"オゾン",current.ozone,current.ozoneValid},{"NO2",current.nitrogenDioxide,current.nitrogenDioxideValid},
+    {"SO2",current.sulphurDioxide,current.sulphurDioxideValid},{"CO",current.carbonMonoxide,current.carbonMonoxideValid}};
   for(size_t i=0;i<std::size(entries);++i) {
     const int x=48+int(i)*200;
     if(i)c.rect(x-16,518,2,84,p.grid);
     c.text(x,542,24,entries[i].label,p.muted);
-    home::label(c,x,595,176,current&&entries[i].valid?number(entries[i].value,1):"--",39,
-                ui.metric==int(i)+1?p.accent:p.ink);
+    home::label(c,x,595,176,entries[i].valid?number(entries[i].value,1):"--",39,ui.metric==int(i)+1?p.accent:p.ink);
   }
-  const char* units=ui.metric==0?"US AQI":"ug/m3";
-  const char* label=ui.metric==0?"US AQI":ui.metric==1?"PM2.5":"PM10";
-  c.text(450,158,32,std::string(label)+(ui.metric?" / "+std::string(units):""),p.ink);
+  const char* label=ui.metric==0?"米国 AQI":ui.metric==1?"PM2.5 / ug/m3":"PM10 / ug/m3";
+  c.text(450,158,32,label,p.ink);
   c.text(1220,158,22,"実線 過去のモデル値 / 点線 予報",p.muted,true);
   std::array<ChartPoint,scenedata::kAirHours> series{};
-  float max=ui.metric==0?100:20;
+  float max=ui.metric==0?50:20;
   if(available) for(size_t i=0;i<s.count;++i) {
     const auto& hour=s.hourly[i];
-    series[i]={hour.time,ui.metric==0?hour.aqiUs:ui.metric==1?hour.pm25:hour.pm10,
-               ui.metric==0?hour.aqiValid:ui.metric==1?hour.pm25Valid:hour.pm10Valid,hour.time>now};
-    if(series[i].valid) max=std::max(max,series[i].value);
+    series[i]={hour.time,airMetric(hour,ui.metric),airMetricValid(hour,ui.metric),hour.time>now};
+    if(series[i].valid)max=std::max(max,series[i].value);
   }
-  chart(c,p,{430,180,812,291},series.data(),available?s.count:0,now,0,std::ceil(max/20)*20,p.accent);
+  chart(c,p,{430,180,812,291},series.data(),available?s.count:0,now,0,std::ceil(max/20)*20,p.accent,false,home::hourSeconds,true);
   c.rect(48,494,1176,2,p.grid);
-  c.text(48,641,22,"屋外モデル値 / ug/m3　日本の注意喚起基準とは別のUS AQI区分です。",p.muted);
-  c.text(48,678,21,available?(s.meta.stale||now-s.meta.fetchedAt>10800?"過去の取得値":"発表時刻 "+timeText(s.issuedAt)):"大気質データ未取得",p.accent);
+  c.text(48,641,22,"屋外モデル値 / ug/m3　日本の注意喚起基準とは別の米国AQI区分です。",p.muted);
+  c.text(48,678,21,place.status,p.accent);
   c.text(1220,678,21,"取得 "+timeText(s.meta.fetchedAt),p.muted,true);
-  constexpr const char* labels[]={"US AQI","PM2.5","PM10"};
+  constexpr const char* labels[]={"米国 AQI","PM2.5","PM10"};
   tabBar(c,p,labels,ui.metric);
 }
 inline bool touchAir(AirUi& ui,int x,int y) {const int tab=tabAt(x,y,3);if(tab<0)return false;ui.metric=tab;return true;}
-inline void airHome(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Blue,dark);const bool available=s.meta.available&&s.meta.fetchedAt>0&&now>=s.meta.fetchedAt&&now-s.meta.fetchedAt<=86400;
-  const bool current=available&&s.validAt>0&&now>=s.validAt&&now-s.validAt<3600;
-  (void)ui;
-  home::header(c,s.location[0]?s.location:"地域未確認","屋外大気質　米国 AQI");
-  const bool valid=current&&s.aqiValid;
-  home::metric(c,valid?number(s.aqiUs,0):"--","",64,370,570,218);
-  home::label(c,64,460,580,valid?aqiLabel(s.aqiUs):"現在値未取得",46,
-              valid?mix(aqiColor(s.aqiUs),home::ink,.5f):home::muted);
-  if(!available||s.count<2)home::label(c,64,504,550,"予報データ未取得",21);
-  // Decorative airflow ribbon. No time axis, sample points or forecast values.
-  for(int i=0;i<=24;++i) {
-    const float t=i/24.f;
-    const Color color=mix(home::info,home::normal,t);
-    Point last{};
-    for(int j=0;j<=72;++j) {
-      const float u=j/72.f;
-      const float curve=(1-u)*(1-u)*(1-u)*(260+136*t)+3*u*(1-u)*(1-u)*(472+90*t)
-          +3*u*u*(1-u)*(76+44*t)+u*u*u*(260+132*t);
-      const Point pt{587+j*8,int(curve+62*std::sin(u*6.283185f)*t)};
-      if(j)c.line(last,pt,mix(rgb(0x1f3853),color,.57f+.4f*std::sin(u*3.14159f)),1);
-      last=pt;
-    }
+inline void airHome(Canvas& c,const scenedata::AirQuality& s,const AirUi&,int64_t now,bool dark,bool notificationVisible=false){
+  home::background(c,home::Tone::Blue,dark);
+  const auto place=home::locationFreshness(now,s.locationAt);
+  const bool available=airDataFresh(s,now)&&!place.expired;
+  const auto current=airCurrent(s,now);
+  std::string subtitle="米国 AQI";
+  if(current.time)subtitle+=" / モデル値 "+timeText(current.time);
+  if(!place.status.empty())subtitle+=" / "+place.status;
+  home::label(c,64,87,750,"大気質　"+home::locationTitle(s.location[0]?s.location:"地点未確認",place),36,home::ink);
+  home::label(c,64,131,750,subtitle,24,place.warning?home::caution:home::muted);
+  const float aqi=std::round(current.aqiUs);
+  const Color color=current.aqiValid?airHomeColor(aqi):home::ink;
+  const int chartLeft=home::primary(c,current.aqiValid?number(aqi):"--","",370,218,640,color);
+  home::label(c,64,455,chartLeft-82,current.aqiValid?aqiLabel(aqi):airMissingReason(s,now,place.expired),38,
+              current.aqiValid?color:home::muted);
+
+  const auto start=home::hourStart(now);
+  const auto end=start+23*home::hourSeconds;
+  home::HourSeries series{};
+  if(available)for(size_t i=0;i<s.count;++i) {
+    const auto& hour=s.hourly[i];
+    if(hour.time>=start&&hour.time<=end)series.add(hour.time,hour.aqiUs,hour.aqiValid);
   }
-  home::divider(c);const char* labels[]={"PM2.5","PM10","O3"};const float values[]={s.pm25,s.pm10,s.ozone};const bool validity[]={s.pm25Valid,s.pm10Valid,s.ozoneValid};
-  for(int i=0;i<3;++i)home::column(c,i,3,labels[i],current&&validity[i]?number(values[i],1)+" ug/m3":"未確認");
-  home::footer(c,std::string(s.model[0]?s.model:"CAMS global")+" / "+(available?"取得 "+timeText(s.meta.fetchedAt):"データ未取得"),notificationVisible);
+  if(chartLeft<=home::right-190) {
+    const bool currentPoint=series.count>0&&series.points[0].time==start&&series.points[0].valid&&current.aqiValid;
+    const bool missing=home::hasMissingHours(series,start,end);
+    const char* title=!series.validCount?"AQIの予報":missing?"AQIの予報 / 欠測あり":"AQIの予報 / 24時間";
+    home::label(c,chartLeft,178,home::right-chartLeft,title,24,home::ink);
+    home::filledHourlyChart(c,chartLeft,series,start,end,home::aqiAxis(series),color,series.maximum,true,currentPoint);
+    if(currentPoint)
+      home::label(c,chartLeft+50,472,home::right-chartLeft-50,"先頭は現在のモデル値",19);
+  }
+
+  home::divider(c);
+  const char* labels[]={"PM2.5","PM10","オゾン"};
+  const float values[]={current.pm25,current.pm10,current.ozone};
+  const bool validity[]={current.pm25Valid,current.pm10Valid,current.ozoneValid};
+  for(int i=0;i<3;++i)home::column(c,i,3,labels[i],validity[i]?number(values[i],1):"--",
+                                   validity[i]?"ug/m3":"未取得");
+  home::footer(c,"Open-Meteo / CAMS Global / "+(s.meta.fetchedAt>0?"取得 "+timeText(s.meta.fetchedAt):"データ未取得"),
+               notificationVisible);
 }
 
 inline const char* kpKind(scenedata::KpKind kind) {

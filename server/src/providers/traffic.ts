@@ -291,10 +291,10 @@ export function normalizeNearbyIncidents(value: unknown, allowedRoads: readonly 
     truncated: sortedUnique.length > 20, ...summary };
 }
 
-export type TrafficArea = { bbox: [number, number, number, number] };
+type TrafficArea = { bbox: [number, number, number, number] };
 
 /** Derive a coarse bounding box in memory; the service and the device never receive the exact fix. */
-export async function fetchTrafficLocation(env: TrafficEnv, now: Date, fetcher: typeof fetch = fetch): Promise<TrafficArea | null> {
+export async function fetchTrafficLocation(env: TrafficEnv, now: Date, fetcher: typeof fetch = fetch): Promise<(TrafficArea & { observedAt: string }) | null> {
   try {
     const location = await readAuthorizedLocation(env, now, fetcher, 86400000);
     if (!location) return null;
@@ -304,7 +304,7 @@ export async function fetchTrafficLocation(env: TrafficEnv, now: Date, fetcher: 
     const halfLat = 30 / 111.195, halfLon = 30 / (111.195 * Math.cos(latitude * Math.PI / 180));
     const bbox: TrafficArea['bbox'] = [Math.max(japan.minLon, longitude-halfLon), Math.max(japan.minLat, latitude-halfLat),
       Math.min(japan.maxLon, longitude+halfLon), Math.min(japan.maxLat, latitude+halfLat)];
-    return bbox[0] < bbox[2] && bbox[1] < bbox[3] ? {bbox} : null;
+    return bbox[0] < bbox[2] && bbox[1] < bbox[3] ? {bbox, observedAt: location.observedAt} : null;
   } catch { return null; }
 }
 

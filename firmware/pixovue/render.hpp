@@ -1,4 +1,5 @@
 #pragma once
+#include "HomeFreshness.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -88,12 +89,16 @@ struct ForecastPoint {
   float high = 0, low = 0;
   bool valid = false;
   int weatherCode = -1;
+  std::string date{};
+  float precipitationPct = NAN, windSpeed = NAN;
 };
 struct HourPoint {
   std::string label;
   float temp = 0, rainPct = 0;
   bool valid = false;
   int weatherCode = -1;
+  int64_t validAt = 0;
+  bool daylightKnown = false, daylight = false;
 };
 struct TrafficRoadView {
   std::string name;
@@ -105,6 +110,14 @@ struct TrafficRoadView {
 struct Data {
   std::string time = "--:--", date, location, condition, observedAt;
   float temperature = 0, humidity = 0, indoorTemperature = 0;
+  int64_t nowEpoch = 0, weatherModelAt = 0, weatherFetchedAt = 0;
+  home::LocationFreshness weatherLocation{}, trafficLocation{};
+  bool weatherStale = false, weatherHumidityValid = false, indoorStale = false;
+  float weatherFeelsLike = NAN, weatherHumidity = NAN, weatherWindSpeed = NAN, weatherPressure = NAN;
+  float indoorOutdoorDelta = NAN;
+  home::ComparisonStatus indoorComparison = home::ComparisonStatus::NotConfirmed;
+  int weatherWindDirection = -1;
+  uint8_t weatherForecastDays = 5;
   double marketValue = 0, change = 0, marketChangePct = 0;
   bool marketChangeValid = false, marketAbsoluteChangeValid = false;
   bool costValid = false;
@@ -123,8 +136,9 @@ struct Data {
            trafficRoadTotal = 0;
   std::string trafficArea, trafficObserved;
   std::vector<TrafficRoadView> trafficRoads;
-  std::array<ForecastPoint, 5> forecast{};
+  std::array<ForecastPoint, 7> forecast{};
   std::array<HourPoint, 4> hours{};
+  std::array<HourPoint, 12> weatherHours{};
   std::array<float, 20> series{};
   size_t seriesCount = 0;
   std::array<float, 24> indoorSeries{};
@@ -136,6 +150,30 @@ struct Data {
   double journeyDistanceKm = 0;
   bool journeyDistanceValid = false;
 };
+inline std::string trafficLocationText(const Data& d,std::string text) {
+  const auto& location=d.trafficLocation;
+  const std::string_view current="現在地周辺";
+  std::string_view replacement=current;
+  if(location.lastKnown)replacement="最終確認地点周辺";
+  else if(!location.known)replacement="対象地点未確認";
+  if(replacement==current)return text;
+  size_t at=0;
+  while((at=text.find(current,at))!=std::string::npos) {
+    text.replace(at,current.size(),replacement);
+    at+=replacement.size();
+  }
+  return text;
+}
+inline std::string trafficAreaLabel(const Data& d) {
+  if(d.trafficLocation.expired)return "対象地点未確認";
+  if(d.trafficLocation.lastKnown) {
+    if(d.trafficArea.empty()||d.trafficArea=="現在地周辺")return "最終確認地点周辺";
+    return "最終確認地点周辺 "+d.trafficArea;
+  }
+  if(d.trafficOverviewValid&&d.trafficArea.empty())
+    return trafficLocationText(d,"現在地周辺");
+  return trafficLocationText(d,d.trafficArea);
+}
 inline Color rgb(uint32_t v) { return {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)}; }
 inline Color mix(Color a, Color b, float t) {
   return {uint8_t(a.r + (b.r - a.r) * t), uint8_t(a.g + (b.g - a.g) * t), uint8_t(a.b + (b.b - a.b) * t)};
@@ -344,9 +382,13 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
   const Color mint = rgb(0x73e2bf), amber = rgb(0xf1a76f), soft = rgb(0xb8c7d2);
   detailBackground(c,width,height,s,nightTheme);
   c.text(184, 64, 36, "交通情報", foreground);
-  if (!d.trafficArea.empty()) c.text(184, 86, 20, uitext::fitText(d.trafficArea, width-540, 20, 18, 0).value, secondary);
+  const auto area=trafficAreaLabel(d);
+  if (!area.empty()) c.text(184, 86, 20, uitext::fitText(area, width-540, 20, 18, 0).value,
+      d.trafficLocation.warning?amber:secondary);
+  if(!d.trafficLocation.status.empty())
+    c.text(184,111,19,d.trafficLocation.status,d.trafficLocation.warning?amber:secondary);
   if (!d.trafficObserved.empty()) c.text(width - m, 86, 20, d.trafficObserved, secondary, true);
-  if (d.trafficOverviewValid) {
+  if (d.trafficOverviewValid&&!d.trafficLocation.expired) {
     const int top = compact ? 140 : 150;
     if(!d.trafficRoads.empty()||d.traffic.empty())c.text(m, top, compact ? 20 : 30, "個別の交通事象", foreground);
     const bool split=!compact&&!d.traffic.empty()&&!d.trafficRoads.empty();
@@ -393,7 +435,7 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
       if(split)c.line({720,top-24},{720,bottom-35},edge,1);
       const int px=compact?12:25,step=px+(compact?6:12);
       const int maxLines=std::max(1,(bottom-noteY-12)/step);
-      const auto lines=uitext::wrapPixels(d.traffic,width-m-x,px,maxLines);
+      const auto lines=uitext::wrapPixels(trafficLocationText(d,d.traffic),width-m-x,px,maxLines);
       c.text(x,noteY,compact?14:30,"事象の詳細",amber);
       for(size_t i=0;i<lines.size();++i)c.text(x,noteY+(int(i)+1)*step,px,lines[i],foreground);
     } else if(limit==0) {
@@ -403,8 +445,9 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     }
   } else {
     c.rect(m, 162, 3, 150, mint);
-    const std::string fallback = d.traffic.empty() ? (d.trafficWait.empty() ?
-        "交通情報を取得できません。しばらくしてから再確認してください。" : d.trafficWait) : d.traffic;
+    const bool expired=d.trafficOverviewValid&&d.trafficLocation.expired;
+    const std::string fallback = expired ? "位置の再取得待ち" : d.traffic.empty() ? (d.trafficWait.empty() ?
+        "交通情報を取得できません。しばらくしてから再確認してください。" : d.trafficWait) : trafficLocationText(d,d.traffic);
     const int textY=221, textSize=26, lineStep=textSize+18;
     const int contentBottom=height-std::max(80,notificationVisible?60:52);
     const int maxLines=std::max(1,(contentBottom-textY-4)/lineStep);
@@ -416,21 +459,33 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
 inline Data fixtureData() {
   Data d;
   d.trusted = true;
-  d.time = "07:24";
+  d.time = "13:41";
   d.date = "12月20日　日曜日";
-  d.minuteOfDay = 444;
+  d.minuteOfDay = 13*60+41;
+  d.nowEpoch = 1797741660; // 2026-12-20 13:41 JST
+  d.weatherModelAt = d.nowEpoch-11*60;
+  d.weatherFetchedAt = d.nowEpoch-6*60;
+  d.weatherLocation = home::locationFreshness(d.nowEpoch,d.nowEpoch-8*60);
   d.location = "松戸市";
   d.condition = "晴れ時々曇り";
   d.weatherCode = 2;
   d.temperature = 14;
   d.weatherValid = true;
-  d.observedAt = "13:10 観測";
-  d.hours = {{{"14時", 14, 0, true, 2}, {"16時", 12, 10, true, 3}, {"18時", 10, 10, true, 61}, {"20時", 8, 20, true, 0}}};
-  d.forecast = {{{"今日", "晴れ", 14, 3, true, 1},
-                 {"月", "くもり", 12, 1, true, 3},
-                 {"火", "雨", 11, 2, true, 63},
-                 {"水", "弱い雪", 3, -4, true, 71},
-                 {"木", "雷雨", 15, 5, true, 95}}};
+  d.observedAt = "13:30 モデル値　13:35 取得";
+  d.weatherFeelsLike = 11;
+  d.weatherHumidity = 58;
+  d.weatherHumidityValid = true;
+  d.weatherWindSpeed = 3.2f;
+  d.weatherWindDirection = 0;
+  d.weatherPressure = 1018;
+  const auto nextHour=d.nowEpoch+19*60;
+  d.hours = {{{"14時", 14, 0, true, 2, nextHour}, {"15時", 13, 10, true, 3, nextHour+3600},
+              {"16時", 12, 10, true, 61, nextHour+2*3600}, {"17時", 11, 20, true, 0, nextHour+3*3600}}};
+  d.forecast = {{{"今日", "晴れ", 14, 3, true, 1, "2026-12-20", 50, 6.2f},
+                 {"月", "くもり", 12, 1, true, 3, "2026-12-21", 70},
+                 {"火", "雨", 11, 2, true, 63, "2026-12-22", 30},
+                 {"水", "弱い雪", 3, -4, true, 71, "2026-12-23", 10},
+                 {"木", "雷雨", 15, 5, true, 95, "2026-12-24", 10}}};
   d.marketValid = true;
   d.marketChangeValid = true;
   d.marketAbsoluteChangeValid = true;
@@ -443,8 +498,10 @@ inline Data fixtureData() {
   d.series = {154,   154.4, 154.1, 154.8, 154.6, 155,   154.9, 155.1, 155.3, 155.1,
               155.5, 155.7, 155.4, 155.7, 155.8, 156.1, 156,   156.2, 156.1, 156.42};
   d.indoorValid = true;
-  d.indoorSeriesCount = 7;
-  d.indoorSeries = {19.8f, 20.2f, 20.5f, 21.f, 21.7f, 22.f, 22.4f};
+  d.indoorSeriesCount = d.indoorSeries.size();
+  d.indoorSeries = {20.f, 19.9f, 19.8f, 19.9f, 20.2f, 20.2f, 20.5f, 20.6f, 20.7f, 20.6f, 20.8f, 20.9f,
+                    21.f, 21.2f, 21.2f, 21.5f, 21.5f, 21.6f, 21.8f, 22.f, 22.2f, 22.1f, 22.3f, 22.4f};
+  d.indoorObserved = "13:40 観測";
   d.humidityValid = true;
   d.indoorTemperature = 22.4f;
   d.humidity = 53;

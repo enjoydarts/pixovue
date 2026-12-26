@@ -189,6 +189,23 @@ int main() {
   assert(outside.weather.currentValid && outside.weather.current.temperatureValid && !outside.wbgtObserved.valueValid);
   assert(outside.weather.dailyUvMaxCount==1&&outside.weather.dailyUvMax[0].uvIndexMaxValid);
 
+  assert(outside.meta.version==1&&outside.locationAt==0&&!outside.location[0]);
+  outsideDoc["payload"]["version"]=2;
+  outsideDoc["payload"]["location"]["label"]="Synthetic locality";
+  outsideDoc["payload"]["location"]["observed_at"]=kAt;
+  outsideJson=json(outsideDoc);
+  assert(decode(reinterpret_cast<const uint8_t*>(outsideJson.data()),outsideJson.size(),kNow,outside));
+  assert(outside.meta.version==2&&outside.locationAt==kNow&&!std::strcmp(outside.location,"Synthetic locality"));
+  outsideDoc["payload"]["location"]["observed_at"]="2026-02-31T00:00:00Z";
+  outsideJson=json(outsideDoc);
+  assert(decode(reinterpret_cast<const uint8_t*>(outsideJson.data()),outsideJson.size(),kNow,outside)&&outside.locationAt==0);
+  outsideDoc["payload"]["location"].as<JsonObject>().remove("label");
+  outsideJson=json(outsideDoc);
+  assert(!decode(reinterpret_cast<const uint8_t*>(outsideJson.data()),outsideJson.size(),kNow,outside));
+  fuelDoc["payload"]["version"]=2;
+  fuelJson=json(fuelDoc);
+  assert(!decode(reinterpret_cast<const uint8_t*>(fuelJson.data()),fuelJson.size(),kNow,fuel));
+
   // Reject malformed schema, non-null invalid values, oversized UTF-8 and impossible dates.
   auto badDoc = costFixture(); badDoc["payload"]["cards"][0]["frequency"] = "annual"; auto badJson = json(badDoc);
   assert(!decode(reinterpret_cast<const uint8_t*>(badJson.data()), badJson.size(), kNow, cost));

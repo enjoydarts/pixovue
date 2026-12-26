@@ -50,3 +50,17 @@ test("accepts indoor history through six hours while excluding older, future and
     "2026-12-20T04:00:00Z", "2026-12-20T05:00:00Z",
   ]);
 });
+
+test('preserves each valid indoor field when the other is absent', async () => {
+  const now = new Date('2026-12-20T10:00:00Z');
+  const env = { VISTINK_AMBIENT_READ_TOKEN: 'reader' };
+  const at = '2026-12-20T09:58:00Z';
+  const temperature = await fetchIndoor(env, now, async () => Response.json({
+    observedAt: at, temperatureC: -10.5, history: [{ at }],
+  }));
+  assert.equal(temperature?.status, 'partial');
+  assert.deepEqual(temperature?.payload, { temperatureC: -10.5, humidityPct: null, history: [{ at, temperatureC: null }] });
+  const humidity = await fetchIndoor(env, now, async () => Response.json({ observedAt: at, humidityPct: 0 }));
+  assert.equal(humidity?.status, 'partial');
+  assert.deepEqual(humidity?.payload, { temperatureC: null, humidityPct: 0 });
+});

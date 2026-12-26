@@ -308,7 +308,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       row(c,420,"燃料品目",fuelNames[d.fuelProduct]);
       row(c,500,"生活物価","全国CPI・野菜卸売価格",80,1200,sub);
       row(c,580,"暑さ指数",enabledText(d.wbgtEnabled));
-      c.text(80,650,22,"自動／地域−／地域＋ボタンで切替。お気に入りは鉄道画面から追加。",sub);
+      row(c,660,"室内と天気の地点が同じ",enabledText(d.indoorWeatherSameSite));
     }
 }
 

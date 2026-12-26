@@ -202,6 +202,9 @@ struct Preview final : Canvas, aa::PixelWriter {
     return png_image_write_to_file(&image,path.c_str(),0,data.data(),0,nullptr)!=0;
   }
 };
+#if PIXOVUE_HOME_PREVIEW
+#include "home-observations-preview.hpp"
+#endif
 static std::string readFile(const std::string& path){std::ifstream stream(path,std::ios::binary);return {std::istreambuf_iterator<char>(stream),{}};}
 static std::vector<uint8_t> syntheticSatellitePng() {
   // A mathematical test pattern, never a captured satellite image.
@@ -1102,6 +1105,9 @@ int main(int argc,char**argv){
 
 #if PIXOVUE_GALLERY_PREVIEW
  if(argc==4&&std::string(argv[3])=="--gallery")return galleryScreenshots(argv[2])?0:4;
+#endif
+#if PIXOVUE_HOME_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--home-observations")return observations_preview::capture(argv[2])?0:4;
 #endif
  if(argc==4&&std::string(argv[3])=="--audit-classic")return auditClassicScreenshots(argv[2])?0:4;
  if(argc==4&&std::string(argv[3])=="--audit-health")return auditHealthScreenshots(argv[1],argv[2])?0:4;

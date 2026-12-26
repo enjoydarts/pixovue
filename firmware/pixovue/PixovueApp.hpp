@@ -19,6 +19,8 @@
 
 #include "AmbientData.hpp"
 #include "AmbientEndpoint.hpp"
+#include "HomeApi.hpp"
+#include "HomeSnapshot.hpp"
 #include "BatteryIndicator.hpp"
 #include "BoardTransport.hpp"
 #include "Chime.hpp"
@@ -83,19 +85,6 @@ inline std::string marketTimestamp(time_t epoch) {
   std::replace(date.begin(), date.end(), '-', '/');
   return date + " " + clockText(epoch);
 }
-inline std::string forecastDate(const char* date) {
-  int32_t numericDate = 0;
-  if (!tab5::detail::date(date, numericDate)) return date;
-  struct tm local{};
-  local.tm_year = numericDate / 10000 - 1900;
-  local.tm_mon = numericDate / 100 % 100 - 1;
-  local.tm_mday = numericDate % 100;
-  local.tm_hour = 12;
-  local.tm_isdst = -1;
-  mktime(&local);
-  constexpr const char* days[] = {"日", "月", "火", "水", "木", "金", "土"};
-  return std::to_string(local.tm_mon + 1) + "/" + std::to_string(local.tm_mday) + " " + days[local.tm_wday];
-}
 inline bool notExpired(int64_t observed, time_t now, int maxSeconds) {
   return observed > 0 && observed <= now && now - observed <= maxSeconds;
 }
@@ -108,7 +97,7 @@ struct FavoriteChart {
 };
 struct SharedData {
   miruba::WeatherData weather{};
-  int64_t weatherFetchedAt = 0;
+  ambient::Meta weatherMeta{};
   tab5::Board board{};
   tab5::TrafficSnapshot traffic{};
   tab5::TrafficIncidentSnapshot restrictions{};
@@ -320,6 +309,16 @@ class App {
     xSemaphoreGive(lock_);
   }
   daily_render::OutdoorUi dailyOutdoorUi_{};
+  // The displayed frame owns its tap destinations. A newer network snapshot
+  // cannot turn a visible humidity column into a WBGT button mid-gesture.
+  std::array<int,4> drawnHomeTargets_{{-1,-1,-1,-1}};
+  SceneId drawnHomeScene_ = SceneId::Night;
+  int64_t homeCheckedAt_ = 0;
+  uint64_t homeTimeKey_ = 0;
+  std::array<int,4> targetsAtDown_{{-1,-1,-1,-1}};
+  // Main task only. Copy under the publisher lock and format after release.
+  miruba::WeatherData weatherFrame_{};
+  ambient::Indoor indoorFrame_{};
   std::atomic<uint32_t> dailyQueryRevision_{1},dailyRailServerPage_{0};
   scenerender::EarthUi earthUi_{};
   scenerender::AirUi airUi_{};
@@ -380,6 +379,9 @@ class App {
   LogoCacheEntry infraLogos_[kInfraLogoCache]{};
   unsigned infraLogoDownloads_=0;
   std::atomic<uint32_t> ambientGeneration_{1}, ambientEnabledMask_{0};
+  std::atomic<uint32_t> homePermissionGeneration_{1};
+  bool saveSiteBinding_=false;
+  std::string legacySiteLocality_{};
   std::atomic<bool> ambientAuthBlocked_{false}, chimeFailed_{false};
   std::atomic<bool> chimeEnabled_{false};
   std::atomic<uint32_t> customWarningSamples_{0}, customWarningPlays_{0};
@@ -454,13 +456,21 @@ class App {
                                     miruba::transport::ContentMode contentMode = miruba::transport::ContentMode::Json,
                                     char* observedAt = nullptr, bool eewPriority = false,
                                     const std::atomic<bool>* cancelled = nullptr,
-                                    miruba::ConditionalFetch conditional = {}) {
+                                    miruba::ConditionalFetch conditional = {},
+                                    uint32_t homeGeneration = 0, uint32_t requiredMask = 0,
+                                    uint32_t permissionGeneration = 0) {
     if (!apiMutex_ || (!eewPriority && eewApiPriority_.load())) return {};
     if (otaBusy_.load()) return {};
     if (xSemaphoreTake(apiMutex_, pdMS_TO_TICKS(15000)) != pdTRUE) return {};
     if ((!eewPriority && eewApiPriority_.load()) || otaBusy_.load()) { xSemaphoreGive(apiMutex_); return {}; }
     apiRequestsInFlight_.fetch_add(1);
     if (otaBusy_.load()) {
+      apiRequestsInFlight_.fetch_sub(1);
+      xSemaphoreGive(apiMutex_);
+      return {};
+    }
+    if (requiredMask && (homeGeneration!=ambientGeneration_.load() || ambientAuthBlocked_.load() ||
+        permissionGeneration!=homePermissionGeneration_.load() || !(requiredMask & ambientEnabledMask_.load()))) {
       apiRequestsInFlight_.fetch_sub(1);
       xSemaphoreGive(apiMutex_);
       return {};
@@ -1005,13 +1015,28 @@ class App {
     uint32_t mask = 0;
     for (const auto& e : settings_.rotation)
       if (e.enabled && (e.id!=SceneId::Gallery||settings_.gallery.enabled)) mask |= 1u << static_cast<unsigned>(e.id);
-    ambientEnabledMask_ = mask;
+    if (!settings_.daily.indoorWeatherSameSite) legacySiteLocality_.clear();
+    const uint32_t priorMask = ambientEnabledMask_.exchange(mask);
+    constexpr uint32_t locationMask = home::weatherMask | (1u<<static_cast<unsigned>(SceneId::OutdoorConditions)) |
+        (1u<<static_cast<unsigned>(SceneId::Traffic)) | (1u<<static_cast<unsigned>(SceneId::AirQuality)) |
+        (1u<<static_cast<unsigned>(SceneId::Indoor));
+    if ((priorMask ^ mask) & locationMask) ++homePermissionGeneration_;
     trafficEnabled_ = enabled(SceneId::Traffic);
     chimeEnabled_ = settings_.chime.enabled;
     weatherAlertsEnabled_ = settings_.disaster.weatherAlertsEnabled;
     alertNightPolling_ = settings_.disaster.alertNightPolling;
     eewEnabled_ = settings_.disaster.eewEnabled;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    if ((priorMask & ~mask) & (1u<<static_cast<unsigned>(SceneId::Traffic))) clearNearbyLocked();
+    if ((priorMask & ~mask) & (1u<<static_cast<unsigned>(SceneId::Indoor))) shared_.indoor = ambient::Indoor{};
+    if ((priorMask & home::weatherMask) && !(mask & home::weatherMask)) {
+      shared_.weatherMeta = {};
+      shared_.weather.~WeatherData();
+      new (&shared_.weather) miruba::WeatherData{};
+      ++shared_.revision;
+    }
+    if (!(mask & (1u << static_cast<unsigned>(SceneId::AirQuality)))) airQualityPublished_.reset();
+    if (!(mask & (1u << static_cast<unsigned>(SceneId::OutdoorConditions)))) outdoorPublished_.reset();
     spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;
     if (!(mask & (1u << static_cast<unsigned>(SceneId::Gallery)))) {
       galleryImage_ = {};
@@ -1091,31 +1116,32 @@ class App {
     xSemaphoreGive(lock_);
     return accepted;
   }
-  bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask) {
+  bool publishWeather(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, unsigned version, uint32_t permission) {
     ambient::Weather candidate{};
-    if (!ambient::decode(body, length, time(nullptr), candidate)) return false;
+    if (!ambient::decodeWeather(body, length, time(nullptr), candidate, version)) return false;
     xSemaphoreTake(lock_, portMAX_DELAY);
-    if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & mask)) {
+    if (ambientGeneration_.load() == generation && permission == homePermissionGeneration_.load() && (ambientEnabledMask_.load() & mask)) {
       shared_.weather = candidate.data;
-      shared_.weatherFetchedAt = candidate.meta.available ? candidate.meta.fetchedAt : 0;
+      shared_.weatherMeta = candidate.meta;
       ++shared_.revision;
     }
     xSemaphoreGive(lock_);
-    return candidate.meta.available && !candidate.meta.stale;
+    // A valid "unavailable" envelope may indicate revoked consent. Keep the
+    // ordinary refresh interval instead of retrying a denial as a transport error.
+    return true;
   }
-  bool decodeNearbyTraffic(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, uint32_t& interval) {
+  bool decodeNearbyTraffic(const uint8_t* body, size_t length, uint32_t generation, uint32_t mask, uint32_t& interval, unsigned version, uint32_t permission) {
     auto* storage = heap_caps_malloc(sizeof(tab5::TrafficIncidentSnapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!storage) return false;
     auto& data = *new (storage) tab5::TrafficIncidentSnapshot{};
     const auto now = time(nullptr);
-    const bool decoded = tab5::decodeTrafficIncidents(reinterpret_cast<const char*>(body), length, data, true) &&
-        traffic::displayableNearby(data, now);
+    const bool decoded = tab5::decodeTrafficIncidents(reinterpret_cast<const char*>(body), length, data, true, version);
     if (decoded) {
       int64_t next = 0;
       if (tab5::detail::timestamp(data.common.nextFetchAt, next) && next > now && next - now < 86400)
         interval = std::max<uint32_t>(interval, static_cast<uint32_t>(next - now) * 1000u);
       xSemaphoreTake(lock_, portMAX_DELAY);
-      if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & mask)) {
+      if (ambientGeneration_.load() == generation && permission == homePermissionGeneration_.load() && (ambientEnabledMask_.load() & mask)) {
         shared_.restrictions = data;
         ++shared_.revision;
       }
@@ -1358,14 +1384,15 @@ class App {
     }
   }
   template <typename T>
-  bool decodeAmbient(const uint8_t* body, size_t length, T SharedData::* field, uint32_t generation, uint32_t bit) {
+  bool decodeAmbient(const uint8_t* body, size_t length, T SharedData::* field, uint32_t generation, uint32_t bit, uint32_t permission=0) {
     auto* storage = heap_caps_malloc(sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!storage) return false;
     auto& value = *new (storage) T{};
     const bool decoded = ambient::decode(body, length, time(nullptr), value);
     if (decoded) {
       xSemaphoreTake(lock_, portMAX_DELAY);
-      if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit)) {
+      if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
+          (!permission || permission==homePermissionGeneration_.load())) {
         shared_.*field = value;
         ++shared_.revision;
       }
@@ -1377,15 +1404,18 @@ class App {
   }
   template <typename T>
   bool decodeScene(const uint8_t* body, size_t length, std::shared_ptr<const T> App::* field,
-                   uint32_t generation, uint32_t bit) {
+                   uint32_t generation, uint32_t bit, uint32_t permission=0) {
     auto value = disasterStorage<T>();
     const time_t now = time(nullptr);
     if (!value || now <= 0 || !scenedata::decode(body, length, static_cast<int64_t>(now), *value)) return false;
     xSemaphoreTake(lock_, portMAX_DELAY);
     const auto& prior = this->*field;
-    const bool preserveGoodData = !value->meta.available && prior && prior->meta.available;
-    if (!preserveGoodData && ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
-        (!prior || value->meta.fetchedAt >= prior->meta.fetchedAt)) {
+    // A valid unavailable response can mean location use was revoked.
+    constexpr bool scoped = std::is_same_v<T,scenedata::AirQuality>;
+    const bool preserveGoodData = !scoped && !value->meta.available && prior && prior->meta.available;
+    if ((!scoped || permission==homePermissionGeneration_.load()) &&
+        !preserveGoodData && ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
+        (scoped || !prior || value->meta.fetchedAt >= prior->meta.fetchedAt)) {
       this->*field = value;
       ++monitorSceneRevision_;
       ++shared_.revision;
@@ -1394,17 +1424,22 @@ class App {
     return true;
   }
   template <typename T>
-  bool decodeDaily(const uint8_t* body,size_t length,std::shared_ptr<const T> App::* field,uint32_t generation,uint32_t bit,uint32_t queryRevision){
+  bool decodeDaily(const uint8_t* body,size_t length,std::shared_ptr<const T> App::* field,uint32_t generation,uint32_t bit,uint32_t queryRevision,unsigned version=1,uint32_t permission=0){
     if(length>30000)return false;
     auto value=disasterStorage<T>();const int64_t now=time(nullptr);
     if(!value||now<=0||!dailydata::decode(body,length,now,*value))return false;
+    if constexpr (std::is_same_v<T,dailydata::OutdoorConditions>) {
+      if (value->meta.version && value->meta.version != version) return false;
+    }
     xSemaphoreTake(lock_,portMAX_DELAY);
     const auto& prior=this->*field;
     const bool wasUsable=prior&&prior->meta.status!=dailydata::Status::Unavailable&&prior->meta.fetchedAt;
     const bool nextUsable=value->meta.status!=dailydata::Status::Unavailable&&value->meta.fetchedAt;
-    const bool keepPrior=wasUsable&&!nextUsable;
-    if(!keepPrior&&ambientGeneration_.load()==generation&&dailyQueryRevision_.load()==queryRevision&&(ambientEnabledMask_.load()&bit)&&
-       (!prior||value->meta.fetchedAt>=prior->meta.fetchedAt)){
+    constexpr bool scoped = std::is_same_v<T,dailydata::OutdoorConditions>;
+    const bool keepPrior=!scoped&&wasUsable&&!nextUsable;
+    if((!scoped || permission==homePermissionGeneration_.load()) &&
+       !keepPrior&&ambientGeneration_.load()==generation&&dailyQueryRevision_.load()==queryRevision&&(ambientEnabledMask_.load()&bit)&&
+       (scoped||!prior||value->meta.fetchedAt>=prior->meta.fetchedAt)){
       this->*field=value;++monitorSceneRevision_;++shared_.revision;
     }
     xSemaphoreGive(lock_);return true;
@@ -1922,7 +1957,7 @@ class App {
     constexpr uint32_t masks[] = {1u << static_cast<unsigned>(SceneId::Indoor), 1u << static_cast<unsigned>(SceneId::News),
                                   1u << static_cast<unsigned>(SceneId::Journey), 1u << static_cast<unsigned>(SceneId::Astronomy),
                                   1u << static_cast<unsigned>(SceneId::Cost),
-                                  (1u << static_cast<unsigned>(SceneId::Weather)) | (1u << static_cast<unsigned>(SceneId::Forecast)),
+                                  home::weatherMask,
                                   1u << static_cast<unsigned>(SceneId::Traffic),
                                   (1u << static_cast<unsigned>(SceneId::Earth)) | (1u << static_cast<unsigned>(SceneId::Satellite)),
                                   1u << static_cast<unsigned>(SceneId::AirQuality),
@@ -1940,9 +1975,12 @@ class App {
                                     "/v1/pixovue/scenes/outdoor_conditions"};
     constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
                                       1800000, 1800000, 300000, 900000,
-                                      600000, 86400000, 86400000, 1800000};
+                                      600000, 86400000, 1800000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
-    constexpr unsigned trafficIndex = 6;
+    constexpr unsigned weatherIndex = 5, trafficIndex = 6, outdoorIndex = 13;
+    static_assert(std::size(paths)==count && std::size(intervals)==count);
+    static_assert(intervals[outdoorIndex]==intervals[weatherIndex] && intervals[trafficIndex]==1800000);
+    std::array<home::ApiRoute,3> homeRoutes{};
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
     uint32_t lastDailyQueryRevision=0;
     uint32_t earthImageAt = 0, earthImageFailures = 0;
@@ -1965,6 +2003,7 @@ class App {
         endpoint = ambientEndpoint_;
         generation = ambientGeneration_;
         lastDailyQueryRevision=dailyQueryRevision_.load();
+        homeRoutes = {};
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         spaceAlertsPublished_.reset();++spaceAlertsRevision_;
         xSemaphoreGive(lock_);
@@ -2036,15 +2075,44 @@ class App {
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           acquired=true;
           char requestPath[1024]{};const char* path=paths[i];if(i>=10){if(!dailyRequestPath(i-10,requestPath,sizeof(requestPath)))continue;path=requestPath;}
-          auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000);
-          if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
+          auto* route = i==weatherIndex ? &homeRoutes[0] : i==trafficIndex ? &homeRoutes[1] :
+                        i==outdoorIndex ? &homeRoutes[2] : nullptr;
+          const bool useV2 = route && route->useV2(now);
+          if(useV2) path = i==weatherIndex ? "/v2/pixovue/scenes/weather" :
+                           i==trafficIndex ? "/v2/pixovue/traffic/nearby" : "/v2/pixovue/scenes/outdoor_conditions";
+          const auto permission = homePermissionGeneration_.load();
+          const bool homeSource = route || i==0 || i==8;
+          if(generation!=ambientGeneration_.load() || !(ambientEnabledMask_.load()&bit)) break;
+          auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000,
+              route ? miruba::transport::ContentMode::HomeJson : miruba::transport::ContentMode::Json,
+              nullptr,false,nullptr,{},generation,homeSource ? bit : 0,permission);
+          if(generation!=ambientGeneration_.load() || !(ambientEnabledMask_.load()&bit) ||
+             (homeSource && permission!=homePermissionGeneration_.load())) break;
+          if (i==trafficIndex && home::locationUnavailable(result.status,
+              {reinterpret_cast<const char*>(body),result.length})) {
+            xSemaphoreTake(lock_,portMAX_DELAY);
+            if (generation==ambientGeneration_ && permission==homePermissionGeneration_) clearNearbyLocked();
+            xSemaphoreGive(lock_);
+          }
+          if(useV2 && route->observe(result.status,result.error==miruba::FetchError::None,
+                                     {reinterpret_cast<const char*>(body),result.length},now)) {
+            // Yield to the emergency queues before making the one legacy request.
+            next[i] = millis();
+            break;
+          }
+          if (result.status == 401 || result.status == 403) {
+            ambientAuthBlocked_ = true;
+            xSemaphoreTake(lock_,portMAX_DELAY);
+            if (generation==ambientGeneration_) clearHomeSourcesLocked();
+            xSemaphoreGive(lock_);
+          }
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
           uint32_t interval = intervals[i];
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
             switch (i) {
-              case 0: ok = decodeAmbient(body, result.length, &SharedData::indoor, generation, bit); break;
+              case 0: ok = decodeAmbient(body, result.length, &SharedData::indoor, generation, bit, permission); break;
               case 1: ok = decodeAmbient(body, result.length, &SharedData::news, generation, bit); break;
               case 2:
                 ok = decodeAmbient(body, result.length, &SharedData::journey, generation, bit);
@@ -2052,15 +2120,15 @@ class App {
                 break;
               case 3: ok = decodeAmbient(body, result.length, &SharedData::astronomy, generation, bit); break;
               case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
-              case 5: ok = publishWeather(body, result.length, generation, bit); break;
-              case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval); break;
+              case 5: ok = publishWeather(body, result.length, generation, bit, useV2 ? 2 : 1,permission); break;
+              case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval, useV2 ? 2 : 1,permission); break;
               case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); if(ok)earthImageAt=millis(); break;
-              case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit); break;
+              case 8: ok = decodeScene(body, result.length, &App::airQualityPublished_, generation, bit, permission); break;
               case 9: ok = decodeScene(body, result.length, &App::spaceWeatherPublished_, generation, bit); break;
               case 10: ok = decodeDaily(body,result.length,&App::railwayPublished_,generation,bit,queryRevision); break;
               case 11: ok = decodeDaily(body,result.length,&App::fuelPricesPublished_,generation,bit,queryRevision); break;
               case 12: ok = decodeDaily(body,result.length,&App::costOfLivingPublished_,generation,bit,queryRevision); break;
-              case 13: ok = decodeDaily(body,result.length,&App::outdoorPublished_,generation,bit,queryRevision); break;
+              case 13: ok = decodeDaily(body,result.length,&App::outdoorPublished_,generation,bit,queryRevision,useV2 ? 2 : 1,permission); break;
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
@@ -2695,18 +2763,37 @@ class App {
       vTaskDelay(pdMS_TO_TICKS(500));
     }
   }
-  void applyAmbientEndpoint(const AmbientEndpoint& candidate) {
-    xSemaphoreTake(lock_, portMAX_DELAY);
-    ambientEndpoint_ = candidate;
-    shared_.weather = {};
-    shared_.weatherFetchedAt = 0;
+  void clearNearbyLocked() {
     shared_.restrictions.~TrafficIncidentSnapshot();
     new (&shared_.restrictions) tab5::TrafficIncidentSnapshot{};
+    ++shared_.revision;
+  }
+  void clearHomeSourcesLocked() {
+    shared_.weather.~WeatherData();
+    new (&shared_.weather) miruba::WeatherData{};
+    shared_.weatherMeta = {};
+    airQualityPublished_.reset();
+    outdoorPublished_.reset();
+    ++monitorSceneRevision_;
+    clearNearbyLocked();
     shared_.traffic.~TrafficSnapshot();
     new (&shared_.traffic) tab5::TrafficSnapshot{};
     trafficIncidentsHttp_ = 0;
     trafficRateLimited_ = false; trafficRetryDeadlineMs_ = 0;
     shared_.indoor = ambient::Indoor{};
+  }
+  void applyAmbientEndpoint(const AmbientEndpoint& candidate) {
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    const bool changed = ambientEndpoint_.configured() &&
+        (std::strcmp(ambientEndpoint_.origin,candidate.origin) || std::strcmp(ambientEndpoint_.token,candidate.token));
+    if (changed) {
+      legacySiteLocality_.clear();
+      settings_.daily.indoorWeatherSameSite = draft_.daily.indoorWeatherSameSite = false;
+      settings_.daily.indoorSiteId[0] = draft_.daily.indoorSiteId[0] = 0;
+      saveSiteBinding_ = true;
+    }
+    ambientEndpoint_ = candidate;
+    clearHomeSourcesLocked();
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
     lastNewsId_[0] = 0;
@@ -3330,10 +3417,11 @@ class App {
     controller_.setInfraPageCount(1+(infraPublished_&&!expired?infra::incidentCount(*infraPublished_):0));
     const auto& weather = shared_.weather;
     const auto& board = shared_.board;
-    available_[1] = weather.current.valid && notExpired(shared_.weatherFetchedAt, now, 10800);
+    const bool weatherUsable=home::usableWeather(weather,shared_.weatherMeta,now);
+    available_[1] = weatherUsable && (weather.current.valid || weather.hourlyCount || weather.current.hasHumidity);
     const auto date = localDate(now);
     for (unsigned i = 0; i < weather.dailyCount; ++i)
-      if (date <= weather.daily[i].date && notExpired(shared_.weatherFetchedAt, now, 10800))
+      if (date <= weather.daily[i].date && weatherUsable && !shared_.weatherMeta.stale && now<=shared_.weatherMeta.expiresAt)
         available_[2] = true;
     for (unsigned i = 0; i < board.quoteCount; ++i)
       if (board.quotes[i].hasPrice && board.quotes[i].hasFetchedAt && board.quotes[i].fetchedAt <= now)
@@ -3395,17 +3483,13 @@ class App {
       return hash ? hash : 1u;
     };
     const size_t weatherId = static_cast<size_t>(enabled(SceneId::Weather)?SceneId::Weather:SceneId::Forecast);
-    if (config.precipitation && available_[weatherId] && notExpired(shared_.weatherFetchedAt,now,3600)) {
+    if (config.precipitation && available_[weatherId] && !shared_.weatherMeta.stale &&
+        now<=shared_.weatherMeta.expiresAt && notExpired(shared_.weatherMeta.fetchedAt,now,3600)) {
       unsigned qualifying = 0;
       uint32_t evidence = 0;
       for (unsigned i = 0; i < shared_.weather.hourlyCount; ++i) {
         const auto& hour = shared_.weather.hourly[i];
-        int64_t forecastAt = 0;
-        char utcAssumed[21]{};
-        if(std::strlen(hour.time)!=16)continue;
-        snprintf(utcAssumed,sizeof utcAssumed,"%.16s:00Z",hour.time);
-        if (hour.precipitationPct >= 70 && ambient::isoEpoch(utcAssumed, forecastAt) &&
-            (forecastAt-=9*3600) >= now && forecastAt <= now + 3600) {
+        if (hour.hasPrecipitation && hour.precipitationPct >= 70 && hour.at >= now && hour.at <= now + 3600) {
           ++qualifying;
           evidence ^= revision(hour.time) ^ hour.precipitationPct;
         }
@@ -3577,33 +3661,15 @@ class App {
     return d;
 #endif
     xSemaphoreTake(lock_, portMAX_DELAY);
-    const auto& w = shared_.weather;
     const auto& b = shared_.board;
     const auto& tr = shared_.traffic;
-    d.location = w.location;
-    d.weatherValid = available_[1];
-    d.temperature = w.current.temperatureC;
-    d.weatherCode = w.current.weatherCode;
-    d.condition = weatherLabel(d.weatherCode);
-    d.observedAt = "Open-Meteo  " + clockText(shared_.weatherFetchedAt) +
-        (now - shared_.weatherFetchedAt > 5400 ? " 旧データ" : " 取得");
-    const std::string date = localDate(now), hour = clockText(now);
-    const bool weatherFresh = notExpired(shared_.weatherFetchedAt, now, 10800);
-    unsigned slot = 0;
-    for (unsigned i = 0; weatherFresh && i < w.hourlyCount && slot < d.hours.size(); ++i) {
-      const auto& h = w.hourly[i];
-      std::string local = h.time;
-      if (local >= date + "T" + hour) {
-        d.hours[slot++] = {local.substr(11, 5), float(h.temperatureC), float(h.precipitationPct), true, h.weatherCode};
-      }
-    }
-    slot = 0;
-    for (unsigned i = 0; weatherFresh && i < w.dailyCount && slot < d.forecast.size(); ++i) {
-      const auto& day = w.daily[i];
-      if (date <= day.date)
-        d.forecast[slot++] = {forecastDate(day.date), weatherLabel(day.weatherCode), float(day.maxC),
-                              float(day.minC), true, day.weatherCode};
-    }
+    const auto scene = controller_.scene();
+    const bool weatherFrame = scene == SceneId::Weather || scene == SceneId::Clock ||
+                              scene == SceneId::Forecast || scene == SceneId::Indoor;
+    const bool weatherAllowed = !ambientAuthBlocked_ && (ambientEnabledMask_.load() & home::weatherMask);
+    const auto weatherMeta = shared_.weatherMeta;
+    if (weatherFrame) weatherFrame_ = shared_.weather;
+    if (scene == SceneId::Indoor) indoorFrame_ = shared_.indoor;
     const unsigned markets = b.quoteCount + shared_.favorites.count;
     const unsigned selected = markets ? std::max(0, marketIndex_) % markets : 0;
     if (available_[3] && selected >= b.quoteCount && selected < markets) {
@@ -3637,25 +3703,6 @@ class App {
       const unsigned start = q.seriesCount > 20 ? q.seriesCount - 20 : 0;
       for (unsigned i = start; i < q.seriesCount; ++i)
         d.series[d.seriesCount++] = q.series[i].close / 10000.f;
-    }
-    if (available_[4]) {
-      const auto& indoor = shared_.indoor;
-      d.indoorValid = indoor.temperatureValid;
-      d.humidityValid = indoor.humidityValid;
-      d.indoorTemperature = indoor.temperatureC;
-      d.humidity = indoor.humidityPct;
-      d.indoorObserved = clockText(indoor.meta.observedAt) + (now - indoor.meta.observedAt >= 900 ? " 旧データ" : " 観測");
-      d.indoorSeries.fill(NAN);
-      const int64_t start = now - 6 * 3600;
-      size_t samples = 0;
-      for (size_t i = 0; i < indoor.historyCount; ++i) {
-        const auto& point = indoor.history[i];
-        if (!point.temperatureValid || point.at < start || point.at > now) continue;
-        const auto bucket = std::min(d.indoorSeries.size() - 1, static_cast<size_t>((point.at - start) / 900));
-        if (!std::isfinite(d.indoorSeries[bucket])) ++samples;
-        d.indoorSeries[bucket] = point.temperatureC;
-      }
-      d.indoorSeriesCount = samples >= 2 ? d.indoorSeries.size() : 0;
     }
     if (available_[5] && controller_.scene() == SceneId::News) {
       if (!currentNews(now)) selectNewsLocked(now);
@@ -3706,7 +3753,7 @@ class App {
       d.costMonth = cost.month;
       d.costObserved = clockText(cost.meta.observedAt) + (cost.meta.stale || now >= cost.meta.expiresAt ? " 旧データ" : " 更新");
     }
-    if (available_[7]) {
+    if (available_[7] && !ambientAuthBlocked_) {
       d.trafficAttribution = tr.attribution;
       const auto restriction = traffic::findRestriction(shared_.restrictions, tr, now);
       if (restriction) {
@@ -3717,6 +3764,7 @@ class App {
       }
       if (traffic::displayableNearby(shared_.restrictions, now)) {
         const auto& nearby = shared_.restrictions;
+        d.trafficLocation = home::locationFreshness(trusted_ ? now : 0, nearby.locationAt);
         d.trafficAttribution = nearby.common.attribution;
         d.trafficOverviewValid = true;
         d.trafficArea = nearby.areaName[0] ? nearby.areaName : "現在地周辺";
@@ -3795,6 +3843,23 @@ class App {
       }
     }
     xSemaphoreGive(lock_);
+    const auto epoch = trusted_ ? now : 0;
+    if (weatherFrame) home::populateWeather(d,weatherFrame_,weatherMeta,epoch,weatherAllowed);
+    if (scene == SceneId::Indoor && available_[4]) {
+      home::populateIndoor(d,indoorFrame_,epoch,weatherFrame_.observedAtEpoch,
+                           home::confirmedSite(settings_.daily,weatherFrame_,legacySiteLocality_),weatherAllowed,
+                           settings_.daily.indoorWeatherSameSite);
+      if (std::isfinite(d.indoorOutdoorDelta) && weatherFrame_.version==1 && legacySiteLocality_.empty())
+        legacySiteLocality_=weatherFrame_.location;
+      if (std::isfinite(d.indoorOutdoorDelta) && weatherFrame_.siteId[0] &&
+          !settings_.daily.indoorSiteId[0] && !settingsOpen_) {
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        std::memcpy(settings_.daily.indoorSiteId,weatherFrame_.siteId,sizeof(weatherFrame_.siteId));
+        xSemaphoreGive(lock_);
+        legacySiteLocality_.clear();
+        saveSiteBinding_=true;
+      }
+    }
     return d;
   }
   void changeMarket() {
@@ -3985,6 +4050,10 @@ class App {
       else if(y<465)d.fuelProduct=(d.fuelProduct+1)%4;
       else if(y<545)editNotice_="全国生活物価データは未提供です";
       else if(y<625)d.wbgtEnabled=!d.wbgtEnabled;
+      else if(y<690&&x>=80&&x<1200) {
+        d.indoorWeatherSameSite=!d.indoorWeatherSameSite;
+        d.indoorSiteId[0]=0;
+      }
       return;}
     if(settingsPage_==13){
       const auto action=settings_navigation::gallerySettingActionAt(x,y);
@@ -4358,6 +4427,36 @@ class App {
   int themePhase(int minute) const {
     return minute < 360 || minute >= 1200 ? 3 : minute < 600 ? 0 : minute < 1020 ? 1 : 2;
   }
+  uint64_t homeRenderTime(SceneId scene, int64_t now) {
+    // Check exact expiry boundaries without allocating a display snapshot each second.
+    std::shared_ptr<const scenedata::AirQuality> air;
+    std::shared_ptr<const dailydata::OutdoorConditions> outdoor;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    uint64_t key=0;
+    if (scene==SceneId::AirQuality) air=airQualityPublished_;
+    else if (scene==SceneId::OutdoorConditions) outdoor=outdoorPublished_;
+    else if (scene==SceneId::Traffic) {
+      key=(home::locationKey(now,shared_.restrictions.locationAt)<<1) |
+          unsigned(traffic::displayableNearby(shared_.restrictions,now));
+    } else {
+      const auto& meta=shared_.weatherMeta;
+      const auto& indoor=shared_.indoor.meta;
+      const int64_t location=shared_.weather.observedAtEpoch;
+      key=(uint64_t(now/3600)<<16)|(home::locationKey(now,location)<<8)|
+          (unsigned(home::usableWeather(shared_.weather,meta,now))<<7)|
+          (unsigned(now>meta.expiresAt)<<6)|(unsigned(now-meta.observedAt>3600)<<5)|
+          (unsigned(now< meta.observedAt)<<4)|(unsigned(now-indoor.observedAt>=900)<<3)|
+          (unsigned(now>indoor.expiresAt)<<2)|(unsigned(now-indoor.observedAt>3600)<<1)|
+           unsigned(now<indoor.observedAt);
+      // The six-hour chart follows the rolling sample buckets.
+      if (scene==SceneId::Indoor) key|=uint64_t((now/60)%60)<<48;
+    }
+    xSemaphoreGive(lock_);
+    if (air) key=(scenerender::airRenderState(*air,now)<<8)|home::locationKey(now,air->locationAt);
+    if (outdoor) key=(daily_render::outdoorRenderState(*outdoor,now,settings_.daily.wbgtEnabled)<<8)|
+                      home::locationKey(now,outdoor->locationAt);
+    return key ^ (uint64_t(ambientAuthBlocked_.load())<<63);
+  }
   uint64_t fingerprint(SceneId scene, const Data& d, uint32_t monitorRevision, int64_t monitorBucket) const {
     uint64_t h = 1469598103934665603ULL;
     auto byte = [&](uint8_t v) { h = (h ^ v) * 1099511628211ULL; };
@@ -4373,6 +4472,28 @@ class App {
     byte(static_cast<unsigned>(scene));
     byte(static_cast<unsigned>(d.theme));
     byte(themePhase(d.minuteOfDay));
+    if (scene==SceneId::Clock || scene==SceneId::Weather || scene==SceneId::Forecast) {
+      str(d.weatherLocation.status);
+      byte(d.weatherLocation.warning);
+      byte(d.weatherStale);
+      numeric(d.weatherModelAt);
+      numeric(d.weatherFetchedAt);
+      numeric(d.nowEpoch/3600);
+      byte(d.weatherForecastDays);
+      if (scene!=SceneId::Forecast) {
+        const size_t count = scene==SceneId::Clock ? d.hours.size() : d.weatherHours.size();
+        for (size_t i=0; i<count; ++i) {
+          const auto& hour = scene==SceneId::Clock ? d.hours[i] : d.weatherHours[i];
+          numeric(hour.validAt);
+          numeric(hour.temp);
+          numeric(hour.rainPct);
+          numeric(hour.weatherCode);
+          byte(hour.valid);
+          byte(hour.daylightKnown);
+          byte(hour.daylight);
+        }
+      }
+    }
     switch (scene) {
       case SceneId::Clock:
         str(d.date);
@@ -4396,18 +4517,20 @@ class App {
         str(d.observedAt);
         numeric(d.temperature);
         byte(d.weatherValid);
-        for (auto& hour : d.hours) {
-          str(hour.label);
-          numeric(hour.temp);
-          numeric(hour.rainPct);
-          numeric(hour.weatherCode);
-          byte(hour.valid);
-        }
+        numeric(d.weatherHumidity);
+        byte(d.weatherHumidityValid);
+        numeric(d.weatherFeelsLike);
+        numeric(d.weatherPressure);
+        numeric(d.weatherWindDirection);
+        numeric(d.weatherWindSpeed);
         break;
       case SceneId::Forecast:
         str(d.location);
         for (auto& day : d.forecast) {
           str(day.day);
+          str(day.date);
+          numeric(day.precipitationPct);
+          numeric(day.windSpeed);
           str(day.condition);
           numeric(day.weatherCode);
           numeric(day.high);
@@ -4430,6 +4553,10 @@ class App {
         numeric(d.indoorTemperature);
         numeric(d.humidity);
         str(d.indoorObserved);
+        numeric(d.indoorOutdoorDelta);
+        byte(static_cast<uint8_t>(d.indoorComparison));
+        numeric(d.temperature);
+        byte(d.indoorStale);
         for (size_t i = 0; i < d.indoorSeriesCount; ++i) numeric(d.indoorSeries[i]);
         byte(d.indoorValid);
         byte(d.humidityValid);
@@ -4457,6 +4584,8 @@ class App {
         str(d.trafficAttribution);
         byte(d.trafficOverviewValid);
         str(d.trafficArea);
+        str(d.trafficLocation.status);
+        byte(d.trafficLocation.warning);
         str(d.trafficObserved);
         numeric(d.trafficCongestion);
         numeric(d.trafficAccident);
@@ -4815,6 +4944,7 @@ class App {
     if (touch.pressed && !touchDown_ && touch.count == 1) {
       touchDown_ = true;
       touchSceneAtDown_=controller_.scene();
+      targetsAtDown_ = drawnHomeTargets_;
       touchDisasterRevisionAtDown_=displayedDisasterRevision_;
       touchEewGenerationAtDown_=eewGeneration_.load();
       touchBannerAtDown_=disasterBanner_;
@@ -4924,8 +5054,14 @@ class App {
             dailyCostUi_.selected=std::max(0,selected);
             selectCostHistory(selected<0?nullptr:snapshot.get());
           }
-        }else if(homeRegion>0&&touchScene==SceneId::OutdoorConditions){dailyOutdoorUi_.metric=homeRegion-1;}
-        else if(homeRegion>=0&&touchScene==SceneId::AirQuality){airUi_.metric=homeRegion;}
+        }else if(homeRegion>=0 && (touchScene==SceneId::OutdoorConditions || touchScene==SceneId::AirQuality)){
+          const int metric = home::tapMetric(touchScene,drawnHomeScene_,homeRegion,targetsAtDown_,drawnHomeTargets_);
+          homeTargetValid = metric >= 0;
+          if (homeTargetValid) {
+            if (touchScene==SceneId::OutdoorConditions) dailyOutdoorUi_.metric=metric;
+            else airUi_.metric=metric;
+          }
+        }
         else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){homeTargetValid=scenerender::setSpaceDetail(spaceUi_,spaceTarget);}
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;xSemaphoreTake(lock_,portMAX_DELAY);snapshot=earthPublished_;xSemaphoreGive(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
         else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
@@ -4949,7 +5085,7 @@ class App {
             xSemaphoreGive(lock_);
           }
           dirty_ = true;
-        } else if(homeRegion>=0) {
+        } else if(homeRegion>=0 && touchScene!=SceneId::OutdoorConditions && touchScene!=SceneId::AirQuality) {
           dirty_=true;
         } else {
           controller_.togglePause(now);
@@ -5366,14 +5502,25 @@ class App {
     const bool patchSpaceHome=spaceHomeChanged&&spaceHomeCanPatch_&&scene==lastScene_&&!dirty_&&!phaseChanged&&
         lastTrusted_==trusted_&&!spaceVisualPending&&!disasterBanner_&&!otaBusy_&&!otaInstallScreen_&&!eewApiPriority_;
     const bool spaceVisualNeedsFrame=spaceHomeView&&spaceVisualPending&&revision!=lastRevision_;
-    const bool request = dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
+    const bool checkHome = !ui && (scene==SceneId::Clock || scene==SceneId::Weather ||
+        scene==SceneId::Forecast || scene==SceneId::Indoor || scene==SceneId::Traffic ||
+        scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions);
+    bool timeChanged=false;
+    if (checkHome && (homeCheckedAt_!=spaceEpoch || scene!=lastScene_ || revision!=lastRevision_ || dirty_)) {
+      const auto timeKey=homeRenderTime(scene,spaceEpoch);
+      timeChanged=homeTimeKey_!=timeKey;
+      homeCheckedAt_=spaceEpoch;
+      homeTimeKey_=timeKey;
+    }
+    const bool request = timeChanged || dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
                          revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue ||
                          spaceHomeChanged || spaceDetailChanged;
     if (request) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
-      const auto key = fingerprint(scene, data, monitorRevision, epoch/300);
+      const bool dynamicMonitor = scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
+      const auto key = fingerprint(scene, data, monitorRevision, epoch/300) ^ (dynamicMonitor ? homeTimeKey_ : 0);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kFingerprintDoneStage);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
@@ -5466,7 +5613,17 @@ class App {
               scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
             }
           }
-          else if(scene==SceneId::AirQuality){static const scenedata::AirQuality empty{};if(homeDetail_.activeFor(scene))scenerender::air(canvas,air?*air:empty,airUi_,epoch,dark);else scenerender::airHome(canvas,air?*air:empty,airUi_,epoch,dark,disasterBanner_);}
+          else if(scene==SceneId::AirQuality) {
+            static const scenedata::AirQuality empty{};
+            const auto& view = air && !ambientAuthBlocked_ ? *air : empty;
+            if (homeDetail_.activeFor(scene)) scenerender::air(canvas,view,airUi_,spaceEpoch,dark);
+            else {
+              scenerender::airHome(canvas,view,airUi_,spaceEpoch,dark,disasterBanner_);
+              drawnHomeScene_ = scene;
+              for (size_t i=0; i<drawnHomeTargets_.size(); ++i)
+                drawnHomeTargets_[i]=scenerender::airHomeMetric(view,spaceEpoch,i);
+            }
+          }
           else {
             static const scenedata::SpaceWeather emptySpace{};
             static const spacealert::Snapshot emptyAlerts{};
@@ -5507,7 +5664,17 @@ class App {
           if(scene==SceneId::Transit){static const dailydata::Railway empty{};if(ambientHome)daily_render::railwayHome(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark,disasterBanner_);else daily_render::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark);}
           else if(scene==SceneId::FuelPrices){static const dailydata::FuelPrices empty{};if(ambientHome)daily_render::fuelHome(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark,disasterBanner_);else daily_render::fuelPrices(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark);}
           else if(scene==SceneId::CostOfLiving){static const dailydata::CostOfLiving empty{};if(ambientHome)daily_render::costHome(canvas,living?*living:empty,dailyCostUi_,epoch,dark,disasterBanner_);else daily_render::cost(canvas,living?*living:empty,dailyCostUi_,epoch,dark);}
-          else {static const dailydata::OutdoorConditions empty{};if(ambientHome)daily_render::outdoorHome(canvas,outdoor?*outdoor:empty,dailyOutdoorUi_,epoch,dark,disasterBanner_);else daily_render::outdoor(canvas,outdoor?*outdoor:empty,dailyOutdoorUi_,epoch,dark);}
+          else {
+            static const dailydata::OutdoorConditions empty{};
+            const auto& view = outdoor && !ambientAuthBlocked_ ? *outdoor : empty;
+            const bool wbgt = settings_.daily.wbgtEnabled;
+            if (ambientHome) {
+              daily_render::outdoorHome(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,disasterBanner_,wbgt);
+              drawnHomeScene_ = scene;
+              for (size_t i=0; i<drawnHomeTargets_.size(); ++i)
+                drawnHomeTargets_[i]=daily_render::outdoorHomeMetric(view,spaceEpoch,i,wbgt);
+            } else daily_render::outdoor(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,wbgt);
+          }
           renderedView_=sceneName(scene);
         }
         else if(scene==SceneId::Gallery){
@@ -5594,6 +5761,11 @@ class App {
       lastVisualKey_ = key;
       lastPhase_ = themePhase(minute);
       lastTrusted_ = trusted_;
+    }
+    // One NVS update after first matching observation, outside the render and API locks.
+    if (saveSiteBinding_ && !eewApiPriority_ && !otaBusy_ && !disasterBanner_ && !settingsOpen_) {
+      saveSiteBinding_=false;
+      if (!settingsStore_.save(settings_)) platform_.serial().println("PIXOVUE home site save failed");
     }
     // Restore the native scene pixels and redraw the transparent status corner.
     // The underlying gradient and the clock patch remain independent.

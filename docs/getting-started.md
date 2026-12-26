@@ -155,6 +155,12 @@ These commands write the partition table and audio data only. Do not use whole-c
 - Open the **Firmware Update** page in Settings to check and install a compatible tagged OTA release. USB recovery remains available for initial migration and recovery.
 - For the public settings format, see [`examples/defaults.json`](../examples/defaults.json).
 
+Clock shows the next four hourly forecasts when weather data is available. Weather shows up to twelve hours of temperature and rain probability. Each rain probability covers the hour ending at the displayed time. Forecast covers today and up to six following days. A compatible older API supplies a shorter outlook. Position age and weather model time appear separately. [Home API compatibility](home-api.md)
+
+Indoor shows temperature, humidity and measurements from the past six hours. If the room sensor and weather location are at the same site, enable **室内と天気の地点が同じ** in the daily monitor settings and save. Enable Weather or Forecast to supply the outdoor model temperature. Clock and Indoor alone do not start location requests.
+
+The difference is an estimate because the outdoor model reports whole degrees. The device compares fresh observations only. With Weather v2 it remembers the first confirmed forecast cell and indoor source. Moving to another cell suspends the comparison until the original site returns. To confirm a new installation, turn the setting off and back on at the new site and save. Replacing the ambient endpoint or credentials clears the confirmation.
+
 The display can show a clock locally. Live data requires Wi-Fi, an API endpoint and an appropriate device token. A self-hosted API must use a trusted HTTPS origin with a DNS hostname. The firmware supports distinct configured origins for a market backend and Pixovue ambient data.
 
 With the device Settings open, use its USB serial console at 115200 baud to enter `AMBIENT` followed by a single-line JSON object. Replace the placeholders with your own deployment origin and generated device token:

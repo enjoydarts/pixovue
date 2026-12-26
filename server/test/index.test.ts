@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handle, hashToken, type Env } from '../src/index.ts';
+import type { AirQualityPayload } from '../src/providers/air-quality.ts';
+import type { OutdoorV2Payload } from '../src/providers/daily-outdoor.ts';
+import type { WeatherPayloadV2 } from '../src/providers/weather.ts';
+import type { Envelope } from '../src/types.ts';
 
 const now = new Date('2026-12-20T10:15:00Z');
 const deviceToken = 'A'.repeat(43);
@@ -43,6 +47,40 @@ test('serves fixture scenes only to an allowlisted bearer and does not need upst
       assert.equal((await handle(conditional,env,now)).status,304);
     }
   }
+});
+
+test('home fixture routes align their model times when requested between UTC hours', async () => {
+  const env = await authenticatedEnv();
+  const at = new Date('2026-12-31T14:41:00Z');
+  const neverFetch: typeof fetch = async () => { throw new Error('fixtures must use synthetic data'); };
+
+  const air = await handle(req('/v1/pixovue/scenes/air_quality', deviceToken), env, at, neverFetch);
+  const aq = await air.json() as Envelope<AirQualityPayload>;
+  assert.ok(aq.payload);
+  assert.equal(aq.fetchedAt, '2026-12-31T14:41:00Z');
+  assert.equal(aq.payload.valid_at, '2026-12-31T14:00:00Z');
+  assert.equal(aq.payload.hourly.length, 72);
+  assert.deepEqual(aq.payload.hourly[0], { time: aq.payload.valid_at, aqi_us: aq.payload.aqi_us, ...aq.payload.pollutants });
+  assert.ok(aq.payload.hourly.every((row,i) => Date.parse(row.time) === Date.parse(aq.payload!.valid_at!) + i * 3600_000));
+  assert.ok(aq.payload.hourly.every(row => Number.isFinite(row.ozone) && Number.isFinite(row.nitrogen_dioxide) &&
+    Number.isFinite(row.sulphur_dioxide) && Number.isFinite(row.carbon_monoxide)));
+
+  const weather = await handle(req('/v2/pixovue/scenes/weather', deviceToken), env, at, neverFetch);
+  const forecast = await weather.json() as Envelope<WeatherPayloadV2>;
+  assert.equal(forecast.observedAt, '2026-12-31T14:30:00Z');
+  assert.equal(forecast.fetchedAt, aq.fetchedAt);
+  assert.equal(forecast.payload?.hourly[0]?.time, '2027-01-01T00:00');
+  assert.equal(forecast.payload?.hourly[0]?.is_day, false);
+  assert.equal(forecast.payload?.daily[0]?.date, '2026-12-31');
+
+  const outdoor = await handle(req('/v2/pixovue/scenes/outdoor_conditions', deviceToken), env, at, neverFetch);
+  const conditions = await outdoor.json() as Envelope<OutdoorV2Payload>;
+  assert.equal(conditions.fetchedAt, aq.fetchedAt);
+  assert.equal(conditions.payload?.version, 2);
+  assert.equal(conditions.payload?.location.observed_at, aq.fetchedAt);
+  assert.equal(conditions.payload?.weather.current?.time, '2026-12-31T14:00:00Z');
+  assert.equal(conditions.payload?.weather.hourly[1]?.time, '2026-12-31T15:00:00Z');
+  assert.equal(conditions.payload?.weather.dailyUvMax[1]?.date, '2027-01-01');
 });
 
 test('new live scene providers require independent opt-in and Air requires commercial-use confirmation',async()=>{

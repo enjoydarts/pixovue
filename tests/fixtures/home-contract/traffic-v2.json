@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "source": "tomtom",
+  "mode": "live",
+  "profile_id": "nearby",
+  "status": "ok",
+  "fetched_at": "2026-12-20T04:41:00Z",
+  "display_until": "2026-12-20T05:11:00Z",
+  "next_fetch_at": "2026-12-20T05:41:00Z",
+  "attribution": "TomTom（合成データ）",
+  "area_id": "nearby",
+  "area_name": "現在地周辺",
+  "counts": {"all":1,"matched":1,"congestion":1,"accident":0,"road_closed":0},
+  "items": [{"id":"synthetic-traffic","category":"congestion","road_number":"E6","from":"試験IC","to":"合成JCT","direction":null,"length_m":1200,"delay_s":140,"last_report_at":"2026-12-20T04:35:00Z"}],
+  "truncated": false,
+  "roads": [{"road_number":"E6","name":"常磐自動車道","total":1,"congestion":1,"accident":0,"restrictions":0,"road_closed":0,"max_delay_s":140,"max_affected_m":1200,"item_mask":1}],
+  "roads_truncated": false,
+  "restriction_count": 0,
+  "location": {"observed_at":"2026-12-20T03:56:00Z"}
+}

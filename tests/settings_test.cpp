@@ -30,6 +30,8 @@ int main() {
   defaults.disaster.tsunamiWarningSound=true;
   defaults.disaster.tsunamiAdvisoryNight=17;
   strlcpy(defaults.daily.costSeriesId,"東京都・生鮮野菜",sizeof(defaults.daily.costSeriesId));
+  defaults.daily.indoorWeatherSameSite=true;
+  std::strcpy(defaults.daily.indoorSiteId,"1234567890abcdef");
   defaults.daily.transitAutoRegion=false;
   defaults.daily.fuelAutoPrefecture=false;
   strlcpy(defaults.daily.transitFixedRegion,"13",sizeof(defaults.daily.transitFixedRegion));
@@ -54,6 +56,8 @@ int main() {
   assert(decodeSettings(roundTrip.data(), roundTrip.size(), restored));
   assert(restored.disaster.tsunamiWarningSound&&restored.disaster.tsunamiAdvisoryNight==17);
   assert(!strcmp(restored.daily.costSeriesId,"東京都・生鮮野菜"));
+  assert(restored.daily.indoorWeatherSameSite);
+  assert(!std::strcmp(restored.daily.indoorSiteId,"1234567890abcdef"));
   assert(!restored.daily.transitAutoRegion&&!restored.daily.fuelAutoPrefecture);
   assert(!strcmp(restored.daily.transitFixedRegion,"13")&&!strcmp(restored.daily.fuelFixedPrefecture,"47"));
   assert(restored.smartRotation.outdoorForecastThreshold==31);
@@ -178,6 +182,8 @@ int main() {
   assert(Preferences::values["pixovue/a"].size()<=2048);
   assert(Preferences::values["pixovue/xa"].size()<=4096);
   assert(store.load().smartRotation.outdoorForecastThreshold==31);
+  assert(store.load().daily.indoorWeatherSameSite);
+  assert(!std::strcmp(store.load().daily.indoorSiteId,"1234567890abcdef"));
   assert(!store.load().daily.transitAutoRegion&&!strcmp(store.load().daily.transitFixedRegion,"13"));
   assert(!store.load().daily.fuelAutoPrefecture&&!strcmp(store.load().daily.fuelFixedPrefecture,"47"));
   defaults.brightnessPct = 70;

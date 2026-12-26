@@ -123,6 +123,8 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   fuel["fixedPrefecture"]=s.daily.fuelFixedPrefecture[0]?s.daily.fuelFixedPrefecture:nullptr;fuel["product"]=s.daily.fuelProduct;
   auto costSettings=d["costOfLiving"].to<JsonObject>();costSettings["showNational"]=s.daily.costShowNational;costSettings["seriesId"]=s.daily.costSeriesId;
   auto outdoor=d["outdoor"].to<JsonObject>();outdoor["wbgtEnabled"]=s.daily.wbgtEnabled;
+  outdoor["indoorWeatherSameSite"]=s.daily.indoorWeatherSameSite;
+  if (s.daily.indoorSiteId[0]) outdoor["indoorSiteId"]=s.daily.indoorSiteId;
   auto entries = d["rotation"].to<JsonArray>();
   for (const auto& entry : s.rotation) {
     if (static_cast<unsigned>(entry.id) >= 14) continue;
@@ -420,7 +422,19 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
     s.daily.costShowNational=costSettings["showNational"].as<bool>();
   }
   auto outdoor=d["outdoor"];
-  if(!outdoor.isNull()){if(!outdoor.is<JsonObjectConst>()||!outdoor["wbgtEnabled"].is<bool>())return false;s.daily.wbgtEnabled=outdoor["wbgtEnabled"].as<bool>();}
+  if(!outdoor.isNull()){
+    if(!outdoor.is<JsonObjectConst>()||!outdoor["wbgtEnabled"].is<bool>())return false;
+    s.daily.wbgtEnabled=outdoor["wbgtEnabled"].as<bool>();
+    if(!outdoor["indoorWeatherSameSite"].isUnbound()){
+      if(!outdoor["indoorWeatherSameSite"].is<bool>())return false;
+      s.daily.indoorWeatherSameSite=outdoor["indoorWeatherSameSite"].as<bool>();
+    }
+    if (!outdoor["indoorSiteId"].isUnbound()) {
+      JsonString id=outdoor["indoorSiteId"].as<JsonString>();
+      if (!id.c_str() || id.size()!=16 || std::memchr(id.c_str(),0,16)) return false;
+      std::memcpy(s.daily.indoorSiteId,id.c_str(),16);
+    }
+  }
   auto gallery=d["gallery"];
   if(!gallery.isNull()){
     if(!gallery.is<JsonObjectConst>()||!gallery["enabled"].is<bool>()||!gallery["theme"].is<const char*>()||

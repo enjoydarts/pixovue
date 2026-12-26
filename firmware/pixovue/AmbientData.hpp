@@ -385,7 +385,7 @@ inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Cost& value
   return decodeCost(doc.as<JsonObjectConst>(), now, value);
 }
 
-inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Weather& value) {
+inline bool decodeWeather(const uint8_t* bytes, size_t length, int64_t now, Weather& value, unsigned version) {
   if (!validInput(bytes, length)) return false;
   JsonDocument doc;
   if (deserializeJson(doc, bytes, length, DeserializationOption::NestingLimit(8))) return false;
@@ -396,12 +396,21 @@ inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Weather& va
     if (!object(root["payload"]) || now - candidate.meta.fetchedAt > 10800) return false;
     std::string payload;
     serializeJson(root["payload"], payload);
-    if (!miruba::parseWeather(payload.data(), payload.size(), candidate.data) ||
-        candidate.data.observedAtEpoch > candidate.meta.fetchedAt ||
-        (!candidate.data.current.valid && !candidate.data.dailyCount && !candidate.data.hourlyCount)) return false;
+    if (!miruba::parseWeather(payload.data(), payload.size(), candidate.data, version) ||
+        (version==1 && candidate.data.observedAtEpoch > candidate.meta.fetchedAt) ||
+        (!candidate.data.current.valid && !candidate.data.current.hasHumidity && !candidate.data.current.hasCode &&
+         !candidate.data.dailyCount && !candidate.data.hourlyCount)) return false;
+    if (candidate.data.observedAtEpoch > candidate.meta.fetchedAt) {
+      candidate.data.observedAtEpoch = 0;
+      candidate.data.observedAt[0] = 0;
+    }
   }
   value = candidate;
   return true;
+}
+
+inline bool decode(const uint8_t* bytes, size_t length, int64_t now, Weather& value) {
+  return decodeWeather(bytes, length, now, value, 1);
 }
 
 inline bool validAt(const Meta& meta, int64_t now) {

@@ -30,10 +30,25 @@ test('air-quality uses a coarse model cell, validates aligned CAMS series, and l
  assert.equal(nextHour.payload?.pollutants.ozone,24);assert.equal(nextHour.fetchedAt,result.fetchedAt);
 });
 
-test('air-quality rejects a forecast series without a valid current model time',async()=>{
+test('air-quality retains future model values independently of current AQI and pollutants',async()=>{
  const raw={hourly_units:{time:'iso8601',pm2_5:'μg/m³',pm10:'μg/m³',ozone:'μg/m³',nitrogen_dioxide:'μg/m³',sulphur_dioxide:'μg/m³',carbon_monoxide:'μg/m³',us_aqi:'USAQI'},
   hourly:{time:Array.from({length:72},(_,i)=>at(i+1)),pm2_5:Array(72).fill(1),pm10:Array(72).fill(1),ozone:Array(72).fill(1),nitrogen_dioxide:Array(72).fill(1),sulphur_dioxide:Array(72).fill(1),carbon_monoxide:Array(72).fill(1),us_aqi:Array(72).fill(1)}};
- assert.equal(await fetchAirQuality({},now,async()=>json(raw),position),null);
+ const future = await fetchAirQuality({},now,async()=>json(raw),position);
+ assert.equal(future?.status,'partial');
+ assert.equal(future?.payload?.valid_at,null);
+ assert.equal(future?.payload?.aqi_us,null);
+ assert.equal(future?.payload?.hourly[0]?.aqi_us,1);
+ const partial = {...raw,hourly:{...raw.hourly,time:[at(0),at(2)],pm2_5:[0,2],pm10:[null,3],ozone:[10,11],
+   nitrogen_dioxide:[null,4],sulphur_dioxide:[null,5],carbon_monoxide:[null,6],us_aqi:[null,500]}};
+ const data = await fetchAirQuality({},now,async()=>json(partial),position);
+ assert.ok(data);
+ assert.equal(data.payload?.pollutants.pm2_5,0);
+ assert.equal(data.payload?.pollutants.pm10,null);
+ assert.equal(data.payload?.pollutants.ozone,10);
+ assert.deepEqual(data.payload?.hourly.map(item=>item.aqi_us),[null,500]);
+ const missingHour = airQualityAt(data,new Date(now.getTime()+3600_000));
+ assert.equal(missingHour.payload?.valid_at,null);
+ assert.equal(missingHour.payload?.pollutants.pm2_5,null);
 });
 
 test('air-quality preserves upstream retry-after for the scoped cache',async()=>{

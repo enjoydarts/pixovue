@@ -381,32 +381,261 @@ inline void railwayHome(Canvas& c,const dailydata::Railway& d,const RailUi& ui,i
   const auto& meta=region?d.region.meta:favorite?d.favoritesMeta:d.nationwideMeta;
   home::footer(c,std::string(meta.attribution[0]?meta.attribution:"出典未確認")+" / "+statusText(effectiveStatus(meta,now)),notificationVisible);
 }
-inline void outdoorHome(Canvas& c,const dailydata::OutdoorConditions& d,const OutdoorUi&,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Sky,dark);const auto& w=d.weather;const auto& p=w.current;
-  home::header(c,w.meta.attribution[0]?"屋外環境":"地点未確認","現在の天候  /  外気・暑さ指数・紫外線");
-  home::metric(c,amount(p.temperatureC,w.currentValid&&p.temperatureValid),"°C",64,365,570,208);
-  home::label(c,64,432,570,"体感温度  "+amount(p.apparentTemperatureC,p.apparentTemperatureValid)+" °C",24);
-  home::label(c,64,473,570,"相対湿度  "+amount(p.humidityPct,p.humidityValid,0)+" %",24);
-  c.text(744,179,24,"24時間の体感温度（°C）",home::ink);double lo=INFINITY,hi=-INFINITY;
-  for(size_t i=0;i<w.hourCount;++i)if(w.hourly[i].apparentTemperatureValid){lo=std::min(lo,w.hourly[i].apparentTemperatureC);hi=std::max(hi,w.hourly[i].apparentTemperatureC);}
-  if(!std::isfinite(lo)||w.hourCount<2)home::label(c,744,312,464,"予報データ未取得",26);
-  else{
-    const double step=std::max(1.0,std::ceil((hi-lo)/3));
-    lo=std::floor(lo/step)*step;
-    hi=std::max(lo+2*step,std::ceil(hi/step)*step);
-    for(double tick=lo;tick<=hi;tick+=step){
-      const int y=395-int((tick-lo)*175/(hi-lo));
-      c.alphaRect(744,y,464,1,home::muted,55);
-      c.text(731,y+7,20,number(tick,0),home::muted,true);
+inline bool outdoorWeatherFresh(const dailydata::OutdoorConditions& data,int64_t now) {
+  using S=dailydata::Status;
+  const auto& meta=data.weather.meta;
+  const auto usableStatus=[](S status){return status==S::Fresh||status==S::Unknown;};
+  // The legacy projection can mark partial data Unknown inside a current envelope.
+  return now>0&&meta.fetchedAt>0&&meta.fetchedAt<=now&&usableStatus(data.weather.status)&&
+    usableStatus(meta.status)&&(!meta.expiresAtValid||now<=meta.expiresAt)&&
+    usableStatus(data.meta.status)&&std::strcmp(data.meta.envelopeStatus,"stale")&&
+    data.meta.expiresAt>0&&now<=data.meta.expiresAt;
+}
+inline const char* outdoorMissingReason(const dailydata::OutdoorConditions& data,int64_t now,bool locationExpired) {
+  if(locationExpired)return "地点を再取得待ち";
+  if(now<=0)return "モデル時刻未確認";
+  if(data.weather.meta.fetchedAt>0&&!outdoorWeatherFresh(data,now))return "気象データが古いため未表示";
+  if(data.weather.currentValid&&data.weather.current.time>0&&now-data.weather.current.time>home::hourSeconds)
+    return "モデル値が古いため未表示";
+  return "体感温度未取得";
+}
+inline const dailydata::OutdoorWeather::DailyUv* outdoorTodayUv(const dailydata::OutdoorWeather& weather,int64_t now) {
+  if(now<=0)return nullptr;
+  const auto today=home::jstCalendar(now);
+  char date[11]{};
+  std::strftime(date,sizeof(date),"%Y-%m-%d",&today);
+  for(size_t i=0;i<weather.dailyUvMaxCount;++i)
+    if(!std::strcmp(weather.dailyUvMax[i].date,date)&&weather.dailyUvMax[i].uvIndexMaxValid)return &weather.dailyUvMax[i];
+  return nullptr;
+}
+inline bool currentOutdoorFresh(const dailydata::OutdoorWeather& weather,int64_t now) {
+  return weather.currentValid&&scenerender::within(now,weather.current.time,home::hourSeconds);
+}
+inline bool wbgtSourceFresh(const dailydata::SourceMeta& meta,int64_t now) {
+  return dailydata::usable(meta,now)&&scenerender::within(now,meta.fetchedAt,6*home::hourSeconds);
+}
+enum class WbgtPeriod { Unspecified, Unconfirmed, Closed, Open };
+inline WbgtPeriod outdoorWbgtPeriod(const dailydata::SourceMeta& meta,int64_t now) {
+  if(now<=0)return WbgtPeriod::Unconfirmed;
+  if(!meta.periodStartValid||!meta.periodEndValid)return WbgtPeriod::Unspecified;
+  const auto first=home::jstCalendar(meta.periodStart);
+  const auto date=home::jstCalendar(now);
+  if(first.tm_year!=date.tm_year||meta.periodEnd<meta.periodStart)return WbgtPeriod::Unconfirmed;
+  const auto day=home::jstDay(now)*home::daySeconds;
+  return day<meta.periodStart||day>meta.periodEnd?WbgtPeriod::Closed:WbgtPeriod::Open;
+}
+struct WbgtCurrent { double value=0; int64_t time=0; bool forecast=false; };
+inline WbgtCurrent outdoorWbgt(const dailydata::OutdoorConditions& data,int64_t now,bool enabled) {
+  if(!enabled||now<=0||home::locationExpired(now,data.locationAt)||!wbgtSourceFresh(data.wbgtMeta,now))return {};
+  const auto period=outdoorWbgtPeriod(data.wbgtMeta,now);
+  if(period==WbgtPeriod::Closed||period==WbgtPeriod::Unconfirmed)return {};
+  const auto& observed=data.wbgtObserved;
+  if(observed.valueValid&&observed.meta.observedAtValid&&wbgtSourceFresh(observed.meta,now)&&
+     scenerender::within(now,observed.meta.observedAt,2*home::hourSeconds))
+    return {observed.value,observed.meta.observedAt,false};
+  for(size_t i=0;i<data.wbgtForecastCount;++i) {
+    const auto& forecast=data.wbgtForecast[i];
+    if(forecast.time==home::hourStart(now)&&forecast.valueValid&&wbgtSourceFresh(forecast.meta,now))
+      return {forecast.value,forecast.time,true};
+  }
+  return {};
+}
+inline bool outdoorAlertActive(const dailydata::OutdoorAlert& alert,int64_t now,bool wbgtEnabled) {
+  return wbgtEnabled&&alert.status==dailydata::Status::Fresh&&alert.level[0]&&dailydata::usable(alert.meta,now)&&
+    alert.issuedAtValid&&alert.issuedAt<=now&&alert.validUntilValid&&alert.validUntil>=now;
+}
+inline const char* outdoorWbgtStatus(const dailydata::OutdoorConditions& data,int64_t now,bool enabled) {
+  if(!enabled)return "設定OFF";
+  using S=dailydata::Status;
+  const auto& meta=data.wbgtMeta;
+  const auto period=outdoorWbgtPeriod(meta,now);
+  if(period==WbgtPeriod::Closed)return "提供期間外";
+  if(period==WbgtPeriod::Unconfirmed)return "提供期間未確認";
+  if(period==WbgtPeriod::Open&&meta.status==S::OutOfSeason)return "提供期間内 / 取得待ち";
+  if(meta.status==S::OutOfSeason&&!std::strcmp(meta.reasonCode,"season_closed")&&
+     std::strcmp(meta.revision,"wbgt-seasonal"))return "提供期間外";
+  if(meta.status==S::Unavailable&&!std::strcmp(meta.reasonCode,"provider_not_configured")&&
+     std::strcmp(meta.revision,"wbgt-seasonal"))return "未接続";
+  if(meta.status==S::OutOfCoverage)return "提供地域外";
+  if(meta.status==S::Stale||meta.status==S::Fresh)return "有効な値を取得待ち";
+  return "提供期間未確認";
+}
+
+struct OutdoorExtreme {
+  double value=0;
+  int64_t first=0,last=0;
+  bool partial=false,warm=false;
+};
+inline OutdoorExtreme outdoorExtreme(const dailydata::OutdoorWeather& weather,int64_t now) {
+  const auto local=home::jstCalendar(now);
+  const bool warm=local.tm_mon>=3&&local.tm_mon<=9;
+  const int firstHour=warm?12:5,lastHour=warm?17:9;
+  const auto today=home::jstDay(now);
+  for(int day=0;day<=1;++day) {
+    OutdoorExtreme result{};
+    result.warm=warm;
+    int count=0;
+    for(size_t i=0;i<weather.hourCount;++i) {
+      const auto& hour=weather.hourly[i];
+      const int at=home::jstHour(hour.time);
+      if(hour.time<now||hour.time%home::hourSeconds||home::jstDay(hour.time)!=today+day||
+         at<firstHour||at>lastHour||!hour.apparentTemperatureValid)continue;
+      ++count;
+      const auto value=hour.apparentTemperatureC;
+      if(!result.first||(warm?value>result.value:value<result.value)) {
+        result.value=value;
+        result.first=result.last=hour.time;
+      } else if(value==result.value&&hour.time-result.last==home::hourSeconds)result.last=hour.time;
     }
-    const int64_t first=w.hourly[0].time,last=w.hourly[w.hourCount-1].time;Point prev{};int64_t previous=0;
-    for(size_t i=0;i<w.hourCount;++i){const auto& q=w.hourly[i];if(!q.apparentTemperatureValid){previous=0;continue;}Point at{744+int(double(q.time-first)*464/std::max<int64_t>(1,last-first)),395-int((q.apparentTemperatureC-lo)*175/(hi-lo))};if(previous&&q.time>previous&&q.time-previous<=10800)c.line(prev,at,home::info,4);c.circle(at,3,home::info);prev=at;previous=q.time;}c.circle(prev,8,home::info);}
-  home::divider(c);home::column(c,0,3,"風・突風",p.windValid?number(p.windKmh,1)+" km/h":"未確認",p.windGustValid?"突風 "+number(p.windGustKmh,1)+" km/h":"突風 未確認",home::info);
-  home::column(c,1,3,"降水・紫外線",p.precipitationValid?number(p.precipitationPct,0)+"%":"未確認",p.uvIndexValid?"UV "+number(p.uvIndex,1):"UV 未確認",home::caution);
-  const auto& b=d.wbgtObserved;const bool valid=b.valueValid&&b.meta.observedAtValid&&scenerender::within(now,b.meta.observedAt,21600);
-  const std::string alert=d.alert.status==dailydata::Status::Fresh&&d.alert.validUntilValid&&d.alert.validUntil>=now?std::string(d.alert.level)+" / "+d.alert.area:"公式警報情報未確認";
-  home::column(c,2,3,"暑さ指数 WBGT",valid?number(b.value,1)+" °C":"未確認",alert,valid?wbgtColor(b.value):home::muted);
-  home::footer(c,std::string(w.meta.attribution[0]?w.meta.attribution:"気象データ出典未確認")+" / "+statusText(effectiveStatus(w.meta,now)),notificationVisible);
+    if(result.first) {
+      result.partial=count<lastHour-firstHour+1;
+      return result;
+    }
+  }
+  return {};
+}
+inline std::string outdoorExtremeHours(const OutdoorExtreme& extreme,int64_t now) {
+  const std::string period=home::jstDay(extreme.first)==home::jstDay(now)?"今日 ":"明日 ";
+  const auto first=std::to_string(home::jstHour(extreme.first));
+  const auto times=extreme.first==extreme.last?first:first+"〜"+std::to_string(home::jstHour(extreme.last));
+  return period+times+"時の予報"+(extreme.partial?" / 取得分":"");
+}
+inline home::HourSeries outdoorApparentSeries(const dailydata::OutdoorWeather& weather,int64_t now) {
+  home::HourSeries series{};
+  const auto start=home::hourStart(now);
+  for(size_t i=0;i<weather.hourCount;++i) {
+    const auto& hour=weather.hourly[i];
+    if(hour.time>=start&&hour.time<start+home::daySeconds)
+      series.add(hour.time,hour.apparentTemperatureC,hour.apparentTemperatureValid);
+  }
+  return series;
+}
+enum class OutdoorExtra { Humidity, Extreme, Wbgt };
+struct OutdoorHomeContent {
+  bool forecast=false,current=false;
+  bool apparent=false,uv=false,humidity=false;
+  OutdoorExtra extra=OutdoorExtra::Humidity;
+  WbgtCurrent wbgt{};
+  OutdoorExtreme extreme{};
+};
+inline OutdoorHomeContent outdoorContent(const dailydata::OutdoorConditions& data,int64_t now,bool wbgtEnabled) {
+  OutdoorHomeContent result{};
+  if(home::locationExpired(now,data.locationAt))return result;
+  result.forecast=outdoorWeatherFresh(data,now);
+  const auto& weather=data.weather;
+  const auto& current=weather.current;
+  result.current=result.forecast&&currentOutdoorFresh(weather,now);
+  result.apparent=result.current&&current.apparentTemperatureValid;
+  result.uv=(result.current&&current.uvIndexValid)||(result.forecast&&outdoorTodayUv(weather,now));
+  result.humidity=result.current&&current.humidityValid;
+  const auto start=home::hourStart(now);
+  if(result.forecast)for(size_t i=0;i<weather.hourCount;++i) {
+    const auto& hour=weather.hourly[i];
+    if(hour.time<start||hour.time>=start+home::daySeconds)continue;
+    result.apparent|=hour.apparentTemperatureValid;
+    result.uv|=hour.uvIndexValid;
+  }
+  result.wbgt=outdoorWbgt(data,now,wbgtEnabled);
+  if(result.wbgt.time)result.extra=OutdoorExtra::Wbgt;
+  else {
+    if(result.forecast)result.extreme=outdoorExtreme(weather,now);
+    if(result.extreme.first)result.extra=OutdoorExtra::Extreme;
+  }
+  return result;
+}
+inline int outdoorHomeMetric(const dailydata::OutdoorConditions& data,int64_t now,int region,bool wbgtEnabled) {
+  const auto content=outdoorContent(data,now,wbgtEnabled);
+  if(region==0)return content.apparent?0:-1;
+  if(region==2)return content.uv?1:-1;
+  if(region!=3)return -1;
+  switch(content.extra) {
+    case OutdoorExtra::Wbgt:return 2;
+    case OutdoorExtra::Extreme:return 0;
+    case OutdoorExtra::Humidity:return content.humidity?3:-1;
+  }
+  return -1;
+}
+inline uint64_t outdoorRenderState(const dailydata::OutdoorConditions& data,int64_t now,bool wbgtEnabled) {
+  const auto place=home::locationFreshness(now,data.locationAt);
+  const auto wbgt=outdoorWbgt(data,now,wbgtEnabled);
+  const unsigned location=place.expired?3:place.lastKnown?2:place.warning?1:0;
+  const uint64_t time=now>0?uint64_t(now/60):0;
+  const bool alert=outdoorAlertActive(data.alert,now,wbgtEnabled);
+  const bool forecast=outdoorWeatherFresh(data,now);
+  const bool current=forecast&&currentOutdoorFresh(data.weather,now);
+  return (time<<8)|(location<<6)|(unsigned(wbgt.time>0)<<5)|(unsigned(wbgt.forecast)<<4)|
+    (unsigned(current)<<3)|(unsigned(forecast)<<2)|(unsigned(alert)<<1)|unsigned(now>0&&now%home::hourSeconds==0);
+}
+inline std::string outdoorTemperature(double value) {
+  return number(value,value==std::round(value)?0:1);
+}
+inline void outdoorHome(Canvas& c,const dailydata::OutdoorConditions& d,const OutdoorUi&,int64_t now,bool dark,
+                        bool notificationVisible=false,bool wbgtEnabled=true){
+  home::background(c,home::Tone::Sky,dark);
+  const auto place=home::locationFreshness(now,d.locationAt);
+  const auto content=outdoorContent(d,now,wbgtEnabled);
+  const auto& weather=d.weather;
+  const auto& current=weather.current;
+  const auto* uv=content.forecast?outdoorTodayUv(weather,now):nullptr;
+  std::string subtitle="体感温度";
+  if(content.current)subtitle+=" / モデル値 "+timeText(current.time);
+  if(!place.status.empty())subtitle+=" / "+place.status;
+  home::label(c,64,87,750,"屋外環境　"+home::locationTitle(d.location[0]?d.location:"地点未確認",place),36,home::ink);
+  home::label(c,64,131,750,subtitle,24,place.warning?home::caution:home::muted);
+  const bool hasApparent=content.current&&current.apparentTemperatureValid;
+  const int chartLeft=home::primary(c,hasApparent?outdoorTemperature(current.apparentTemperatureC):"--","°C",365,208,650);
+  if(!hasApparent)
+    home::label(c,64,417,chartLeft-80,outdoorMissingReason(d,now,place.expired),26);
+  std::string support;
+  if(content.current&&current.temperatureValid)support="外気 "+outdoorTemperature(current.temperatureC)+"°C";
+  if(content.humidity)support+=(support.empty()?"":"  /  ")+std::string("湿度 ")+number(current.humidityPct)+"%";
+  home::label(c,64,463,chartLeft-80,support,30,home::ink);
+
+  if(chartLeft<=home::right-190) {
+    const auto series=content.forecast?outdoorApparentSeries(weather,now):home::HourSeries{};
+    const int64_t first=series.count?series.points[0].time:0;
+    const int64_t last=series.count?series.points[series.count-1].time:0;
+    const std::string period=series.count==24?"24時間":
+      series.count>1?home::hourLabel(first,first)+"〜"+home::hourLabel(last,first):
+      series.count==1?home::hourLabel(first,first):"";
+    home::label(c,chartLeft,178,home::right-chartLeft,"体感温度の予報 "+period,24,home::ink);
+    const int month=home::jstCalendar(now).tm_mon;
+    const bool warm=month>=3&&month<=9;
+    const int highlight=warm?series.maximum:series.minimum;
+    home::filledHourlyChart(c,chartLeft,series,first,last,home::temperatureAxis(series,!warm),
+                            warm?home::caution:home::info,highlight);
+    if(highlight>=0) {
+      const auto& peak=series.points[highlight];
+      home::label(c,chartLeft+50,472,home::right-chartLeft-50,
+                  std::string(warm?"最高 ":"最低 ")+home::hourLabel(peak.time,now)+
+                  (home::hasMissingHours(series,first,last)?" / 欠測あり":""),19);
+    }
+  }
+
+  home::divider(c);
+  home::column(c,0,3,"風速",content.current&&current.windValid?number(current.windKmh/3.6,1)+" m/s":"--",
+      content.current&&current.windGustValid?"突風 "+number(current.windGustKmh/3.6,1)+" m/s":"突風 未取得");
+  home::column(c,1,3,"紫外線指数",content.current&&current.uvIndexValid?number(current.uvIndex,1):"--",
+      uv?"今日の最大 "+number(uv->uvIndexMax,1):"今日の最大 未取得");
+  const auto& wbgt=content.wbgt;
+  switch(content.extra) {
+    case OutdoorExtra::Wbgt:
+      home::column(c,2,3,"暑さ指数 WBGT",number(wbgt.value,1)+" °C",
+                   timeText(wbgt.time)+(wbgt.forecast?" 予報":" 観測"),wbgtColor(wbgt.value));break;
+    case OutdoorExtra::Extreme:{
+      const auto& extreme=content.extreme;
+      const char* title=extreme.warm?"午後の最高体感":"朝の最低体感";
+      home::column(c,2,3,title,outdoorTemperature(extreme.value)+"°C",outdoorExtremeHours(extreme,now),
+                   extreme.warm?home::caution:home::info);break;}
+    case OutdoorExtra::Humidity:
+      home::column(c,2,3,"相対湿度",content.humidity?number(current.humidityPct)+"%":"--",
+                   content.humidity?"モデル値":"未取得");break;
+  }
+  std::string source="Open-Meteo";
+  if(weather.meta.fetchedAt>0)source+=" / 取得 "+timeText(weather.meta.fetchedAt);
+  if(wbgt.time)source+=" / 環境省 WBGT";
+  else if(wbgtEnabled)source+=" / 暑さ指数 "+std::string(outdoorWbgtStatus(d,now,true));
+  home::footer(c,source,notificationVisible);
 }
 inline void costHome(Canvas& c,const dailydata::CostOfLiving& d,const CostUi& ui,int64_t now,bool dark,bool notificationVisible=false){
   home::background(c,home::Tone::Finance,dark);
@@ -567,42 +796,69 @@ inline bool touchCost(const dailydata::CostOfLiving& s,CostUi& ui,int x,int y){
 
 inline const char* wbgtLabel(double value){return value>=31?"危険":value>=28?"厳重警戒":value>=25?"警戒":"注意";}
 inline Color wbgtColor(double value){return rgb(value>=31?0xffa58f:value>=28?0xe7a567:value>=25?0xe2bd67:0x73e2bf);}
-inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& s,const OutdoorUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風",home::Tone::Sky);
-  freshness(c,p,s.meta,now);
+inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& s,const OutdoorUi& ui,int64_t now,bool dark,
+                    bool wbgtEnabled=true){
+  const auto p=scenerender::palette(dark);
+  heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風",home::Tone::Sky);
+  const auto content=outdoorContent(s,now,wbgtEnabled);
+  const auto place=home::locationFreshness(now,s.locationAt);
   const auto& current=s.weather.current;
-  const auto& wbgt=s.wbgtObserved;const bool valid=wbgt.valueValid&&wbgt.meta.observedAtValid&&scenerender::within(now,wbgt.meta.observedAt,21600);
-  const auto apparent=amount(current.apparentTemperatureC,current.apparentTemperatureValid)+"°";
-  const auto uv=amount(current.uvIndex,current.uvIndexValid);
-  const auto heat=amount(wbgt.value,valid);
+  const auto& wbgt=s.wbgtObserved;
+  const bool valid=content.wbgt.time>0;
+  const auto apparent=content.current&&current.apparentTemperatureValid?outdoorTemperature(current.apparentTemperatureC)+"°C":"--";
+  const auto uv=amount(current.uvIndex,content.current&&current.uvIndexValid);
+  const auto heat=amount(content.wbgt.value,valid);
   const bool showUv=ui.metric==1,showHeat=ui.metric==2,showHumidity=ui.metric==3;
+  const auto humidity=content.humidity?number(current.humidityPct)+"%":"--";
   c.text(48,156,22,showUv?"紫外線  /  UV":showHeat?"暑さ指数  /  WBGT":showHumidity?"相対湿度":"体感温度",p.muted);
-  c.text(48,234,76,showUv?uv:showHeat?heat:showHumidity?amount(current.humidityPct,current.humidityValid,0)+"%":apparent,showHeat&&valid?wbgtColor(wbgt.value):p.ink);
-  c.text(48,279,23,"外気温  "+amount(current.temperatureC,s.weather.currentValid&&current.temperatureValid)+"°",p.ink);
-  c.text(48,316,21,showHumidity?"体感温度  "+apparent:"湿度  "+amount(current.humidityPct,current.humidityValid,0)+"%",p.muted);
-  c.text(48,350,21,"風速  "+amount(current.windKmh,current.windValid)+" km/h",p.muted);
-  c.text(48,380,19,"突風 "+amount(current.windGustKmh,current.windGustValid)+" km/h / 降水 "+amount(current.precipitationPct,current.precipitationValid,0)+"%",p.muted);
+  c.text(48,234,76,showUv?uv:showHeat?heat:showHumidity?humidity:apparent,showHeat&&valid?wbgtColor(content.wbgt.value):p.ink);
+  c.text(48,279,23,"外気温  "+amount(current.temperatureC,content.current&&current.temperatureValid)+"°C",p.ink);
+  c.text(48,316,21,showHumidity?"体感温度  "+apparent:"湿度  "+humidity,p.muted);
+  c.text(48,350,21,"風速  "+amount(current.windKmh/3.6,content.current&&current.windValid)+" m/s",p.muted);
+  c.text(48,380,19,"突風 "+amount(current.windGustKmh/3.6,content.current&&current.windGustValid)+" m/s / 降水 "+
+                    amount(current.precipitationPct,content.current&&current.precipitationValid,0)+"%",p.muted);
   c.rect(440,126,2,510,p.grid);
   c.text(48,438,21,showHeat?"体感温度":"暑さ指数  /  WBGT",p.muted);
-  c.text(48,492,44,showHeat?apparent:heat,!showHeat&&valid?wbgtColor(wbgt.value):p.muted);
-  c.text(410,showHeat?156:492,20,valid?(now-wbgt.meta.observedAt>7200?"旧情報":wbgtLabel(wbgt.value)):statusText(s.wbgtMeta.status),p.ink,true);
-  paragraph(c,48,534,20,360,1,wbgt.location[0]?wbgt.location:"地点未確認",p.muted);
-  if(valid)c.text(48,574,18,timeText(wbgt.meta.observedAt)+" / 距離 "+amount(wbgt.distanceKm,wbgt.distanceValid)+" km",p.muted);
+  c.text(48,492,44,showHeat?apparent:heat,!showHeat&&valid?wbgtColor(content.wbgt.value):p.muted);
+  const char* status=valid?(content.wbgt.forecast?"予報":wbgtLabel(content.wbgt.value)):outdoorWbgtStatus(s,now,wbgtEnabled);
+  c.text(410,showHeat?156:492,20,status,p.ink,true);
+  home::label(c,48,534,355,home::locationTitle(s.location[0]?s.location:"地点未確認",place),22,p.ink);
+  c.text(48,565,19,content.current?"モデル値 "+timeText(current.time):"モデル時刻未確認",p.muted);
+  if(valid)c.text(410,565,18,timeText(content.wbgt.time)+(content.wbgt.forecast?" 予報":
+       " 観測 / "+amount(wbgt.distanceKm,wbgt.distanceValid)+" km"),p.muted,true);
+  c.text(48,594,19,place.status,p.muted);
   c.text(48,628,20,showUv?"体感 "+apparent:"UV  "+uv,p.ink);
-  const time_t jst=static_cast<time_t>(now+9*3600);struct tm local{};char today[11]{};
-  if(gmtime_r(&jst,&local))strftime(today,sizeof today,"%Y-%m-%d",&local);
-  const dailydata::OutdoorWeather::DailyUv* uvMax=nullptr;
-  for(size_t i=0;i<s.weather.dailyUvMaxCount;++i)if(!std::strcmp(s.weather.dailyUvMax[i].date,today)){uvMax=&s.weather.dailyUvMax[i];break;}
-  c.text(190,628,18,"UV 今日の最大予報 "+(uvMax?amount(uvMax->uvIndexMax,uvMax->uvIndexMaxValid):"--"),p.ink);
+  const auto* uvMax=content.forecast?outdoorTodayUv(s.weather,now):nullptr;
+  c.text(190,628,18,"UV 今日の最大予報 "+(uvMax?number(uvMax->uvIndexMax,1):"--"),p.ink);
   constexpr const char* chartLabels[]={"体感温度","紫外線 / UV","WBGT予報","相対湿度"};
   c.text(478,155,26,showHumidity?"相対湿度（%）":chartLabels[std::clamp(ui.metric,0,3)],p.ink);
-  std::array<scenerender::ChartPoint,24> points{};size_t count=0;float lo=0,hi=ui.metric==1?10:ui.metric==3?100:40;
-  if(ui.metric==2){for(size_t i=0;i<s.wbgtForecastCount;++i){const auto& item=s.wbgtForecast[i];points[count++]={item.time,float(item.value),item.valueValid,true};}}
-  else for(size_t i=0;i<s.weather.hourCount;++i){const auto& item=s.weather.hourly[i];const auto value=ui.metric==3?item.humidityPct:ui.metric==0?item.apparentTemperatureC:item.uvIndex;const bool present=ui.metric==3?item.humidityValid:ui.metric==0?item.apparentTemperatureValid:item.uvIndexValid;points[count++]={item.time,float(value),present,item.time>now};if(present&&ui.metric!=3){lo=std::min(lo,float(value));hi=std::max(hi,float(value));}}
-  chart(c,p,{470,182,774,454},points.data(),count,now,lo,hi,p.accent);
-  if(s.alert.status==dailydata::Status::Fresh&&s.alert.validUntilValid&&s.alert.validUntil>=now)
+  std::array<scenerender::ChartPoint,24> points{};
+  size_t count=0;
+  float lo=0,hi=showUv?10:showHumidity?100:40;
+  if(showHeat) {
+    const auto period=outdoorWbgtPeriod(s.wbgtMeta,now);
+    if(!place.expired&&wbgtEnabled&&period!=WbgtPeriod::Closed&&period!=WbgtPeriod::Unconfirmed&&
+       wbgtSourceFresh(s.wbgtMeta,now))for(size_t i=0;i<s.wbgtForecastCount;++i) {
+      const auto& item=s.wbgtForecast[i];
+      if(item.time<home::hourStart(now))continue;
+      const bool present=item.valueValid&&wbgtSourceFresh(item.meta,now);
+      points[count++]={item.time,float(item.value),present,true};
+      if(present)hi=std::max(hi,float(item.value));
+    }
+  } else if(content.forecast)for(size_t i=0;i<s.weather.hourCount;++i) {
+    const auto& item=s.weather.hourly[i];
+    if(item.time<home::hourStart(now))continue;
+    const auto value=showHumidity?item.humidityPct:showUv?item.uvIndex:item.apparentTemperatureC;
+    const bool present=showHumidity?item.humidityValid:showUv?item.uvIndexValid:item.apparentTemperatureValid;
+    points[count++]={item.time,float(value),present,item.time>now};
+    if(present&&!showHumidity){lo=std::min(lo,float(value));hi=std::max(hi,float(value));}
+  }
+  auto chartPalette=p;
+  chartPalette.muted=home::ink;
+  chart(c,chartPalette,{470,182,774,454},points.data(),count,now,lo,hi,p.accent,false,home::hourSeconds,true);
+  if(!place.expired&&outdoorAlertActive(s.alert,now,wbgtEnabled))
     paragraph(c,32,673,18,1200,1,std::string(s.alert.level)+" / "+s.alert.area,p.accent);
-  else paragraph(c,32,673,18,1200,1,"環境省 WBGT / Open-Meteo モデル / 公式警戒情報 "+std::string(statusText(s.alert.status)),p.muted);
+  else paragraph(c,32,673,18,1200,1,"環境省 WBGT / Open-Meteo モデル / 公式警戒情報未確認",p.muted);
   scenerender::tabBar(c,p,chartLabels,ui.metric);
 }
 inline bool touchOutdoor(OutdoorUi& ui,int x,int y){const int tab=scenerender::tabAt(x,y,4);if(tab<0)return false;ui.metric=tab;return true;}

@@ -243,6 +243,14 @@ struct DisasterConfig {
   uint8_t tsunamiWarningDay = 40, tsunamiWarningNight = 25, tsunamiAdvisoryDay = 20, tsunamiAdvisoryNight = 15;
   uint8_t forecastThreshold = 4;
 };
+// A private installation can supply a confirmed default for its first boot.
+// Saving the on-device setting takes precedence over this build default.
+#if __has_include("HomeSite.local.hpp")
+#include "HomeSite.local.hpp"
+#endif
+#ifndef PIXOVUE_CONFIRMED_INDOOR_SITE
+#define PIXOVUE_CONFIRMED_INDOOR_SITE false
+#endif
 struct DailyMonitorSettings {
   bool transitAutoRegion=true,showNationwide=true,departuresEnabled=false,vehiclesEnabled=false,commercialProviderEnabled=false;
   char transitFixedRegion[3]{};
@@ -254,6 +262,8 @@ struct DailyMonitorSettings {
   bool costShowNational=true;
   char costSeriesId[97]{};
   bool wbgtEnabled=true;
+  bool indoorWeatherSameSite=PIXOVUE_CONFIRMED_INDOOR_SITE;
+  char indoorSiteId[17]{};
 };
 struct Settings {
   uint16_t schemaVersion = 1;
@@ -342,7 +352,11 @@ inline bool valid(const Settings& s) {
     return false;
   const auto terminated=[](const auto& text){return std::find(text,text+sizeof(text),'\0')!=text+sizeof(text);};
   if(s.daily.favoriteRouteCount>8||s.daily.fuelProduct>3||
-     !terminated(s.daily.costSeriesId))return false;
+     !terminated(s.daily.costSeriesId)||!terminated(s.daily.indoorSiteId))return false;
+  if (s.daily.indoorSiteId[0] && (!s.daily.indoorWeatherSameSite ||
+      !std::all_of(s.daily.indoorSiteId,s.daily.indoorSiteId+16,[](char ch){
+        return (ch>='0'&&ch<='9')||(ch>='a'&&ch<='f');
+      }))) return false;
   auto validCode=[](const char (&code)[3]){return !code[0]||(code[2]=='\0'&&code[0]>='0'&&code[0]<='9'&&code[1]>='0'&&code[1]<='9'&&((code[0]-'0')*10+code[1]-'0')>=1&&((code[0]-'0')*10+code[1]-'0')<=47);};
   if(!validCode(s.daily.transitFixedRegion)||!validCode(s.daily.fuelFixedPrefecture))return false;
   for(size_t i=0;i<s.daily.favoriteRouteCount;++i)if(!s.daily.favoriteRouteIds[i][0]||

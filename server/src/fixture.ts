@@ -1,5 +1,7 @@
 import {makeEnvelope, isoSeconds, type Envelope} from './types.ts';
 import { nictPublicSnapshot } from './nict-public-sources.ts';
+import type { AirQualityPayload } from './providers/air-quality.ts';
+import type { WeatherPayloadV2 } from './providers/weather.ts';
 export function fixture(scene:string,now:Date):Envelope<unknown>|null {
   const at=isoSeconds(now),date=new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
   switch(scene){
@@ -15,6 +17,27 @@ export function fixture(scene:string,now:Date):Envelope<unknown>|null {
       daily:Array.from({length:5},(_,i)=>({date:new Date(now.getTime()+9*3600000+i*86400000).toISOString().slice(0,10),min_c:10,max_c:19,weather_code:2,precipitation_pct:10})),
       jma:null,
     });
+    case 'weather_v2': {
+      const hour = 3600_000;
+      const next = Math.floor(now.getTime() / hour) * hour + hour;
+      const hourly = Array.from({length:12}, (_, i) => {
+        const time = new Date(next + (9 + i) * hour).toISOString().slice(0, 16);
+        const localHour = Number(time.slice(11, 13));
+        return { time, temperature_c: 14 - Math.floor(i / 3), precipitation_pct: i === 6 ? 80 : i * 5,
+          weather_code: i >= 5 && i <= 7 ? 61 : 0, is_day: localHour >= 6 && localHour < 18 };
+      });
+      const daily = Array.from({length:7}, (_, i) => ({ date: new Date(now.getTime() + (9 + i * 24) * hour).toISOString().slice(0, 10),
+        min_c: 4 + i, max_c: 15 + i, weather_code: 2, precipitation_pct: 15 + i * 10 }));
+      const payload: WeatherPayloadV2 = {
+        version: 2, status: 'ok', location: { label: '開発用の合成データ', observed_at: at },
+        current: { temperature_c: 14, humidity_pct: 58, weather_code: 0 }, hourly, daily, jma: null,
+        metrics: { current: { wind_mps_x10: 24, gust_mps_x10: 49, wind_direction_deg: 270, feels_like_c: 11, pressure_hpa: 1013, precipitation_mm_x10: 0 },
+          hourly: hourly.map(({ time }) => ({ time, humidity_pct: 58, wind_mps_x10: 24 })),
+          daily: daily.map(({ date }) => ({ date, max_wind_mps_x10: 45 })) },
+      };
+      const modelAt = isoSeconds(new Date(Math.floor(now.getTime() / (hour / 4)) * (hour / 4)));
+      return makeEnvelope('open-meteo', modelAt, now, 1800, payload);
+    }
     case 'earth':return makeEnvelope('nasa-eonet',at,now,1800,{
       version:1,status:'ok',attribution:'NASA EONET',source_url:'https://eonet.gsfc.nasa.gov/docs/v3',total:7,truncated:false,
       category_counts:[{category:'wildfires',count:2},{category:'severeStorms',count:2},{category:'volcanoes',count:2},{category:'floods',count:1}],
@@ -28,12 +51,26 @@ export function fixture(scene:string,now:Date):Envelope<unknown>|null {
         {id:'fixture-earth-07',title:'合成データ：洪水の観測例',category:'floods',observed_at:at,url:null,latitude:-18.7,longitude:35.5},
       ],satellite:{status:'disabled',observed_at:null,fetched_at:null,expires_at:null,asset_id:null,layer_id:null,attribution:null},
     });
-    case 'air_quality':return {source:'open-meteo-air-quality',observedAt:null,fetchedAt:at,expiresAt:isoSeconds(new Date(now.getTime()+3600_000)),status:'ok',payload:{
-      version:1,status:'ok',model:'cams_global',resolution_km:45,model_updated_at:null,attribution:'Open-Meteo and CAMS global',source_url:'https://open-meteo.com/en/docs/air-quality-api',
-      location:{label:'合成データの地点',observed_at:at},aqi_us:42,aqi_category:'good',valid_at:at,issued_at:null,
-      pollutants:{pm2_5:7.1,pm10:12.4,ozone:48,nitrogen_dioxide:8.1,sulphur_dioxide:1.3,carbon_monoxide:214},
-      hourly:Array.from({length:72},(_,i)=>({time:new Date(now.getTime()+i*3600000).toISOString().replace('.000Z','Z'),aqi_us:38+Math.round(18*Math.max(0,Math.sin(i/9))),pm2_5:6.4+Math.round(25*Math.max(0,Math.sin(i/11)))/10,pm10:10.2+Math.round(32*Math.max(0,Math.sin(i/11)))/10})),
-    }};
+    case 'air_quality': {
+      const hour = 3600_000;
+      const start = Math.floor(now.getTime() / hour) * hour;
+      const pollutants = { pm2_5: 7.1, pm10: 12.4, ozone: 48, nitrogen_dioxide: 8.1, sulphur_dioxide: 1.3, carbon_monoxide: 214 };
+      const aqi = 42;
+      const hourly = Array.from({ length: 72 }, (_, i) => ({
+        ...pollutants, time: isoSeconds(new Date(start + i * hour)),
+        aqi_us: aqi + Math.round(18 * Math.max(0, Math.sin(i / 9))),
+        pm2_5: Math.round((pollutants.pm2_5 + 2.5 * Math.max(0, Math.sin(i / 11))) * 10) / 10,
+        pm10: Math.round((pollutants.pm10 + 3.2 * Math.max(0, Math.sin(i / 11))) * 10) / 10,
+      }));
+      const payload: AirQualityPayload = {
+        version: 1, status: 'ok', model: 'cams_global', resolution_km: 45, model_updated_at: null,
+        attribution: 'Open-Meteo and CAMS global', source_url: 'https://open-meteo.com/en/docs/air-quality-api',
+        location: { label: '合成データの地点', observed_at: at }, aqi_us: aqi, aqi_category: 'good',
+        valid_at: isoSeconds(new Date(start)), issued_at: null, pollutants, hourly,
+      };
+      return { source: 'open-meteo-air-quality', observedAt: null, fetchedAt: at,
+        expiresAt: isoSeconds(new Date(now.getTime() + hour)), status: 'ok', payload };
+    }
     case 'space_weather':return makeEnvelope('noaa-swpc',at,now,900,{
       version:1,status:'ok',attribution:'NOAA Space Weather Prediction Center',source_url:'https://www.swpc.noaa.gov/',
       nict:nictPublicSnapshot(true,Math.floor(now.getTime()/1000)),

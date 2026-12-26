@@ -1,11 +1,11 @@
 import type { D1Database, ExecutionContext, ForwardableEmailMessage } from '@cloudflare/workers-types';
-import { fetchIndoor } from './providers/indoor.ts';
+import { fetchIndoor, indoorOrigin } from './providers/indoor.ts';
 import { fetchNews } from './providers/news.ts';
 import { fetchSiftoCost } from './providers/sifto-cost.ts';
 import { fetchJourney } from './providers/journey.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchAstronomy } from './providers/astronomy.ts';
-import { fetchWeather } from './providers/weather.ts';
+import { fetchWeather, projectWeatherV2, type WeatherPayload } from './providers/weather.ts';
 import { airQualityAt, fetchAirQuality } from './providers/air-quality.ts';
 import { fetchEarth } from './providers/earth.ts';
 import { fetchSpaceWeather } from './providers/space-weather.ts';
@@ -13,7 +13,7 @@ import { dailyLifeFixture,selectDailyLifeFixture } from './providers/daily-life-
 import { readDailyTransitRegistry } from './providers/daily-transit-registry.ts';
 import { fetchMaffVegetableWholesale,isSupportedMaffVegetable } from './providers/daily-cost-source.ts';
 import { CPI_SERIES,fetchEstatCpi } from './providers/daily-cpi.ts';
-import { dailyOutdoorFromWeather } from './providers/daily-outdoor.ts';
+import { dailyOutdoorFromWeather, outdoorV2 } from './providers/daily-outdoor.ts';
 import { fetchDailyFuel,projectDailyFuel } from './providers/daily-fuel-csv.ts';
 import { refreshSatellite, readSatelliteAsset, type SatelliteEnv } from './providers/satellite.ts';
 import { readAuthorizedLocation } from './providers/location.ts';
@@ -92,6 +92,9 @@ type Scene = typeof scenes[number];
 const sources = { indoor: 'vistink', news: 'sifto', journey: 'geologkit', astronomy: 'astronomy', cost: 'sifto', weather: 'open-meteo',earth:'nasa-eonet',air_quality:'open-meteo-air-quality',space_weather:'noaa-swpc' } as const;
 const devicePattern = /^[A-Za-z0-9_-]{43}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
+const weatherV2Path = '/v2/pixovue/scenes/weather';
+const outdoorV2Path = '/v2/pixovue/scenes/outdoor_conditions';
+const trafficV2Path = '/v2/pixovue/traffic/nearby';
 
 function json(value: unknown, status = 200, extra: Record<string, string> = {}): Response {
   const body = new TextEncoder().encode(JSON.stringify(value));
@@ -176,7 +179,7 @@ async function proxyMiruba(url: URL, env: Env, fetcher: typeof fetch): Promise<R
 // the ordinary scene cache. Only the global dispatch budget is written to D1.
 async function trafficResponse(url: URL, env: Env, now: Date, fetcher: typeof fetch): Promise<Response> {
   const profile = url.searchParams.get('profile');
-  if (url.search && (url.pathname.startsWith('/v1/pixovue/') || [...url.searchParams.keys()].length !== 1 || !profile || !/^[-a-z0-9]{1,32}$/.test(profile)))
+  if (url.search && (url.pathname.startsWith('/v1/pixovue/') || url.pathname === trafficV2Path || [...url.searchParams.keys()].length !== 1 || !profile || !/^[-a-z0-9]{1,32}$/.test(profile)))
     return json({ error: 'bad_query' }, 400);
   if (env.MODE === 'fixture') {
     return json({ error: 'traffic_fixture_only_on_device' }, 503);
@@ -206,6 +209,7 @@ async function trafficResponse(url: URL, env: Env, now: Date, fetcher: typeof fe
         const { roads: _roads, roads_truncated: _roadsTruncated, restriction_count: _restrictionCount, ...legacy } = data;
         return json(legacy);
       }
+      if (url.pathname === trafficV2Path) return json({ ...data, version: 2, location: { observed_at: area.observedAt } });
       return json(data);
     } catch (error) {
       if (error instanceof SourceError) {
@@ -223,6 +227,38 @@ async function trafficResponse(url: URL, env: Env, now: Date, fetcher: typeof fe
       return json({ error: 'traffic_unavailable' }, 503, { 'Retry-After': retry(reservation.nextAt) });
     }
   } catch { return json({ error: 'traffic_unavailable' }, 503); }
+}
+
+function locationAuthority(env: Env) {
+  return env.PIXOVUE_LOCATION_SOURCE === 'geologkit'
+    ? ['geologkit', env.GEOLOGKIT_CLIENT_ID, env.GEOLOGKIT_REFRESH_TOKEN, env.GEOLOGKIT_DEVICE_ID, env.GEOLOGKIT_TOKEN_SEAL_KEY]
+    : ['vistink', env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com', env.VISTINK_AMBIENT_READ_TOKEN ?? env.VISTINK_LOCATION_READ_TOKEN];
+}
+
+async function readWeatherScene(env: Env, now: Date, fetcher: typeof fetch): Promise<Envelope<WeatherPayload>> {
+  const source = 'open-meteo';
+  const geologkit = env.PIXOVUE_LOCATION_SOURCE === 'geologkit';
+  if (geologkit && env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return unavailable(source, now);
+  let location;
+  try { location = await readAuthorizedLocation(env, now, fetcher, 24 * 3600_000); }
+  catch { return unavailable(source, now); }
+  if (!location) return unavailable(source, now);
+
+  // A single lease per source preserves the existing forecast budget after movement or migration.
+  const key = geologkit ? 'weather:geologkit' : 'weather';
+  const scope = await hashToken(JSON.stringify([locationAuthority(env), location.latitude.toFixed(2), location.longitude.toFixed(2)]));
+  const data = await readScene(env.DB!, key, source, now, async () => {
+    const result = await fetchWeather(env, now, fetcher, location);
+    if (result?.payload) result.payload.scope = scope;
+    return result;
+  }) as Envelope<WeatherPayload>;
+  if (!data.payload) return data;
+  const savedAt = data.payload.location?.observed_at;
+  const age = now.getTime() - Date.parse(savedAt);
+  if (!(age >= 0 && age < 24 * 3600_000)) return unavailable(source, now);
+  // Unscoped rows have no verifiable provenance. Their existing lease still gates refresh.
+  if (data.payload.scope === scope) return data;
+  return unavailable(source, now);
 }
 
 function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): Response {
@@ -436,9 +472,10 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       return summary?json(summary):json({error:'world_unavailable'},503);
     }catch{return json({error:'world_unavailable'},503);}
   }
+  const outdoorVersion2 = url.pathname === outdoorV2Path;
   const dailyMatch=/^\/v1\/pixovue\/scenes\/(transit|fuel_prices|cost_of_living|outdoor_conditions)$/.exec(url.pathname);
-  if(dailyMatch){
-    const scene=dailyMatch[1] as 'transit'|'fuel_prices'|'cost_of_living'|'outdoor_conditions';
+  if(dailyMatch || outdoorVersion2){
+    const scene = (outdoorVersion2 ? 'outdoor_conditions' : dailyMatch![1]) as 'transit'|'fuel_prices'|'cost_of_living'|'outdoor_conditions';
     const allowed:Record<typeof scene,Set<string>>={transit:new Set(['region','page','favoriteRouteIds','auto']),fuel_prices:new Set(['prefecture','product','auto']),cost_of_living:new Set(['seriesId']),outdoor_conditions:new Set()};
     if([...url.searchParams.keys()].some(key=>!allowed[scene].has(key))||[...url.searchParams.keys()].some(key=>url.searchParams.getAll(key).length!==1))return json({error:'bad_query'},400);
     const region=url.searchParams.get('region'),page=url.searchParams.get('page'),favorites=url.searchParams.get('favoriteRouteIds');
@@ -450,6 +487,8 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     if(env.MODE==='fixture'){
       const fixture=dailyLifeFixture(scene,now);if(!fixture)return json(unavailable(`daily-life:${scene}`,now));
       const selected=selectDailyLifeFixture(fixture,scene,url.searchParams);
+      if (outdoorVersion2 && selected?.payload && 'weather' in selected.payload)
+        return await cachedSceneResponse(request, outdoorV2({ ...selected, payload: selected.payload }, { label: '開発用の合成データ', observed_at: isoSeconds(now) }));
       return selected?await cachedSceneResponse(request,selected):json({error:'selection_not_found'},404);
     }
     if(scene==='transit'){
@@ -491,9 +530,9 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     }
     if(scene==='outdoor_conditions'&&env.PIXOVUE_DAILY_OUTDOOR_ENABLED==='true'&&env.DB){
       try{
-        const key=env.PIXOVUE_LOCATION_SOURCE==='geologkit'?'weather:geologkit':'weather';
-        const weather=await readScene(env.DB,key,'open-meteo',now,()=>fetchWeather(env,now,fetcher));
-        return await cachedSceneResponse(request,dailyOutdoorFromWeather(weather as Envelope<import('./providers/weather.ts').WeatherPayload>,now));
+        const weather = await readWeatherScene(env, now, fetcher);
+        const projected = dailyOutdoorFromWeather(weather, now, outdoorVersion2);
+        return await cachedSceneResponse(request, projected ?? unavailable('open-meteo-outdoor', now));
       }catch{return await cachedSceneResponse(request,unavailable('open-meteo-outdoor',now));}
     }
     const blocked=unavailable(`daily-life:${scene}`,now);
@@ -522,7 +561,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     }catch{return unavailableReason('dmdata',now,'upstream_unavailable');}
   }
   if(disasterPaths.has(url.pathname))return disasterResponse(request,url,env,now,fetcher);
-  if (['/v1/pixovue/traffic/nearby', '/v1/traffic/nearby', '/v1/traffic/profiles', '/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname))
+  if ([trafficV2Path, '/v1/pixovue/traffic/nearby', '/v1/traffic/nearby', '/v1/traffic/profiles', '/v1/traffic', '/v1/traffic/incidents'].includes(url.pathname))
     return trafficResponse(url, env, now, fetcher);
   if (isProxyPath(url.pathname)) return proxyMiruba(url, env, fetcher);
   const mapMatch = /^\/v1\/pixovue\/journey\/map\/([0-9a-f-]{36})$/.exec(url.pathname);
@@ -540,14 +579,16 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   }
 
   const legacyWeather = url.pathname === '/v1/weather';
-  if (legacyWeather && url.search) return json({ error: 'bad_query' }, 400);
+  const weatherVersion2 = url.pathname === weatherV2Path;
+  if ((legacyWeather || weatherVersion2) && url.search) return json({ error: 'bad_query' }, 400);
   const match = /^\/v1\/pixovue\/scenes\/(indoor|news|journey|astronomy|cost|weather|earth|air_quality|space_weather)$/.exec(url.pathname);
-  if ((!match && !legacyWeather) || url.search) return json({ error: 'not_found' }, 404);
-  const scene = legacyWeather ? 'weather' : match![1] as Scene;
+  if ((!match && !legacyWeather && !weatherVersion2) || url.search) return json({ error: 'not_found' }, 404);
+  const scene = legacyWeather || weatherVersion2 ? 'weather' : match![1] as Scene;
   if (!scenes.includes(scene)) return json({ error: 'not_found' }, 404);
-  if (env.MODE === 'fixture') return scene==='earth'||scene==='air_quality'||scene==='space_weather'
+  if (env.MODE === 'fixture') return weatherVersion2 ? json(fixture('weather_v2', now)) : scene==='earth'||scene==='air_quality'||scene==='space_weather'
     ? await cachedSceneResponse(request,fixture(scene,now)) : sceneResponse(fixture(scene, now), legacyWeather);
   if ((scene === 'journey' && env.GEOLOGKIT_ENABLED !== 'true') ||
+      (scene === 'indoor' && !env.VISTINK_AMBIENT_READ_TOKEN) ||
       (scene === 'news' && !env.SIFTO_NEWS_READ_TOKEN) ||
       (scene === 'cost' && !env.SIFTO_COST_READ_TOKEN) ||
       ((scene === 'astronomy' || scene === 'weather' || scene==='air_quality') && env.PIXOVUE_LOCATION_SOURCE!=='geologkit' && !env.VISTINK_AMBIENT_READ_TOKEN && !env.VISTINK_LOCATION_READ_TOKEN)) {
@@ -557,16 +598,40 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if(scene==='air_quality'&&(env.PIXOVUE_AIR_QUALITY_ENABLED!=='true'||env.AIR_QUALITY_NONCOMMERCIAL_CONFIRMED!=='true'))return sceneResponse(unavailable(sources[scene],now),legacyWeather);
   if(scene==='space_weather'&&env.PIXOVUE_SPACE_WEATHER_ENABLED!=='true')return sceneResponse(unavailable(sources[scene],now),legacyWeather);
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
+  if (scene === 'weather') {
+    try {
+      const data = await readWeatherScene(env, now, fetcher);
+      if (weatherVersion2) {
+        const scope = data.payload?.scope;
+        const token = env.VISTINK_AMBIENT_READ_TOKEN;
+        const origin = token ? indoorOrigin(env) : null;
+        const siteId = scope && origin
+          ? (await hashToken(JSON.stringify(['home-site-v1', scope, token, origin.origin]))).slice(0, 16)
+          : undefined;
+        return sceneResponse(projectWeatherV2(data, now, siteId), false);
+      }
+      const p = data.payload;
+      if (!p) return sceneResponse(data, legacyWeather);
+      if (!p.current && !p.hourly.length && !p.daily.length) return sceneResponse(unavailable(sources.weather, now), legacyWeather);
+      const { outdoor: _outdoor, home: _home, scope: _scope, ...payload } = p;
+      return sceneResponse({ ...data, payload }, legacyWeather);
+    } catch {
+      return json({ error: 'temporarily_unavailable' }, 503);
+    }
+  }
   if(scene==='air_quality'){
     try{
       const location=await readAuthorizedLocation(env,now,fetcher,24*3600_000);
       if(!location)return sceneResponse(unavailable(sources[scene],now),legacyWeather);
       const latitude=Math.round(location.latitude*10)/10,longitude=Math.round(location.longitude*10)/10;
-      const scope=(await hashToken(`${latitude.toFixed(1)}:${longitude.toFixed(1)}`)).slice(0,32);
+      const scope=(await hashToken(JSON.stringify([locationAuthority(env),latitude.toFixed(1),longitude.toFixed(1)]))).slice(0,32);
       const data=await readScopedScene(env.DB,'air_quality',scope,sources[scene],now,
         ()=>fetchAirQuality(env,now,fetcher,{...location,latitude,longitude}),
         {maxStaleSeconds:24*3600,minimumNewScopeIntervalSeconds:15*60,scopeFamily:'open-meteo-air-quality'});
-      return await cachedSceneResponse(request,airQualityAt(data as Envelope<import('./providers/air-quality.ts').AirQualityPayload>,now));
+      const air=data as Envelope<import('./providers/air-quality.ts').AirQualityPayload>;
+      if(air.payload&&now.getTime()-Date.parse(air.payload.location.observed_at)>=24*3600_000)
+        return await cachedSceneResponse(request,unavailable(sources[scene],now));
+      return await cachedSceneResponse(request,airQualityAt(air,now));
     }catch{return sceneResponse(unavailable(sources[scene],now),legacyWeather);}
   }
   const loader = async (previous?:Envelope<unknown>) => {
@@ -581,13 +646,14 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
           GEOLOGKIT_LOCATION_CONSENT: String(access.scopes.includes('geologkit:location')) }, now, fetcher);
       }
       case 'astronomy': return fetchAstronomy(env, now, fetcher);
-      case 'weather': return fetchWeather(env, now, fetcher);
       case 'earth': return fetchEarth(env,now,fetcher,previous);
       case 'space_weather': return fetchSpaceWeather(env.DB!,now,fetcher);
     }
   };
   try {
-    const cacheKey=(scene==='weather'||scene==='astronomy')&&env.PIXOVUE_LOCATION_SOURCE==='geologkit'?`${scene}:geologkit`:scene;
+    const cacheKey = scene === 'indoor'
+      ? `${scene}:${await hashToken(JSON.stringify([env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com', env.VISTINK_AMBIENT_READ_TOKEN]))}`
+      : scene === 'astronomy' && env.PIXOVUE_LOCATION_SOURCE === 'geologkit' ? `${scene}:geologkit` : scene;
     let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='space_weather'){
       const epoch=Math.floor(now.getTime()/1000);
@@ -599,10 +665,6 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
       return await cachedSceneResponse(request,response);
     }
     if(scene==='earth')return await cachedSceneResponse(request,data);
-    if(scene==='weather'&&data.payload&&typeof data.payload==='object'){
-      const {outdoor:_outdoor,...payload}=data.payload as Record<string,unknown>;
-      return sceneResponse({...data,payload},legacyWeather);
-    }
     // An owner turning off location consent must not receive cached route data.
     if (scene === 'journey' && env.GEOLOGKIT_LOCATION_CONSENT !== 'true' && data.payload && typeof data.payload === 'object') {
       const { points: _points, routeStatus: _routeStatus, map: _map, mapStatus: _mapStatus,

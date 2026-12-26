@@ -52,6 +52,20 @@ int main() {
   assert(!air.aqiValid && air.count == 1 && air.hourly[0].aqiValid && air.hourly[0].pm25Valid);
   assert(air.model[0] && air.location[0] && air.validAt > now);
 
+  assert(air.locationAt==0);
+  airDoc["payload"]["location"]["observed_at"]="2026-12-23T05:10:00Z";
+  airDoc["payload"]["hourly"][0]["ozone"]=0;
+  airDoc["payload"]["hourly"][0]["carbon_monoxide"]=37.5;
+  assert(scenedata::decodeAirQuality(airDoc.as<JsonObjectConst>(),now,air));
+  assert(air.locationAt>0&&air.locationAt<now);
+  assert(air.hourly[0].ozoneValid&&air.hourly[0].ozone==0&&air.hourly[0].carbonMonoxide==37.5f);
+  airDoc["payload"]["location"]["observed_at"]="2026-12-23T07:00:00Z";
+  assert(scenedata::decodeAirQuality(airDoc.as<JsonObjectConst>(),now,air)&&air.locationAt==0);
+  airDoc["payload"]["hourly"].as<JsonArray>().add<JsonObject>()["time"]="2026-12-23T07:00:00Z";
+  assert(!scenedata::decodeAirQuality(airDoc.as<JsonObjectConst>(),now,air));
+  airDoc["payload"]["hourly"][1]["time"]="2026-12-23T07:30:00Z";
+  assert(!scenedata::decodeAirQuality(airDoc.as<JsonObjectConst>(),now,air));
+
   const std::string spaceJson = R"({
     "source":"noaa-swpc","status":"ok","observedAt":"2026-12-23T05:00:00Z",
     "fetchedAt":"2026-12-23T05:20:00Z","expiresAt":"2026-12-23T06:00:00Z",

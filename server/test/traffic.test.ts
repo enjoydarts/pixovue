@@ -93,6 +93,7 @@ test('authenticated live endpoint does not proxy Miruba or persist incident cont
   const body=await first.json() as {counts:{matched:number};next_fetch_at:string};
   assert.equal(body.counts.matched,3);
   assert.equal(body.next_fetch_at,'2026-12-21T05:00:00Z');
+  assert.equal('location' in body,false);
   const repeat=await handle(req('/v1/traffic/nearby'),cfg,now,fetcher);
   assert.equal(repeat.status,429);
   assert.equal(repeat.headers.get('Retry-After'),'3600');
@@ -103,4 +104,34 @@ test('authenticated live endpoint does not proxy Miruba or persist incident cont
   const schema=sqlite.prepare('SELECT name FROM sqlite_master WHERE type=\'table\'').all();
   assert.deepEqual(schema.map(x=>x.name).sort(),['traffic_budget','traffic_dispatches']);
   sqlite.close();
+});
+
+test('v2 nearby binds the location observation to the incident query and preserves the shared budget', async t => {
+  const {db,sqlite}=database();
+  t.after(()=>sqlite.close());
+  const token='T'.repeat(43);
+  const cfg:Env={...env,MODE:'live',DB:db,PIXOVUE_DEVICE_TOKEN_HASHES:await hashToken(token)};
+  const request=(path:string)=>new Request('https://pixovue.example'+path,{headers:{Authorization:`Bearer ${token}`}});
+  const calls:string[]=[];
+  const fetcher:typeof fetch=async input=>{
+    const url=new URL(String(input));
+    calls.push(url.hostname);
+    if(url.hostname==='location.example')return json(position);
+    assert.equal(url.hostname,'api.tomtom.com');
+    return json({incidents:[]},{'Cache-Control':'max-age=60'});
+  };
+  const v2=await handle(request('/v2/pixovue/traffic/nearby'),cfg,now,fetcher);
+  const body=await v2.json();
+  assert.equal(v2.status,200);
+  assert.equal(body.version,2);
+  assert.deepEqual(body.location,{observed_at:position.observedAt});
+  assert.equal(body.counts.matched,0);
+  assert.deepEqual(calls,['location.example','api.tomtom.com']);
+  assert.doesNotMatch(JSON.stringify(body),/35\.67891|139\.76543|bbox/);
+  const v1=await handle(request('/v1/pixovue/traffic/nearby'),cfg,now,fetcher);
+  assert.equal(v1.status,429);
+  assert.equal(calls.filter(host=>host==='api.tomtom.com').length,1);
+  const unavailable=await handle(request('/v2/pixovue/traffic/nearby'),cfg,now,async()=>json({}));
+  assert.equal(unavailable.status,503);
+  assert.deepEqual(await unavailable.json(),{error:'location_unavailable'});
 });

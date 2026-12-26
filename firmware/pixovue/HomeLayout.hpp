@@ -53,6 +53,13 @@ constexpr int detailRegionAt(SceneId scene,int x,int y){
   }
   return -1;
 }
+// Resolve against what the user actually saw. A changed card during the tap
+// must not open an unrelated detail after a refresh or a seasonal transition.
+constexpr int tapMetric(SceneId scene, SceneId drawn, int region,
+                        const std::array<int,4>& pressed,const std::array<int,4>& released) {
+  return scene==drawn && region>=0 && region<4 && pressed[region]==released[region]
+         ? released[region] : -1;
+}
 struct DetailState {
   bool active=false;
   SceneId scene=SceneId::Clock;

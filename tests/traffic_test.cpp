@@ -28,6 +28,15 @@ int main() {
   assert(decodedIncidents.roads[1].itemMask == 1);
   assert(std::strcmp(decodedIncidents.roads[0].name, "東名高速") == 0 && !decodedIncidents.roads[1].hasMaxDelay);
   assert(decodedIncidents.hasRestrictionCount && decodedIncidents.restrictionCount == 1);
+  std::string nearbyV2=nearby;
+  nearbyV2.replace(nearbyV2.find("1,"),2,"2,\"location\":{\"observed_at\":\"2026-12-18T06:23:00Z\"},");
+  assert(!tab5::decodeNearbyTraffic(nearbyV2.data(),nearbyV2.size(),decodedIncidents));
+  assert(tab5::decodeTrafficIncidents(nearbyV2.data(),nearbyV2.size(),decodedIncidents,true,2));
+  assert(decodedIncidents.locationAt>0);
+  assert(!tab5::decodeTrafficIncidents(nearby,sizeof nearby-1,decodedIncidents,true,2));
+  nearbyV2.replace(nearbyV2.find("06:23"),5,"99:25");
+  assert(tab5::decodeTrafficIncidents(nearbyV2.data(),nearbyV2.size(),decodedIncidents,true,2));
+  assert(decodedIncidents.locationAt==0);
   std::string full = R"({"version":1,"source":"tomtom","mode":"live","profile_id":"nearby","status":"ok","fetched_at":"2026-12-18T06:30:00Z","display_until":null,"next_fetch_at":"2026-12-18T07:00:00Z","attribution":"TomTom","area_id":"nearby","area_name":"現在地周辺","counts":{"all":21,"matched":21,"congestion":21,"accident":0,"road_closed":0},"items":[)";
   for (int i = 0; i < 21; ++i) {
     if (i) full += ',';

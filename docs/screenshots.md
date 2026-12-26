@@ -20,11 +20,11 @@ The [Gallery guide](gallery.md) covers the viewing modes, artwork controls and c
 
 | Clock | Current weather |
 | --- | --- |
-| ![Clock](screenshots/clock.png) | ![Weather](screenshots/weather.png) |
+| ![Clock and four upcoming hourly forecasts](screenshots/clock.png) | ![Current temperature and hourly rain probabilities](screenshots/weather.png) |
 | **Forecast** | **Markets** |
-| ![Forecast](screenshots/forecast.png) | ![Markets](screenshots/markets.png) |
+| ![Seven-day forecast with the daily temperature ranges](screenshots/forecast.png) | ![Markets](screenshots/markets.png) |
 | **Indoor conditions** | **Infrastructure services** |
-| ![Indoor conditions](screenshots/indoor.png) | ![Service status with synthetic reports](screenshots/services.png) |
+| ![Indoor temperature and humidity with a six-hour observation history](screenshots/indoor.png) | ![Service status with synthetic reports](screenshots/services.png) |
 
 | Service incident | World connectivity |
 | --- | --- |
@@ -50,7 +50,7 @@ The gallery uses the native home renderer with synthetic world and country data.
 
 | Earth natural events | Outdoor air quality |
 | --- | --- |
-| ![Synthetic Earth natural events](screenshots/earth-events.png) | ![Synthetic outdoor AQI and forecasts](screenshots/air-quality.png) |
+| ![Synthetic Earth natural events](screenshots/earth-events.png) | ![Synthetic current AQI, hourly forecast and pollutants](screenshots/air-quality.png) |
 | **Earth day and night** | **Space weather** |
 | ![Calculated day and night boundary](screenshots/earth-day-night.png) | ![Space Weather home with synthetic observations](screenshots/space-weather.png) |
 
@@ -80,7 +80,7 @@ The gallery uses the native home renderer with synthetic world and country data.
 | **Saved railway favorites** | **Fuel price comparison** |
 | ![Synthetic saved railway favorites](screenshots/transit-favorites.png) | ![Synthetic prefectural fuel price comparison](screenshots/fuel-comparison.png) |
 | **Cost of Living** | **Outdoor Conditions** |
-| ![Synthetic price-statistic cards](screenshots/cost-of-living.png) | ![Synthetic outdoor model values](screenshots/outdoor-conditions.png) |
+| ![Synthetic price-statistic cards](screenshots/cost-of-living.png) | ![Synthetic apparent temperature, wind, UV and overnight forecast](screenshots/outdoor-conditions.png) |
 | **Consumer Price Index** | **Retail price history** |
 | ![Synthetic CPI index and year-on-year series](screenshots/cpi.png) | ![Synthetic retail price history](screenshots/cost-history.png) |
 
@@ -93,8 +93,10 @@ From the repository root, run the following commands with a Node version that su
 ```sh
 sh tools/ui-audit.sh after
 sh tools/ui-gallery.sh
+sh tools/home-observations-preview.sh after
+sh tools/ui-gallery.sh --home
 ```
 
-The first command writes renders and diagnostics under `build/ui-audit/`. The second copies the explicitly listed public previews into `docs/screenshots/`. See [UI audit](ui-audit.md) for coverage and diagnostic output.
+The general audit writes renders and diagnostics under `build/ui-audit/`. Home observations use their own fixtures and traces in `build/home-check/`. Run the last two commands by themselves to refresh only Clock, Weather, Forecast, Indoor, Air Quality and Outdoor Conditions. See [UI audit](ui-audit.md) for coverage and diagnostic output.
 
 When `pkg-config` is unavailable, set `PNG_CFLAGS` and `PNG_LIBS` to the include and linker flags for your libpng installation when running `tools/ui-audit.sh`. Rendering uses local fixtures and assets. See [data sources and attribution](data-sources.md) for map and brand assets.

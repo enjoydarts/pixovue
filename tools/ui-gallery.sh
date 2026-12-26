@@ -4,6 +4,17 @@ set -eu
 cd "$(dirname "$0")/.."
 src=build/ui-audit/after
 dest=docs/screenshots
+if [ "${1:-}" = --home ]; then
+  preview=build/home-check/after
+  mkdir -p "$dest"
+  cp "$preview/Clock-light-rgb888.png" "$dest/clock.png"
+  cp "$preview/Weather-light-rgb888.png" "$dest/weather.png"
+  cp "$preview/Forecast-light-rgb888.png" "$dest/forecast.png"
+  cp "$preview/Indoor-light-rgb888.png" "$dest/indoor.png"
+  cp "$preview/AirQuality-light-rgb888.png" "$dest/air-quality.png"
+  cp "$preview/OutdoorConditions-light-rgb888.png" "$dest/outdoor-conditions.png"
+  exit 0
+fi
 if [ "${1:-}" = --audit ]; then dest="$src/gallery"; fi
 mkdir -p "$dest"
 for scene in clock weather forecast indoor markets services service-incident world weather-alert earthquake-warning tsunami-warning typhoon-map; do

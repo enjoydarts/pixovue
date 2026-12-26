@@ -42,7 +42,7 @@ struct ApiRequestScope {
   ~ApiRequestScope(){--activeApiRequests;}
 };
 
-enum class ContentMode : uint8_t { Json, Png, TrafficJson, JourneyMapPng, InfraLogoPng, GalleryJpeg };
+enum class ContentMode : uint8_t { Json, HomeJson, Png, TrafficJson, JourneyMapPng, InfraLogoPng, GalleryJpeg };
 constexpr size_t maxTrafficBodyBytes = 4u * 1024u * 1024u;
 constexpr size_t maxGalleryImageBytes = 512u * 1024u;
 inline bool validGalleryJpeg(const uint8_t* bytes,size_t length) {
@@ -139,7 +139,10 @@ inline esp_err_t receive(esp_http_client_event_t* event) {
       header(transfer, event->header_key, event->header_value);
       break;
     case HTTP_EVENT_ON_DATA:
-      if (esp_http_client_get_status_code(event->client) != 200) break;
+      if (esp_http_client_get_status_code(event->client) != 200 &&
+          !(transfer.contentMode == ContentMode::HomeJson &&
+            (esp_http_client_get_status_code(event->client) == 404 || esp_http_client_get_status_code(event->client) == 503) &&
+            transfer.lengthPresent && transfer.declared <= 64)) break;
       if (event->data_len == 0) break;
       if (transfer.invalid || !transfer.lengthPresent || event->data_len < 0 ||
           static_cast<size_t>(event->data_len) > transfer.declared - transfer.length) {
@@ -256,6 +259,10 @@ inline FetchResult fetchApi(const DeviceConfig& config, const char* path, esp_ht
                   ? !transfer.png : !transfer.json)))) {
       result.error = FetchError::Protocol;
     } else if (result.status >= 400 && result.status < 600) {
+      if (contentMode == transport::ContentMode::HomeJson && (result.status == 404 || result.status == 503) &&
+          result.error != FetchError::Timeout && code == ESP_OK && !transfer.invalid &&
+          transfer.json && transfer.lengthPresent && transfer.length == transfer.declared &&
+          esp_http_client_is_complete_data_received(client)) result.length = transfer.length;
       result.error = FetchError::None;
     } else if (result.error != FetchError::Timeout && code == ESP_OK) {
       if (result.status == 200 && (contentMode == transport::ContentMode::GalleryJpeg ? transfer.jpeg :

@@ -17,7 +17,7 @@ function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 function numberOrNull(value: unknown, lower: number, upper: number): number | null | undefined {
-  if (value === null) return null;
+  if (value === null || value === undefined) return null;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < lower || value > upper) return undefined;
   return value;
 }
@@ -27,24 +27,29 @@ function timestamp(value: unknown, now: Date, maxAge = MAX_AGE): number | null {
   return Number.isFinite(date) && date <= now.getTime() && now.getTime() - date <= maxAge ? date : null;
 }
 
+export function indoorOrigin(env: IndoorEnv): URL | null {
+  try {
+    const origin = new URL(env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com');
+    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return null;
+    return origin;
+  } catch { return null; }
+}
+
 export async function fetchIndoor(env: IndoorEnv, now: Date, fetcher: typeof fetch = fetch): Promise<Envelope<IndoorPayload> | null> {
   if (!Number.isFinite(now.getTime())) return null;
   if (!env.VISTINK_AMBIENT_READ_TOKEN) return unavailable('vistink', now);
-  const origin = env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com';
+  const url = indoorOrigin(env);
+  if (!url) return null;
   try {
-    const url = new URL(origin);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
-      return null;
     const data = object(await requestJson(new URL('/v1/ambient', url).href, {
       method: 'GET',
       headers: { Accept: 'application/json', Authorization: `Bearer ${env.VISTINK_AMBIENT_READ_TOKEN}` },
     }, fetcher, 8192, 8000));
     if (!data) return null;
     const observed = timestamp(data.observedAt, now);
-    const temperatureC = numberOrNull(data.temperatureC, -45, 80);
-    const humidityPct = numberOrNull(data.humidityPct, 0, 100);
-    if (observed === null || temperatureC === undefined || humidityPct === undefined ||
-        (temperatureC === null && humidityPct === null)) return null;
+    const temperatureC = numberOrNull(data.temperatureC, -45, 80) ?? null;
+    const humidityPct = numberOrNull(data.humidityPct, 0, 100) ?? null;
+    if (observed === null || (temperatureC === null && humidityPct === null)) return null;
     const history: NonNullable<IndoorPayload['history']> = [];
     if (Array.isArray(data.history) && data.history.length <= 24) {
       let previous = 0;

@@ -1,0 +1,63 @@
+{
+  "source": "open-meteo",
+  "observedAt": "2026-12-20T04:30:00Z",
+  "fetchedAt": "2026-12-20T04:41:00Z",
+  "expiresAt": "2026-12-20T05:11:00Z",
+  "status": "ok",
+  "payload": {
+    "version": 2,
+    "status": "ok",
+    "location": {"label":"開発用の合成データ","observed_at":"2026-12-20T04:41:00Z"},
+    "current": {"temperature_c":14,"humidity_pct":58,"weather_code":0},
+    "hourly": [
+      {"time":"2026-12-20T14:00","temperature_c":14,"precipitation_pct":0,"weather_code":0,"is_day":true},
+      {"time":"2026-12-20T15:00","temperature_c":14,"precipitation_pct":5,"weather_code":0,"is_day":true},
+      {"time":"2026-12-20T16:00","temperature_c":14,"precipitation_pct":10,"weather_code":0,"is_day":true},
+      {"time":"2026-12-20T17:00","temperature_c":13,"precipitation_pct":15,"weather_code":0,"is_day":true},
+      {"time":"2026-12-20T18:00","temperature_c":13,"precipitation_pct":20,"weather_code":0,"is_day":false},
+      {"time":"2026-12-20T19:00","temperature_c":13,"precipitation_pct":25,"weather_code":61,"is_day":false},
+      {"time":"2026-12-20T20:00","temperature_c":12,"precipitation_pct":80,"weather_code":61,"is_day":false},
+      {"time":"2026-12-20T21:00","temperature_c":12,"precipitation_pct":35,"weather_code":61,"is_day":false},
+      {"time":"2026-12-20T22:00","temperature_c":12,"precipitation_pct":40,"weather_code":0,"is_day":false},
+      {"time":"2026-12-20T23:00","temperature_c":11,"precipitation_pct":45,"weather_code":0,"is_day":false},
+      {"time":"2026-12-21T00:00","temperature_c":11,"precipitation_pct":50,"weather_code":0,"is_day":false},
+      {"time":"2026-12-21T01:00","temperature_c":11,"precipitation_pct":55,"weather_code":0,"is_day":false}
+    ],
+    "daily": [
+      {"date":"2026-12-20","min_c":4,"max_c":15,"weather_code":2,"precipitation_pct":15},
+      {"date":"2026-12-21","min_c":5,"max_c":16,"weather_code":2,"precipitation_pct":25},
+      {"date":"2026-12-22","min_c":6,"max_c":17,"weather_code":2,"precipitation_pct":35},
+      {"date":"2026-12-23","min_c":7,"max_c":18,"weather_code":2,"precipitation_pct":45},
+      {"date":"2026-12-24","min_c":8,"max_c":19,"weather_code":2,"precipitation_pct":55},
+      {"date":"2026-12-25","min_c":9,"max_c":20,"weather_code":2,"precipitation_pct":65},
+      {"date":"2026-12-26","min_c":10,"max_c":21,"weather_code":2,"precipitation_pct":75}
+    ],
+    "jma": null,
+    "metrics": {
+      "current": {"wind_mps_x10":24,"gust_mps_x10":49,"wind_direction_deg":270,"feels_like_c":11,"pressure_hpa":1013,"precipitation_mm_x10":0},
+      "hourly": [
+        {"time":"2026-12-20T14:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T15:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T16:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T17:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T18:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T19:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T20:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T21:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T22:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-20T23:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-21T00:00","humidity_pct":58,"wind_mps_x10":24},
+        {"time":"2026-12-21T01:00","humidity_pct":58,"wind_mps_x10":24}
+      ],
+      "daily": [
+        {"date":"2026-12-20","max_wind_mps_x10":45},
+        {"date":"2026-12-21","max_wind_mps_x10":45},
+        {"date":"2026-12-22","max_wind_mps_x10":45},
+        {"date":"2026-12-23","max_wind_mps_x10":45},
+        {"date":"2026-12-24","max_wind_mps_x10":45},
+        {"date":"2026-12-25","max_wind_mps_x10":45},
+        {"date":"2026-12-26","max_wind_mps_x10":45}
+      ]
+    }
+  }
+}

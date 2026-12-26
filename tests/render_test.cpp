@@ -1,4 +1,5 @@
 #include "ClassicHome.hpp"
+#include "ClassicHomeModel.hpp"
 #include "Diagnostic.hpp"
 
 #include <algorithm>
@@ -64,18 +65,120 @@ int main() {
   weatherIcon(c, {200, 200}, 100, 0, true, rgb(0x142433));
   assert(c.shape != sun && weatherVisual(94).kind == WeatherKind::Unknown);
   auto fixture = fixtureData();
-  fixture.location = "非常に長い自治体名を使用した合成データの監視地域";
-  fixture.observedAt = "13:10 観測";
+  const auto visible = [&](std::string_view fragment) {
+    return std::any_of(c.texts.begin(), c.texts.end(), [fragment](const Mock::TextCall& call) {
+      return call.value.find(fragment)!=std::string::npos;
+    });
+  };
+  // 2026-12-31 13:41 JST. Missing hours keep their original slots.
+  Data homeData{};
+  homeData.nowEpoch=1798692060;
+  homeData.time="13:41";
+  homeData.location="合成北市";
+  homeData.condition="晴れ";
+  homeData.weatherCode=0;
+  homeData.weatherValid=true;
+  homeData.temperature=-12;
+  homeData.weatherModelAt=homeData.nowEpoch-11*60;
+  homeData.weatherFetchedAt=homeData.nowEpoch-6*60;
+  const auto next=classic::nextHour(homeData.nowEpoch);
+  homeData.weatherHours[0]={"", -12, 0, true, 0, next};
+  homeData.weatherHours[1]={"", -11, 60, true, 0, next+2*3600};
+  homeData.weatherHours[2]={"", -8, 80, true, 0, next+6*3600};
+  homeData.weatherHours[3]={"", NAN, 80, true, 0, next+7*3600};
+  const auto hours=classic::hourWindow(homeData);
+  assert(hours[0] && !hours[1] && hours[2] && hours[6] && !hours[11]);
+  const auto peak=classic::rainPeak(hours);
+  assert(peak.count==4 && peak.index==6 && peak.value==80);
+  assert(classic::hourLabel(homeData.nowEpoch,next+10*3600)=="翌0時");
+  assert(classic::rainInterval(homeData.nowEpoch, next+6*3600)=="19〜20時");
+  assert(classic::rainInterval(homeData.nowEpoch, next+10*3600)=="23〜翌0時");
+  assert(classic::hourWindow(Data{})[0]==nullptr);
+
   c.texts.clear();
-  c.w = 1280;
-  c.h = 800;
-  assert(renderHome(c, SceneId::Weather, fixture));
-  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.value.find("非常に長い自治体名を使用した合成データの監視地域") != std::string::npos;
-  }));
-  assert(std::any_of(c.texts.begin(), c.texts.end(), [](const Mock::TextCall& call) {
-    return call.value.find("現在の天気") != std::string::npos && call.value.find("13:10 観測") != std::string::npos;
-  }));
+  assert(renderHome(c,SceneId::Weather,homeData));
+  assert(visible("合成北市") && visible("現在気温") && visible("-12") && visible("°C"));
+  assert(visible("13:30") && visible("13:35") && visible("19〜20時") && visible("取得分"));
+  assert(visible("0-100%") && !visible("北の風"));
+  homeData.weatherHours[1].rainPct=homeData.weatherHours[2].rainPct=homeData.weatherHours[3].rainPct=0;
+  assert(classic::rainPeak(classic::hourWindow(homeData)).index==0);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Weather,homeData));
+  assert(visible("0%") && visible("表示期間内"));
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Clock,homeData));
+  assert(visible("14時") && visible("15時") && visible("16時") && visible("17時") && visible("予報なし"));
+  assert(!visible("20時"));
+  auto evening=*hours[6];
+  assert(classic::isNight(evening));
+  evening.daylightKnown=evening.daylight=true;
+  assert(!classic::isNight(evening));
+
+  homeData.weatherLocation=home::locationFreshness(homeData.nowEpoch,homeData.nowEpoch-4*3600);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Weather,homeData));
+  assert(visible("最終確認地点") && visible("現在地未確認") && visible("-12") && visible("13:30"));
+  homeData.weatherLocation=home::locationFreshness(homeData.nowEpoch,homeData.nowEpoch-24*3600);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Weather,homeData));
+  assert(visible("位置の再取得待ち") && !visible("-12") && !visible("合成北市"));
+  homeData.weatherLocation={};
+  homeData.location="非常に長い自治体名を使用した合成データの監視地域";
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Weather,homeData));
+  assert(visible(homeData.location));
+
+  homeData.forecast[1]={"", "晴れ", 10, 10, true, 0, "2027-01-01", 70, 3};
+  homeData.forecast[2]={"", "曇り", 9, -2, true, 3, "2027-01-02", 0, 2};
+  homeData.weatherForecastDays=7;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Forecast,homeData));
+  assert(visible("今日の最高気温") && visible("今日の予報未取得") && visible("1/1") && visible("一部未取得"));
+  homeData.forecast[0]={"", "雪", 16, 5, true, 71, "2026-12-31", 90, 5.1};
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Forecast,homeData));
+  assert(visible("90%") && visible("日較差 11°C") && !visible("今日の予報未取得"));
+
+  for (auto& day:homeData.forecast) day=homeData.forecast[0];
+  homeData.forecast[4].high=NAN;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Forecast,homeData)&&visible("一部未取得"));
+  homeData.forecast[4].high=17;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Forecast,homeData)&&!visible("一部未取得"));
+
+  Data indoor{};
+  indoor.indoorValid=true;
+  indoor.indoorTemperature=22.4f;
+  indoor.humidityValid=true;
+  indoor.humidity=53;
+  indoor.indoorSeries.fill(NAN);
+  indoor.indoorSeries[0]=21;
+  indoor.indoorSeries[2]=21.5f;
+  indoor.indoorSeries[10]=22;
+  indoor.indoorSeriesCount=24;
+  const auto history=classic::indoorHistory(indoor);
+  assert(history.count==3 && history.minimum==21 && history.maximum==22);
+  assert(history.dashed && history.missing && history.high-history.low>=3);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("22.4") && visible("53%") && visible("屋外との比較は保留"));
+  assert(visible("未観測") && visible("破線") && visible("最低 21.0°C"));
+  indoor.indoorComparison=home::ComparisonStatus::MissingWeather;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor)&&visible("外気温未取得")&&!visible("保留"));
+  indoor.indoorOutdoorDelta=-2;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("室内が 2.0° 低い") && visible("推定差"));
+  indoor.indoorOutdoorDelta=0;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("同じ温度"));
+  indoor.indoorValid=false;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("室温未取得") && visible("53%") && !visible("同じ温度"));
   std::array<float, 24> sparseIndoor;
   sparseIndoor.fill(NAN);
   sparseIndoor[3] = 18.0f;
@@ -102,6 +205,23 @@ int main() {
   assert(renderHome(c,SceneId::Markets,fixture));
   const auto largeMarket=std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call){return call.value=="12345678.90";});
   assert(largeMarket!=c.texts.end());
+  Data trafficLocation{};
+  trafficLocation.trafficOverviewValid=true;
+  trafficLocation.trafficArea="現在地周辺";
+  trafficLocation.traffic="渋滞\n現在地周辺";
+  trafficLocation.trafficLocation=home::locationFreshness(0,0);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Traffic,trafficLocation));
+  assert(!visible("現在地周辺") && visible("対象地点未確認"));
+  trafficLocation.trafficLocation=home::locationFreshness(homeData.nowEpoch,homeData.nowEpoch-4*3600);
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Traffic,trafficLocation));
+  assert(!visible("現在地周辺") && visible("最終確認地点周辺"));
+  trafficLocation.trafficLocation=home::locationFreshness(homeData.nowEpoch,homeData.nowEpoch-24*3600);
+  c.texts.clear();
+  render(c,SceneId::Traffic,trafficLocation);
+  assert(!visible("個別の交通事象") && visible("位置の再取得待ち"));
+
   fixture.trafficOverviewValid = true;
   fixture.trafficArea = "東京・主要道路";
   fixture.trafficObserved = "12/20 10:00";
