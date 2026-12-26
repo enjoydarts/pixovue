@@ -123,7 +123,10 @@ export async function fetchNictWdcStation(
         'Accept-Encoding': 'identity',
         Range: `bytes=${range.start}-${range.end}`,
       },
-      redirect: 'error',
+        // redirect:'error' requires a newer Workers compatibility date than
+        // this Worker uses. Manual mode preserves the no-follow guarantee;
+        // the strict 206 check below rejects every redirect response.
+        redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {

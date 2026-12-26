@@ -86,7 +86,7 @@ test('requests one exact bounded 206 range from the official station file', asyn
     assert.equal(String(input), 'https://wdc.nict.go.jp/Ionosphere/archive/observation-history/factor-auto-TO536-2026.sjis.txt');
     assert.equal(init?.method, 'GET');
     assert.equal(new Headers(init?.headers).get('range'), `bytes=${expected?.start}-${expected?.end}`);
-    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.redirect, 'manual');
     return response(NOW, body);
   };
 
@@ -113,6 +113,23 @@ test('rejects a full response or incorrect Content-Range without falling back', 
   assert.deepEqual(await fetchNictWdcStation('WK546', NOW, mismatched), {
     rows: null, failure: { reason: 'invalid_content_range' },
   });
+});
+
+test('rejects redirects in manual mode without following or logging the target', async () => {
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls++;
+    return new Response(null, {
+      status: 302,
+      headers: { Location: 'https://127.0.0.1/private-target' },
+    });
+  };
+  const result = await fetchNictWdcStation('WK546', NOW, fetcher);
+  assert.equal(calls, 1);
+  assert.deepEqual(result, {
+    rows: null, failure: { reason: 'unexpected_status', responseStatus: 302 },
+  });
+  assert.equal(JSON.stringify(result).includes('private-target'), false);
 });
 
 test('caps streamed responses and rejects unexpected archive syntax', async () => {
