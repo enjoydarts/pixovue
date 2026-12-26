@@ -3,6 +3,8 @@ import { resolveCoarseLocality } from './locality.ts';
 import type { AstronomyEnv } from './astronomy.ts';
 import { readAuthorizedLocation, type AuthorizedLocation } from './location.ts';
 
+export const WEATHER_CACHE_SECONDS = 30 * 60;
+
 export type WeatherPayload = {
   version: 1;
   status: 'ok' | 'partial';
@@ -188,7 +190,7 @@ export async function fetchWeather(env: AstronomyEnv, now: Date, fetcher: typeof
     const payload: WeatherPayload = { version: 1, status, location: { label, observed_at: isoSeconds(new Date(locationTime)) },
       current, hourly, daily, jma: null, metrics: { current: currentMetrics, hourly: hourlyMetrics, daily: dailyMetrics },
       outdoor:{currentUvIndex:currentUv===null?null:currentUv/10,hourly:outdoorHourly,dailyUvMax}, home };
-    return makeEnvelope('open-meteo', isoSeconds(new Date(ct)), now, 1800, payload, status);
+    return makeEnvelope('open-meteo', isoSeconds(new Date(ct)), now, WEATHER_CACHE_SECONDS, payload, status);
   } catch (error) {
     if (error instanceof SourceError && [401, 403, 429].includes(error.status)) throw error;
     return null;

@@ -7,7 +7,7 @@ import { authorizedJourneyMap, serviceSceneResponse } from './service-scenes-v2.
 import type { MyInfraEnv } from './providers/my-infra.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchAstronomy } from './providers/astronomy.ts';
-import { fetchWeather, projectWeatherV2, type WeatherPayload } from './providers/weather.ts';
+import { fetchWeather, projectWeatherV2, WEATHER_CACHE_SECONDS, type WeatherPayload } from './providers/weather.ts';
 import { airQualityAt, fetchAirQuality } from './providers/air-quality.ts';
 import { fetchEarth } from './providers/earth.ts';
 import { fetchSpaceWeather } from './providers/space-weather.ts';
@@ -238,30 +238,47 @@ function locationAuthority(env: Env) {
     : ['vistink', env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com', env.VISTINK_AMBIENT_READ_TOKEN ?? env.VISTINK_LOCATION_READ_TOKEN];
 }
 
-async function readWeatherScene(env: Env, now: Date, fetcher: typeof fetch): Promise<Envelope<WeatherPayload>> {
+interface WeatherRead {
+  data: Envelope<WeatherPayload>;
+  retryAfter?: number;
+}
+
+async function readWeatherScene(env: Env, now: Date, fetcher: typeof fetch): Promise<WeatherRead> {
   const source = 'open-meteo';
+  const missing = (): WeatherRead => ({ data: unavailable(source, now) });
   const geologkit = env.PIXOVUE_LOCATION_SOURCE === 'geologkit';
-  if (geologkit && env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return unavailable(source, now);
+  if (geologkit && env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return missing();
   let location;
   try { location = await readAuthorizedLocation(env, now, fetcher, 24 * 3600_000); }
-  catch { return unavailable(source, now); }
-  if (!location) return unavailable(source, now);
+  catch { return missing(); }
+  if (!location) return missing();
 
   // A single lease per source preserves the existing forecast budget after movement or migration.
   const key = geologkit ? 'weather:geologkit' : 'weather';
   const scope = await hashToken(JSON.stringify([locationAuthority(env), location.latitude.toFixed(2), location.longitude.toFixed(2)]));
+  let waitSeconds = 0;
   const data = await readScene(env.DB!, key, source, now, async () => {
     const result = await fetchWeather(env, now, fetcher, location);
     if (result?.payload) result.payload.scope = scope;
     return result;
-  }) as Envelope<WeatherPayload>;
-  if (!data.payload) return data;
+  }, undefined, seconds => { waitSeconds = seconds; }) as Envelope<WeatherPayload>;
+  if (!data.payload) return { data };
   const savedAt = data.payload.location?.observed_at;
   const age = now.getTime() - Date.parse(savedAt);
-  if (!(age >= 0 && age < 24 * 3600_000)) return unavailable(source, now);
-  // Unscoped rows have no verifiable provenance. Their existing lease still gates refresh.
-  if (data.payload.scope === scope) return data;
-  return unavailable(source, now);
+  if (!(age >= 0 && age < 24 * 3600_000)) return missing();
+  if (data.payload.scope === scope) return { data };
+  // Withhold the previous location. Only a known scope change can prompt a short retry.
+  const result = missing();
+  if (typeof data.payload.scope === 'string' && /^[a-f0-9]{64}$/.test(data.payload.scope) &&
+      Number.isSafeInteger(waitSeconds) && waitSeconds > 0 && waitSeconds <= WEATHER_CACHE_SECONDS) {
+    result.retryAfter = waitSeconds;
+  }
+  return result;
+}
+
+function withWeatherRetry(response: Response, seconds?: number): Response {
+  if (response.status === 200 && seconds) response.headers.set('Retry-After', String(seconds));
+  return response;
 }
 
 function sceneResponse(data: Envelope<unknown> | null, legacyWeather: boolean): Response {
@@ -541,9 +558,10 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
     }
     if(scene==='outdoor_conditions'&&env.PIXOVUE_DAILY_OUTDOOR_ENABLED==='true'&&env.DB){
       try{
-        const weather = await readWeatherScene(env, now, fetcher);
-        const projected = dailyOutdoorFromWeather(weather, now, outdoorVersion2);
-        return await cachedSceneResponse(request, projected ?? unavailable('open-meteo-outdoor', now));
+        const { data, retryAfter } = await readWeatherScene(env, now, fetcher);
+        const projected = dailyOutdoorFromWeather(data, now, outdoorVersion2);
+        const response = await cachedSceneResponse(request, projected ?? unavailable('open-meteo-outdoor', now));
+        return outdoorVersion2 ? withWeatherRetry(response, retryAfter) : response;
       }catch{return await cachedSceneResponse(request,unavailable('open-meteo-outdoor',now));}
     }
     const blocked=unavailable(`daily-life:${scene}`,now);
@@ -612,7 +630,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
   if (scene === 'weather') {
     try {
-      const data = await readWeatherScene(env, now, fetcher);
+      const { data, retryAfter } = await readWeatherScene(env, now, fetcher);
       if (weatherVersion2) {
         const scope = data.payload?.scope;
         const token = env.VISTINK_AMBIENT_READ_TOKEN;
@@ -620,7 +638,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
         const siteId = scope && origin
           ? (await hashToken(JSON.stringify(['home-site-v1', scope, token, origin.origin]))).slice(0, 16)
           : undefined;
-        return sceneResponse(projectWeatherV2(data, now, siteId), false);
+        return withWeatherRetry(sceneResponse(projectWeatherV2(data, now, siteId), false), retryAfter);
       }
       const p = data.payload;
       if (!p) return sceneResponse(data, legacyWeather);

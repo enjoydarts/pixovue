@@ -19,11 +19,27 @@ function cached(row: Row | null): Envelope<unknown> | null {
 
 export async function readScene(db: D1Database, scene: string, source: string, now: Date,
                                 loader: (previous?:Envelope<unknown>) => Promise<Envelope<unknown> | null>,
-                                accepts?: (next:Envelope<unknown>,previous:Envelope<unknown>)=>boolean): Promise<Envelope<unknown>> {
+                                accepts?: (next:Envelope<unknown>,previous:Envelope<unknown>)=>boolean,
+                                onCacheWait?: (seconds: number) => void): Promise<Envelope<unknown>> {
   const time = Math.floor(now.getTime() / 1000);
-  const row = await db.prepare('SELECT json, expires_at, lease_until FROM scene_cache WHERE scene=?1')
-    .bind(scene).first<Row>();
-  const previous = cached(row);
+  const select = db.prepare('SELECT json, expires_at, lease_until FROM scene_cache WHERE scene=?1').bind(scene);
+  let row = await select.first<Row>();
+  let previous = cached(row);
+  let lease: string | undefined;
+  const cacheHit = row && previous && row.expires_at > time;
+  const knownWait = onCacheWait && row && row.lease_until > time;
+  if (!cacheHit && !knownWait) {
+    const token = crypto.randomUUID();
+    const acquired = await db.prepare(`INSERT INTO scene_cache(scene,json,expires_at,lease_until,lease_token)
+      VALUES(?1,NULL,0,?2,?3) ON CONFLICT(scene) DO UPDATE SET lease_until=?2,lease_token=?3
+      WHERE scene_cache.expires_at<=?4 AND scene_cache.lease_until<=?4`).bind(scene,time+(scene === 'journey' ? 75 : 45),token,time).run();
+    if (acquired.meta.changes) lease = token;
+    else if (onCacheWait) {
+      // A competing refresh may have finished since our SELECT, including a failure backoff.
+      row = await select.first<Row>();
+      previous = cached(row);
+    }
+  }
   const periodMatches = scene !== 'cost' || previous?.payload == null || (() => {
     const payload = previous.payload as { date?: unknown; month?: unknown };
     const date = new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
@@ -34,6 +50,8 @@ export async function readScene(db: D1Database, scene: string, source: string, n
     periodMatches;
   if (row && previous && row.expires_at > time) {
     if (!periodMatches) return unavailable(source, now);
+    // Only report a positive cache lifetime, never a failure backoff.
+    if (previous.status === 'ok' || previous.status === 'partial') onCacheWait?.(row.expires_at - time);
     if (previous.status !== 'stale' || previousFreshEnough) return previous;
     return unavailable(source, now);
   }
@@ -43,11 +61,10 @@ export async function readScene(db: D1Database, scene: string, source: string, n
     }
     return unavailable(source, now);
   };
-  const lease = crypto.randomUUID();
-  const acquired = await db.prepare(`INSERT INTO scene_cache(scene,json,expires_at,lease_until,lease_token)
-    VALUES(?1,NULL,0,?2,?3) ON CONFLICT(scene) DO UPDATE SET lease_until=?2,lease_token=?3
-    WHERE scene_cache.expires_at<=?4 AND scene_cache.lease_until<=?4`).bind(scene,time+(scene === "journey" ? 75 : 45),lease,time).run();
-  if (!acquired.meta.changes) return stale();
+  if (!lease) {
+    if (row && row.lease_until > time) onCacheWait?.(row.lease_until - time);
+    return stale();
+  }
   let result: Envelope<unknown>;
   let next = time + 60;
   try {

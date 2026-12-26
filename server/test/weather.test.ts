@@ -253,6 +253,201 @@ test('v1/v2 routes share a refresh, retain strict v1 members and pin weather and
   assert.equal(calls, 1);
 });
 
+test('only authenticated v2 weather and outdoor advertise a scoped forecast retry', async t => {
+  const { db, sqlite } = database();
+  t.after(() => sqlite.close());
+  const cfg = { ...env, DB: db, PIXOVUE_DEVICE_TOKEN_HASHES: await hashToken(token), PIXOVUE_DAILY_OUTDOOR_ENABLED: 'true' };
+  const movedAt = new Date('2026-12-20T10:49:15Z');
+  let latest = position;
+  let forecastCalls = 0;
+  const provider = upstream(extendedSample());
+  const fetcher: typeof fetch = input => {
+    const host = new URL(String(input)).hostname;
+    if (host === 'location.example') return Promise.resolve(json(latest));
+    if (host === 'api.open-meteo.com') forecastCalls++;
+    return provider(input);
+  };
+  for (const path of [weather2, outdoor2]) {
+    const initial = await handle(request(path), cfg, now, fetcher);
+    assert.equal(initial.headers.get('Retry-After'), null);
+    const data = await initial.json();
+    assert.equal(data.status, 'ok');
+    if (path === weather2) assert.match(data.payload.location.site_id, /^[a-f0-9]{16}$/);
+  }
+  const { json: savedJson } = sqlite.prepare('SELECT json FROM scene_cache WHERE scene=?').get('weather')!;
+  const { scope } = JSON.parse(savedJson as string).payload;
+  assert.ok(scope);
+  latest = { ...position, latitude: 36.6789, longitude: 140.7654, observedAt: movedAt.toISOString() };
+
+  for (const path of [weather2, outdoor2, weather1, outdoor1, '/v1/weather']) {
+    const response = await handle(request(path), cfg, movedAt, fetcher);
+    const body = await response.text();
+    const legacy = path === '/v1/weather';
+    assert.equal(response.status, legacy ? 503 : 200);
+    assert.equal(response.headers.get('Retry-After'), path.startsWith('/v2/') ? '45' : null);
+    if (legacy) {
+      assert.deepEqual(JSON.parse(body), { error: 'upstream_unavailable' });
+    } else {
+      const data = JSON.parse(body);
+      assert.equal(data.status, 'unavailable');
+      assert.equal(data.payload, null);
+    }
+    for (const secret of [scope, 'site_id', '35.68', '139.77', '36.68', '140.77', '合成市']) {
+      assert.equal(body.includes(secret), false);
+    }
+  }
+
+  let unexpectedCalls = 0;
+  const never: typeof fetch = () => {
+    unexpectedCalls++;
+    throw Error('unexpected provider call');
+  };
+  for (const path of [weather2, outdoor2]) {
+    const denied = await handle(request(path, false), cfg, movedAt, never);
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get('Retry-After'), null);
+    const badQuery = await handle(request(path + '?unexpected=1'), cfg, movedAt, never);
+    assert.equal(badQuery.status, 400);
+    assert.equal(badQuery.headers.get('Retry-After'), null);
+    for (const [config, get] of [
+      [{ ...cfg, PIXOVUE_LOCATION_SOURCE: 'geologkit', GEOLOGKIT_LOCATION_CONSENT: 'false' }, never],
+      [cfg, async () => { throw Error('location provider unavailable'); }],
+      [cfg, async () => json({ ...latest, latitude: 91 })],
+    ] as const) {
+      const response = await handle(request(path), config, movedAt, get);
+      assert.equal(response.headers.get('Retry-After'), null);
+      assert.equal((await response.json()).status, 'unavailable');
+    }
+  }
+  const disabled = await handle(request(outdoor2), { ...cfg, PIXOVUE_DAILY_OUTDOOR_ENABLED: 'false' }, movedAt, never);
+  assert.equal(disabled.headers.get('Retry-After'), null);
+  assert.equal((await disabled.json()).status, 'unavailable');
+  latest = position;
+  const newAuthority = { ...cfg, VISTINK_AMBIENT_READ_TOKEN: 'new-test-only-authority' };
+  const authorityChange = await handle(request(weather2), newAuthority, movedAt, fetcher);
+  assert.equal(authorityChange.headers.get('Retry-After'), '45');
+  assert.equal((await authorityChange.json()).payload, null);
+  assert.equal(forecastCalls, 1);
+  assert.equal(unexpectedCalls, 0);
+});
+
+test('a concurrent v2 outdoor read retries while weather refreshes a changed GeoLogKit cell', async t => {
+  const { db, sqlite } = database();
+  t.after(() => sqlite.close());
+  sqlite.exec(readFileSync(new URL('../migrations/0002_geologkit_oauth.sql', import.meta.url), 'utf8'));
+  const cfg = {
+    DB: db, PIXOVUE_DEVICE_TOKEN_HASHES: await hashToken(token), PIXOVUE_DAILY_OUTDOOR_ENABLED: 'true',
+    PIXOVUE_LOCATION_SOURCE: 'geologkit', GEOLOGKIT_LOCATION_CONSENT: 'true', GEOLOGKIT_DEVICE_ID: 'test-device',
+    GEOLOGKIT_CLIENT_ID: 'test-client', GEOLOGKIT_REFRESH_TOKEN: 'r'.repeat(43), GEOLOGKIT_TOKEN_SEAL_KEY: 'A'.repeat(43),
+  };
+  const expiry = new Date('2026-12-20T10:50:00Z');
+  const loserAt = new Date('2026-12-20T10:50:05Z');
+  const after = new Date('2026-12-20T10:50:46Z');
+  const moved = { ...position, latitude: 36.6789, longitude: 140.7654, observedAt: '2026-12-20T10:49:15Z' };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let latest = position;
+  const cells: Array<[string | null, string | null]> = [];
+  const provider = upstream(extendedSample());
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.href === 'https://api.geologkit.com/oauth/token') {
+      return json({
+        token_type: 'bearer', access_token: 'a'.repeat(43), refresh_token: 'b'.repeat(43),
+        expires_in: 3600, scope: 'geologkit:read geologkit:location',
+      });
+    }
+    if (url.href === 'https://api.geologkit.com/mcp') {
+      const { params } = JSON.parse(String(init?.body));
+      assert.equal(params.name, 'get_latest_location');
+      assert.deepEqual(params.arguments, { device_id: cfg.GEOLOGKIT_DEVICE_ID });
+      return json({ result: { structuredContent: { device_id: cfg.GEOLOGKIT_DEVICE_ID, data: {
+        status: 'ok', lat: latest.latitude, lon: latest.longitude, observed_at: latest.observedAt,
+      } } } });
+    }
+    if (url.hostname === 'api.open-meteo.com') {
+      cells.push([url.searchParams.get('latitude'), url.searchParams.get('longitude')]);
+      if (latest === moved) {
+        if (cells.length === 2) {
+          entered.resolve();
+          await release.promise;
+        }
+        const raw = extendedSample();
+        raw.current.time = '2026-12-20T19:45';
+        raw.current.temperature_2m = 19;
+        return json(raw);
+      }
+    }
+    return provider(input);
+  };
+  assert.equal((await (await handle(request(weather2), cfg, now, fetcher)).json()).status, 'ok');
+  latest = moved;
+  const held = await handle(request(weather2), cfg, new Date(moved.observedAt), fetcher);
+  assert.equal(held.headers.get('Retry-After'), '45');
+  assert.equal((await held.json()).payload, null);
+
+  const winner = handle(request(weather2), cfg, expiry, fetcher);
+  let lost: Response;
+  try {
+    await Promise.race([entered.promise, winner.then(() => assert.fail('weather returned before refreshing'))]);
+    lost = await handle(request(outdoor2), cfg, loserAt, fetcher);
+  } finally {
+    release.resolve();
+  }
+
+  const refreshed = await winner;
+  assert.equal(lost.status, 200);
+  assert.equal(lost.headers.get('Retry-After'), '40');
+  const unavailable = await lost.json();
+  assert.equal(unavailable.status, 'unavailable');
+  assert.equal(unavailable.payload, null);
+  assert.equal(refreshed.headers.get('Retry-After'), null);
+  assert.equal((await refreshed.json()).status, 'ok');
+
+  const weather = await handle(request(weather2), cfg, after, fetcher);
+  const outdoor = await handle(request(outdoor2), cfg, after, fetcher);
+  assert.equal(weather.headers.get('Retry-After'), null);
+  assert.equal(outdoor.headers.get('Retry-After'), null);
+  const currentWeather = await weather.json();
+  const currentOutdoor = await outdoor.json();
+  assert.equal(currentWeather.status, 'ok');
+  assert.equal(currentOutdoor.status, 'ok');
+  assert.equal(currentWeather.payload.location.observed_at, moved.observedAt);
+  assert.equal(currentOutdoor.payload.location.observed_at, moved.observedAt);
+  assert.equal(currentWeather.payload.current.temperature_c, 19);
+  assert.equal(currentOutdoor.payload.weather.current.temperatureC, 19);
+  assert.deepEqual(cells, [['35.68', '139.77'], ['36.68', '140.77']]);
+  assert.deepEqual(sqlite.prepare('SELECT scene FROM scene_cache').all().map(row => row.scene), ['weather:geologkit']);
+});
+
+test('a changed weather scope does not advertise an upstream failure backoff', async t => {
+  const { db, sqlite } = database();
+  t.after(() => sqlite.close());
+  const cfg = { ...env, DB: db, PIXOVUE_DEVICE_TOKEN_HASHES: await hashToken(token), PIXOVUE_DAILY_OUTDOOR_ENABLED: 'true' };
+  const initial = await handle(request(weather2), cfg, now, upstream(extendedSample()));
+  assert.equal((await initial.json()).status, 'ok');
+
+  const moved = { ...position, latitude: 36.6789, observedAt: '2026-12-20T10:49:15Z' };
+  let failedRefreshes = 0;
+  const fetcher: typeof fetch = async input => {
+    const host = new URL(String(input)).hostname;
+    if (host === 'location.example') return json(moved);
+    assert.equal(host, 'api.open-meteo.com');
+    failedRefreshes++;
+    return new Response('', { status: 429, headers: { 'Retry-After': '120' } });
+  };
+  const failed = await handle(request(weather2), cfg, new Date('2026-12-20T10:50:00Z'), fetcher);
+  const backoff = await handle(request(outdoor2), cfg, new Date('2026-12-20T10:50:05Z'), fetcher);
+  for (const response of [failed, backoff]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Retry-After'), null);
+    const data = await response.json();
+    assert.equal(data.status, 'unavailable');
+    assert.equal(data.payload, null);
+  }
+  assert.equal(failedRefreshes, 1);
+});
+
 test('only scoped Weather v2 with a configured indoor source supplies an opaque site ID', async t => {
   const { db, sqlite } = database();
   t.after(() => sqlite.close());
@@ -339,9 +534,11 @@ test('v2 projects a short authorized D1 row through midnight and suppresses an u
   assert.deepEqual(migrated.payload.daily.map((item: { date: string }) => item.date), ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24']);
   delete saved.payload.scope;
   sqlite.prepare('UPDATE scene_cache SET json=? WHERE scene=?').run(JSON.stringify(saved), 'weather');
-  const unscoped = await (await handle(request(weather2), cfg, midnight, cachedOnly)).json();
-  assert.equal(unscoped.status, 'unavailable');
-  assert.equal(unscoped.payload, null);
+  const unscoped = await handle(request(weather2), cfg, midnight, cachedOnly);
+  assert.equal(unscoped.headers.get('Retry-After'), null);
+  const unavailable = await unscoped.json();
+  assert.equal(unavailable.status, 'unavailable');
+  assert.equal(unavailable.payload, null);
 });
 
 test('WBGT compares the announced 2026 range in JST and leaves future seasons unconfirmed', async () => {
