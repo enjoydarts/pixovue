@@ -58,7 +58,7 @@ The Worker verifies HTTPS URLs and each redirect against the provider’s fixed 
 
 D1 keeps the source reference for up to 180 days after a work is cataloged or restored. If a selected favorite, pinned work, or history entry has lost its R2 asset, Gallery can fetch the image again when the provider is still enabled and the result matches the saved image digest. Recovery is limited to 24 attempts per UTC day and backs off when a source fails. Works cataloged before migration 0019 gain a recovery reference when they next appear in a refreshed catalog.
 
-At up to one metadata request per hour and one image request every 15 minutes, a device can make up to 720 catalog and 2,880 image requests in 30 days. At an average 200 KiB per image, image transfer is about 0.55 GiB, plus cache misses and prefetches. This is a workload estimate, not a cost guarantee. Check current account allowances and prices for [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
+With six usable works per batch and a 15-minute artwork interval, continuous viewing requires roughly 480 refills and 2,880 image selections over 30 days. Short batches and manual navigation can increase request counts. At an average 200 KiB per image, image transfer is about 0.55 GiB, plus cache misses and prefetches. This is a workload estimate, not a cost guarantee. Check current account allowances and prices for [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/) and [R2](https://developers.cloudflare.com/r2/pricing/).
 
 The catalog refresh budget is limited to 28 batches per day. Current responses include up to six works; the storage estimate conservatively allows ten retained images per batch. Each image is bounded to 512 KiB and cached for 14 days. If every batch writes ten distinct maximum-size images, the theoretical storage ceiling is:
 
@@ -78,15 +78,21 @@ These GET endpoints use the existing authenticated Pixovue API. `MODE=fixture` s
 
 ```text
 GET /v1/pixovue/scenes/gallery
+GET /v2/pixovue/scenes/gallery?theme=mixed&skip=abcd0123
 GET /v1/pixovue/scenes/gallery?theme=fine-art&providers=aic,met
 GET /v1/pixovue/scenes/gallery?exhibition=impressionism
 GET /v1/pixovue/scenes/gallery?artwork=<64-character-sha256>
 GET /v1/pixovue/scenes/gallery?artwork=<64-character-sha256>&detail=1
+GET /v2/pixovue/scenes/gallery?artwork=<64-character-sha256>&detail=1&translate=1&ai=1
 GET /v1/pixovue/scenes/gallery?translate=1&ai=1
 GET /v1/pixovue/gallery/assets/<64-character-sha256>.jpg
 ```
 
 `theme` is one of `fine-art`, `time-travel`, `historical-atlas`, `natural-history`, `vintage-design`, `japanese-heritage` or `mixed`. `providers` is an optional comma-separated subset of `europeana`, `aic`, `met`, `cleveland`, `smithsonian`, `japan-search`, `ndl` and `rijksmuseum`. Only configured adapters can return results. `exhibition` selects an operator-configured show. `artwork` retrieves a previously cached work. Add `detail=1` to request an original-source QR for that work. Eligible QR data uses a module count and base64-encoded, row-major, MSB-first bits. Catalog responses omit QR data. `translate` and `ai` opt into optional Workers AI translation and descriptions for this request.
+
+On the v2 catalog route, `skip` carries up to 38 concatenated four-character lowercase hex prefixes of artwork IDs. The device sends hidden works, the exhausted batch and recent history, subject to the 256-character path limit. The Worker prefers unshown works in the selected theme and provider set and checks up to 192 saved records backed by unexpired images. It keeps exhibitions within their own catalog. Prefixes are hints and may collide. Full IDs stay authoritative for local exclusions. The hints do not create new discovery cache keys. Only a complete JSON 404 with `error=not_found` enables the six-hour legacy fallback.
+
+On v2, a single-work request with `detail=1` may also return `payload.descriptionLong` and `payload.descriptionLongAi`. The D1001 uses one bounded text field for that work, up to 500 characters and 2,000 UTF-8 bytes. Catalog and v1 responses keep the compact descriptions. Long original text is excerpted at sentence boundaries and marked with `（抜粋）` when space is limited. The device changes pages locally. Opening a different work starts at page one.
 
 The metadata response uses the existing scene envelope. A present payload has an `artworks` array and an `exhibitions` array. Each work includes `id`, `provider`, `providerId`, `title`, `category`, `sourceUrl`, `fetchedAt`, and `image`. Optional metadata includes translations, creator, date and date range, institution, country, description, `metadataRights`, and `rights`. The `image` object contains an opaque `id` (SHA-256), `width`, and `height`. Rights can contain an `identifier`, `url`, and `attribution`. Generated descriptions set `descriptionAi`. Missing values are represented by absent fields.
 
@@ -113,6 +119,8 @@ Apply the Gallery D1 migrations in order, including `0018_gallery.sql` and `0019
 
 Optional translation and explanations use Z.ai’s GLM-4.7-Flash, hosted by [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/). The model ID is `@cf/zai-org/glm-4.7-flash`. The service reserves $0.004 per call against its D1 monthly ledger and skips a call when the configured budget cannot cover that reserve. For example, `GALLERY_AI_MONTHLY_CENTS=2000` sets a 20-dollar monthly reservation ceiling for Gallery. The service briefly waits for the translation and uses the original metadata if the model takes longer. Cached results are reused on later requests. Generated descriptions carry a label. Software JPEG conversion is optional because it uses additional Worker CPU.
 
+With AI descriptions enabled, captions target 80–150 Japanese characters with a 512-token output limit. Opening a work requests a more detailed explanation targeting 300–500 characters with a 1,280-token limit. The Worker prefers a Japanese description from the source. It can also use supplied facts such as the medium, dimensions and collection tags. Sparse records may have shorter text. An incomplete model response is discarded on a token-limit stop. Only complete sentences are used for generated descriptions. A previously cached short explanation can be used when generation fails. Short and expanded results have separate cache keys and share the monthly budget.
+
 ## Device settings and operation
 
 Gallery is disabled by default. On the D1001, open Settings → Gallery to set its theme, one of four views, image interval, provider mask, Japanese translation, AI descriptions and clock visibility. Enabling Gallery adds the scene to the active rotation. The existing scene-order page controls its position and duration. The device keeps a selected work, favorites and a pinned work locally; artwork changes do not require a new API catalog request.
@@ -133,7 +141,9 @@ Gallery is disabled by default. On the D1001, open Settings → Gallery to set i
 
 The firmware retains the current and next decoded RGB565 artworks in PSRAM. While Gallery is enabled, it warms the next artwork even while another scene is visible, so a prepared next-work selection needs no HTTP request or JPEG decode. Each decoded artwork is capped at 2,048,000 bytes. When free PSRAM is low, the firmware can keep the next artwork as a JPEG of up to 512 KiB and decode it when selected. Selecting an artwork outside this cache, including through a preview or filter, can require a network request and decode. The image cache lives entirely in RAM and is rebuilt after a reboot. Provider requests, decoding and delayed library persistence run in the background. Gallery transfers yield when the earthquake-warning connection requests priority.
 
-The device normally advances at the configured artwork interval and requests the catalog again after six hours. Automatic rotation also requests a catalog after it runs out of unviewed works. These extra requests occur at most once per hour. The Worker normally caches a complete catalog for an hour, gives partial catalogs a shorter lifetime, and limits new catalog builds to 28 per day. If a request returns the same works, rotation continues through the existing list.
+An artwork enters history and starts its interval when the verified image is drawn. While Gallery is off screen the next image can be prefetched. No unseen selection advances through the batch in the background. If the interval has elapsed on return, Gallery can advance once it is visible. The artwork timer remains independent of scene rotation.
+
+The device checks catalog metadata every six hours and requests another batch when all available works have been seen. Automatic refills are spaced by at least one minute. The shared discovery cache lasts one hour for a full batch or 15 minutes for a short batch, with at most 28 new catalog builds per day. Serving stored images can supply several batches without contacting a museum again. A small eligible collection can still repeat. Local history tracks up to 30 distinct works from the last 30 days.
 
 After two fetch or decode failures, the device skips that image for 15 minutes. Rotation keeps the last successful image on screen until the next one is ready. See the [hardware checklist](gallery-hardware-test.md) for the verification status.
 
@@ -145,4 +155,4 @@ Provider adapter tests use synthetic JSON. In a live API spot check, six works f
 
 Host tests cover provider adapters, fixture image delivery and artwork navigation. [GitHub Actions](https://github.com/enjoydarts/pixovue/actions/workflows/verify.yml) builds the D1001 profiles for each push. Physical display checks, sustained cache ingestion, a 24-hour soak and emergency-alert interruption with Gallery enabled require separate field verification.
 
-Tap a work to open its details, original-source QR and Gallery controls. In that view you can browse favorites or recent works, exclude works and select a configured exhibition. Favorites, excluded works, the pin, the exhibition and recent selections are stored on the device. The history view follows the latest-first order.
+Tap a work to open its details, original-source QR and Gallery controls. Use **解説 前へ** and **解説 次へ** below a multi-page explanation to read it without changing the work. **前の作品** and **次の作品** in the bottom row change the displayed artwork. In that view you can browse favorites or recent works, exclude works and select a configured exhibition. Favorites, excluded works, the pin, the exhibition and recent selections are stored on the device. The history view follows the latest-first order.

@@ -44,7 +44,7 @@ int main() {
   assert(tapMetric(outdoor,outdoor,2,before,after)==1);
   assert(tapMetric(outdoor,SceneId::AirQuality,2,before,after)==-1);
   for(int region : {-1,4}) assert(tapMetric(outdoor,outdoor,region,before,before)==-1);
-  for(auto scene:{SceneId::Weather,SceneId::Forecast,SceneId::Markets,SceneId::Indoor,SceneId::News,SceneId::Journey}){
+  for(auto scene:{SceneId::Weather,SceneId::Forecast,SceneId::Markets,SceneId::Indoor,SceneId::News}){
     DetailState detail;
     assert(!detail.enter(scene) && !detail.active);
     assert(detailRegionAt(scene,640,300)==-1 && detailRegionAt(scene,100,600)==-1);
@@ -81,7 +81,8 @@ int main() {
     assert(state.activeFor(scene)==hasDetail(scene));
     for(int x:{63,64,640,1215,1216}) for(int y:{144,145,300,484,485}) {
       const bool hit = x>=64 && x<1216 && y>=145 && y<485;
-      assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene) && scene!=SceneId::SpaceWeather?0:-1));
+      assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene) && scene!=SceneId::SpaceWeather &&
+        !usesServiceLayout(scene)?0:-1));
     }
     const int n=detailColumns(scene);
     if(!n) assert(detailRegionAt(scene,64,600)==-1);

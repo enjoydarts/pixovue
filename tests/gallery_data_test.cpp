@@ -7,6 +7,26 @@
 
 using namespace pixovue;
 int main(){
+  // Only real artwork digests enter the request, in priority order. A metadata
+  // refresh must not exclude works that were only prefetched.
+  GalleryLibraryState remembered{};
+  const auto key=[](const char* prefix){return std::string(prefix)+std::string(60,'a');};
+  galleryRememberArtwork(remembered,key("cccc").c_str(),100);
+  galleryRememberArtwork(remembered,key("aaaa").c_str(),3000000);
+  galleryRememberArtwork(remembered,key("bbbb").c_str(),3000001);
+  galleryRememberArtwork(remembered,"fixture:1",3000002);
+  galleryHideArtwork(remembered,key("dead").c_str());
+  GalleryData batch{};batch.count=2;
+  std::strcpy(batch.artworks[0].id,key("1234").c_str());
+  std::strcpy(batch.artworks[1].id,key("aaaa").c_str());
+  char skip[153]{};
+  galleryBuildSkip(skip,sizeof skip,remembered,nullptr,3000002);
+  assert(!std::strcmp(skip,"deadbbbbaaaa"));
+  galleryBuildSkip(skip,sizeof skip,remembered,&batch,3000002);
+  assert(!std::strcmp(skip,"dead1234aaaabbbb"));
+  galleryBuildSkip(skip,10,remembered,&batch,3000002);
+  assert(!std::strcmp(skip,"dead1234"));
+
   const std::string hash(64,'a');
   std::string json=R"({"payload":{"artworks":[{"id":"fixture:1","title":"","provider":"fixture","category":"","image":{"id":")"+hash+R"("},"rights":{}}],"exhibitions":[{"id":"winter-show","title":"冬の展示"}]}})";
   GalleryData data;
@@ -14,6 +34,24 @@ int main(){
   assert(data.valid&&data.count==1&&!std::strcmp(data.artworks[0].provider,"fixture"));
   assert(data.exhibitionCount==1&&!std::strcmp(data.exhibitions[0].id,"winter-show"));
   assert(!data.artworks[0].title[0]&&data.artworks[0].imageWidth==0);
+  assert(sizeof(data.descriptionLong)==2001);
+  std::string extendedDescription;for(int i=0;i<500;++i)extendedDescription+="展";
+  const std::string longDetailResponse=R"({"payload":{"descriptionLong":")"+extendedDescription+R"(","descriptionLongAi":true,"artworks":[{"id":"fixture:long","title":"Long description","image":{"id":")"+hash+R"("}}]}})";
+  assert(decodeGallery(reinterpret_cast<const uint8_t*>(longDetailResponse.data()),longDetailResponse.size(),data));
+  assert(std::strlen(data.descriptionLong)==1500&&!std::strcmp(data.descriptionLong,extendedDescription.c_str()));
+  assert(data.descriptionLongAi&&std::strlen(data.artworks[0].descriptionJa)==0);
+  std::string fourByteDescription;for(int i=0;i<500;++i)fourByteDescription+="𠮷";
+  const std::string maxByteDetailResponse=R"({"payload":{"descriptionLong":")"+fourByteDescription+R"(","artworks":[{"id":"fixture:long-utf8","image":{"id":")"+hash+R"("}}]}})";
+  assert(decodeGallery(reinterpret_cast<const uint8_t*>(maxByteDetailResponse.data()),maxByteDetailResponse.size(),data));
+  assert(std::strlen(data.descriptionLong)==2000&&!std::strcmp(data.descriptionLong,fourByteDescription.c_str()));
+  assert(!data.descriptionLongAi);
+  const std::string oversized=maxByteDetailResponse.substr(0,maxByteDetailResponse.find(fourByteDescription))+
+      "a"+maxByteDetailResponse.substr(maxByteDetailResponse.find(fourByteDescription));
+  assert(!decodeGallery(reinterpret_cast<const uint8_t*>(oversized.data()),oversized.size(),data));
+  assert(!data.valid&&!data.descriptionLong[0]);
+  const std::string invalidLongDetail=R"({"payload":{"descriptionLong":"text","descriptionLongAi":"true","artworks":[{"id":"fixture:long","image":{"id":")"+hash+R"("}}]}})";
+  assert(!decodeGallery(reinterpret_cast<const uint8_t*>(invalidLongDetail.data()),invalidLongDetail.size(),data));
+  assert(!data.valid&&!data.descriptionLong[0]&&!data.descriptionLongAi);
   std::string longTitle;for(int i=0;i<100;++i)longTitle+="絵";
   const std::string longJson=R"({"payload":{"artworks":[{"id":"fixture:2","title":")"+longTitle+R"(","image":{"id":")"+hash+R"("}}]}})";
   assert(decodeGallery(reinterpret_cast<const uint8_t*>(longJson.data()),longJson.size(),data));

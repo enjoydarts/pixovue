@@ -18,8 +18,9 @@ inline std::string marketDate(int32_t day) {
   return digits.substr(0, 4) + "/" + digits.substr(4, 2) + "/" + digits.substr(6, 2);
 }
 
-enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20, Satellite=21, DayNight=22, Gallery=23 };
-inline constexpr size_t kSceneCount = 24;
+enum class SceneId { Clock=0, Weather=1, Forecast=2, Markets=3, Indoor=4, News=5, Journey=6, Traffic=7, Astronomy=8, Cost=9, Night=10, Infra=11, InfraWorld=12, InternetHealth=13, Earth=14, AirQuality=15, SpaceWeather=16, Transit=17, FuelPrices=18, CostOfLiving=19, OutdoorConditions=20, Satellite=21, DayNight=22, Gallery=23, MyInfra=24 };
+inline constexpr size_t kSceneCount = static_cast<size_t>(SceneId::MyInfra)+1;
+static_assert(kSceneCount<=32,"Scene masks are 32-bit");
 inline constexpr size_t kRotationCount = kSceneCount - 1;
 enum class GallerySettingAction : uint8_t { None, ToggleEnabled, NextTheme, NextViewMode, NextInterval, ToggleTranslation, ToggleAiDescription, ToggleClock, ToggleProvider0, ToggleProvider1, ToggleProvider2, ToggleProvider3, ToggleProvider4, ToggleProvider5, ToggleProvider6, ToggleProvider7 };
 namespace settings_navigation {
@@ -131,7 +132,7 @@ struct RotationEntry {
 enum class SmartReason : uint8_t {
   Unknown, ServiceOutage, Precipitation, AirQuality, EarthEvent, SpaceWeather,
   RegionalRailDisruption, NationwideRailUpdate, FuelPriceUpdate, CostUpdate,
-  OutdoorAlert, ExtremeHeat, OutdoorForecast
+  OutdoorAlert, ExtremeHeat, OutdoorForecast, Profile, OwnService, UsageAlert
 };
 inline const char* smartReasonLabel(SmartReason reason) {
   switch(reason) {
@@ -147,6 +148,9 @@ inline const char* smartReasonLabel(SmartReason reason) {
     case SmartReason::OutdoorAlert:return "屋外警戒情報";
     case SmartReason::ExtremeHeat:return "暑熱環境";
     case SmartReason::OutdoorForecast:return "暑熱予報";
+    case SmartReason::Profile:return "プロファイル";
+    case SmartReason::OwnService:return "自分のサービス";
+    case SmartReason::UsageAlert:return "費用の確認";
     case SmartReason::Unknown:return "";
   }
   return "";
@@ -157,7 +161,15 @@ constexpr bool headerRectsOverlap(HeaderUiRect left,HeaderUiRect right){
   return left.x<right.x+right.width&&right.x<left.x+left.width&&
          left.y<right.y+right.height&&right.y<left.y+left.height;
 }
+enum class SmartProfile : uint8_t { Automatic, Morning, Work, Travel, Holiday, Evening, Night };
+inline const char* profileLabel(SmartProfile p){
+  constexpr const char* names[]={"自動","朝","仕事中","移動中","休日","就寝前","夜間"};
+  return static_cast<unsigned>(p)<std::size(names)?names[static_cast<unsigned>(p)]:"未確認";
+}
 struct SmartRotationConfig {
+  bool profilesEnabled=false,automatic=true;
+  SmartProfile profile=SmartProfile::Automatic;
+  uint32_t untilEpoch=0;
   bool enabled = false;
   bool quietAtNight = true, showReason = true;
   uint8_t maxPriorityConsecutive = 2;
@@ -176,6 +188,56 @@ struct SmartRotationInput {
   std::array<SmartReason, kSceneCount> reason{};
   bool suppressed = false;
 };
+// The caller supplies a trusted UTC clock. Manual expiry survives reboot.
+inline SmartProfile activeProfile(const SmartRotationConfig& c,uint32_t now,bool moving,bool night){
+  if(!c.enabled||!c.profilesEnabled||!now)return SmartProfile::Automatic;
+  if(night)return SmartProfile::Night;
+  if(c.profile!=SmartProfile::Automatic&&c.untilEpoch>now&&c.untilEpoch-now<=86400)return c.profile;
+  if(!c.automatic)return SmartProfile::Automatic;
+  if(moving&&c.journey)return SmartProfile::Travel;
+  const uint64_t jst=uint64_t(now)+9u*3600;
+  const unsigned hour=(jst/3600)%24,weekday=(jst/86400+4)%7;
+  if(hour>=20)return SmartProfile::Evening;
+  if(hour>=5&&hour<9)return SmartProfile::Morning;
+  if(weekday==0||weekday==6)return SmartProfile::Holiday;
+  return hour>=9&&hour<18?SmartProfile::Work:SmartProfile::Automatic;
+}
+struct MotionEvidence {
+  uint32_t sample=0,day=0,segments=0;
+  uint8_t changes=0;
+  bool moving=false;
+  void update(uint32_t stamp,uint32_t date,uint32_t accepted,bool fresh){
+    if(!fresh||!stamp){*this={};return;}
+    if(stamp==sample)return;
+    if(!sample||date!=day||stamp<sample||stamp-sample>2100||accepted<segments){
+      changes=0;moving=false;
+    }else if((accepted>segments)!=moving){
+      if(++changes>=2){moving=!moving;changes=0;}
+    }else changes=0;
+    sample=stamp;day=date;segments=accepted;
+  }
+};
+inline void weightProfile(SmartRotationInput& in,SmartProfile profile,uint32_t now,const SmartRotationConfig& config){
+  if(!config.enabled||!config.profilesEnabled||!now||in.suppressed)return;
+  auto promote=[&](SceneId scene){
+    const auto id=static_cast<size_t>(scene);
+    if(id>=kSceneCount||in.priority[id])return;
+    // Always below an existing event. The controller applies the real
+    // enabled mask, minimum duration, cooldown, streak and starvation rules.
+    in.priority[id]=1;
+    in.evidence[id]=0x80000000u|(static_cast<uint32_t>(profile)<<26)|
+      ((now/std::max<uint16_t>(30,config.cooldownSec))&0x03ffffffu);
+    in.reason[id]=SmartReason::Profile;
+  };
+  switch(profile){
+    case SmartProfile::Morning:promote(SceneId::Weather);promote(SceneId::OutdoorConditions);promote(SceneId::Transit);promote(SceneId::News);break;
+    case SmartProfile::Work:promote(SceneId::MyInfra);promote(SceneId::Cost);promote(SceneId::Markets);promote(SceneId::Indoor);break;
+    case SmartProfile::Travel:promote(SceneId::Journey);promote(SceneId::Traffic);promote(SceneId::FuelPrices);break;
+    case SmartProfile::Holiday:promote(SceneId::Gallery);promote(SceneId::Earth);promote(SceneId::Astronomy);promote(SceneId::SpaceWeather);break;
+    case SmartProfile::Evening:promote(SceneId::Forecast);promote(SceneId::Indoor);promote(SceneId::Astronomy);break;
+    default:break;
+  }
+}
 // A time tag can contribute only once. CAMS global's native model interval is
 // three hours, even when hourly interpolated values are returned.
 struct AqiPriority {
@@ -296,7 +358,10 @@ struct Settings {
                                          {SceneId::OutdoorConditions, false, 30},
                                          {SceneId::Satellite, false, 30},
                                          {SceneId::DayNight, false, 30},
-                                         {SceneId::Gallery, false, 30}}};
+                                         {SceneId::Gallery, false, 30},
+                                         {SceneId::MyInfra, false, 30}}};
+  bool journeyExtras=false,journeyElevation=false;
+  uint16_t costBudgetUsd=0;
   SmartRotationConfig smartRotation{};
   DailyMonitorSettings daily{};
   bool nightEnabled = true;
@@ -370,6 +435,7 @@ inline bool valid(const Settings& s) {
       s.disaster.forecastNight > 100 || s.disaster.tsunamiWarningDay > 100 || s.disaster.tsunamiWarningNight > 100 ||
       s.disaster.tsunamiAdvisoryDay > 100 || s.disaster.tsunamiAdvisoryNight > 100 || s.disaster.forecastThreshold < 3 || s.disaster.forecastThreshold > 9)
     return false;
+  if(static_cast<unsigned>(s.smartRotation.profile)>static_cast<unsigned>(SmartProfile::Evening)||s.costBudgetUsd>10000)return false;
   if (s.smartRotation.maxPriorityConsecutive < 1 || s.smartRotation.maxPriorityConsecutive > 5 ||
       s.smartRotation.maxStarvationSec < 60 || s.smartRotation.maxStarvationSec > 3600 ||
       s.smartRotation.minSwitchIntervalSec < 10 || s.smartRotation.minSwitchIntervalSec > 600 ||
@@ -580,7 +646,7 @@ class Controller {
   bool trusted_ = false, paused_ = false, manual_ = false, night_ = false, scheduledNight_ = false, chimeDue_ = false, awake_ = false, dayOverride_ = false;
   std::array<uint32_t, kSceneCount> lastShownAt_{};
   std::array<uint32_t, kSceneCount> lastPriorityAt_{};
-  std::array<uint32_t, kSceneCount> lastPriorityEvidence_{};
+  std::array<uint32_t, kSceneCount> lastPriorityEvidence_{},lastProfileAt_{},lastProfileEvidence_{};
   uint8_t priorityStreak_ = 0;
   uint8_t smartPriority_ = 0;
   uint32_t smartEvidence_ = 0;
@@ -593,6 +659,7 @@ class Controller {
     lastShownAt_.fill(now);
     lastPriorityAt_.fill(0);
     lastPriorityEvidence_.fill(0);
+    lastProfileAt_.fill(0);lastProfileEvidence_.fill(0);
     priorityStreak_ = 0;
     smartPriority_ = 0; smartEvidence_ = 0;
     smartHistoryReady_ = false;
@@ -643,9 +710,13 @@ class Controller {
           if (!entry.enabled || !allowed(entry.id, availability) || entry.id == scene_) continue;
           const uint8_t priority = input.priority[id];
           if (!priority || !input.evidence[id]) continue;
-          if (lastPriorityAt_[id] &&
-              (input.evidence[id] == lastPriorityEvidence_[id] ||
-               now - lastPriorityAt_[id] < uint32_t(settings_.smartRotation.cooldownSec) * 1000u)) continue;
+          // A profile is a preference, never evidence that an incident was shown.
+          const bool profile=input.reason[id]==SmartReason::Profile;
+          const auto last=profile?lastProfileAt_[id]:lastPriorityAt_[id];
+          const auto evidence=profile?lastProfileEvidence_[id]:lastPriorityEvidence_[id];
+          const auto cooldown=uint32_t(settings_.smartRotation.cooldownSec)*1000u;
+          if(last && (input.evidence[id]==evidence || now-last<cooldown))continue;
+          if(profile && lastPriorityAt_[id] && now-lastPriorityAt_[id]<cooldown)continue;
           const uint32_t age = now - lastShownAt_[id];
           if (chosen == settings_.rotation.size() || priority > bestPriority || (priority == bestPriority && age > bestAge)) {
             chosen = i;
@@ -664,8 +735,13 @@ class Controller {
     const auto id = static_cast<size_t>(settings_.rotation[chosen].id);
     if (!starvationForced && input.priority[id]) {
       ++priorityStreak_;
-      lastPriorityAt_[id] = now;
-      lastPriorityEvidence_[id] = input.evidence[id];
+      if(input.reason[id]==SmartReason::Profile){
+        lastProfileAt_[id]=now;
+        lastProfileEvidence_[id]=input.evidence[id];
+      }else{
+        lastPriorityAt_[id]=now;
+        lastPriorityEvidence_[id]=input.evidence[id];
+      }
       smartPriority_ = input.priority[id]; smartEvidence_ = input.evidence[id]; smartReason_ = input.reason[id];
     } else {
       priorityStreak_ = 0;
@@ -675,7 +751,7 @@ class Controller {
     lastShownAt_[id] = now;
   }
   static bool allowed(SceneId id, const bool* availability) {
-    return !availability || availability[static_cast<unsigned>(id)];
+    return static_cast<unsigned>(id)<kSceneCount && (!availability || availability[static_cast<unsigned>(id)]);
   }
   void step(int direction, uint32_t now, const bool* availability) {
     if (night_ || !trusted_) return;

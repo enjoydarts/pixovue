@@ -39,3 +39,38 @@ Air Quality keeps `/v1/pixovue/scenes/air_quality`. `valid_at` comes from the ho
 Indoor keeps `/v1/pixovue/scenes/indoor`. Its `temperatureC` and `humidityPct` can independently be null. Optional `history` carries up to 24 temperature samples in UTC within six hours, including explicit nulls. Its cache is bound to the authorized source. The owner confirms the sensor installation in daily monitor settings. When both observations are fresh, Indoor subtracts the whole-degree outdoor model value from the measured indoor temperature. A valid comparison requires a fix no older than 30 minutes, indoor data less than 15 minutes old, model data at most 60 minutes old and a gap no greater than 30 minutes. These limits never extend an earlier source expiry. Legacy Weather does not provide a site identifier. Before a v2 binding exists, compatibility mode relies on the owner's confirmation and a named location. A saved v2 binding cannot be satisfied by a legacy response.
 
 Measured compact JSON from the mock upstream responses was 2,368 bytes for the v1 Weather envelope, 6,597 bytes for v2 Outdoor, 10,890 bytes for Air Quality and 863 bytes for Traffic. The synthetic fixture routes produced 3,415 bytes for v2 Weather and 251 bytes for Indoor. The Worker validates the existing 32,768-byte device response limit and 30,000-byte cache row limit.
+
+## V2 個人サービスシーン
+
+既存の端末Bearer認証を使う。応答は通常のシーンenvelopeで、取得不可なら `payload: null`。端末はネットワークエラーと明示拒否を区別し、接続・設定を切り替えた時点で旧応答を画面と端末キャッシュから無効化する。
+
+| GET経路 | 内容 |
+| --- | --- |
+| `/v2/pixovue/scenes/journey` | v1の距離・地図と位置情報の同意状態。`extras` には既存の当日集計で得た移動・停止・速度・有効点と測位状態を収録。`?extras=1` の場合だけ過去6完了日＋当日とロガー状態を追加取得する。ロガーの位置情報由来の項目には位置同意が必要。 |
+| `/v2/pixovue/scenes/journey_elevation` | 詳細表示でのみ呼ぶ。任意の `date=YYYY-MM-DD` はJST当日を含む過去7日。最大96点。座標は破棄し、時刻・有効高度・高度基準と区間先頭 `breakBefore` を返す。最高値は楕円体高・標高・地形標高で別集計。上昇・下降はGeoLogKit側算出。 |
+| `/v2/pixovue/scenes/cost` | v1の推定USDと呼出数、記事処理・評価件数。独立した拡張集計と接続条件は [Sifto連携](sifto-integration.md)。 |
+| `/v2/pixovue/scenes/my_infra` | 許可済みの自分のサービスの中で、要確認・正常・未確認・対象外の状態を返す。未接続を監視中として扱わない。 |
+
+GeoLogKitは既存のOAuth設定と `GEOLOGKIT_ENABLED` を使う。距離と座標を含まない集計は `geologkit:read` を使用。標高や軌跡の詳細には `geologkit:location` と `GEOLOGKIT_LOCATION_CONSENT=true` の両方が必要。OAuth許諾、所有者、対象機器、接続先を変更するときは `GEOLOGKIT_CONSENT_GENERATION` を更新する。位置連携停止時は明示同意設定を解除し、GeoLogKit側でOAuth許諾を解除する。許諾・接続を変更した後のリクエストは旧世代を参照しない。参照IDの画像配信も、有効期限内の現行Journey応答に含まれるIDだけを許可する。 [GeoLogKit](https://github.com/enjoydarts/geologkit/blob/main/docs/3d-mcp.md)
+
+Journey v1とv2は同じUTC取得時刻を使ってJST当日範囲を取得し、15分以内のWorker集計を共有する。安定した接続設定で、extrasを最初に使用すると完了6日とロガーを合計最大7件追加で取得する。完了日は最大7日再利用し、以降は日付が変わるごとに1完了日追加、ロガーは最大15分に1回。標高は別キャッシュで最大5分。無効時やextras指定のない旧端末から追加取得は行わない。外部の接続料と呼出上限は契約を確認する。本資料の数は設計上限。
+
+MyInfraは `PIXOVUE_PROVIDERS` に `my-infra` を追加して有効化する。許可済みIDを `PIXOVUE_MY_INFRA_SOURCES` にCSVで指定し、許諾世代を `PIXOVUE_MY_INFRA_CONSENT_GENERATION` に設定する。 `PIXOVUE_MY_INFRA_MONITOR_WORKER` は運用者の読み取り専用集計Worker名。Cloudflare Service Binding `MY_INFRA_MONITOR` に接続される。許可IDは `sifto`、`geologkit`、`pixovue`、`trendivis`、`linkrovia`。対象が未接続なら未確認となる。接続先は各 `GET /v1/checks/{id}` で `checkedAt`（UTC）、`expiresAt`（任意）、`availability`（`ok`、`degraded` または `outage`）、`lagSeconds`、`scheduled`（任意）を返す。休業・ロガー停止の真正な予定があるときだけ `scheduled: false` とする。運用者が許諾済み集計を供給する。Workerは上流応答ごとに2秒の上限を設け、5分の集計キャッシュを共有する。独自の処理遅れは2回の別時刻集計で成立し、正常2回で解除する。運用先はこの変更に含まれない。停止時は `PIXOVUE_PROVIDERS` から `my-infra` を外し、接続変更時は許諾世代を更新する。
+
+新旧APIの個人集計は共通のD1私有キャッシュを使う。migration `0021_private_service_cache.sql` は所有者・期間・同意の由来を保持しなかった旧Journey・Costキャッシュ行を除去する。端末通信には `Cache-Control: private, no-store` を使用する。
+
+連続稼働する1接続の通常時の設計値は、Journey当日集計が最大96回／日、ロガーはextras使用時に最大96回／日、Siftoコストは最大288回／日、MyInfraは許可済み1対象あたり最大288回／日。標高と完了日を除き、機器や端末の台数だけ呼び出す構成ではない。実接続でのバイト数、費用、遅延は未計測。各サービスの利用契約、集計の再表示許諾、CloudflareのWorker/D1枠を有効化前に確認する。この変更でのサービス・料金プランの追加はない。標高タイルを表示する際はGeoLogKitが返す出典と加工条件を付記する。 [国土地理院の標高タイル](https://maps.gsi.go.jp/development/demtile.html)
+
+### D1001の操作と保存
+
+初回起動時と旧設定からの移行時は、追加取得、プロファイル、自分のサービス、月予算をすべて無効にする。既存の表示順は維持し、自分のサービスを末尾に追加する。設定は各ページで編集し、最後に「保存」を押す。
+
+| 設定メニュー | 操作 | 動作 |
+|---|---|---|
+| 表示順・時間 | 移動、API費用、自分のサービスを個別にON | 有効なシーンだけを定期取得する。自分のサービスは既存の外部サービス稼働画面と別枠 |
+| スマート判定ルール | 移動の履歴・ロガー | 当日集計に過去6日とロガーの取得を追加。移動時間から7日表示、電池からロガーへ |
+| スマート判定ルール | 高度の取得 | 移動の主領域から軌跡を開き、「標高の詳細」を選んだときだけ取得。左下をタップして高度基準を切替 |
+| スマート判定ルール | 月の予算 | 未設定、5、10、20、50、100、200、500、1,000 USDを順に選択。端末の目安表示だけに使用 |
+| スマートローテーション | プロファイル | 下段左で有効化・選択、中央で手動適用を1・3・6時間から指定、右で自動選択を設定。「閉じる」で編集に戻る |
+
+自動選択は端末の夜間設定と手動操作を優先し、連続した移動区間の増加、JSTの曜日と時刻を使う。手動指定は保存した終了時刻に失効する。自動選択を無効にした場合は終了後に従来のSmart判定に戻る。プロファイルは無効なシーンを再開せず、通信を追加しない。通常の優先表示よりも既存の緊急割り込みを優先する。

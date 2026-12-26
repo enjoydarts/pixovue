@@ -1,4 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
+import { readPersonalScene } from '../personal-scene-cache.ts';
+import type { JourneyDay, JourneyElevationPoint, JourneyElevationV2Payload, JourneyExtras, JourneyLogger, JourneyV2Payload } from './v2-contracts.ts';
 import { cachedJourneyMap, type JourneyMapReference } from "../map-cache.ts";
 import { planJourneyMap, planJourneyMapAtLocation, fetchJourneyMapPng, JourneyMapError } from "./journey-map.ts";
 import { resolveCoarseLocality } from "./locality.ts";
@@ -30,6 +32,7 @@ export interface JourneyEnv {
   GEOLOGKIT_ACCESS_TOKEN?: string;
   GEOLOGKIT_DEVICE_ID?: string;
   GEOLOGKIT_LOCATION_CONSENT?: string;
+  GEOLOGKIT_CONSENT_GENERATION?: string;
 }
 
 type MCPResult = { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> };
@@ -50,6 +53,8 @@ const HISTORY_DEADLINE_MS = 12000;
 const MAX_BODY_BYTES = 65_536;
 const MAX_HISTORY_BYTES = 1_100_000;
 const MAX_TIMEOUT_MS = 8_000;
+const TRIP_METHOD = 'consecutive GNSS haversine; accuracy <=30m; interval <=120s; plausible speed and distance';
+const TERRAIN_SOURCE = '国土地理院 標高タイル DEM10B（https://maps.gsi.go.jp/development/demtile.html）をGeoLogKitで65×65点に間引き、最近傍参照。標高（orthometric）';
 const DEFAULT_MCP_URL = "https://api.geologkit.com/mcp";
 
 function jstDay(now: Date): { date: string; from: Date; to: Date } {
@@ -122,10 +127,10 @@ async function callTool(
 }
 
 /** Restricted measured position read shared by location-dependent scenes. */
-export async function readGeoLogKitLatestLocation(env: JourneyEnv, now: Date, fetcher: typeof fetch, maxAgeMs: number): Promise<import('./location.ts').AuthorizedLocation|null> {
+export async function readGeoLogKitLatestLocation(env: JourneyEnv, now: Date, fetcher: typeof fetch, maxAgeMs: number, mcpUrl = DEFAULT_MCP_URL): Promise<import('./location.ts').AuthorizedLocation|null> {
   const token = env.GEOLOGKIT_ACCESS_TOKEN?.trim(), deviceId=env.GEOLOGKIT_DEVICE_ID?.trim();
   if (!token || !deviceId || env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return null;
-  const raw=object(await callTool(DEFAULT_MCP_URL,token,'get_latest_location',{device_id:deviceId},fetcher));
+  const raw=object(await callTool(mcpUrl,token,'get_latest_location',{device_id:deviceId},fetcher));
   const point=object(raw?.data);
   if (!point || raw?.device_id!==deviceId || point.status!=='ok' || !finite(point.lat) || !finite(point.lon) ||
       Math.abs(point.lat)>90 || Math.abs(point.lon)>180) return null;
@@ -136,8 +141,8 @@ export async function readGeoLogKitLatestLocation(env: JourneyEnv, now: Date, fe
 
 function finite(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
 
-async function completeHistory(url: string, token: string, common: Record<string, unknown>,
-                               fetcher: typeof fetch): Promise<unknown> {
+async function completeHistory(url: string, token: string, common: Range,
+                               fetcher: typeof fetch, checkRange: boolean): Promise<unknown> {
   const rows: unknown[] = [];
   const deadline = performance.now() + HISTORY_DEADLINE_MS;
   let cursor: string | undefined;
@@ -148,7 +153,7 @@ async function completeHistory(url: string, token: string, common: Record<string
     const raw = object(await callTool(url, token, "get_location_history", {
       ...common, limit: MAX_RECORDS, ...(cursor ? { cursor } : {}),
     }, fetcher, Math.min(MAX_TIMEOUT_MS, remaining)));
-    if (!raw || !Array.isArray(raw.data) || raw.data.length > MAX_RECORDS) return null;
+    if (!raw || !Array.isArray(raw.data) || raw.data.length > MAX_RECORDS || (checkRange && !matchesRange(raw, common))) return null;
     rows.push(...raw.data);
     if (raw.next_cursor === null && raw.has_more !== true) return { data: rows, next_cursor: null, has_more: false };
     const next = raw.next_cursor;
@@ -230,28 +235,34 @@ function relativePath(runs: RecordPoint[][]): JourneyPoint[] | undefined {
   return output;
 }
 
-export async function fetchJourney(
+export async function fetchJourneyRollup(
   env: JourneyEnv,
   now: Date,
   fetcher: typeof fetch = fetch,
-): Promise<Envelope<JourneyPayload> | null> {
+  throughNow = true,
+): Promise<Envelope<JourneyV2Payload> | null> {
   const token = env.GEOLOGKIT_ACCESS_TOKEN?.trim();
   const deviceId = env.GEOLOGKIT_DEVICE_ID?.trim();
   const url = validMcpUrl(env.GEOLOGKIT_MCP_URL ?? DEFAULT_MCP_URL);
   if (!token || !deviceId || !url || !Number.isFinite(now.getTime())) return null;
   const day = jstDay(now);
-  const common = { device_id: deviceId, from: isoSeconds(day.from), to: isoSeconds(day.to) };
+  const common = { device_id: deviceId, from: isoSeconds(day.from), to: isoSeconds(throughNow ? now : day.to) };
+  if (common.from === common.to) return null;
   try {
     const summary = object(await callTool(url, token, "get_trip_summary", common, fetcher));
     const summaryData = object(summary?.data);
-    if (!summaryData || !finite(summaryData.distance_m) || summaryData.distance_m < 0) return null;
-    const payload: JourneyPayload = { date: day.date, distanceKm: Math.round(summaryData.distance_m / 100) / 10 };
+    if (!summaryData || !finite(summaryData.distance_m) || summaryData.distance_m < 0 ||
+        (throughNow && !matchesRange(summary, common))) return null;
+    const consent = env.GEOLOGKIT_LOCATION_CONSENT === "true";
+    const payload: JourneyV2Payload = { version: 2, date: day.date,
+      distanceKm: Math.round(summaryData.distance_m / 100) / 10,
+      locationConsent: consent ? "granted" : "not_granted", extras: normalizeTrip(summaryData) };
     if (env.GEOLOGKIT_LOCATION_CONSENT === "true") {
       payload.routeStatus = "unavailable";
       if (env.DB && env.GEOLOGKIT_MAP_ENABLED === "true") payload.mapStatus = "insufficient";
       let historyLatest: RecordPoint | undefined;
       try {
-        const history = await completeHistory(url, token, common, fetcher);
+        const history = await completeHistory(url, token, common, fetcher, throughNow);
         const runs = pointRuns(history);
         if (runs) {
           historyLatest = runs.flat().at(-1);
@@ -294,7 +305,7 @@ export async function fetchJourney(
       // Its age is displayed explicitly; only this display lookup has no age limit.
       let location: import('./location.ts').AuthorizedLocation | null = null;
       try {
-        location = await readGeoLogKitLatestLocation(env, now, fetcher, Number.MAX_SAFE_INTEGER);
+        location = await readGeoLogKitLatestLocation(env, now, fetcher, Number.MAX_SAFE_INTEGER, url);
       } catch {
         // The history and distance remain usable when the latest-location call fails.
       }
@@ -342,7 +353,8 @@ export async function fetchJourney(
       // A missing scope/history error does not discard the coordinate-free
       // daily distance. The history request's error details are never logged.
     }
-    return makeEnvelope("geologkit", isoSeconds(now), now, 900, payload,
+    const ttl = Math.min(900, Math.floor((day.to.getTime() - now.getTime()) / 1000));
+    return makeEnvelope("geologkit", isoSeconds(now), now, ttl, payload,
       payload.routeStatus === "unavailable" ? "partial" : "ok");
   } catch (error) {
     if (error instanceof SourceError) throw error;
@@ -350,4 +362,169 @@ export async function fetchJourney(
     // without logging exception/request material.
     return null;
   }
+}
+
+export function projectJourneyV1(envelope: Envelope<JourneyV2Payload>): Envelope<JourneyPayload> {
+  if (!envelope.payload) return { ...envelope, payload: null };
+  const { version: _version, locationConsent: _consent, extras: _extras, ...payload } = envelope.payload;
+  return { ...envelope, payload };
+}
+
+export async function fetchJourney(env: JourneyEnv, now: Date, fetcher: typeof fetch = fetch): Promise<Envelope<JourneyPayload> | null> {
+  const envelope = await fetchJourneyRollup(env, now, fetcher, false);
+  return envelope && projectJourneyV1(envelope);
+}
+
+type Range = { device_id: string; from: string; to: string };
+
+function matchesRange(response: Record<string, unknown> | null, range: Range): boolean {
+  const period = object(response?.period);
+  return response?.device_id === range.device_id && Date.parse(String(period?.from)) === Date.parse(range.from) &&
+    Date.parse(String(period?.to)) === Date.parse(range.to);
+}
+
+function bounded(value: unknown, min: number, max: number): number | null {
+  return finite(value) && value >= min && value <= max ? value : null;
+}
+
+function boundedCount(value: unknown): number | null {
+  return finite(value) && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000 ? value : null;
+}
+
+function code(value: unknown): string | null {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,23}$/.test(value) ? value : null;
+}
+
+function normalizeTrip(data: Record<string, unknown>): JourneyExtras {
+  const validPoints = boundedCount(data.valid_points);
+  return {
+    distanceStatus: validPoints === null ? 'unknown' : validPoints > 0 ? 'measured' : 'no_fix',
+    movingSeconds: bounded(data.moving_seconds, 0, 86400),
+    stoppedSeconds: bounded(data.stopped_seconds, 0, 86400),
+    averageSpeedMps: bounded(data.average_speed_mps, 0, 1000),
+    maxSpeedMps: bounded(data.max_speed_mps, 0, 1000),
+    validPoints, acceptedSegments: boundedCount(data.accepted_segments),
+    accuracyFilterM: bounded(data.accuracy_filter_m, 0, 10_000), method: data.method === TRIP_METHOD ? 'consecutive GNSS haversine; <=30 m, <=120 s' : null,
+  };
+}
+
+function timestamp(value: unknown, now: Date): string | null {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(at) && at <= now.getTime() ? isoSeconds(new Date(at)) : null;
+}
+
+function jstShift(date: Date, days: number) {
+  return new Date(date.getTime() + days * DAY_MS);
+}
+
+function dayPayload(date: string, distanceKm: number | null, validPoints: number | null): JourneyDay {
+  return { date, distanceKm: validPoints === 0 ? null : distanceKm, validPoints,
+    status: distanceKm === null || validPoints === 0 ? 'unavailable' : validPoints === null ? 'partial' : 'fresh' };
+}
+
+export async function fetchJourneyExtras(env: JourneyEnv & { DB: D1Database }, scope: string, now: Date,
+  today: JourneyV2Payload, fetcher: typeof fetch): Promise<JourneyExtras | undefined> {
+  const url = validMcpUrl(env.GEOLOGKIT_MCP_URL ?? DEFAULT_MCP_URL), deviceId = env.GEOLOGKIT_DEVICE_ID?.trim();
+  const token = env.GEOLOGKIT_ACCESS_TOKEN?.trim();
+  if (!today.extras || !token || !deviceId || !url) return today.extras;
+  const readClosedDay = async (offset: number): Promise<JourneyDay> => {
+    const day = jstDay(jstShift(now, offset));
+    const common = { device_id: deviceId, from: isoSeconds(day.from), to: isoSeconds(day.to) };
+    const entry = await readPersonalScene<JourneyDay>(env.DB, 'journey-completed-day', `${scope}:${day.date}`, 'geologkit', now, async () => {
+      const root = object(await callTool(url, token, 'get_trip_summary', common, fetcher));
+      const data = object(root?.data);
+      if (!data || !matchesRange(root, common)) return null;
+      const metres = bounded(data.distance_m, 0, 50_000_000);
+      if (metres === null) return null;
+      return makeEnvelope('geologkit', isoSeconds(day.to), now, 7 * 86400,
+        dayPayload(day.date, Math.round(metres / 100) / 10, boundedCount(data.valid_points)));
+    }).catch(() => null);
+    return entry?.payload ?? dayPayload(day.date, null, null);
+  };
+  const logger = readPersonalScene<JourneyLogger>(env.DB, 'journey-logger', scope, 'geologkit', now, async () => {
+    const root = object(await callTool(url, token, 'get_device_status', { device_id: deviceId }, fetcher));
+    const data = object(root?.data), period = object(root?.period);
+    if (!data || root?.device_id !== deviceId) return null;
+    const granted = env.GEOLOGKIT_LOCATION_CONSENT === 'true';
+    const network = object(data.network);
+    const healthObservedAt = timestamp(period?.to, now);
+    const snapshot = {
+      batteryPct: bounded(data.battery_pct, 0, 100), chargingState: code(data.charging_state), healthObservedAt,
+      lastLocationAt: granted && data.location_status === 'ok' ? timestamp(data.last_location_at, now) : null,
+      locationSource: granted && data.location_status === 'ok' ? code(data.location_source) : null,
+      accuracyM: granted && data.location_status === 'ok' ? bounded(data.location_accuracy_m, 0, 100_000) : null,
+      rsrpDbm: bounded(network?.rsrp_dbm, -200, 0), rsrqDb: bounded(network?.rsrq_db, -100, 0),
+      snrDb: bounded(network?.snr_db, -100, 100), freshnessSeconds: bounded(data.freshness_seconds, 0, 10_000_000),
+    };
+    return makeEnvelope('geologkit', healthObservedAt ?? isoSeconds(now), now, 900, snapshot);
+  }).catch(() => null);
+  const days = await Promise.all([-6, -5, -4].map(readClosedDay));
+  days.push(...await Promise.all([-3, -2, -1].map(readClosedDay)));
+  days.push(dayPayload(today.date, today.distanceKm, today.extras.validPoints));
+  const loggerEnvelope = await logger;
+  const status = loggerEnvelope?.payload;
+  return { ...today.extras, days, ...(status ? { logger: {
+    ...status, freshnessSeconds: bounded(status.healthObservedAt
+      ? Math.floor((now.getTime() - Date.parse(status.healthObservedAt)) / 1000)
+      : status.freshnessSeconds === null ? null : status.freshnessSeconds + Math.floor((now.getTime() - Date.parse(loggerEnvelope.fetchedAt)) / 1000), 0, 10_000_000),
+  } } : {}) };
+}
+
+export function journeyElevationDate(date: string | null, now: Date): string | null {
+  const day = jstDay(now);
+  if (date === null) return day.date;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const epoch = Date.parse(`${date}T00:00:00+09:00`);
+  if (!Number.isFinite(epoch) || jstDay(new Date(epoch)).date !== date ||
+      epoch > day.from.getTime() || epoch < day.from.getTime() - 6 * DAY_MS) return null;
+  return date;
+}
+
+export async function fetchJourneyElevation(env: JourneyEnv, now: Date, date: string,
+  fetcher: typeof fetch = fetch): Promise<Envelope<JourneyElevationV2Payload> | null> {
+  if (!journeyElevationDate(date, now)) return null;
+  const token = env.GEOLOGKIT_ACCESS_TOKEN?.trim(), url = validMcpUrl(env.GEOLOGKIT_MCP_URL ?? DEFAULT_MCP_URL);
+  const deviceId = env.GEOLOGKIT_DEVICE_ID?.trim();
+  const highestAltitudeM: NonNullable<JourneyElevationV2Payload['highestAltitudeM']> = { ellipsoid: null, orthometric: null, terrain: null };
+  if (env.GEOLOGKIT_LOCATION_CONSENT !== 'true') return makeEnvelope('geologkit', isoSeconds(now), now, 60, {
+    version: 2, consent: 'not_granted', date, points: [], highestAltitudeM, ascentM: null, descentM: null, terrainSource: null, status: 'unavailable',
+  }, 'partial');
+  if (!deviceId || !url || !token) return null;
+  const day = jstDay(new Date(`${date}T00:00:00+09:00`));
+  const from = day.from.getTime(), through = Math.min(now.getTime(), day.to.getTime());
+  if (through - from < 1000) return null;
+  const range = { device_id: deviceId, from: isoSeconds(day.from), to: isoSeconds(new Date(through)) };
+  const root = object(await callTool(url, token, 'get_elevation_profile', { ...range, max_points: 96 }, fetcher));
+  const data = object(root?.data);
+  if (!matchesRange(root, range) || !data || !Array.isArray(data.points) || data.points.length > 96) return null;
+  const points: JourneyElevationPoint[] = [];
+  let previous: JourneyElevationPoint | null = null;
+  let lastEpoch = 0;
+  for (const value of data.points) {
+    const point = object(value);
+    const observedAt = timestamp(point?.observed_at, now), epoch = Date.parse(observedAt ?? '');
+    if (!observedAt || epoch < from || epoch > through || epoch <= lastEpoch) { previous = null; continue; }
+    const reference = point?.altitude_reference;
+    const altitudeReference = reference === 'ellipsoid' || reference === 'orthometric' ? reference : 'unknown';
+    const altitudeM = altitudeReference !== 'unknown' ? bounded(point?.altitude_m, -1000, 20_000) : null;
+    const terrainElevationM = bounded(point?.terrain_elevation_m, -1000, 10_000);
+    const entry: JourneyElevationPoint = { observedAt, altitudeM, terrainElevationM, altitudeReference,
+      breakBefore: !previous || epoch - lastEpoch > 120_000 || previous.altitudeReference !== altitudeReference ||
+        previous.altitudeM === null || altitudeM === null || (previous.terrainElevationM === null) !== (terrainElevationM === null),
+      accuracyM: bounded(point?.accuracy_m, 0, 100_000), altitudeAccuracyM: bounded(point?.altitude_accuracy_m, 0, 100_000) };
+    if (altitudeM !== null && altitudeReference !== 'unknown') {
+      highestAltitudeM[altitudeReference] = Math.max(highestAltitudeM[altitudeReference] ?? -Infinity, altitudeM);
+    }
+    if (terrainElevationM !== null) highestAltitudeM.terrain = Math.max(highestAltitudeM.terrain ?? -Infinity, terrainElevationM);
+    points.push(entry);
+    previous = entry;
+    lastEpoch = epoch;
+  }
+  const hasHeights = Object.values(highestAltitudeM).some(value => value !== null);
+  const partial = !hasHeights || points.length !== data.points.length || points.some(point => point.altitudeM === null);
+  return makeEnvelope('geologkit', isoSeconds(now), now, 300, {
+    version: 2, consent: 'granted', date, points, highestAltitudeM,
+    ascentM: bounded(data.ascent_m, 0, 100_000), descentM: bounded(data.descent_m, 0, 100_000),
+    terrainSource: data.terrain_source === TERRAIN_SOURCE ? '国土地理院 DEM10B・GeoLogKit最近傍参照' : null, status: !hasHeights ? 'unavailable' : partial ? 'partial' : 'fresh',
+  }, partial ? 'partial' : 'ok');
 }

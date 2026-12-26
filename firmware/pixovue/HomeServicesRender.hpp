@@ -1,0 +1,813 @@
+#pragma once
+
+#include "HomePrimary.hpp"
+#include "HomeServices.hpp"
+
+#include <ctime>
+
+namespace pixovue::v2 {
+enum class Page : uint8_t {
+  Home, JourneyMap, JourneyHistory, JourneyLogger, JourneyAltitude,
+  CostHistory, CostProviders, CostEvaluation,
+  MyInfraAttention, MyInfraNormal, MyInfraUnknown, MyInfraService
+};
+struct Ui {
+  Page page=Page::Home;
+  uint8_t offset=0;
+  uint8_t selected=0;
+  uint16_t costBudgetUsd=0;
+  bool elevationEnabled=false;
+  int64_t nowEpoch=0;
+};
+enum class TapAction : uint8_t {
+  None, Open, Close, PageBack, PageForward, SelectProfile, SelectDuration, ToggleAutomatic
+};
+struct Hit {
+  TapAction action=TapAction::None;
+  Page page=Page::Home;
+  uint8_t index=0;
+};
+struct RotationView {
+  SmartProfile profile=SmartProfile::Automatic;
+  bool enabled=false, automatic=true;
+  std::string until,reason;
+  std::array<std::string,5> candidates{};
+  size_t candidateCount=0;
+};
+
+using namespace home;
+using home_services::CostV2;
+using home_services::ElevationProfile;
+using home_services::JourneyV2;
+using home_services::MyInfraService;
+using home_services::MyInfraState;
+using home_services::MyInfraV2;
+using home_services::Optional;
+namespace layout = home::serviceLayout;
+
+inline std::string localTime(int64_t epoch,bool date=false) {
+  if(epoch<=0)return "時刻未確認";
+  const time_t jst=epoch+9*3600;
+  std::tm tm{};
+  if(!gmtime_r(&jst,&tm))return "時刻未確認";
+  char text[24]{};
+  std::strftime(text,sizeof(text),date?"%m/%d %H:%M":"%H:%M",&tm);
+  return text;
+}
+inline std::string localTime(const char* text,bool date=false) {
+  int64_t at=0;
+  return ambient::isoEpoch(text,at)?localTime(at,date):"時刻未確認";
+}
+inline int64_t dayIndex(const char* text) {
+  if(!text||std::strlen(text)!=10)return -1;
+  char stamp[21]{};
+  std::snprintf(stamp,sizeof(stamp),"%.10sT00:00:00Z",text);
+  int64_t at=0;
+  return ambient::isoEpoch(stamp,at)?at/86400:-1;
+}
+inline std::string dayLabel(int64_t day,bool month=false) {
+  const time_t midnight=day*86400;
+  std::tm tm{};
+  if(!gmtime_r(&midnight,&tm))return {};
+  return month?std::to_string(tm.tm_mon+1)+"/"+std::to_string(tm.tm_mday):std::to_string(tm.tm_mday)+"日";
+}
+inline bool current(const ambient::Meta& meta,int64_t now) {
+  return meta.available&&!meta.stale&&now>0&&meta.observedAt>0&&meta.observedAt<=now&&meta.expiresAt>now;
+}
+inline std::string usd(double value) {
+  if(!std::isfinite(value)||value<0)return "--";
+  if(value>0&&value<.0001)return "<0.0001";
+  return number(value,value>0&&value<.01?4:2);
+}
+template <class T>
+inline std::string quantity(const Optional<T>& value,std::string_view unit={},int decimals=0) {
+  if(!value.valid)return "未確認";
+  return number(value.value,decimals)+std::string(unit);
+}
+inline std::string duration(double seconds) {
+  const auto minutes=static_cast<uint32_t>(seconds/60);
+  if(minutes==0&&seconds>0)return "1分未満";
+  if(minutes<60)return std::to_string(minutes)+"分";
+  return std::to_string(minutes/60)+"時間"+std::to_string(minutes%60)+"分";
+}
+inline std::string duration(const Optional<double>& seconds) {
+  return seconds.valid?duration(seconds.value):"未確認";
+}
+inline void viewHeader(Canvas& c,std::string_view title,std::string_view subtitle,bool detail) {
+  if(!detail){header(c,title,subtitle);return;}
+  drawClose(c);
+  label(c,184,66,670,title,36,ink);
+  label(c,184,113,800,subtitle,24);
+}
+inline void attribution(Canvas& c,std::string_view text,bool notification) {
+  footer(c,text,notification);
+}
+inline void button(Canvas& c,Rect r,std::string_view caption,bool use=false) {
+  surface(c,r.x,r.y,r.w,r.h,use?rgb(0x244a5d):rgb(0x304b60),8);
+  label(c,r.x+13,r.y+r.h/2+10,r.w-26,caption,25,ink);
+}
+inline void detailLine(Canvas& c,int row,std::string_view title,std::string_view value,
+                       std::string_view context={}) {
+  const Rect r=layout::row(row,false);
+  label(c,r.x,r.y+36,386,title,28);
+  label(c,464,r.y+36,350,value,30,ink);
+  if(!context.empty())label(c,836,r.y+36,380,context,23);
+  c.alphaRect(r.x,r.y+r.h,r.w,1,muted,42);
+}
+inline int largeValue(Canvas& c,std::string_view value,std::string_view unit,Color color=ink) {
+  constexpr int standard=224;
+  int size=standard;
+  // Extremely long amounts reclaim all of the content area and can put the
+  // unit below the value. Keep the decimal and every digit in the main face.
+  if(advance(value,size)>contentWidth)
+    size=std::min(standard,standard*contentWidth/advance(value,size));
+  while(size>1&&advance(value,size)>contentWidth)--size;
+  const bool unitFits=primaryLayout(value,unit,size,650).unitX+advance(unit,46)<=right;
+  const int rightX=primary(c,value,unitFits?unit:std::string_view{},374,size,650,color);
+  if(!unitFits&&!unit.empty())label(c,edge,414,220,unit,36,ink);
+  return unitFits?rightX:right;
+}
+
+struct PlotPoint {
+  int64_t time=0;
+  double value=0;
+  bool valid=false;
+  bool join=true;
+};
+struct PlotBox {
+  Rect area;
+  int gridLines=4;
+};
+inline double gridStep(double span,int intervals) {
+  const double required=span/intervals;
+  const double power=std::pow(10.,std::floor(std::log10(required)));
+  const double scale=required/power;
+  return power*(scale<=1.000001?1:scale<=2.000001?2:scale<=2.500001?2.5:scale<=5.000001?5:10);
+}
+inline std::string plotNumber(double value,double step) {
+  int decimals=0;
+  for(double scaled=step;decimals<6&&std::abs(scaled-std::round(scaled))>1e-6;scaled*=10)++decimals;
+  return number(std::abs(value)<step*.000001?0.:value,decimals);
+}
+template<class Tick>
+inline void plot(Canvas& c,const PlotPoint* data,size_t count,PlotBox box,
+                 int64_t start,int64_t end,Color color,Tick tick,bool fillArea=false) {
+  const Rect r=box.area;
+  double low=0,high=0;
+  bool available=false;
+  for(size_t i=0;i<count;++i)if(data[i].valid) {
+    low=std::min(low,data[i].value);
+    high=std::max(high,data[i].value);
+    available=true;
+  }
+  if(!available||end<=start) {
+    label(c,r.x,r.y+r.h/2,r.w,"系列データ未取得",32,muted);
+    return;
+  }
+  const double step=gridStep(high>low?high-low:1,box.gridLines);
+  const double bottom=std::floor(low/step)*step;
+  const double top=high>low?std::ceil(high/step)*step:step*box.gridLines;
+  const int n=int(std::lround((top-bottom)/step));
+  for(int i=0;i<=n;++i) {
+    const int y=r.y+r.h-i*r.h/n;
+    c.alphaRect(r.x,y,r.w,1,muted,52);
+    label(c,r.x-76,y+7,67,plotNumber(bottom+i*step,step),21);
+  }
+  for(int i=0;i<=3;++i) {
+    const int x=r.x+i*(r.w-1)/3;
+    const auto caption=tick(start+(end-start)*i/3);
+    const int left=std::clamp(x-home::advance(caption,21)/2,r.x-24,r.x+r.w-60);
+    label(c,left,r.y+r.h+37,99,caption,21);
+  }
+  Point previous{};
+  bool prior=false;
+  for(size_t i=0;i<count;++i) {
+    const auto& p=data[i];
+    if(!p.valid||p.time<start||p.time>end){prior=false;continue;}
+    const Point currentPoint{r.x+int((p.time-start)*(r.w-1)/(end-start)),
+      r.y+r.h-int(std::lround((p.value-bottom)/(top-bottom)*r.h))};
+    if(prior&&p.join) {
+      if(fillArea&&currentPoint.x>previous.x) {
+        for(int x=previous.x;x<currentPoint.x;x+=2) {
+          const int y=previous.y+(currentPoint.y-previous.y)*(x-previous.x)/(currentPoint.x-previous.x);
+          c.alphaRect(x,y,std::min(2,currentPoint.x-x),r.y+r.h-y,color,32);
+        }
+      }
+      c.line(previous,currentPoint,color,4);
+    }
+    c.circle(currentPoint,4,color);
+    previous=currentPoint;
+    prior=true;
+  }
+}
+
+inline bool routePoint(Point p) { return p.x>=0&&p.x<=1000&&p.y>=0&&p.y<=1000; }
+struct RouteDraw { bool map=false; unsigned points=0; };
+inline RouteDraw route(Canvas& c,const Data& d,Rect r) {
+  RouteDraw result{};
+  result.map=d.journeyMap&&d.journeyMapSize&&c.mapPng(r.x,r.y,r.w,r.h,d.journeyMap.get(),d.journeyMapSize);
+  const size_t n=std::min<size_t>(d.journeyPath.size(),128);
+  if(d.journeyRouteStatus=="insufficient"||d.journeyRouteStatus=="unavailable")return result;
+  const auto project=[r](Point p) {
+    return Point{r.x+p.x*(r.w-1)/1000,r.y+p.y*(r.h-1)/1000};
+  };
+  for(size_t i=0;i<n;++i) {
+    if(i%16==0)c.renderCheckpoint();
+    if(!routePoint(d.journeyPath[i]))continue;
+    ++result.points;
+    const Point to=project(d.journeyPath[i]);
+    if(i>0&&routePoint(d.journeyPath[i-1])) {
+      const Point from=project(d.journeyPath[i-1]);
+      if(result.map)c.line(from,to,rgb(0x183948),9);
+      c.line(from,to,result.map?rgb(0x9ee7f4):normal,5);
+    }
+    const bool endpoint=i==0||i+1==n;
+    if(endpoint&&result.map)c.circle(to,9,rgb(0x183948));
+    if(endpoint)c.circle(to,6,ink);
+    else if(i==1||!routePoint(d.journeyPath[i-1]))c.circle(to,4,normal);
+  }
+  return result;
+}
+inline constexpr std::string_view geoCredit="国土地理院の地理院タイルを加工して作成　https://maps.gsi.go.jp/development/siyou.html";
+inline constexpr std::string_view geoLocality="出典：「位置参照情報ダウンロードサービス」（国土交通省）を加工して作成";
+inline void journeyFooter(Canvas& c,const Data& d,bool map,bool notification) {
+  std::string credit="GeoLogKit　・　当日0時（JST）から集計";
+  if(!d.journey.empty())credit="GeoLogKit　・　"+std::string(geoLocality);
+  if(map)credit+="\n"+std::string(geoCredit);
+  attribution(c,credit,notification);
+}
+inline std::string charging(const home_services::JourneyLogger* logger) {
+  if(!logger||!logger->chargingStateValid)return "充電状態未確認";
+  const std::string_view state=logger->chargingState;
+  if(state=="charging")return "充電中";
+  if(state=="not_charging"||state=="discharging")return "放電中";
+  if(state=="full"||state=="charged")return "満充電";
+  return "充電状態未確認";
+}
+inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},bool notification=false) {
+  const bool fresh=snapshot&&current(snapshot->base.meta,d.nowEpoch);
+  const auto* extras=fresh&&snapshot->extrasValid?&snapshot->extras:nullptr;
+  const auto* logger=extras&&extras->loggerValid?&extras->logger:nullptr;
+  int64_t fix=0;
+  if(logger&&logger->lastLocationValid)ambient::isoEpoch(logger->lastLocationAt,fix);
+  const auto position=locationFreshness(d.nowEpoch,fix);
+  const std::string fixText=position.known?"最終測位 "+localTime(fix):
+    position.expired?"測位更新待ち":"最終測位未確認";
+  const std::string observed=d.journeyObserved.empty()?"取得時刻未確認":d.journeyObserved;
+  const std::string extrasStatus=snapshot&&snapshot->locationConsent==home_services::Consent::NotGranted?
+      "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
+
+  if(ui.page==Page::JourneyMap) {
+    viewHeader(c,"移動の詳細　軌跡","GeoLogKit　・　"+fixText,true);
+    constexpr Rect fullMap{64,144,512,512};
+    const auto map=route(c,d,fullMap);
+    if(!map.map&&!map.points)
+      label(c,fullMap.x+24,360,480,"地図・軌跡未取得",40);
+    label(c,640,205,560,"本日の移動軌跡",34,ink);
+    label(c,640,260,560,map.map?"有効移動区間　・　空白は未測位":
+      map.points?"模式図　・　地図未取得　・　空白は未測位":"表示できる移動区間なし",26);
+    label(c,640,316,560,fixText,28);
+    label(c,640,372,560,"集計の取得　"+observed,26);
+    if(position.known&&!d.journey.empty())
+      label(c,640,428,560,locationTitle(d.journey,position),28);
+    if(extras) {
+      label(c,640,484,560,"有効点数　"+quantity(extras->validPoints," 点"),26);
+      label(c,640,540,560,"有効区間　"+quantity(extras->acceptedSegments," 区間"),26);
+      label(c,640,596,560,"最高速度　"+(extras->maxSpeedMps.valid?
+        number(extras->maxSpeedMps.value*3.6,1)+" km/h":"未確認"),26);
+    }
+    button(c,layout::altitude,"標高の詳細");
+    journeyFooter(c,d,map.map,notification);
+    return;
+  }
+  if(ui.page==Page::JourneyHistory) {
+    viewHeader(c,"移動の詳細　7日間","GeoLogKit　・　完了6日と当日暫定（JST）",true);
+    const auto day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:-1;
+    std::array<PlotPoint,7> points{};
+    if(extras&&day>0)for(size_t i=0;i<extras->dayCount;++i) {
+      const auto& row=extras->days[i];
+      const auto date=dayIndex(row.date);
+      if(date<day-6||date>day)continue;
+      const bool valid=row.distanceKm.valid&&(row.status==home_services::Freshness::Fresh||
+        (date==day&&row.status==home_services::Freshness::Partial));
+      points[size_t(date-day+6)]={date,row.distanceKm.value,valid,date!=day};
+    }
+    label(c,edge,171,900,"日別の有効移動距離（km）",28,ink);
+    plot(c,points.data(),points.size(),{{141,216,1045,238}},day-6,day,normal,
+      [](int64_t date){return dayLabel(date,true);});
+    divider(c,520);
+    const std::string_view details=extras?"空白は未取得":std::string_view(extrasStatus);
+    column(c,0,3,"本日・暫定",points[6].valid?number(points[6].value,1)+" km":"未確認",details);
+    column(c,1,3,"前日",points[5].valid?number(points[5].value,1)+" km":"未確認","完了日");
+    column(c,2,3,"今回の集計",extras?quantity(extras->validPoints," 点"):"未確認","有効点数");
+    journeyFooter(c,Data{},false,notification);
+    return;
+  }
+  if(ui.page==Page::JourneyLogger) {
+    viewHeader(c,"移動の詳細　ロガー","GeoLogKit　・　"+(logger?charging(logger):extrasStatus),true);
+    largeValue(c,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%");
+    label(c,edge,459,730,"ロガーの電池",36,ink);
+    label(c,760,203,448,"測位と信号",28,ink);
+    label(c,760,256,448,fixText,28);
+    label(c,760,306,448,"測位精度 "+(logger?quantity(logger->accuracyM," m",1):"未確認"),27);
+    label(c,760,356,448,"RSRP "+(logger?quantity(logger->rsrpDbm," dBm",1):"未確認"),27);
+    label(c,760,406,448,"RSRQ "+(logger?quantity(logger->rsrqDb," dB",1):"未確認"),27);
+    label(c,760,456,448,"SNR "+(logger?quantity(logger->snrDb," dB",1):"未確認"),27);
+    divider(c);
+    const bool source=logger&&logger->locationSourceValid;
+    const std::string locationType=source&&std::string_view(logger->locationSource)=="gnss"?"GNSS":
+      source?logger->locationSource:"未確認";
+    column(c,0,3,"測位種別",locationType,position.lastKnown?"最終確認地点":fixText);
+    column(c,1,3,"最終取得",observed,"集計データの取得");
+    column(c,2,3,"電池の残り時間","推定保留","残量履歴が必要");
+    attribution(c,"GeoLogKit　・　ロガーの状態",notification);
+    return;
+  }
+  const auto positionLabel=position.lastKnown?"最終確認地点　"+localTime(fix):
+    position.known?fixText:observed;
+  viewHeader(c,"今日の移動","GeoLogKit　・　"+positionLabel,false);
+  const std::string_view distanceStatus=extras&&extras->distanceStatusValid?extras->distanceStatus:"";
+  const bool valid=d.journeyDistanceValid&&std::isfinite(d.journeyDistanceKm)&&
+    distanceStatus!="no_fix"&&distanceStatus!="unknown";
+  const int rightX=largeValue(c,valid?number(d.journeyDistanceKm,1):"--","km");
+  label(c,edge,458,std::max(540,rightX-edge-14),valid?"本日の有効移動距離":
+    distanceStatus=="no_fix"?"有効な測位なし":"本日の移動距離は未確認",36,ink);
+  RouteDraw map{};
+  if(rightX<right) {
+    const int chartX=std::max(710,rightX);
+    const int side=300;
+    const Rect panel{chartX+(right-chartX-side)/2,181,side,side};
+    map=route(c,d,panel);
+    const std::string caption=map.map?"移動軌跡　・　地図":
+      map.points?"移動軌跡　・　模式図":"移動軌跡";
+    label(c,chartX,171,right-chartX,caption,25);
+    if(!map.map&&map.points)
+      label(c,chartX,481,right-chartX,"地図未取得　・　空白は未測位",21);
+    if(!map.points)
+      label(c,chartX,329,right-chartX,d.journeyRouteStatus=="insufficient"?
+        "有効区間なし":"軌跡未取得",32);
+  }
+  divider(c);
+  column(c,0,3,"移動時間",extras?duration(extras->movingSeconds):"未確認",
+    extras&&extras->stoppedSeconds.valid?"停止 "+duration(extras->stoppedSeconds):"停止時間未確認");
+  column(c,1,3,"平均速度",extras&&extras->averageSpeedMps.valid?
+    number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認",
+    extras?"提供元の移動区間集計":extrasStatus);
+  column(c,2,3,"ロガーの電池",logger?quantity(logger->batteryPct,"%",0):"未確認",
+    logger?charging(logger):extrasStatus,logger&&logger->batteryPct.valid?normal:ink);
+  journeyFooter(c,d,map.map,notification);
+}
+
+inline TapAction rotationTap(int x,int y) {
+  if(closeRegion.contains(x,y))return TapAction::Close;
+  if(layout::column(0).contains(x,y))return TapAction::SelectProfile;
+  if(layout::column(1).contains(x,y))return TapAction::SelectDuration;
+  if(layout::column(2).contains(x,y))return TapAction::ToggleAutomatic;
+  return TapAction::None;
+}
+inline void rotation(Canvas& c,const RotationView& v,bool notification=false) {
+  viewHeader(c,"スマートローテーション",v.enabled?"プロファイル設定　・　有効":"プロファイル設定　・　無効",true);
+  const std::string_view profile=v.enabled?profileLabel(v.profile):"従来モード";
+  const int rightX=primary(c,profile,{},374,160,709);
+  label(c,edge,455,std::max(550,rightX-edge-20),
+    v.enabled&&!v.until.empty()?"次の切替　"+v.until:v.reason.empty()?
+      (v.enabled?"次の切替時刻未確認":"従来の順序で表示"):v.reason,36,ink);
+  if(rightX<right) {
+    label(c,rightX,174,right-rightX,"表示を増やす画面",27);
+    const auto count=std::min(v.candidateCount,v.candidates.size());
+    if(!count||!v.enabled)label(c,rightX,297,right-rightX,"優先候補なし",32);
+    else for(size_t i=0;i<count;++i) {
+      const int y=223+int(i)*56;
+      c.circle({rightX+5,y-10},5,normal);
+      label(c,rightX+28,y,right-rightX-121,v.candidates[i],28,ink);
+      label(c,right-67,y,67,"優先",24,normal);
+      if(i+1<count)c.alphaRect(rightX,y+16,right-rightX,1,muted,47);
+    }
+  }
+  divider(c);
+  column(c,0,3,"選択中",profile,v.enabled?"タップで変更":"タップで有効化");
+  column(c,1,3,"適用期間",v.enabled&&!v.until.empty()?v.until+" まで":"未設定",
+    v.enabled&&v.automatic?"終了後は自動":"終了後は従来の順序");
+  column(c,2,3,"自動選択",v.automatic?"有効":"無効","時刻と移動状況",v.automatic?normal:ink);
+  attribution(c,"設定のプレビュー　・　災害通知と夜間設定は維持",notification);
+}
+
+inline MyInfraState infraState(const MyInfraService& row,int64_t now,bool snapshotFresh) {
+  int64_t checked=0,expires=0;
+  if(!snapshotFresh||!row.checkedAtValid||!row.expiresAtValid||
+     !ambient::isoEpoch(row.checkedAt,checked)||!ambient::isoEpoch(row.expiresAt,expires)||
+     checked>now||expires<=now)return MyInfraState::Unknown;
+  return row.state;
+}
+inline std::string_view infraReason(const MyInfraService& row) {
+  if(!row.reasonCodeValid)return "理由未報告";
+  const std::string_view reason=row.reasonCode;
+  if(reason=="processing_delayed")return "処理の遅れ";
+  if(reason=="upstream_outage")return "上流の障害報告";
+  if(reason=="upstream_degraded")return "上流の機能低下";
+  if(reason=="scheduled_pause")return "予定された休止";
+  if(reason=="awaiting_confirmation")return "遅れを再確認中";
+  if(reason=="not_connected"||reason=="not_configured")return "未接続";
+  if(reason=="expired")return "最終報告が期限切れ";
+  if(reason=="invalid_timestamp")return "報告時刻が不明";
+  if(reason=="no_lag")return "処理時刻が未報告";
+  if(reason=="no_report")return "報告未取得";
+  if(reason=="timeout")return "応答なし";
+  if(reason=="unauthorized")return "権限を確認";
+  return "理由未確認";
+}
+inline std::string_view infraLabel(MyInfraState state,const MyInfraService& row) {
+  switch(state) {
+    case MyInfraState::Ok:return "正常";
+    case MyInfraState::Degraded:
+      return std::string_view(row.reasonCode)=="processing_delayed"?"処理遅延":"機能低下";
+    case MyInfraState::Outage:return "障害";
+    case MyInfraState::Excluded:return "対象外";
+    default:return "未確認";
+  }
+}
+inline Color infraColor(MyInfraState state) {
+  if(home_services::attention(state))return caution;
+  return state==MyInfraState::Ok?normal:muted;
+}
+struct InfraRows {
+  std::array<uint8_t,32> indices{};
+  std::array<MyInfraState,32> states{};
+  uint8_t size=0,attention=0,normal=0,unknown=0,excluded=0;
+  bool fresh=false;
+};
+inline InfraRows infraRows(const MyInfraV2* data,int64_t now,Page page) {
+  InfraRows view{};
+  if(!data)return view;
+  view.fresh=current(data->meta,now);
+  const size_t count=std::min<size_t>(data->serviceCount,std::size(data->services));
+  for(size_t i=0;i<count;++i) {
+    const auto s=infraState(data->services[i],now,view.fresh);
+    view.states[i]=s;
+    view.attention+=home_services::attention(s);
+    view.normal+=s==MyInfraState::Ok;
+    view.unknown+=s==MyInfraState::Unknown;
+    view.excluded+=s==MyInfraState::Excluded;
+  }
+  for(const auto state:{MyInfraState::Outage,MyInfraState::Degraded,MyInfraState::Ok,
+                        MyInfraState::Unknown,MyInfraState::Excluded}) {
+    const bool included=page==Page::Home||(page==Page::MyInfraAttention&&home_services::attention(state))||
+      (page==Page::MyInfraNormal&&state==MyInfraState::Ok)||
+      (page==Page::MyInfraUnknown&&state==MyInfraState::Unknown);
+    if(!included)continue;
+    for(size_t i=0;i<count;++i)
+      if(view.states[i]==state)view.indices[view.size++]=static_cast<uint8_t>(i);
+  }
+  return view;
+}
+inline bool infraList(Page page) {
+  return page==Page::MyInfraAttention||page==Page::MyInfraNormal||page==Page::MyInfraUnknown;
+}
+inline int infraPageSize(Page page) { return page==Page::Home?layout::homeRows:layout::detailRows; }
+inline int infraStart(Ui ui,const InfraRows& view) {
+  const int size=infraPageSize(ui.page);
+  const int last=view.size?((view.size-1)/size)*size:0;
+  return std::min(int(ui.offset)/size*size,last);
+}
+inline std::string entryReason(const MyInfraService& row,MyInfraState state,int64_t now,bool fresh) {
+  int64_t expiry=0;
+  if(state==MyInfraState::Unknown&&row.expiresAtValid&&ambient::isoEpoch(row.expiresAt,expiry)&&expiry<=now)
+    return "最終報告が期限切れ";
+  if(!fresh)return now>0?"集計の期限切れ":"時計未同期";
+  return std::string(infraReason(row));
+}
+inline void drawInfraRows(Canvas& c,const MyInfraV2& data,Ui ui,const InfraRows& view,int64_t now) {
+  const bool home=ui.page==Page::Home;
+  const int size=infraPageSize(ui.page);
+  const int start=infraStart(ui,view);
+  if(start>0)button(c,layout::previous,"<");
+  if(start+size<view.size)button(c,layout::next,">");
+  for(int i=0;i<size&&start+i<view.size;++i) {
+    const uint8_t index=view.indices[start+i];
+    const auto& row=data.services[index];
+    const auto state=view.states[index];
+    const Rect r=layout::row(i,home);
+    c.circle({r.x+7,r.y+24},5,infraColor(state));
+    label(c,r.x+32,r.y+34,home?302:430,row.name,home?27:30,ink);
+    if(!home)label(c,r.x+472,r.y+34,430,entryReason(row,state,now,view.fresh),26);
+    const auto status=infraLabel(state,row);
+    const int px=home?25:29;
+    const int w=advance(status,px);
+    label(c,r.x+r.w-w-6,r.y+34,w+6,status,px,infraColor(state));
+    c.alphaRect(r.x,r.y+r.h,r.w,1,muted,48);
+  }
+}
+inline std::string infraCount(unsigned value) { return std::to_string(value)+" 件"; }
+inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool notification=false) {
+  const auto view=infraRows(data,now,ui.page);
+  const int known=view.attention+view.normal;
+  const int total=known+view.unknown;
+  const std::string summary=data?(view.fresh?"集計 "+localTime(data->checkedAt):
+    now>0?"集計の期限切れ":"時計未同期"):"サービス集計未取得";
+  if(ui.page==Page::MyInfraService) {
+    const MyInfraService* service=data&&ui.selected<data->serviceCount&&ui.selected<std::size(data->services)?
+      &data->services[ui.selected]:nullptr;
+    viewHeader(c,"サービスの詳細",summary,true);
+    if(service) {
+      const auto state=view.states[ui.selected];
+      label(c,edge,209,contentWidth,service->name,52,ink);
+      detailLine(c,1,"サービスの状態",infraLabel(state,*service));
+      detailLine(c,2,"確認内容",entryReason(*service,state,now,view.fresh));
+      detailLine(c,3,"最終報告",service->checkedAtValid?localTime(service->checkedAt,true):"未確認","JST");
+      detailLine(c,4,"報告の有効期限",service->expiresAtValid?localTime(service->expiresAt,true):"未確認","JST");
+      detailLine(c,5,"処理の遅れ",state!=MyInfraState::Unknown?duration(service->lagSeconds):"未確認");
+    } else {
+      label(c,edge,315,contentWidth,"サービス詳細未取得",42);
+    }
+    attribution(c,"Pixovue　・　許可済みサービスの読み取り専用集計",notification);
+    return;
+  }
+  if(infraList(ui.page)) {
+    const std::string title=ui.page==Page::MyInfraAttention?"要確認のサービス":
+      ui.page==Page::MyInfraNormal?"正常のサービス":"未確認のサービス";
+    viewHeader(c,title,summary,true);
+    if(data&&view.size)drawInfraRows(c,*data,ui,view,now);
+    else label(c,edge,322,contentWidth,view.fresh?"該当サービスなし":"一覧未取得",42);
+    attribution(c,"Pixovue　・　サービス行をタップして詳細表示",notification);
+    return;
+  }
+  viewHeader(c,"自分のサービス",data?"要確認のサービス　・　監視対象 "+infraCount(total)+"　・　"+summary:
+    std::string_view(summary),false);
+  largeValue(c,known?std::to_string(view.attention):"--","件",view.attention?caution:ink);
+  if(view.attention&&data) {
+    const auto& first=data->services[view.indices[0]];
+    const auto state=view.states[view.indices[0]];
+    label(c,edge,429,620,first.name,38,ink);
+    label(c,edge,476,620,infraLabel(state,first),31,infraColor(state));
+  } else {
+    const std::string_view status=view.unknown?"確認済み範囲で0件・未確認あり":"全対象が正常";
+    label(c,edge,458,632,known?status:total?"全件未確認":"監視対象未確認",37,ink);
+  }
+  label(c,712,173,504,"サービス別の状態",28);
+  if(data&&view.size)drawInfraRows(c,*data,ui,view,now);
+  else label(c,712,329,504,"サービス未取得",32);
+  divider(c);
+  column(c,0,3,"正常",data?infraCount(view.normal):"未確認","監視対象のうち",view.normal?normal:ink);
+  const MyInfraService* first=view.attention&&data?&data->services[view.indices[0]]:nullptr;
+  const bool lag=first&&first->lagSeconds.valid&&std::string_view(first->reasonCode)=="processing_delayed";
+  column(c,1,3,lag?"処理の遅れ":"要確認",lag?duration(first->lagSeconds):known?infraCount(view.attention):"未確認",
+    lag?first->name:"遅延・機能低下・障害",view.attention?caution:ink);
+  column(c,2,3,"未確認",data?infraCount(view.unknown):"未確認","期限切れ・未報告を含む");
+  attribution(c,"Pixovue　・　許可済みサービスの集計　・　未確認は要確認件数から除外",notification);
+}
+
+inline bool altitudeAvailable(const ElevationProfile* profile,Ui ui) {
+  return ui.elevationEnabled&&profile&&current(profile->meta,ui.nowEpoch)&&
+    profile->consent==home_services::Consent::Granted&&
+    (profile->status==home_services::Freshness::Fresh||profile->status==home_services::Freshness::Partial);
+}
+inline int altitudeBasis(const ElevationProfile* profile,uint8_t selected);
+inline Hit serviceTap(SceneId scene,Ui ui,int x,int y,const MyInfraV2* infra=nullptr,int64_t now=0,
+                      const ElevationProfile* elevation=nullptr) {
+  if(ui.page!=Page::Home&&closeRegion.contains(x,y))return {TapAction::Close};
+  int columnIndex=-1;
+  for(int i=0;i<3;++i)if(layout::column(i).contains(x,y))columnIndex=i;
+  if(scene==SceneId::Journey) {
+    if(ui.page==Page::JourneyMap&&layout::altitude.contains(x,y))return {TapAction::Open,Page::JourneyAltitude};
+    if(ui.page==Page::JourneyAltitude&&columnIndex==0&&altitudeAvailable(elevation,ui))
+      return {TapAction::Open,Page::JourneyAltitude,static_cast<uint8_t>(altitudeBasis(elevation,ui.selected)%3+1)};
+    if(ui.page!=Page::Home)return {};
+    if(primaryRegion.contains(x,y))return {TapAction::Open,Page::JourneyMap};
+    if(columnIndex==0)return {TapAction::Open,Page::JourneyHistory};
+    if(columnIndex==2)return {TapAction::Open,Page::JourneyLogger};
+    return {};
+  }
+  if(scene==SceneId::Cost) {
+    if(ui.page!=Page::Home)return {};
+    if(primaryRegion.contains(x,y))return {TapAction::Open,Page::CostHistory};
+    if(columnIndex==0)return {TapAction::Open,Page::CostProviders};
+    if(columnIndex==1||columnIndex==2)return {TapAction::Open,Page::CostEvaluation};
+    return {};
+  }
+  if(scene!=SceneId::MyInfra||(!infraList(ui.page)&&ui.page!=Page::Home))return {};
+  const auto view=infraRows(infra,now,ui.page);
+  const int start=infraStart(ui,view);
+  const int pageSize=infraPageSize(ui.page);
+  if(start>0&&layout::previous.contains(x,y))
+    return {TapAction::PageBack,ui.page,static_cast<uint8_t>(start-pageSize)};
+  if(start+pageSize<view.size&&layout::next.contains(x,y))
+    return {TapAction::PageForward,ui.page,static_cast<uint8_t>(start+pageSize)};
+  for(int i=0;i<pageSize&&start+i<view.size;++i)
+    if(layout::row(i,ui.page==Page::Home).contains(x,y))
+      return {TapAction::Open,Page::MyInfraService,view.indices[start+i]};
+  if(ui.page!=Page::Home)return {};
+  if(columnIndex==0)return {TapAction::Open,Page::MyInfraNormal};
+  if(columnIndex==2)return {TapAction::Open,Page::MyInfraUnknown};
+  if(columnIndex==1||Rect{edge,primaryRegion.y,632,primaryRegion.h}.contains(x,y))
+    return {TapAction::Open,Page::MyInfraAttention};
+  return {};
+}
+
+inline std::string amount(const Optional<double>& value) {
+  return value.valid?usd(value.value)+" USD":"未確認";
+}
+inline std::string coverage(CostV2::Coverage value) {
+  switch(value) {
+    case CostV2::Coverage::Complete:return "対象範囲確認済み";
+    case CostV2::Coverage::Partial:return "一部取得";
+    default:return "対象範囲未確認";
+  }
+}
+inline std::string signedPercent(const Optional<double>& value) {
+  return value.valid?number(value.value,1,true)+"%":"比較保留";
+}
+inline std::array<PlotPoint,14> costDays(const CostV2* cost,int64_t today) {
+  std::array<PlotPoint,14> points{};
+  if(cost&&today>0)for(size_t i=0;i<cost->dayCount;++i) {
+    const auto& day=cost->days[i];
+    const auto stamp=dayIndex(day.date);
+    if(stamp<today-14||stamp>=today||!day.complete||!day.usd.valid)continue;
+    points[size_t(stamp-today+14)]={stamp,day.usd.value,true,true};
+  }
+  return points;
+}
+inline void drawCostAlerts(Canvas& c,const CostV2& data) {
+  const size_t count=std::min<size_t>(data.alertCount,std::size(data.criticalAlerts));
+  if(!count)return;
+  size_t first=0,active=0;
+  for(size_t i=0;i<count;++i) {
+    const auto state=data.criticalAlerts[i].state;
+    if(state==decltype(state)::Active) {
+      if(!active)first=i;
+      ++active;
+    }
+  }
+  const auto& alert=data.criticalAlerts[first];
+  const auto state=alert.state;
+  const std::string_view name=state==decltype(state)::Active?"継続中":
+    state==decltype(state)::Resolved?"解消済み":"状態未確認";
+  std::string detail=std::string(name)+"　"+(alert.startedAt[0]?localTime(alert.startedAt,true):"開始未確認");
+  if(alert.endedAt[0])detail+=" ～ "+localTime(alert.endedAt,true);
+  label(c,edge,648,contentWidth,"重要アラート "+std::to_string(count)+" 件　・　"+detail,26,active?caution:muted);
+  label(c,edge,693,contentWidth,alert.reason[0]?alert.reason:"根拠未取得",23);
+}
+inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool notification=false) {
+  const bool valid=d.costValid&&std::isfinite(d.todayUsd)&&d.todayUsd>=0;
+  const bool extended=snapshot&&current(snapshot->base.meta,d.nowEpoch);
+  const auto* source=extended?snapshot:nullptr;
+  const std::string scope=source&&source->executionScopeValid?source->executionScope:"対象範囲未確認";
+  const std::string asOf=source&&source->asOfValid?localTime(source->asOf)+" 集計":
+    d.costObserved.empty()?"集計時刻未確認":d.costObserved;
+  const std::string subtitle="本日の推定費用　・　"+asOf;
+  const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:dayIndex(d.costDate.c_str());
+  const auto points=costDays(source,day);
+  const auto today=source?source->articles.todaySummarized:Optional<uint32_t>{};
+  const auto previous=valid&&source&&source->sameCutoffYesterday.complete&&
+    source->sameCutoffYesterday.usd.valid&&source->sameCutoffYesterday.usd.value>0?
+    source->comparison.yesterdayPct:Optional<double>{};
+  const auto week=valid&&source&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
+    source->sameCutoff7d.usd.value>0?source->comparison.sevenDayMeanPct:Optional<double>{};
+  const auto projected=source&&source->monthProjection.complete&&source->monthProjection.basisValid&&
+    std::string_view(source->monthProjection.basis)=="confirmed_plus_7d_average"?
+    source->monthProjection.usd:Optional<double>{};
+  const auto evaluation=source&&source->evaluationDetail.evaluated.valid&&source->evaluationDetail.evaluated.value>0&&
+    source->evaluationDetail.accepted.valid&&source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value?
+    source->evaluationDetail.acceptedPct:Optional<double>{};
+  const bool budget=valid&&ui.costBudgetUsd>0&&std::isfinite(d.monthUsd)&&d.monthUsd>=0;
+  const std::string budgetText=budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+
+    number(d.monthUsd*100/ui.costBudgetUsd)+"%":"API推定費用";
+  if(ui.page==Page::CostHistory) {
+    viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope,true);
+    label(c,edge,176,contentWidth,"日別推定費用　直近14完了日（USD・JST）",29,ink);
+    plot(c,points.data(),points.size(),{{142,222,1046,230}},day-14,day-1,info,
+      [](int64_t date){return dayLabel(date,true);},true);
+    divider(c);
+    column(c,0,3,"前日同時刻比",signedPercent(previous),source?
+      amount(source->sameCutoffYesterday.usd):"比較対象未取得");
+    column(c,1,3,"7日平均の同時刻比",signedPercent(week),source?
+      amount(source->sameCutoff7d.usd):"比較対象未取得");
+    column(c,2,3,"月末見込み",amount(projected),projected.valid?"今月確定分と7日平均":"完了日の実績が必要");
+  } else if(ui.page==Page::CostProviders) {
+    viewHeader(c,"Sifto　プロバイダー別費用",asOf+"　・　"+scope,true);
+    label(c,edge,172,contentWidth,source?coverage(source->coverage):"内訳未取得",26);
+    if(source&&source->providerCount)
+      for(size_t i=0;i<std::min<size_t>(source->providerCount,std::size(source->providers));++i) {
+        const auto& provider=source->providers[i];
+        detailLine(c,int(i),std::string_view(provider.provider)=="other"?"その他":provider.provider,
+          amount(provider.usd),quantity(provider.calls," 回")+"　・　"+quantity(provider.articles," 記事"));
+      }
+    else label(c,edge,319,contentWidth,"プロバイダー別の集計データ未取得",38);
+    label(c,edge,687,contentWidth,valid?"今日 "+std::to_string(d.todayCalls)+" 回　・　今月 "+
+      std::to_string(d.monthCalls)+" 回":"API呼び出し回数未取得",27);
+  } else if(ui.page==Page::CostEvaluation) {
+    viewHeader(c,"Sifto　評価と処理",asOf+"　・　"+scope,true);
+    if(source) {
+      detailLine(c,0,"今日の処理記事",quantity(today," 件"),"完了記事");
+      detailLine(c,1,"今月の処理記事",quantity(source->articles.monthSummarized," 件"));
+      detailLine(c,2,"費用／記事",amount(source->articleCost.usdPerArticle),"同じ記事群から算出");
+      detailLine(c,3,"評価の通過率",evaluation.valid?quantity(evaluation,"% ",1):"保留",
+        evaluation.valid?quantity(source->evaluationDetail.accepted)+
+          " / "+quantity(source->evaluationDetail.evaluated," 件")+
+          (std::string_view(source->evaluationDetail.coverage)=="partial"?"　・　一部取得":""):
+          "通過件数と評価対象数が必要");
+      detailLine(c,4,"評価期間と評価版",source->evaluationDetail.from[0]?
+        localTime(source->evaluationDetail.from,true)+" ～ "+localTime(source->evaluationDetail.to,true):"未確認",
+        source->evaluationDetail.judgeVersion);
+      detailLine(c,5,"factsトークン／記事",quantity(source->evaluationDetail.factsTokensPerArticle," tokens",1));
+      detailLine(c,6,"処理待ち",quantity(source->operations.backlog," 件"),source->operations.lastSuccessAt[0]?
+        "最終成功 "+localTime(source->operations.lastSuccessAt,true):"最終成功未確認");
+      drawCostAlerts(c,*source);
+    } else {
+      label(c,edge,323,contentWidth,"評価・処理の集計データ未取得",38);
+    }
+  } else {
+    viewHeader(c,"Sifto 利用コスト",subtitle,false);
+    const int rightX=largeValue(c,valid?usd(d.todayUsd):"--","USD");
+    if(valid) {
+      label(c,edge,462,std::max(580,rightX-edge-16),previous.valid?
+        "前日同時刻比　"+signedPercent(previous):"前日同時刻比　保留",36,ink);
+    } else label(c,edge,462,560,"今日の推定費用は未取得",36,ink);
+    if(rightX<right) {
+      const int chartX=std::max(654,rightX);
+      label(c,chartX,173,right-chartX,"日別推定費用　直近14完了日（USD）",25,ink);
+      plot(c,points.data(),points.size(),{{chartX+74,217,right-chartX-103,195}},day-14,day-1,info,
+        [](int64_t date){return dayLabel(date);},true);
+    }
+    divider(c);
+    column(c,0,3,"今月の累計",valid?usd(d.monthUsd)+" USD":"未取得",budgetText);
+    column(c,1,3,"本日の処理記事",quantity(today," 件"),today.valid?"集計対象の完了記事":
+      valid?std::to_string(d.todayCalls)+" 回のAPI呼び出し":"処理データ未取得");
+    column(c,2,3,"評価通過率",evaluation.valid?quantity(evaluation,"%",1):"未確認",evaluation.valid?
+      quantity(source->evaluationDetail.accepted)+" / "+quantity(source->evaluationDetail.evaluated," 件"):
+      "評価集計未取得",evaluation.valid?normal:ink);
+  }
+  attribution(c,source?"Sifto　・　利用記録による推定　・　"+coverage(source->coverage)+"　・　請求は請求明細を参照":
+    "Sifto　・　API呼び出し回数と推定費用",notification);
+}
+
+inline int altitudeBasis(const ElevationProfile* profile,uint8_t selected) {
+  if(selected>=1&&selected<=3)return selected;
+  if(!profile)return 1;
+  bool orthometric=false,terrain=false;
+  for(size_t i=0;i<profile->count;++i) {
+    const auto& sample=profile->samples[i];
+    const auto ref=sample.altitudeReference;
+    if(sample.atValid&&sample.valid&&ref==decltype(ref)::Ellipsoid)return 1;
+    orthometric|=sample.atValid&&sample.valid&&ref==decltype(ref)::Orthometric;
+    terrain|=sample.atValid&&sample.terrainValid;
+  }
+  return orthometric?2:terrain?3:1;
+}
+inline void journeyAltitude(Canvas& c,const ElevationProfile* profile,Ui ui={},bool notification=false) {
+  const bool fresh=profile&&current(profile->meta,ui.nowEpoch);
+  const bool allowed=altitudeAvailable(profile,ui);
+  const int index=altitudeBasis(allowed?profile:nullptr,ui.selected);
+  constexpr std::string_view names[]={"楕円体高","標高","地形標高"};
+  const auto basis=names[index-1];
+  const std::string date=profile&&profile->date[0]?std::string(profile->date):
+    ui.nowEpoch>0?dayLabel((ui.nowEpoch+9*3600)/86400,true):"対象日未確認";
+  viewHeader(c,"移動の詳細　標高","GeoLogKit　・　"+date+"（JST）　・　"+std::string(basis),true);
+  std::array<PlotPoint,96> points{};
+  double highest=-INFINITY;
+  int64_t start=0,end=0;
+  unsigned gaps=0;
+  bool previous=false,hasTerrain=false;
+  const size_t count=allowed?std::min<size_t>(profile->count,points.size()):0;
+  for(size_t i=0;i<count;++i) {
+    const auto& sample=profile->samples[i];
+    const auto ref=sample.altitudeReference;
+    const auto height=index==3?sample.terrainElevationM:sample.altitudeM;
+    hasTerrain|=sample.atValid&&sample.at<=ui.nowEpoch&&sample.terrainValid;
+    const bool matches=index==3||(index==1?ref==decltype(ref)::Ellipsoid:ref==decltype(ref)::Orthometric);
+    const bool valid=sample.atValid&&sample.at>end&&sample.at<=ui.nowEpoch&&matches&&
+      (index==3?sample.terrainValid:sample.valid)&&std::isfinite(height);
+    points[i]={sample.at,height,valid,!sample.breakBefore};
+    if(!valid){previous=false;continue;}
+    if(start&&(!previous||sample.breakBefore))++gaps;
+    if(!start)start=sample.at;
+    end=sample.at;
+    highest=std::max(highest,double(height));
+    previous=true;
+  }
+  const bool valid=std::isfinite(highest);
+  const int rightX=largeValue(c,valid?number(highest,std::trunc(highest)==highest?0:1):"--","m");
+  label(c,edge,458,std::max(580,rightX-edge-15),valid?"有効点の最高高度":!ui.elevationEnabled?
+    "標高データを設定で有効化":profile&&profile->consent==home_services::Consent::NotGranted?
+    "標高データの同意なし":profile&&!fresh?ui.nowEpoch>0?"標高データの期限切れ":"時計未同期":
+    "選択基準の標高データ未取得",36,ink);
+  if(rightX<right) {
+    const int chartX=std::max(653,rightX);
+    label(c,chartX,174,right-chartX,index==3?"地形標高の推移（m）":"移動中の高度（m）",27,ink);
+    plot(c,points.data(),count,{{chartX+76,223,right-chartX-110,190}},
+      start==end?start-30:start,start==end?end+30:end,normal,[](int64_t t){return localTime(t);},true);
+  }
+  divider(c);
+  column(c,0,3,"高度の基準",basis,allowed?"タップして基準を切替":"基準別のデータ未取得");
+  column(c,1,3,"欠測区間",valid?std::to_string(gaps)+" 区間":"未確認",
+    "空白を補間せず表示",gaps?caution:ink);
+  if(allowed&&(profile->ascentM.valid||profile->descentM.valid)) {
+    column(c,2,3,"上昇・下降",quantity(profile->ascentM," m",0)+" / "+quantity(profile->descentM," m",0),
+      "提供元の算出値");
+  } else {
+    column(c,2,3,"地形標高",hasTerrain?"取得済み":"未確認","地形標高は別系列");
+  }
+  attribution(c,"GeoLogKit　・　"+std::string(index==3?"地形標高は測位高度と別系列":"端末の測位高度")+
+    (allowed&&profile->terrainSource[0]&&index==3?"　・　"+std::string(profile->terrainSource):""),notification);
+}
+
+} // namespace pixovue::v2

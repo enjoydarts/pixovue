@@ -26,7 +26,10 @@ const after = new Set(await images(path.join(root, 'after')));
 const rows = ['file,status'];
 for (const name of [...new Set([...before, ...after])].sort()) {
   // Before the split, the detailed view was the only entry point.
-  const original = before.has(name) ? name : name.replace(/-detail-(light|dark|ipv4|ipv6)-/, '-$1-');
+  // Journey and Sifto acquired new drill-downs after the original split.
+  // A legacy home screen cannot serve as a baseline for these new pages.
+  const newDetail = /^audit-classic\/(journey|api-cost).*?-detail-/.test(name);
+  const original = before.has(name) || newDetail ? name : name.replace(/-detail-(light|dark|ipv4|ipv6)-/, '-$1-');
   if (!before.has(original) || !after.has(name)) {
     rows.push(`${name},${before.has(name) ? 'before-only' : 'after-only'}`);
     continue;

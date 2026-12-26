@@ -107,6 +107,26 @@
       "id": "outdoor_conditions",
       "enabled": false,
       "seconds": 30
+    },
+    {
+      "id": "satellite",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "day_night",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "gallery",
+      "enabled": false,
+      "seconds": 30
+    },
+    {
+      "id": "my_infra",
+      "enabled": false,
+      "seconds": 30
     }
   ],
   "smartRotation": {
@@ -188,5 +208,14 @@
     "forecastDay": 20,
     "forecastNight": 20,
     "forecastThreshold": 4
+  },
+  "services": {
+    "journeyExtras": false,
+    "journeyElevation": false,
+    "costBudgetUsd": 0,
+    "profilesEnabled": false,
+    "automatic": true,
+    "profile": 0,
+    "untilEpoch": 0
   }
 }

@@ -60,6 +60,20 @@ test("AIC Fine Art accepts controlled visual-art types and rejects non-artwork m
   assert.equal(fields.includes("classification_titles"), true);
 });
 
+test("AIC accepts API-compatible public-domain flags and the configured IIIF base", async () => {
+  const aic = provider("aic");
+  const fetcher: typeof fetch = async () => response({
+    config: { iiif_url: "https://www.artic.edu/iiif/2/" },
+    data: [
+      { id: 7, title: "Numeric flag", image_id: "numeric", is_public_domain: 1, artwork_type_title: "Painting" },
+      { id: 8, title: "String flag", image_id: "string", is_public_domain: "true", artwork_type_title: "Painting" },
+    ],
+  });
+  const works = await aic.search(query, fetcher);
+  assert.deepEqual(works.map((work) => work.providerId), ["7", "8"]);
+  assert.equal(works[0]?.image.url, "https://www.artic.edu/iiif/2/numeric/full/843,/0/default.jpg");
+});
+
 test("Met skips failed individual objects and requires explicit public domain plus approved image host", async () => {
   const met = provider("met");
   let request = 0;
@@ -293,4 +307,50 @@ test("Rijksmuseum uses supported creator and description search parameters", asy
   assert.equal(parsed.searchParams.get("creator"), "Rembrandt");
   assert.equal(parsed.searchParams.get("description"), "Night Watch");
   assert.equal(parsed.searchParams.get("imageAvailable"), "true");
+});
+
+test("Rijksmuseum bounds page traversal and linked-object checks to six discovery requests", async () => {
+  const rijksmuseum = provider("rijksmuseum");
+  const requested: string[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input);
+    requested.push(url);
+    if (url === "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting") {
+      return response({ orderedItems: [], next: { id: "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting&page=2" } });
+    }
+    if (url.includes("page=2")) {
+      return response({ orderedItems: [], next: { id: "https://data.rijksmuseum.nl/search/collection?imageAvailable=true&type=painting&page=3" } });
+    }
+    if (url.includes("page=3")) {
+      return response({ orderedItems: [{ id: "https://id.rijksmuseum.nl/300" }] });
+    }
+    if (url === "https://data.rijksmuseum.nl/300?_profile=la-framed") {
+      return response({ type: "HumanMadeObject", identified_by: [{ type: "Name", content: "Budgeted work" }],
+        shows: [{ id: "https://id.rijksmuseum.nl/301" }] });
+    }
+    if (url === "https://data.rijksmuseum.nl/301?_profile=la-framed") {
+      return response({ type: "VisualItem", subject_to: [{ id: "https://creativecommons.org/publicdomain/mark/1.0/" }],
+        digitally_shown_by: [{ id: "https://id.rijksmuseum.nl/302" }] });
+    }
+    return response({ type: "DigitalObject", access_point: [{ id: "https://iiif.micr.io/BUDGET/full/max/0/default.jpg" }] });
+  };
+  const works = await rijksmuseum.search({ ...query, page: 9 }, fetcher);
+  assert.equal(requested.length, 6);
+  assert.equal(works.length, 1);
+});
+
+test('provider descriptions respect both UTF-8 storage and sentence boundaries, including saved excerpts', async () => {
+  const { galleryDescription } = await import('../src/gallery/model.ts');
+  const opening = '川沿いには、木々と橋が描かれています。';
+  const long = opening + '青'.repeat(200) + '。';
+  assert.equal(galleryDescription(long, 180), opening + '（抜粋）');
+  assert.equal(galleryDescription(long.slice(0, 180), 180), opening + '（抜粋）');
+  assert.equal(galleryDescription(long.slice(0, 150), 150), opening + '（抜粋）');
+  const wide = '𠮷'.repeat(105) + '。' + '山'.repeat(40) + '。';
+  const compact = galleryDescription(wide, 150);
+  assert.ok(compact && compact.endsWith('。（抜粋）') && Buffer.byteLength(compact) <= 512);
+  assert.equal(galleryDescription(compact, 150), compact);
+  assert.equal(galleryDescription('A blue lake. ' + 'a'.repeat(250), 180), 'A blue lake.（抜粋）');
+  assert.equal(galleryDescription('岸辺の人物', 180), '岸辺の人物');
+  assert.equal(galleryDescription('山'.repeat(181), 180), undefined);
 });

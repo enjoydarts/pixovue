@@ -24,6 +24,10 @@
 #if __has_include("ClassicHome.hpp")
 #include "ClassicHome.hpp"
 #include "SettingsStyle.hpp"
+#if __has_include("HomeServicesRender.hpp")
+#include "HomeServicesRender.hpp"
+#define PIXOVUE_SERVICE_RENDER 1
+#endif
 #define PIXOVUE_HOME_PREVIEW 1
 #else
 #define PIXOVUE_HOME_PREVIEW 0
@@ -74,6 +78,16 @@ struct Preview final : Canvas, aa::PixelWriter {
   void homeActions(SceneId scene) {
     if(!home::hasDetail(scene))return;
     action(home::primaryRegion,"detail");
+#if PIXOVUE_SERVICE_RENDER
+    if(home::usesServiceLayout(scene)){
+      for(int i=0;i<3;++i){
+        const auto r=home::serviceLayout::column(i);
+        if(v2::serviceTap(scene,{},r.x,r.y).action!=v2::TapAction::None)
+          action(r,"detail-"+std::to_string(i+1));
+      }
+      return;
+    }
+#endif
     const int count=home::detailColumns(scene);
     for(int i=0;i<count;++i) {
       const auto r=home::columnRect(i,count);
@@ -285,7 +299,24 @@ static bool galleryScreenshots(const std::string& output) {
   Preview museum(false);gallery::render(museum,&data,0,&image,GalleryViewMode::Museum,true,"15:10");
   if(!museum.save(output+"/gallery.png"))return false;
   Preview detail(false);gallery::render(detail,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true);
-  return detail.save(output+"/gallery-detail.png");
+  if(!detail.save(output+"/gallery-detail.png"))return false;
+#if PIXOVUE_SERVICE_RENDER
+  std::strcpy(data.descriptionLong,
+    "湖の向こうに幾重もの山が連なり、その上に丸い朝日が浮かんでいます。まず、湖面に細く伸びた金色の光を目でたどってみてください。"
+    "短い横線がいくつも重なり、静かな水面が少しずつ揺れているように見えてきます。"
+    "遠くの山には淡い緑、手前の岸には深い青緑が使われています。山の輪郭は直線的ですが、山と山の間に空いた部分を眺めると、奥へと視線が導かれます。"
+    "画面の右に置かれた太陽と、左の稜線がつくる大きな三角形にも注目してみましょう。形も色も異なる二つの要素が、空の広がりを挟んで向かい合っています。"
+    "手前の岸に散らばる小さなオレンジ色の点は、空や水面の暖かい色に呼応します。近くで見れば一つ一つの点が独立し、離れて見ると暗い岸の上に細かな光が集まって見えます。"
+    "これは実在の風景を記録したものではなく、単純な図形と限られた色で遠近感や光の表現を試した展示見本です。");
+  size_t pages=1;
+  for(size_t page=0;page<pages;++page){
+    Preview expanded(false);
+    gallery::render(expanded,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true,
+                    false,false,false,{},false,&work,&data,page,&pages);
+    if(!expanded.save(output+"/gallery-long-"+std::to_string(page+1)+".png"))return false;
+  }
+#endif
+  return true;
 }
 #endif
 static bool earthAirSpaceScreenshots(const std::string& input,const std::string& output) {
@@ -736,12 +767,31 @@ static bool auditClassicScreenshots(const std::string& output) {
       Preview preview(low);data.theme=dark?Theme::Dark:Theme::Light;
 
 #if PIXOVUE_HOME_PREVIEW
-      renderHome(preview,scene,data);
+#if PIXOVUE_SERVICE_RENDER
+      const auto servicePage=[&](Preview& canvas,bool detail){
+        home::background(canvas,scene==SceneId::Journey?home::Tone::Green:home::Tone::Blue,dark);
+        v2::Ui ui{};
+        if(detail)ui.page=scene==SceneId::Journey?v2::Page::JourneyMap:v2::Page::CostHistory;
+        if(scene==SceneId::Journey)v2::journey(canvas,data,nullptr,ui);
+        else v2::cost(canvas,data,nullptr,ui);
+      };
+      if(home::usesServiceLayout(scene))servicePage(preview,false);
+      else
+#endif
+        renderHome(preview,scene,data);
       preview.homeActions(scene);
       if(home::hasDetail(scene)){
         Preview detail(low);
-        render(detail,scene,data);
-        detail.detailNav();
+#if PIXOVUE_SERVICE_RENDER
+        if(home::usesServiceLayout(scene)){
+          servicePage(detail,true);
+          detail.action(home::closeRegion,"return");
+        }else
+#endif
+        {
+          render(detail,scene,data);
+          detail.detailNav();
+        }
         StatusOverlayState overlay;
         overlay.detail=true;overlay.showTime=true;overlay.time=data.time;
         overlay.batteryPercent=86;overlay.wifiConnected=true;overlay.wifiBars=4;
@@ -1051,7 +1101,13 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
 }
 #endif
 
+#ifdef PIXOVUE_SERVICES_PREVIEW
+#include "home-services-preview.hpp"
+#endif
 int main(int argc,char**argv){
+#ifdef PIXOVUE_SERVICES_PREVIEW
+ if(argc==4&&std::string(argv[3])=="--services")return services_preview::capture(argv[1],argv[2])?0:4;
+#endif
 #if PIXOVUE_SPACE_ALERT_PREVIEW
  if(argc==4&&std::string(argv[3])=="--space-alerts")return spaceAlertScreenshots(argv[1],argv[2])?0:4;
 #endif

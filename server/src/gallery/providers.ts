@@ -195,16 +195,29 @@ const articProvider: GalleryProvider = {
     url.searchParams.set("limit", String(limit));
     const term = queryText(query, AIC_THEME_TERMS[query.theme]);
     url.searchParams.set("q", term);
-    url.searchParams.set("fields", "id,title,image_id,artist_title,date_display,place_of_origin,artwork_type_title,classification_title,classification_titles,department_title,is_public_domain,thumbnail");
+    url.searchParams.set("fields", "id,title,image_id,artist_title,date_display,place_of_origin,artwork_type_title,classification_title,classification_titles,department_title,is_public_domain,medium_display,dimensions,thumbnail");
     const root = record(await json(fetcher, url, {
+      "User-Agent": "Pixovue Gallery (https://github.com/enjoydarts/pixovue)",
       "AIC-User-Agent": "Pixovue Gallery (https://github.com/enjoydarts/pixovue)",
     }));
     const data = Array.isArray(root?.data) ? root.data : [];
+    // The API publishes the IIIF base in the response config. Keep the
+    // historical URL as a fallback for fixtures and older API responses, but
+    // do not assume that the CDN path can never change.
+    const configuredIiif = string(record(root?.config)?.iiif_url);
+    const iiifBase = configuredIiif && (() => {
+      try {
+        const parsed = new URL(configuredIiif);
+        return parsed.protocol === "https:" && parsed.hostname === "www.artic.edu"
+          ? parsed.href.replace(/\/$/u, "") : undefined;
+      } catch { return undefined; }
+    })();
     const result: GalleryCandidate[] = [];
     for (const value of data) {
       const item = record(value);
       const artworkClassifications = [...strings(item?.classification_title), ...strings(item?.classification_titles)];
-      if (!item || item.is_public_domain !== true
+      const publicDomain = item?.is_public_domain === true || item?.is_public_domain === 1 || item?.is_public_domain === "true";
+      if (!item || !publicDomain
         || (query.theme === "fine-art" && !fineArtType(item.artwork_type_title) && !artworkClassifications.some(fineArtType))) continue;
       const imageId = string(item.image_id);
       const id = Number(item.id);
@@ -220,13 +233,16 @@ const articProvider: GalleryProvider = {
       const displayWidth = sourceWidth > 0 && sourceHeight > 0
         ? Math.max(1, Math.min(843, Math.floor(800 * sourceWidth / sourceHeight)))
         : 843;
-      const imageUrl = safeImageUrl(`https://www.artic.edu/iiif/2/${encodeURIComponent(imageId)}/full/${displayWidth},/0/default.jpg`, this.imageHosts);
+      const imageUrl = safeImageUrl(`${iiifBase ?? "https://www.artic.edu/iiif/2"}/${encodeURIComponent(imageId)}/full/${displayWidth},/0/default.jpg`, this.imageHosts);
       if (!imageUrl) continue;
       result.push({
         provider: "aic", providerId: String(id), title, creator: string(item.artist_title),
         creationDate: date, creationDateStart: range.start, creationDateEnd: range.end,
         institution: "Art Institute of Chicago", country: string(item.place_of_origin), category: query.theme,
-        tags: [item.artwork_type_title, item.classification_title, item.department_title].map(string).filter((v): v is string => Boolean(v)),
+        tags: [item.artwork_type_title, item.classification_title, item.department_title,
+          string(item.medium_display) ? `Medium: ${string(item.medium_display)}` : undefined,
+          string(item.dimensions) ? `Dimensions: ${string(item.dimensions)}` : undefined]
+          .map(string).filter((v): v is string => Boolean(v)),
         image: { url: imageUrl }, rights: { identifier: "PD", url: AIC_RIGHTS, attribution: "Art Institute of Chicago" },
         metadataRights: "CC0 1.0; description fields are CC BY 4.0 and omitted",
         sourceUrl: `https://www.artic.edu/artworks/${id}`,
@@ -294,7 +310,10 @@ const metProvider: GalleryProvider = {
         provider: "met", providerId: String(rawId), title, creator: string(object.artistDisplayName),
         creationDate: date, creationDateStart: start, creationDateEnd: end,
         institution: string(object.repository) ?? "The Metropolitan Museum of Art",
-        country: string(object.country) || string(object.culture), category: query.theme, tags,
+        country: string(object.country) || string(object.culture), category: query.theme,
+        tags: [string(object.medium) ? `Medium: ${string(object.medium)}` : undefined,
+          string(object.dimensions) ? `Dimensions: ${string(object.dimensions)}` : undefined, ...tags]
+          .map(string).filter((value): value is string => Boolean(value)),
         image: { url: imageUrl }, rights: { identifier: "PD", url: MET_RIGHTS, attribution: "The Metropolitan Museum of Art" },
         metadataRights: "CC0 1.0 (The Met Open Access metadata)",
         sourceUrl: `https://www.metmuseum.org/art/collection/search/${rawId}`,
@@ -349,7 +368,7 @@ const clevelandProvider: GalleryProvider = {
         provider: "cleveland", providerId: String(id), title, creator,
         creationDate: date, creationDateStart: range.start, creationDateEnd: range.end,
         institution: "The Cleveland Museum of Art", country: string(item.culture),
-        category: query.theme, tags: type ? [type] : [], image: { url: imageUrl },
+        category: query.theme, description: string(item.description), tags: type ? [type] : [], image: { url: imageUrl },
         rights: { identifier: "CC0", url: RIGHTS_CC0, attribution: "The Cleveland Museum of Art" },
         metadataRights: "CC0 1.0 (Cleveland Museum of Art Open Access)",
         sourceUrl: accession
@@ -437,7 +456,19 @@ function rijksmuseumProvider(): GalleryProvider {
     id: "rijksmuseum",
     imageHosts,
     async search(query, fetcher) {
-      const page = positiveInt(query.page, 1, 10);
+      // A page traversal costs one request per page. The worker gives this
+      // provider six discovery requests total, while resolving one result can
+      // cost three more (object -> visual item -> digital object). Keep the
+      // combined worst case within that budget instead of throwing after the
+      // search and discarding every candidate.
+      const position = positiveInt(query.page, 1, 100) - 1;
+      const page = 1 + position % 3;
+      let remaining = 6;
+      const bounded: typeof fetch = async (input, init) => {
+        if (remaining <= 0) throw new Error("Discovery limit");
+        remaining--;
+        return fetcher(input, init);
+      };
       const scanLimit = Math.min(25, positiveInt(query.limit, 5, 5) * 5);
       const searchUrl = new URL("https://data.rijksmuseum.nl/search/collection");
       searchUrl.searchParams.set("imageAvailable", "true");
@@ -447,7 +478,7 @@ function rijksmuseumProvider(): GalleryProvider {
       let current = searchUrl;
       let pageItems: unknown[] = [];
       for (let index = 1; index <= page; index++) {
-        const root = record(await json(fetcher, current));
+        const root = record(await json(bounded, current));
         pageItems = Array.isArray(root?.orderedItems) ? root.orderedItems : [];
         if (index === page) break;
         const next = record(root?.next);
@@ -460,13 +491,16 @@ function rijksmuseumProvider(): GalleryProvider {
       }
       const results: GalleryCandidate[] = [];
       let checked = 0;
-      for (const candidate of pageItems) {
+      // Walk a different object on each visit to the same page.
+      const start = Math.floor(position / 3) % Math.max(1, pageItems.length);
+      for (const candidate of pageItems.slice(start).concat(pageItems.slice(0,start))) {
+        if (remaining < 1 || results.length > 0 && remaining < 3) break;
         if (checked >= scanLimit) break;
         const pid = string(record(candidate)?.id);
         const match = pid?.match(/^https:\/\/id\.rijksmuseum\.nl\/(\d{1,20})$/u);
         if (!match) continue;
         checked++;
-        const object = record(await json(fetcher, new URL(`https://data.rijksmuseum.nl/${match[1]}?_profile=la-framed`), { Accept: "application/ld+json" }));
+        const object = record(await json(bounded, new URL(`https://data.rijksmuseum.nl/${match[1]}?_profile=la-framed`), { Accept: "application/ld+json" }));
         if (object?.type !== "HumanMadeObject") continue;
         const subjectOf = Array.isArray(object.subject_of) ? object.subject_of : [];
 
@@ -477,11 +511,15 @@ function rijksmuseumProvider(): GalleryProvider {
         let selectedImage: string | undefined;
         let imageRights: "CC0" | "PDM" | undefined;
         const shown = Array.isArray(object.shows) ? object.shows : [];
-        for (const shownValue of shown) {
+        // Resolve only one linked visual item and one digital object. The
+        // discovery wrapper allows six requests for this provider; traversing
+        // every alternate representation can otherwise exhaust that budget
+        // and turn an otherwise usable partial result into a provider failure.
+        for (const shownValue of shown.slice(0, 1)) {
           const visualUrl = linkedArtUrl(record(shownValue)?.id);
-          if (!visualUrl) continue;
+          if (!visualUrl || !remaining) continue;
           let visual: JsonObject | undefined;
-          try { visual = record(await json(fetcher, visualUrl, { Accept: "application/ld+json" })); }
+          try { visual = record(await json(bounded, visualUrl, { Accept: "application/ld+json" })); }
           catch (error) {
             if (error instanceof SourceError && error.status === 429) throw error;
             continue;
@@ -491,11 +529,11 @@ function rijksmuseumProvider(): GalleryProvider {
             .flatMap((right) => linkedArtRights(right))
             .find((license): license is "CC0" | "PDM" => Boolean(license));
           const shownBy = Array.isArray(visual.digitally_shown_by) ? visual.digitally_shown_by : [];
-          for (const digitalValue of shownBy) {
+          for (const digitalValue of shownBy.slice(0, 1)) {
             const digitalUrl = linkedArtUrl(record(digitalValue)?.id);
-            if (!digitalUrl) continue;
+            if (!digitalUrl || !remaining) continue;
             let digital: JsonObject | undefined;
-            try { digital = record(await json(fetcher, digitalUrl, { Accept: "application/ld+json" })); }
+            try { digital = record(await json(bounded, digitalUrl, { Accept: "application/ld+json" })); }
             catch (error) {
               if (error instanceof SourceError && error.status === 429) throw error;
               continue;

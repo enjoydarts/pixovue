@@ -85,8 +85,9 @@ Pixovue can interrupt its normal rotation for configured severe weather warnings
 - Optional [Internet Health observations](docs/internet-health.md) covering the countries and territories supported by the RIPE Atlas API, with independent IPv4 and IPv6 maps, country-level observation times, and observation quality.
 - Optional [Earth, Air Quality and Space Weather monitors](docs/earth-air-space.md) featuring curated natural events, satellite imagery, geometric day and night, outdoor model forecasts and solar activity.
 - Optional [daily life monitors](docs/daily-life-monitors.md) for Japan's nationwide static railway registry, weekly fuel prices, official price statistics and outdoor weather conditions. Live railway operating reports require a separately authorized provider feed and are shown as unknown when no report is available.
-- Optional digital museum with four viewing modes, collection and theme filters, Japanese localization, and on-device favorites, history and pinning. [Gallery guide](docs/gallery.md)
-- Opt-in Smart Rotation prioritizes eligible scenes based on fresh data while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
+- Optional digital museum with four viewing modes, collection and theme filters, Japanese localization, paginated artwork notes, and on-device favorites, history and pinning. [Gallery guide](docs/gallery.md)
+- Optional [service integrations](docs/home-api.md) add seven-day journey history, a logger and elevation view, Sifto cost details and a private service monitor. The extended cost charts and service status require their own upstream summaries.
+- Opt-in Smart Rotation can favor eligible scenes by time, movement or a temporary profile while retaining configurable scene durations and manual navigation. Disaster notifications use their existing independent interruption path.
 - Device status overlay for battery, Wi-Fi, and local time.
 - Synthetic fixtures and host-side previews for development without production data.
 

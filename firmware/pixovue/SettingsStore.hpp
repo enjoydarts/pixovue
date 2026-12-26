@@ -18,7 +18,8 @@ inline const char* sceneName(SceneId id) {
   static const char* names[] = {"clock", "weather", "forecast", "markets", "indoor",
                                 "news", "journey", "traffic", "astronomy", "cost", "night", "infra", "infra_world", "internet_health",
                                 "earth", "air_quality", "space_weather", "transit", "fuel_prices", "cost_of_living", "outdoor_conditions",
-                                "satellite", "day_night", "gallery"};
+                                "satellite", "day_night", "gallery", "my_infra"};
+  static_assert(std::size(names)==kSceneCount);
   const auto i = static_cast<unsigned>(id);
   return i < kSceneCount ? names[i] : "unknown";
 }
@@ -74,6 +75,11 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["brightnessPct"] = s.brightnessPct;
   d["transitionMs"] = s.transitionMs;
   d["resumeAfterSec"] = s.resumeAfterSec;
+  auto services=d["services"].to<JsonObject>();
+  services["journeyExtras"]=s.journeyExtras;services["journeyElevation"]=s.journeyElevation;
+  services["costBudgetUsd"]=s.costBudgetUsd;services["profilesEnabled"]=s.smartRotation.profilesEnabled;
+  services["profile"]=static_cast<uint8_t>(s.smartRotation.profile);services["untilEpoch"]=s.smartRotation.untilEpoch;
+  services["automatic"]=s.smartRotation.automatic;
   auto gallery=d["gallery"].to<JsonObject>();
   static constexpr const char* galleryThemes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
   static constexpr const char* galleryModes[]={"museum","immersive","curator","historical"};
@@ -192,6 +198,7 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
 inline void encodeLegacySettings(const Settings& s, JsonDocument& d) {
   encodeSettings(s, d);
   d.remove("smartRotation");
+  d.remove("services");
   d.remove("transit");
   d.remove("fuelPrices");
   d.remove("costOfLiving");
@@ -259,8 +266,8 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   const bool old12Rotation = entryCount == 12;
   const bool old13Rotation = entryCount == 13;
   const bool legacy16Rotation = entryCount == 16;
-  const bool oldDailyRotation = entryCount == 20 || entryCount == s.rotation.size() - 2;
-  const bool oldGalleryRotation = entryCount == s.rotation.size() - 1;
+  const bool oldDailyRotation = entryCount == 20;
+  const bool oldGalleryRotation = entryCount == 22 || entryCount == 23;
   const bool fullRotation = entryCount == s.rotation.size();
   if (!legacyRotation && !old12Rotation && !old13Rotation && !legacy16Rotation && !oldDailyRotation && !oldGalleryRotation && !fullRotation) return false;
   size_t i = 0;
@@ -309,7 +316,7 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   }
   JsonArrayConst dailyExtensions=d["dailyRotationExtensions"].as<JsonArrayConst>();
   if(!dailyExtensions.isNull()){
-    if(dailyExtensions.size()!=4 && dailyExtensions.size()!=6 && dailyExtensions.size()!=7)return false;
+    if(dailyExtensions.size()!=4 && dailyExtensions.size()!=6 && dailyExtensions.size()!=7 && dailyExtensions.size()!=8)return false;
     if(dailyExtensions.size()==4){
       const auto earth=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& entry){return entry.id==SceneId::Earth;});
       const bool earthEnabled=earth!=s.rotation.end()&&earth->enabled;
@@ -323,39 +330,39 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       s.rotation[index].enabled=row["enabled"].as<bool>();s.rotation[index].seconds=row["seconds"].as<uint16_t>();++index;
     }
   }
-  JsonArrayConst order = d["rotationOrder"].as<JsonArrayConst>();
-  if (!order.isNull()) {
-    const size_t expected=order.size()==16?16:(order.size()==kRotationCount-2?kRotationCount-2:(order.size()==kRotationCount-1?kRotationCount-1:kRotationCount));
-    if(order.size()!=expected)return false;
-    std::array<RotationEntry, kRotationCount> ordered=s.rotation;
-    std::array<bool, kSceneCount> seen{};
-    size_t index = 0;
-    for (JsonVariantConst item : order) {
+  // Orders from earlier versions name only the scenes available then.
+  // Append later IDs with their own opt-in flags, preserving saved order.
+  auto applyOrder=[&](JsonArrayConst order,bool base)->bool{
+    if(order.isNull())return true;
+    const size_t n=order.size();
+    if(!(base&&n==16)&&!(!base&&n==20)&&n!=22&&n!=23&&n!=kRotationCount)return false;
+    std::array<RotationEntry,kRotationCount> ordered{};
+    std::array<bool,kSceneCount> seen{};
+    size_t index=0;
+    for(JsonVariantConst item:order){
       SceneId id{};
-      if (!parseScene(item | "", id)) return false;
-      const auto numericId = static_cast<size_t>(id);
-      if (numericId >= seen.size() || (expected==16&&numericId>=17) || id == SceneId::Night || seen[numericId]) return false;
-      seen[numericId] = true;
-      const auto existing = std::find_if(s.rotation.begin(), s.rotation.end(), [id](const RotationEntry& entry) {
-        return entry.id == id;
-      });
-      if (existing == s.rotation.end()) return false;
-      ordered[index++] = *existing;
+      if(!parseScene(item|"",id))return false;
+      const size_t numeric=static_cast<size_t>(id);
+      if(numeric>=seen.size()||numeric>n||id==SceneId::Night||seen[numeric])return false;
+      seen[numeric]=true;
+      const auto existing=std::find_if(s.rotation.begin(),s.rotation.end(),[id](const RotationEntry& row){return row.id==id;});
+      if(existing==s.rotation.end())return false;
+      ordered[index++]=*existing;
     }
-    if(index==16){size_t outIndex=16;for(const auto& row:s.rotation)if(static_cast<unsigned>(row.id)>=17){if(outIndex>=ordered.size())return false;ordered[outIndex++]=row;}if(outIndex!=kRotationCount)return false;}
-    if(index==kRotationCount-1){const auto gallery=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& row){return row.id==SceneId::Gallery;});if(gallery==s.rotation.end())return false;ordered[index++]=*gallery;}
-    s.rotation = ordered;
-  }
-  JsonArrayConst dailyOrder=d["dailyRotationOrder"].as<JsonArrayConst>();
-  if(!dailyOrder.isNull()){
-    if(dailyOrder.size()!=20 && dailyOrder.size()!=kRotationCount && dailyOrder.size()!=kRotationCount-1 && dailyOrder.size()!=kRotationCount-2)return false;
-    std::array<RotationEntry,kRotationCount> ordered{};std::array<bool,kSceneCount> seen{};size_t index=0;
-    for(JsonVariantConst item:dailyOrder){SceneId id{};if(!parseScene(item|"",id))return false;const auto numeric=static_cast<size_t>(id);if(numeric>=seen.size()||id==SceneId::Night||seen[numeric])return false;seen[numeric]=true;
-      const auto existing=std::find_if(s.rotation.begin(),s.rotation.end(),[id](const RotationEntry& entry){return entry.id==id;});if(existing==s.rotation.end())return false;ordered[index++]=*existing;}
-    if(index==20){ordered[index++]=s.rotation[20];ordered[index++]=s.rotation[21];}
-    if(index==kRotationCount-1){const auto gallery=std::find_if(s.rotation.begin(),s.rotation.end(),[](const RotationEntry& row){return row.id==SceneId::Gallery;});if(gallery==s.rotation.end())return false;ordered[index++]=*gallery;}
+    for(const auto& row:s.rotation){
+      const size_t numeric=static_cast<size_t>(row.id);
+      if(numeric>=seen.size())return false;
+      if(!seen[numeric]){
+        if(index>=ordered.size())return false;
+        ordered[index++]=row;
+      }
+    }
+    if(index!=ordered.size())return false;
     s.rotation=ordered;
-  }
+    return true;
+  };
+  if(!applyOrder(d["rotationOrder"].as<JsonArrayConst>(),true)||
+     !applyOrder(d["dailyRotationOrder"].as<JsonArrayConst>(),false))return false;
   auto smart = d["smartRotation"];
   if (!smart.isNull()) {
     if (!smart.is<JsonObjectConst>()) return false;
@@ -434,6 +441,18 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
       if (!id.c_str() || id.size()!=16 || std::memchr(id.c_str(),0,16)) return false;
       std::memcpy(s.daily.indoorSiteId,id.c_str(),16);
     }
+  }
+  auto services=d["services"];
+  if(!services.isNull()){
+    if(!services.is<JsonObjectConst>()||!services["journeyExtras"].is<bool>()||!services["journeyElevation"].is<bool>()||
+       !services["costBudgetUsd"].is<uint16_t>()||!services["profilesEnabled"].is<bool>()||
+       !services["profile"].is<uint8_t>()||!services["untilEpoch"].is<uint32_t>()||!services["automatic"].is<bool>())return false;
+    s.journeyExtras=services["journeyExtras"].as<bool>();s.journeyElevation=services["journeyElevation"].as<bool>();
+    s.costBudgetUsd=services["costBudgetUsd"].as<uint16_t>();
+    s.smartRotation.profilesEnabled=services["profilesEnabled"].as<bool>();
+    s.smartRotation.automatic=services["automatic"].as<bool>();
+    s.smartRotation.profile=static_cast<SmartProfile>(services["profile"].as<uint8_t>());
+    s.smartRotation.untilEpoch=services["untilEpoch"].as<uint32_t>();
   }
   auto gallery=d["gallery"];
   if(!gallery.isNull()){
@@ -561,6 +580,8 @@ class SettingsStore {
   }
   static void mergeExtensions(Settings& destination,const Settings& source){
     destination.smartRotation=source.smartRotation;
+    destination.journeyExtras=source.journeyExtras;destination.journeyElevation=source.journeyElevation;
+    destination.costBudgetUsd=source.costBudgetUsd;
     destination.daily=source.daily;
     destination.gallery=source.gallery;
     destination.spaceWeatherAlerts=source.spaceWeatherAlerts;

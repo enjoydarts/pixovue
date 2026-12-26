@@ -15,6 +15,23 @@ inline constexpr Rect primaryRegion{64,145,1152,340};
 inline constexpr Rect lowerRegion{64,525,1152,178};
 inline constexpr Rect closeRegion{32,16,128,68};
 inline constexpr int edge=64, right=1216, contentWidth=1152;
+constexpr bool usesServiceLayout(SceneId scene){
+  return scene==SceneId::Journey||scene==SceneId::Cost||scene==SceneId::MyInfra;
+}
+
+namespace serviceLayout {
+inline constexpr Rect rows{712,199,504,50};
+inline constexpr int rowPitch=54, homeRows=5, detailRows=8;
+inline constexpr Rect detailRowsStart{64,190,1152,52};
+inline constexpr int detailRowPitch=61;
+inline constexpr Rect previous{1070,92,64,48}, next{1152,92,64,48};
+inline constexpr Rect altitude{942,665,274,49};
+constexpr Rect column(int index){return {edge+384*index,lowerRegion.y,360,lowerRegion.h};}
+constexpr Rect row(int index,bool home){
+  const auto r=home?rows:detailRowsStart;
+  return {r.x,r.y+index*(home?rowPitch:detailRowPitch),r.w,r.h};
+}
+}
 
 constexpr bool hasDetail(SceneId scene){
   switch(scene){
@@ -22,7 +39,8 @@ constexpr bool hasDetail(SceneId scene){
     case SceneId::Traffic:case SceneId::Infra:case SceneId::InfraWorld:
     case SceneId::InternetHealth:case SceneId::Earth:case SceneId::AirQuality:
     case SceneId::SpaceWeather:case SceneId::Transit:case SceneId::FuelPrices:
-    case SceneId::CostOfLiving:case SceneId::OutdoorConditions:return true;
+    case SceneId::CostOfLiving:case SceneId::OutdoorConditions:
+    case SceneId::Journey:case SceneId::Cost:case SceneId::MyInfra:return true;
     default:return false;
   }
 }
@@ -43,7 +61,7 @@ constexpr Rect columnRect(int index,int count){
 }
 constexpr int detailRegionAt(SceneId scene,int x,int y){
   // Space Weather uses its own fixed rows and currently displayed family.
-  if(!hasDetail(scene)||scene==SceneId::SpaceWeather)return -1;
+  if(!hasDetail(scene)||scene==SceneId::SpaceWeather||usesServiceLayout(scene))return -1;
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){

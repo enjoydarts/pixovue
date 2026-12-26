@@ -195,6 +195,78 @@ int main() {
   for(const auto& text:alertedDetail.texts)if(text.text.find("前の作品")!=std::string::npos||text.text.find("次の作品")!=std::string::npos||text.text=="閉じる")assert(text.y<755);
   assert(hasText(longDetail,"1  /  2")&&hasText(alertedDetail,"1  /  2"));
 
+  // The supported payload is capped at 512 UTF-8 bytes (about 170 full-width
+  // Japanese characters). Both detail and Curator layouts must show it all.
+  GalleryData fullDescription=data;
+  std::string supportedJapaneseDescription;
+  for(int i=0;i<170;++i)supportedJapaneseDescription+="展";
+  copyText(fullDescription.artworks[0].descriptionJa,supportedJapaneseDescription.c_str());
+  const auto descriptionBytes=std::strlen(fullDescription.artworks[0].descriptionJa);
+  assert(descriptionBytes==510);
+  GalleryCanvas fullDetail,fullCurator;
+  gallery::render(fullDetail,&fullDescription,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true);
+  gallery::render(fullCurator,&fullDescription,0,nullptr,GalleryViewMode::Curator,false,"",false,false,false);
+  auto renderedBytes=[](const GalleryCanvas& canvas,int x,int firstY,int lastY) {
+    size_t bytes=0;
+    for(const auto& text:canvas.texts)if(text.x==x&&text.y>=firstY&&text.y<lastY)bytes+=text.text.size();
+    return bytes;
+  };
+  const auto detailDescriptionLabel=std::find_if(fullDetail.texts.begin(),fullDetail.texts.end(),[](const auto& t){return t.text=="作品解説";});
+  assert(detailDescriptionLabel!=fullDetail.texts.end());
+  assert(renderedBytes(fullDetail,620,detailDescriptionLabel->y+20,672)==descriptionBytes);
+  int curatorDividerY=-1;
+  for(const auto& rect:fullCurator.rects)if(rect.x==784&&rect.w==436&&rect.h==1)curatorDividerY=rect.y;
+  assert(curatorDividerY>=0);
+  assert(renderedBytes(fullCurator,784,curatorDividerY+28,670)==descriptionBytes);
+  assert(!hasText(fullCurator,"…"));
+
+  GalleryData shortDetailData{};size_t shortDescriptionPages=0;
+  GalleryCanvas shortPagedDetail;
+  gallery::render(shortPagedDetail,&data,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,
+                  false,false,false,{},false,nullptr,&shortDetailData,0,&shortDescriptionPages);
+  assert(shortDescriptionPages==1&&!hasText(shortPagedDetail,"解説 前へ")&&!hasText(shortPagedDetail,"解説 次へ"));
+
+  GalleryData longDetailData{};
+  std::string fiveHundredCharacters;
+  for(int i=0;i<500;++i)fiveHundredCharacters+="展";
+  std::strncpy(longDetailData.descriptionLong,fiveHundredCharacters.c_str(),sizeof(longDetailData.descriptionLong)-1);
+  longDetailData.descriptionLongAi=true;
+  size_t longDescriptionPages=0;
+  GalleryCanvas firstLongPage;
+  gallery::render(firstLongPage,&data,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,
+                  false,false,false,{},false,nullptr,&longDetailData,0,&longDescriptionPages);
+  assert(longDescriptionPages>1&&hasText(firstLongPage,"解説 前へ")&&hasText(firstLongPage,"解説 次へ")&&
+         hasText(firstLongPage,"AI生成の解説")&&hasText(firstLongPage,"解説 1 / "));
+  assert(gallery::descriptionPageAt(gallery::descriptionPrevButton.x,gallery::descriptionPrevButton.y)==0);
+  assert(gallery::descriptionPageAt(gallery::descriptionNextButton.x+gallery::descriptionNextButton.w-1,
+                                    gallery::descriptionNextButton.y+gallery::descriptionNextButton.h-1)==1);
+  assert(gallery::descriptionPageAt(gallery::descriptionPrevButton.x-1,gallery::descriptionPrevButton.y)==-1);
+  assert(!overlaps(gallery::descriptionPrevButton,gallery::descriptionNextButton));
+  assert(!overlaps(gallery::descriptionPrevButton,gallery::previousButton));
+  assert(!overlaps(gallery::descriptionNextButton,gallery::nextButton));
+  const std::string sentence="朝の光が山を照らし、山の向こうに光が広がります。";
+  std::string paragraph;
+  for(int i=0;i<20;++i)paragraph+=sentence;
+  const auto breaks=gallery::descriptionBreaks(paragraph,592,20,9);
+  assert(breaks.size()>2&&breaks.front()==0&&breaks.back()==paragraph.size());
+  for(size_t i=1;i<breaks.size();++i){
+    const auto page=paragraph.substr(breaks[i-1],breaks[i]-breaks[i-1]);
+    assert(page.size()>=3&&page.substr(page.size()-3)=="。");
+    assert(uitext::wrapPixels(page,592,20,1000).size()<=9);
+  }
+  std::string renderedLongText;
+  for(size_t page=0;page<longDescriptionPages;++page){
+    GalleryCanvas pageCanvas;size_t reportedPages=0;
+    gallery::render(pageCanvas,&data,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,
+                    false,false,false,{},false,nullptr,&longDetailData,page,&reportedPages);
+    assert(reportedPages==longDescriptionPages);
+    const auto pageLabel=std::find_if(pageCanvas.texts.begin(),pageCanvas.texts.end(),[](const auto& t){return t.text=="作品解説";});
+    assert(pageLabel!=pageCanvas.texts.end());
+    for(const auto& text:pageCanvas.texts)
+      if(text.x==620&&text.y>pageLabel->y&&text.y<650){renderedLongText+=text.text;assert(text.text.find("…")==std::string::npos);}
+  }
+  assert(renderedLongText==fiveHundredCharacters);
+
   GalleryCanvas emptyDetail;
   gallery::render(emptyDetail,nullptr,0,nullptr,GalleryViewMode::Museum,false,"",false,false,false,true,false,true,true,{},true);
   assert(!emptyDetail.imageDrawn&&hasText(emptyDetail,"表示できる作品がありません"));

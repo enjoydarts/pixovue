@@ -18,6 +18,8 @@ test-pixovue:
 	build/host/home-freshness
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_api_test.cpp -o build/host/home-api
 	build/host/home-api
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/smart_profiles_test.cpp -o build/host/smart-profiles
+	build/host/smart-profiles
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/status_overlay_test.cpp -o build/host/status-overlay
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/framebuffer_region_test.cpp -o build/host/framebuffer-region
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/board_test.cpp -o build/host/board
@@ -76,6 +78,10 @@ test-settings:
 	build/host/home-snapshot
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/home_contract_test.cpp -o build/host/home-contract
 	build/host/home-contract
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/home_services_test.cpp -o build/host/home-services
+	node tests/home_services_fixtures.mjs | build/host/home-services
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/home_services_render_test.cpp -o build/host/home-services-render
+	build/host/home-services-render
 	build/host/ota-update
 	build/host/space-alert-data
 	build/host/space-weather-home-model

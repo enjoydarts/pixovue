@@ -91,14 +91,15 @@ struct State {
   bool eewGap=false,eewSubscribing=false;
 };
 
+inline const char* settingsSceneLabel(SceneId id){
+      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界","Gallery","自分のサービス"};
+      static_assert(std::size(labels)==kSceneCount);
+      const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
+}
+
 inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const bool* available_,State state) {
     const auto sub=muted;
     const auto enabledText=[](bool enabled){return enabled?"ON":"OFF";};
-    const auto settingsSceneLabel=[](SceneId id)->const char*{
-      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界","Gallery"};
-      static_assert(std::size(labels)==kSceneCount);
-      const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
-    };
     const auto drawRotationRow=[&](int index){
       const auto e=draft_.rotation[index];const int row=index%settings_navigation::kRowsPerPage,rowHeight=settings_navigation::rotationRowHeight(800),y=120+row*rowHeight;
       c.text(80,y+40,27,settingsSceneLabel(e.id),ink);
@@ -283,7 +284,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       row(6,"自然現象新着",smart.earthEvent?"ON":"OFF",smart.earthEvent);
       row(7,"連続優先上限",std::to_string(smart.maxPriorityConsecutive),true);
       row(8,"待ち判定",std::to_string(smart.maxStarvationSec)+"秒",true);
-      c.text(640,470,23,"市場・移動は判定材料不足",sub);
+      row(9,"プロファイル",smart.profilesEnabled?"設定":"OFF",smart.profilesEnabled);
       c.text(80,632,24,"実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+" 秒",sub);
       c.text(80,668,23,"保存すると切替方式を適用します",sub);
       if(smart.enabled&&state.scheduledNight&&smart.quietAtNight)
@@ -292,7 +293,16 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       const auto& smart=draft_.smartRotation;const bool values[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
       const char* labels[]={"移動の運行障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
       for(int i=0;i<6;++i){const int x=80+(i%2)*560,y=150+(i/2)*78;panel(c,x,y,520,62,surface);c.text(x+18,y+40,25,labels[i],ink);c.text(x+500,y+40,25,values[i]?"ON":"OFF",values[i]?accent:sub,true);}
-      c.text(80,430,23,"市場・移動は根拠不足のため対象外。外出予報は初期OFFです。",sub);
+      c.text(80,430,23,"サービス連携　・　追加取得には提供元の許可も必要です",sub);
+      const auto option=[&](smart_controls::Rect b,const char* name,const std::string& value,bool on){
+        panel(c,b.x,b.y,b.w,b.h,surface);
+        c.text(b.x+18,b.y+40,25,name,ink);
+        c.text(b.x+b.w-20,b.y+40,25,value,on?accent:sub,true);
+      };
+      option(smart_controls::journeyExtras,"移動の履歴・ロガー",enabledText(draft_.journeyExtras),draft_.journeyExtras);
+      option(smart_controls::journeyElevation,"高度の取得（詳細のみ）",enabledText(draft_.journeyElevation),draft_.journeyElevation);
+      option(smart_controls::costBudget,"月の予算",draft_.costBudgetUsd?std::to_string(draft_.costBudgetUsd)+" USD":"未設定",draft_.costBudgetUsd);
+      c.text(80,654,23,"予算は推定費用の目安です。課金の上限は変更しません。",sub);
       c.text(80,500,25,"外出予報の暑さ指数　"+std::to_string(smart.outdoorForecastThreshold)+"　（タップで変更）",ink);
     } else if(settingsPage_==10){
       const auto& d=draft_.daily;constexpr const char* fuelNames[]={"レギュラー","ハイオク","軽油","灯油"};

@@ -7,7 +7,7 @@ import {handle,hashToken} from '../src/index.ts';
 import {cacheArtworkImage,downloadGalleryImage,galleryJpegSize,pruneGalleryAssets} from '../src/gallery/assets.ts';
 import {galleryFixture,galleryFixtureImage} from '../src/gallery/fixture.ts';
 import {decodeGalleryLocalization,localizeArtwork} from '../src/gallery/localize.ts';
-import {galleryUrl,openRights,selectArtwork,type GalleryCandidate} from '../src/gallery/model.ts';
+import {galleryUrl,openRights,selectArtwork,sha256Hex,type GalleryCandidate} from '../src/gallery/model.ts';
 import {gallerySourceQr} from '../src/gallery/qr.ts';
 import {exhibitions,gallerySelection,readGallery} from '../src/gallery/service.ts';
 import {pruneGalleryWorkSources,restoreGalleryWork,saveGalleryWork} from '../src/gallery/work-sources.ts';
@@ -94,6 +94,22 @@ test('deduplicates equivalent works across providers, balances providers, valida
   assert.deepEqual(decodeGalleryLocalization({response:'{"titleJa":"作品名","creatorJa":null}'}),{
     titleJa:'作品名',creatorJa:undefined,descriptionJa:undefined,
   });
+  const explanation='作品は明るい色彩を用いた風景画で、作者は自然の移ろいを丁寧な筆致で表現しています。展示館に所蔵され、十九世紀末に制作されたと考えられます。画面には穏やかな空と遠くまで続く丘が描かれ、細やかな色の重なりから当時の風景への関心が伝わります。';
+  assert.equal(decodeGalleryLocalization({choices:[{finish_reason:'length',message:{content:JSON.stringify({descriptionJa:explanation})}}]}),null);
+  assert.equal(decodeGalleryLocalization({choices:[{finish_reason:'stop',message:{content:JSON.stringify({descriptionJa:explanation})}}]})?.descriptionJa,explanation);
+  assert.equal(decodeGalleryLocalization({response:JSON.stringify({descriptionJa:explanation+'続きかけて終わる'})})?.descriptionJa,explanation);
+  const endedThenCut=decodeGalleryLocalization({response:JSON.stringify({descriptionJa:explanation+'途中の未完文'})})?.descriptionJa;
+  assert.equal(endedThenCut,explanation);
+  assert.equal(decodeGalleryLocalization({response:JSON.stringify({descriptionJa:explanation+'😀'+ 'あ'.repeat(20)+'。'})})?.descriptionJa,explanation+'😀'+ 'あ'.repeat(20)+'。');
+  const longExplanation=explanation.repeat(3);
+  const decodedLong=decodeGalleryLocalization({response:JSON.stringify({descriptionJa:longExplanation})},true)?.descriptionJa;
+  assert.ok(decodedLong);
+  assert.ok(Array.from(decodedLong!).length>=80&&Array.from(decodedLong!).length<=500);
+  assert.ok(new TextEncoder().encode(decodedLong!).length<=2000);
+  assert.ok(/[。！？.!?]$/u.test(decodedLong!));
+  assert.equal(decodeGalleryLocalization({response:JSON.stringify({descriptionJa:explanation})},true)?.descriptionJa,explanation);
+  const decimalSentence='作品の寸法は19.5センチで、制作時期は20世紀初頭とされています。'.repeat(3);
+  assert.equal(decodeGalleryLocalization({response:JSON.stringify({descriptionJa:decimalSentence})})?.descriptionJa,decimalSentence);
 });
 
 test('selects fine art first and uses available provider diversity before repeating a source',()=>{
@@ -164,6 +180,132 @@ test('uses Workers AI only within the monthly allowance and reuses the translate
   assert.equal(calls,2);
 });
 
+test('raises the generation ceiling and never caches a length-truncated explanation',async()=>{
+  const {db,sqlite}=storage();
+  let maxCompletionTokens=0,calls=0;
+  const artwork={...fixture.payload!.artworks[0]!,description:'A landscape painting from the late nineteenth century.',descriptionJa:undefined};
+  const partial='作品は十九世紀末の風景画で、自然の光と色彩を丁寧な筆致で描いています。所蔵館の記録によると';
+  const ai={run:async(_model:string,input:unknown)=>{
+    calls++;
+    maxCompletionTokens=(input as {max_completion_tokens:number}).max_completion_tokens;
+    return {choices:[{finish_reason:'length',message:{content:JSON.stringify({descriptionJa:partial})}}]};
+  }};
+  const budget={GALLERY_AI:ai,GALLERY_AI_MONTHLY_CENTS:'1'};
+  const first=await localizeArtwork(db,budget,artwork,now,false,true);
+  assert.equal(first.descriptionJa,undefined);
+  assert.equal(maxCompletionTokens,512);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM gallery_localizations WHERE json IS NOT NULL').get()?.count,0);
+  const second=await localizeArtwork(db,budget,artwork,new Date(now.getTime()+3600_000),false,true);
+  assert.equal(second.descriptionJa,undefined);
+  assert.equal(calls,2);
+});
+
+test('repairs only invalid explanation cache entries and keeps normal and long explanations isolated',async()=>{
+  const {db,sqlite}=storage();
+  const artwork={...fixture.payload!.artworks[0]!,description:'A landscape painting from the late nineteenth century.',descriptionJa:undefined};
+  const source=JSON.stringify({title:artwork.title,creator:artwork.creator,year:artwork.creationDate,
+    institution:artwork.institution,region:artwork.country,description:artwork.description});
+  const oldKey=await sha256Hex(new TextEncoder().encode(['v2','@cf/zai-org/glm-4.7-flash',artwork.id,0,1,source].join('\n')));
+  const oldPartial='作品は十九世紀末の風景画で、自然の光と色彩を丁寧な筆致で描いています。所蔵館の記録によると';
+  sqlite.prepare('INSERT INTO gallery_localizations VALUES(?,?,?)').run(oldKey,JSON.stringify({titleJa:'既存の題名',descriptionJa:oldPartial}),Math.floor(now.getTime()/1000)+86400*100);
+  let calls=0;
+  const normal='作品は明るい色彩を用いた風景画で、作者は自然の移ろいを丁寧な筆致で表現しています。展示館に所蔵され、十九世紀末に制作されたと考えられます。画面には穏やかな空と遠くまで続く丘が描かれ、細やかな色の重なりから当時の風景への関心が伝わります。';
+  const long=normal.repeat(3);
+  const ai={run:async(_model:string,input:unknown)=>{
+    calls++;
+    if((input as {max_completion_tokens:number}).max_completion_tokens>512){
+      const sent=JSON.parse((input as {messages:Array<{role:string;content:string}>}).messages[1]!.content) as {data:{category:string;tags:string[];description:string}};
+      assert.equal(sent.data.category,'fine-art');
+      assert.deepEqual(sent.data.tags,['landscape']);
+      assert.equal(sent.data.description,'短い日本語原典');
+    }
+    return {response:JSON.stringify({descriptionJa:(input as {max_completion_tokens:number}).max_completion_tokens>512?long:normal})};
+  }};
+  const budget={GALLERY_AI:ai,GALLERY_AI_MONTHLY_CENTS:'1'};
+  const fixed=await localizeArtwork(db,budget,artwork,now,false,true);
+  assert.equal(fixed.descriptionJa,normal);
+  assert.equal(fixed.titleJa,artwork.titleJa);
+  assert.equal(calls,1);
+  assert.equal(sqlite.prepare('SELECT json FROM gallery_localizations WHERE cache_key=?').get(oldKey)?.json,
+    JSON.stringify({titleJa:'既存の題名',descriptionJa:oldPartial}));
+  const artworkWithShortExplanation={...artwork,descriptionJa:'短い日本語原典',tags:['landscape'],category:'fine-art' as const};
+  const ignored=await localizeArtwork(db,budget,artworkWithShortExplanation,now,false,false,false,true);
+  assert.equal(ignored.descriptionJa,'短い日本語原典');
+  assert.equal(calls,1);
+  const detailed=await localizeArtwork(db,budget,artworkWithShortExplanation,now,false,true,false,true);
+  assert.equal(detailed.descriptionJa,long);
+  assert.ok(Array.from(detailed.descriptionJa!).length<=500);
+  assert.equal(calls,2);
+  assert.equal((await localizeArtwork(db,budget,artworkWithShortExplanation,now,false,true,false,true)).descriptionJa,long);
+  assert.equal(calls,2);
+  const standardAgain=await localizeArtwork(db,budget,artwork,now,false,true);
+  assert.equal(standardAgain.descriptionJa,normal);
+  assert.equal(calls,2);
+});
+
+test('keeps a title-only long-description cache usable when explanation generation fails',async()=>{
+  const {db,sqlite}=storage();
+  const artwork={...fixture.payload!.artworks[0]!,titleJa:undefined,creatorJa:undefined,
+    descriptionJa:'短い日本語原典',tags:['landscape'],category:'fine-art' as const};
+  const source=JSON.stringify({title:artwork.title,creator:artwork.creator,year:artwork.creationDate,
+    institution:artwork.institution,region:artwork.country,description:artwork.descriptionJa,category:artwork.category,tags:artwork.tags});
+  const key=await sha256Hex(new TextEncoder().encode(['v1-long-description','@cf/zai-org/glm-4.7-flash',artwork.id,1,1,source].join('\n')));
+  sqlite.prepare('INSERT INTO gallery_localizations VALUES(?,?,?)').run(key,JSON.stringify({titleJa:'保存済み題名'}),Math.floor(now.getTime()/1000)+86400*100);
+  let calls=0;
+  const result=await localizeArtwork(db,{GALLERY_AI_MONTHLY_CENTS:'1',GALLERY_AI:{run:async()=>{calls++;return null;}}},
+    artwork,now,true,true,false,true);
+  assert.equal(result.titleJa,'保存済み題名');
+  assert.equal(result.descriptionJa,'短い日本語原典');
+  assert.equal(calls,1);
+});
+
+test('only v2 details opt into expanded AI, cache successful responses and fall back to a short caption',async()=>{
+  const {db,sqlite,bucket}=storage();
+  const work={...fixture.payload!.artworks[0]!,descriptionJa:undefined,description:'A landscape.'};
+  const time=Math.floor(now.getTime()/1000);
+  sqlite.prepare('INSERT INTO gallery_assets VALUES(?,?,?,?,?,?)').run(work.image.id,'work.jpg',400,250,1000,time+3600);
+  sqlite.prepare('INSERT INTO gallery_artworks VALUES(?,?,?,?)').run(work.id,work.image.id,JSON.stringify(work),time);
+  const short='光の移り変わりを題材にした風景画です。'.repeat(5);
+  const expanded=short.repeat(4);
+  const calls:number[]=[];
+  let failLong=true;
+  const ai={run:async(_model:string,input:unknown)=>{
+    const tokens=(input as {max_completion_tokens:number}).max_completion_tokens;
+    calls.push(tokens);
+    if(tokens>512&&failLong)throw Error('offline');
+    return {response:JSON.stringify({descriptionJa:tokens>512?expanded:short})};
+  }};
+  const env={DB:db,GALLERY_IMAGES:bucket,PIXOVUE_GALLERY_ENABLED:'true',GALLERY_AI:ai,GALLERY_AI_MONTHLY_CENTS:'2000'};
+  const request=async(v2:boolean,detail:boolean,enable:boolean,date=now)=>{
+    const query=new URLSearchParams({artwork:work.id,translate:'0',ai:enable?'1':'0'});
+    if(detail)query.set('detail','1');
+    const result=await readGallery(env,gallerySelection(query,v2)!,date,async()=>{throw Error('unexpected upstream');});
+    return result.payload as typeof fixture.payload;
+  };
+  assert.equal((await request(true,true,false))?.descriptionLong,work.description);
+  assert.deepEqual(calls,[]);
+  assert.equal((await request(false,true,true))?.artworks[0]?.descriptionJa,short);
+  assert.equal((await request(true,false,true))?.descriptionLong,undefined);
+  assert.equal((await request(true,true,true))?.descriptionLong,short);
+  assert.deepEqual(calls,[512,1280]);
+  failLong=false;
+  const retry=new Date(now.getTime()+3600_000);
+  sqlite.prepare('UPDATE gallery_assets SET expires_at=?').run(time+7200);
+  const detail=await request(true,true,true,retry);
+  assert.equal(detail?.descriptionLong,expanded);
+  assert.equal(detail?.descriptionLongAi,true);
+  assert.ok(detail?.artworks[0]?.qr);
+  assert.ok(Buffer.byteLength(detail!.artworks[0]!.descriptionJa!)<=512);
+  assert.deepEqual(await request(true,true,true,retry),detail);
+  assert.equal((await request(false,true,true,retry))?.descriptionLong,undefined);
+  assert.deepEqual(calls,[512,1280,1280]);
+  assert.equal(sqlite.prepare('SELECT reserved_microusd FROM gallery_ai_budget').get()?.reserved_microusd,12000);
+  sqlite.prepare('UPDATE gallery_artworks SET json=?').run(JSON.stringify({...work,descriptionJa:expanded}));
+  assert.equal((await request(true,true,true,retry))?.descriptionLongAi,false);
+  assert.equal((await request(true,true,true,retry))?.descriptionLong,expanded);
+  assert.deepEqual(calls,[512,1280,1280]);
+});
+
 test('uses real route auth protocol with synthetic metadata, conditional limits and image body',async()=>{
   const token='G'.repeat(43),env={MODE:'fixture',PIXOVUE_DEVICE_TOKEN_HASHES:await hashToken(token)};
   const catalog='https://pixovue.example/v1/pixovue/scenes/gallery';
@@ -180,6 +322,13 @@ test('uses real route auth protocol with synthetic metadata, conditional limits 
   const detail=await (await get(catalog+'?artwork='+body.payload!.artworks[0]!.id+'&detail=1')).json() as typeof fixture;
   assert.equal(detail.payload?.artworks.length,1);
   assert.ok(detail.payload?.artworks[0]?.qr);
+  assert.equal(detail.payload?.descriptionLong,undefined);
+  const v2=catalog.replace('/v1/','/v2/');
+  const expanded=await (await get(v2+'?artwork='+body.payload!.artworks[0]!.id+'&detail=1')).json() as typeof fixture;
+  assert.deepEqual(expanded.payload?.artworks,detail.payload?.artworks);
+  assert.ok(Array.from(expanded.payload!.descriptionLong!).length>=300);
+  assert.equal(expanded.payload?.descriptionLongAi,false);
+  assert.ok(Buffer.byteLength(JSON.stringify(expanded))<32768);
   assert.equal((await get(catalog+'?detail=1')).status,400);
   for(const work of body.payload!.artworks){
     const img=await get('https://pixovue.example/v1/pixovue/gallery/assets/'+work.image.id+'.jpg');
@@ -342,4 +491,53 @@ test('retries shared R2 cleanup after a failed publication or an expired object 
   assert.equal(sqlite.prepare('SELECT count(*) AS total FROM gallery_assets').get()?.total,0);
   await pruneGalleryAssets(db,bucket,afterExpiry);
   assert.equal(objects.size,0);
+});
+
+test('v2 excludes recent works from the private response without creating scopes or upstream calls',async()=>{
+  const {db,sqlite,bucket}=storage();
+  const token='X'.repeat(43),env={MODE:'live',PIXOVUE_DEVICE_TOKEN_HASHES:await hashToken(token),
+    DB:db,GALLERY_IMAGES:bucket,PIXOVUE_GALLERY_ENABLED:'true'};
+  const url='https://pixovue.example/v2/pixovue/scenes/gallery?theme=mixed&providers=met,aic&translate=0';
+  let calls=0;
+  const get=(path:string)=>handle(new Request(path,{headers:{Authorization:'Bearer '+token}}),env,now,
+    async()=>{calls++;return new Response(null,{status:503});});
+  const time=now.getTime()/1000;
+  const saved=Array.from({length:26},(_,i)=>{
+    const id=(i+1).toString(16).padStart(4,'0')+'0'.repeat(60);
+    const provider=i===24?'cleveland':i%2?'aic':'met';
+    const work={...fixture.payload!.artworks[0]!,id,provider,providerId:String(i),title:'Synthetic lake '+i,
+      image:{id,width:640,height:400}};
+    sqlite.prepare('INSERT INTO gallery_assets VALUES(?,?,?,?,?,?)').run(id,'test/'+id,640,400,100,i===25?time-1:time+1000);
+    sqlite.prepare('INSERT INTO gallery_artworks VALUES(?,?,?,?)').run(id,id,JSON.stringify(work),time);
+    return work;
+  });
+  const scope=await hashToken('v2/mixed/aic,met/');
+  sqlite.prepare('INSERT INTO scene_scoped_cache(scene,scope_key,json,expires_at,last_access) VALUES(?,?,?,?,?)')
+    .run('gallery',scope,JSON.stringify({...fixture,payload:{artworks:saved.slice(0,6),exhibitions:[]}}),time+3600,time);
+  const seen=saved.slice(0,6).map(w=>w.id.slice(0,4));
+  for(let round=0;round<3;round++){
+    const res=await get(url+'&skip='+seen.join(''));
+    assert.equal(res.status,200);
+    const batch=(await res.json() as typeof fixture).payload!.artworks;
+    assert.equal(batch.length,6);
+    for(const work of batch){
+      assert.ok(saved.slice(6,24).some(w=>w.id===work.id));
+      assert.ok(!seen.includes(work.id.slice(0,4)));
+      seen.push(work.id.slice(0,4));
+    }
+    assert.equal(new Set(batch.map(w=>w.provider)).size,2);
+  }
+  assert.equal(calls,0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM scene_scoped_cache').get()!.n,1);
+  // Discovery can be unavailable or rate-limited while retained images are
+  // still live. The saved pool must work without triggering a refresh.
+  sqlite.prepare('UPDATE scene_scoped_cache SET json=?1 WHERE scene=?2').run(
+    JSON.stringify({...fixture,status:'unavailable',payload:null}),'gallery');
+  const fallback=await (await get(url+'&skip='+seen.slice(0,6).join(''))).json() as typeof fixture;
+  assert.equal(fallback.status,'partial');
+  assert.equal(fallback.payload?.artworks.length,6);
+  assert.equal(calls,0);
+  assert.equal((await get(url.replace('/v2/','/v1/')+'&skip=abcd')).status,400);
+  for(const bad of ['','1','ABCD','xxx1','0000&skip=1234','0000'.repeat(39),'1234&artwork='+'a'.repeat(64)])
+    assert.equal((await get(url+'&skip='+bad)).status,400);
 });

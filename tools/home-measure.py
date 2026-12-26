@@ -113,6 +113,8 @@ def main():
     revision = (before / "source-revision.txt").read_text().strip()
     baseline = args.baseline_source or root / f"build/ui-audit/baseline-source-{revision}/firmware/pixovue"
     firmware = {"before": baseline, "after": root / "firmware/pixovue"}
+    # Later revisions already have the split unit and reflowing right panel.
+    modern_before = (baseline / "HomePrimary.hpp").is_file()
     manifests = {phase: {item["file"]: item for item in read_csv(directory / phase / "render.csv")}
                  for phase in firmware}
     cases = {phase: {} for phase in firmware}
@@ -124,16 +126,16 @@ def main():
             raise ValueError(f"Unknown render filename: {filename}")
         case = filename[:mode.start()]
         cases["after"][case] = cases["after"].get(case, 0) + 1
-        control = case + "-Control" if case in {"OutdoorConditions", "OutdoorSummer"} else case
+        control = case + "-Control" if not modern_before and case in {"OutdoorConditions", "OutdoorSummer"} else case
         before_name = control + mode.group()
         before_item = manifests["before"][before_name]
         cases["before"][case] = cases["before"].get(case, 0) + 1
         value = item["requested_primary"]
-        if before_item["baseline_primary"] != value:
+        if before_item["requested_primary" if modern_before else "baseline_primary"] != value:
             raise ValueError(f"Inputs differ: {before_name} and {filename}")
         requested, baseline_y, legacy_width, current_right, old_unit, new_unit = scene_geometry(case)
         for phase, name, geometry, unit in (
-            ("before", before_name, legacy_width, old_unit),
+            ("before", before_name, current_right if modern_before else legacy_width, new_unit if modern_before else old_unit),
             ("after", filename, current_right, new_unit),
         ):
             png = directory / phase / name

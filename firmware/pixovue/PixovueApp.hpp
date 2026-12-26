@@ -46,6 +46,7 @@
 #include "GalleryRender.hpp"
 #include "GalleryLibrary.hpp"
 #include "SettingsStyle.hpp"
+#include "HomeServicesRender.hpp"
 #include "InternetHealthData.hpp"
 #include "InternetHealthRender.hpp"
 #include "OtaUpdate.hpp"
@@ -142,6 +143,18 @@ class App {
   miruba::WifiCredential pendingWifi_{};
   Controller controller_;
   home::DetailState homeDetail_{};
+  v2::Ui serviceUi_{};
+  uint32_t drawnServiceRevision_=0;
+  char selectedServiceId_[65]{};
+  bool profileOpen_=false;
+  uint8_t profileHours_=1;
+  MotionEvidence profileMotion_{};
+  std::atomic<bool> journeyExtras_{false}, elevationEnabled_{false}, elevationRequested_{false};
+  std::atomic<uint32_t> serviceRevision_{0};
+  std::shared_ptr<const home_services::JourneyV2> journeyPublished_;
+  std::shared_ptr<const home_services::CostV2> costPublished_;
+  std::shared_ptr<const home_services::ElevationProfile> elevationPublished_;
+  std::shared_ptr<const home_services::MyInfraV2> myInfraPublished_;
   miruba::DeviceConfig config_{};
   SharedData shared_{};
   std::shared_ptr<const GalleryData> galleryPublished_;
@@ -156,6 +169,7 @@ class App {
   uint32_t galleryLibraryRevision_=0,galleryLibraryRetryAt_=0;
   bool galleryLibraryDirty_=false;
   size_t galleryIndex_ = 0;
+  size_t galleryDescriptionPage_=0,galleryDescriptionPages_=1; // UI task only
   bool galleryDetailOpen_=false,galleryDetailLoaded_=false,galleryBrowsingHistory_=false;
   bool galleryBrowseEmpty_=false;
   std::atomic<bool> galleryRequestCancel_{false};
@@ -164,6 +178,9 @@ class App {
   uint32_t galleryRevision_ = 0;
   std::atomic<uint32_t> gallerySettingsRevision_{0};
   std::atomic<uint32_t> galleryArtworkNextAt_{0};
+  std::atomic<bool> galleryVisible_{false};
+  char galleryDisplayedArtworkId_[97]{};
+  home::ApiRoute galleryV2Route_{},galleryDetailV2Route_{};
   std::atomic<uint32_t> galleryFetches_{0}, galleryImageDecodes_{0}, galleryNextCacheHits_{0}, galleryFailures_{0};
   ambient::DisasterState disaster_{};
   ambient::WeatherAlerts displayedAlerts_{};
@@ -1014,19 +1031,35 @@ class App {
     ++spaceAlertConfigRevision_;
     uint32_t mask = 0;
     for (const auto& e : settings_.rotation)
-      if (e.enabled && (e.id!=SceneId::Gallery||settings_.gallery.enabled)) mask |= 1u << static_cast<unsigned>(e.id);
+      if (e.enabled && static_cast<unsigned>(e.id)<kSceneCount && (e.id!=SceneId::Gallery||settings_.gallery.enabled)) mask |= 1u << static_cast<unsigned>(e.id);
     if (!settings_.daily.indoorWeatherSameSite) legacySiteLocality_.clear();
     const uint32_t priorMask = ambientEnabledMask_.exchange(mask);
     constexpr uint32_t locationMask = home::weatherMask | (1u<<static_cast<unsigned>(SceneId::OutdoorConditions)) |
         (1u<<static_cast<unsigned>(SceneId::Traffic)) | (1u<<static_cast<unsigned>(SceneId::AirQuality)) |
         (1u<<static_cast<unsigned>(SceneId::Indoor));
-    if ((priorMask ^ mask) & locationMask) ++homePermissionGeneration_;
+    constexpr uint32_t journeyBit=1u<<static_cast<unsigned>(SceneId::Journey);
+    constexpr uint32_t costBit=1u<<static_cast<unsigned>(SceneId::Cost);
+    constexpr uint32_t ownBit=1u<<static_cast<unsigned>(SceneId::MyInfra);
+    const bool extrasChanged=journeyExtras_.exchange(settings_.journeyExtras)!=settings_.journeyExtras;
+    const bool elevationChanged=elevationEnabled_.exchange(settings_.journeyElevation)!=settings_.journeyElevation;
+    if (((priorMask ^ mask) & (locationMask|journeyBit|costBit|ownBit)) || extrasChanged || elevationChanged)
+      ++homePermissionGeneration_;
     trafficEnabled_ = enabled(SceneId::Traffic);
     chimeEnabled_ = settings_.chime.enabled;
     weatherAlertsEnabled_ = settings_.disaster.weatherAlertsEnabled;
     alertNightPolling_ = settings_.disaster.alertNightPolling;
     eewEnabled_ = settings_.disaster.eewEnabled;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
+    if (!(mask&journeyBit)||extrasChanged) {
+      journeyPublished_.reset();
+      profileMotion_={};
+      if (!(mask&journeyBit)) clearJourneyLocked();
+    }
+    if (!(mask&journeyBit)||elevationChanged) { elevationPublished_.reset(); elevationRequested_=false; }
+    if (!(mask&costBit)) { costPublished_.reset(); shared_.cost={}; }
+    if (!(mask&ownBit)) myInfraPublished_.reset();
+    ++serviceRevision_;
+    smartEvaluatedAt_=0;
     if ((priorMask & ~mask) & (1u<<static_cast<unsigned>(SceneId::Traffic))) clearNearbyLocked();
     if ((priorMask & ~mask) & (1u<<static_cast<unsigned>(SceneId::Indoor))) shared_.indoor = ambient::Indoor{};
     if ((priorMask & home::weatherMask) && !(mask & home::weatherMask)) {
@@ -1383,6 +1416,32 @@ class App {
       vTaskDelay(pdMS_TO_TICKS(250));
     }
   }
+  // Decode large documents outside the render lock. The destination is private
+  // until both credential and consent generations have been checked again.
+  template<typename T>
+  bool decodeService(const uint8_t* bytes,size_t length,uint32_t generation,uint32_t permission,
+                     uint32_t mask,std::shared_ptr<const T> App::*slot,
+                     bool (*decode)(const uint8_t*,size_t,int64_t,T&)) {
+    auto value=disasterStorage<T>();
+    if(!value||!decode(bytes,length,time(nullptr),*value))return false;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const bool allowed=ambientGeneration_==generation && homePermissionGeneration_==permission &&
+        (ambientEnabledMask_.load()&mask) && !ambientAuthBlocked_ &&
+        (!std::is_same_v<T,home_services::ElevationProfile> || (elevationEnabled_&&elevationRequested_));
+    if(allowed){
+      if constexpr(std::is_same_v<T,home_services::JourneyV2>){
+        if(!value->base.meta.available||value->locationConsent!=home_services::Consent::Granted)
+          clearJourneyLocked();
+        shared_.journey=value->base;
+      }
+      if constexpr(std::is_same_v<T,home_services::CostV2>) shared_.cost=value->base;
+      this->*slot=value;
+      ++serviceRevision_;
+      ++shared_.revision;
+    }
+    xSemaphoreGive(lock_);
+    return true;
+  }
   template <typename T>
   bool decodeAmbient(const uint8_t* body, size_t length, T SharedData::* field, uint32_t generation, uint32_t bit, uint32_t permission=0) {
     auto* storage = heap_caps_malloc(sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1393,6 +1452,8 @@ class App {
       xSemaphoreTake(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
           (!permission || permission==homePermissionGeneration_.load())) {
+        if constexpr (std::is_same_v<T,ambient::Journey>) { journeyPublished_.reset(); ++serviceRevision_; }
+        if constexpr (std::is_same_v<T,ambient::Cost>) { costPublished_.reset(); ++serviceRevision_; }
         shared_.*field = value;
         ++shared_.revision;
       }
@@ -1493,6 +1554,7 @@ class App {
   }
   uint32_t refreshJourneyMap(const AmbientEndpoint& endpoint, uint32_t generation, uint32_t& failures) {
     char id[37]{};
+    const auto permission=homePermissionGeneration_.load();
     xSemaphoreTake(lock_, portMAX_DELAY);
     if (generation == ambientGeneration_.load() && shared_.journey.meta.available) {
       strlcpy(id, shared_.journey.mapId, sizeof id);
@@ -1515,7 +1577,8 @@ class App {
     char path[96];
     snprintf(path, sizeof path, "/v1/pixovue/journey/map/%s", id);
     auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, mapCapacity, 18000,
-                                  miruba::transport::ContentMode::JourneyMapPng);
+                                  miruba::transport::ContentMode::JourneyMapPng,nullptr,false,nullptr,{},generation,
+                                  1u<<static_cast<unsigned>(SceneId::Journey),permission);
     if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
     if (result.status == 200 && result.error == miruba::FetchError::None &&
         !miruba::transport::validJourneyMapPng(png, result.length)) result.error = miruba::FetchError::Protocol;
@@ -1523,7 +1586,7 @@ class App {
       std::shared_ptr<const uint8_t> image(png, [](const uint8_t* buffer) { heap_caps_free(const_cast<uint8_t*>(buffer)); });
       xSemaphoreTake(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & (1u << static_cast<unsigned>(SceneId::Journey))) &&
-          !strcmp(id, shared_.journey.mapId)) {
+          permission==homePermissionGeneration_ && !strcmp(id, shared_.journey.mapId)) {
         shared_.journeyMap = image;
         shared_.journeyMapSize = result.length;
         strlcpy(shared_.journeyMapId, id, sizeof shared_.journeyMapId);
@@ -1587,18 +1650,25 @@ class App {
     return artwork&&strcmp(data.artworks[index].imageId,artwork->imageId)?artwork:nullptr;
   }
   void publishGallerySelectionLocked(const std::shared_ptr<const GalleryData>& data,size_t index) {
-    const auto* previous=gallery::selected(galleryPublished_.get(),galleryIndex_);
-    const bool artworkChanged=!previous||strcmp(previous->id,data->artworks[index].id);
     galleryPublished_=data;
     galleryIndex_=index;
     galleryPendingData_.reset();
     galleryHasPendingSelection_=false;
-    if(artworkChanged){
-      galleryRememberArtwork(galleryLibrary_,data->artworks[index].id,static_cast<uint32_t>(time(nullptr)));
-      markGalleryLibraryDirtyLocked();
-    }
     ++galleryRevision_;
     ++shared_.revision;
+  }
+  // A selection may be warmed or swapped while another scene is visible. It
+  // only becomes history after Gallery actually rendered its verified image.
+  void recordGalleryDisplayedLocked(const GalleryArtwork* rendered,const gallery::Image& renderedImage) {
+    const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+    if(!rendered||!renderedImage.pixels||!current||current!=rendered||
+       !galleryImage_.pixels||strcmp(renderedImage.id,current->imageId)||strcmp(galleryImage_.id,current->imageId))return;
+    galleryVisible_=true;
+    if(!strcmp(galleryDisplayedArtworkId_,rendered->id))return;
+    galleryArtworkNextAt_=millis()+settings_.gallery.artworkIntervalSeconds*1000u;
+    galleryRememberArtwork(galleryLibrary_,rendered->id,static_cast<uint32_t>(time(nullptr)));
+    strlcpy(galleryDisplayedArtworkId_,rendered->id,sizeof(galleryDisplayedArtworkId_));
+    markGalleryLibraryDirtyLocked();
   }
   void selectGalleryArtworkLocked(size_t index) {
     const auto* artwork=gallery::selected(galleryPublished_.get(),index);
@@ -1633,12 +1703,25 @@ class App {
     if(browseEmpty||(favoritesOnly&&!favoriteCount))return false;
     if(detailId[0]&&!localOnly){
       if(static_cast<int32_t>(millis()-detailRetryAt)<0)return false;
-      char detailPath[192]{};snprintf(detailPath,sizeof(detailPath),"/v1/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
-      auto detailResult=fetchApiGated(endpoint.transportConfig(),detailPath,HTTP_METHOD_GET,body,32768,20000,miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);++galleryFetches_;
+      const bool detailV2=galleryDetailV2Route_.useV2(millis());
+      char detailPath[192]{};
+      snprintf(detailPath,sizeof(detailPath),"/v%u/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",
+               detailV2?2u:1u,detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      auto detailResult=fetchApiGated(endpoint.transportConfig(),detailPath,HTTP_METHOD_GET,body,32768,20000,
+          detailV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+      ++galleryFetches_;
+      if(detailResult.status==401||detailResult.status==403)ambientAuthBlocked_=true;
+      if(detailV2&&detailResult.length<=32768&&galleryDetailV2Route_.observe(detailResult.status,
+          detailResult.error==miruba::FetchError::None&&!galleryRequestCancel_.load(),
+          std::string_view(reinterpret_cast<const char*>(body),detailResult.length),millis())){
+        detailRetryAt=millis();
+        return true;
+      }
       auto detailCandidate=disasterStorage<GalleryData>();
-      if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate)&&detailCandidate->count){
+      if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate)&&
+         detailCandidate->count==1&&!strcmp(detailCandidate->artworks[0].id,detailId)){
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* visible=gallery::selected(galleryPublished_.get(),galleryIndex_);
-        if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++shared_.revision;}
+        if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++galleryRevision_;++shared_.revision;}
         xSemaphoreGive(lock_);failures=0;detailFailures=0;detailRetryAt=0;
       }else if(galleryRequestCancel_.load()){detailRetryAt=millis()+1000;}
       else{++galleryFailures_;detailFailures=std::min<uint32_t>(detailFailures+1,8);detailRetryAt=millis()+std::min<uint32_t>(900000,30000u<<std::min<uint32_t>(detailFailures,4));}
@@ -1646,7 +1729,7 @@ class App {
     }
     bool metadataFetched=false;
     if(metadataDue){
-      char providers[96]{},path[192]{};
+      char providers[96]{},path[257]{},legacyPath[257]{},skip[153]{};
       galleryProviderQuery(config.providerMask,providers,sizeof(providers));
       if(!providers[0])return false;
       if(browseId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",browseId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
@@ -1655,10 +1738,33 @@ class App {
       else snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?theme=%s&providers=%s&translate=%u&ai=%u",
           galleryThemeQuery(config.theme),providers,unsigned(config.translateJapanese),unsigned(config.aiDescription));
       if(!browseId[0]&&!pinnedId[0]&&exhibitionId[0]){const size_t used=strlen(path);if(used+strlen(exhibitionId)+13<sizeof(path)){strlcat(path,"&exhibition=",sizeof(path));strlcat(path,exhibitionId,sizeof(path));}}
+      strlcpy(legacyPath,path,sizeof(legacyPath));
+      if(!browseId[0]&&!pinnedId[0]){
+        const size_t baseLength=std::strlen(path);
+        const size_t skipCapacity=baseLength+6<sizeof(path)?std::min(sizeof(skip),sizeof(path)-baseLength-6):0;
+        xSemaphoreTake(lock_,portMAX_DELAY);
+        galleryBuildSkip(skip,skipCapacity,galleryLibrary_,prioritizeUnseen?galleryPublished_.get():nullptr,uint32_t(time(nullptr)));
+        xSemaphoreGive(lock_);
+        if(skip[0]&&galleryV2Route_.useV2(millis())){
+          char v2Path[257]{};strlcpy(v2Path,path,sizeof(v2Path));
+          if(!std::strncmp(v2Path,"/v1/",4)&&std::strlen(v2Path)+6+std::strlen(skip)<sizeof(v2Path)){
+            v2Path[2]='2';strlcat(v2Path,"&skip=",sizeof(v2Path));strlcat(v2Path,skip,sizeof(v2Path));strlcpy(path,v2Path,sizeof(path));
+          }
+        }
+      }
+      const bool requestedV2=!std::strcmp(path,legacyPath)?false:std::strstr(path,"/v2/")!=nullptr;
       auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000,
-          miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+          requestedV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json,
+          nullptr,false,&galleryRequestCancel_);
       metadataAttempted=true;
       ++galleryFetches_;
+      if(requestedV2&&result.status==404&&result.error==miruba::FetchError::None&&result.length<=32768&&
+         std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})"&&
+         galleryV2Route_.observe(result.status,true,std::string_view(reinterpret_cast<const char*>(body),result.length),millis())){
+        result=fetchApiGated(endpoint.transportConfig(),legacyPath,HTTP_METHOD_GET,body,32768,20000,
+            miruba::transport::ContentMode::Json,nullptr,false,&galleryRequestCancel_);
+        ++galleryFetches_;
+      }
       if(result.status==401||result.status==403)ambientAuthBlocked_=true;
       if(galleryRequestCancel_.load()){metadataAttempted=false;return true;}
       auto candidate=disasterStorage<GalleryData>();
@@ -1965,22 +2071,27 @@ class App {
                                   1u << static_cast<unsigned>(SceneId::Transit),
                                   1u << static_cast<unsigned>(SceneId::FuelPrices),
                                   1u << static_cast<unsigned>(SceneId::CostOfLiving),
-                                  1u << static_cast<unsigned>(SceneId::OutdoorConditions)};
+                                  1u << static_cast<unsigned>(SceneId::OutdoorConditions),
+                                  1u << static_cast<unsigned>(SceneId::MyInfra),
+                                  1u << static_cast<unsigned>(SceneId::Journey)};
     constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
                                     "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
                                     "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby",
                                     "/v1/pixovue/scenes/earth", "/v1/pixovue/scenes/air_quality",
                                     "/v1/pixovue/scenes/space_weather", "/v1/pixovue/scenes/transit",
                                     "/v1/pixovue/scenes/fuel_prices", "/v1/pixovue/scenes/cost_of_living",
-                                    "/v1/pixovue/scenes/outdoor_conditions"};
+                                    "/v1/pixovue/scenes/outdoor_conditions",
+                                    "/v2/pixovue/scenes/my_infra", "/v2/pixovue/scenes/journey_elevation"};
     constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
                                       1800000, 1800000, 300000, 900000,
-                                      600000, 86400000, 1800000};
+                                      600000, 86400000, 1800000, 300000, 300000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
     constexpr unsigned weatherIndex = 5, trafficIndex = 6, outdoorIndex = 13;
     static_assert(std::size(paths)==count && std::size(intervals)==count);
     static_assert(intervals[outdoorIndex]==intervals[weatherIndex] && intervals[trafficIndex]==1800000);
-    std::array<home::ApiRoute,3> homeRoutes{};
+    std::array<home::ApiRoute,5> homeRoutes{};
+    constexpr unsigned journeyIndex=2,costIndex=4,ownIndex=14,elevationIndex=15;
+    bool lastExtras=false;
     uint32_t generation = 0, previousMask = 0, notBefore = 0, next[count]{}, failures[count]{}, mapAt = 0, mapFailures = 0;
     uint32_t lastDailyQueryRevision=0;
     uint32_t earthImageAt = 0, earthImageFailures = 0;
@@ -2004,6 +2115,8 @@ class App {
         generation = ambientGeneration_;
         lastDailyQueryRevision=dailyQueryRevision_.load();
         homeRoutes = {};
+        galleryV2Route_ = {};
+        galleryDetailV2Route_ = {};
         internetHealthPublished_.reset();internetHealthDetail_.reset();internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;++internetHealthRevision_;
         spaceAlertsPublished_.reset();++spaceAlertsRevision_;
         xSemaphoreGive(lock_);
@@ -2021,6 +2134,7 @@ class App {
         const uint32_t bit = masks[i];
         if ((mask & bit) && !(previousMask & bit)) next[i] = now;
       }
+      if(lastExtras!=journeyExtras_.load()){lastExtras=journeyExtras_;next[journeyIndex]=now;}
       const uint32_t queryRevision=dailyQueryRevision_.load();
       if(queryRevision!=lastDailyQueryRevision){for(unsigned i=10;i<14;++i)next[i]=now;lastDailyQueryRevision=queryRevision;}
       const uint32_t healthBit=1u<<static_cast<unsigned>(SceneId::InternetHealth);
@@ -2035,12 +2149,14 @@ class App {
       previousMask = mask;
       const uint32_t gallerySettingsRevision=gallerySettingsRevision_.load();
       if(gallerySettingsRevision!=lastGallerySettingsRevision){galleryMetadataNext=now;galleryRefillRequested=false;galleryRefillRequestedAt=0;galleryFailures=0;galleryDetailRetryAt=now;galleryDetailFailures=0;galleryImageRetryAt=0;galleryImageFailures=0;galleryArtworkNextAt_=now;lastGallerySettingsRevision=gallerySettingsRevision;}
-      if((mask&(1u<<static_cast<unsigned>(SceneId::Gallery)))&&static_cast<int32_t>(now-galleryArtworkNextAt_.load())>=0){
+      if(galleryVisible_.load()&&(mask&(1u<<static_cast<unsigned>(SceneId::Gallery)))&&static_cast<int32_t>(now-galleryArtworkNextAt_.load())>=0){
         xSemaphoreTake(lock_,portMAX_DELAY);
-        if(!night_&&settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
+        const auto* shown=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        if(shown&&!strcmp(shown->id,galleryDisplayedArtworkId_)&&galleryVisible_&&
+           !night_&&settings_.gallery.enabled&&!galleryDetailOpen_&&!galleryLibrary_.favoritesOnly&&!galleryBrowsingHistory_&&galleryPublished_&&galleryPublished_->count&&!galleryLibrary_.pinnedArtworkId[0]&&!galleryHasPendingSelection_){
           const uint32_t nowSeconds=static_cast<uint32_t>(time(nullptr));
           const bool refillDue=galleryCatalogRefillDue(*galleryPublished_,galleryLibrary_,nowSeconds,now,
-              galleryMetadataLastAttempt,galleryMetadataAttempted,3600000u,&galleryFailedImages_);
+              galleryMetadataLastAttempt,galleryMetadataAttempted,60000u,&galleryFailedImages_);
           const bool canRefill=refillDue&&endpoint.configured()&&trusted_&&!ambientAuthBlocked_&&
               !galleryRequestCancel_.load()&&WiFi.status()==WL_CONNECTED;
           if(canRefill&&!galleryRefillRequested){
@@ -2073,18 +2189,30 @@ class App {
         for (unsigned i = 0; i < count; ++i) {
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
-          acquired=true;
-          char requestPath[1024]{};const char* path=paths[i];if(i>=10){if(!dailyRequestPath(i-10,requestPath,sizeof(requestPath)))continue;path=requestPath;}
-          auto* route = i==weatherIndex ? &homeRoutes[0] : i==trafficIndex ? &homeRoutes[1] :
-                        i==outdoorIndex ? &homeRoutes[2] : nullptr;
-          const bool useV2 = route && route->useV2(now);
-          if(useV2) path = i==weatherIndex ? "/v2/pixovue/scenes/weather" :
-                           i==trafficIndex ? "/v2/pixovue/traffic/nearby" : "/v2/pixovue/scenes/outdoor_conditions";
           const auto permission = homePermissionGeneration_.load();
-          const bool homeSource = route || i==0 || i==8;
+          if(i==elevationIndex&&(!elevationEnabled_||!elevationRequested_))continue;
+          acquired=true;
+          char requestPath[1024]{};
+          const char* path=paths[i];
+          if(i>=10&&i<=outdoorIndex){
+            if(!dailyRequestPath(i-10,requestPath,sizeof(requestPath)))continue;
+            path=requestPath;
+          }
+          auto* route = i==weatherIndex ? &homeRoutes[0] : i==trafficIndex ? &homeRoutes[1] :
+                        i==outdoorIndex ? &homeRoutes[2] : i==journeyIndex ? &homeRoutes[3] :
+                        i==costIndex ? &homeRoutes[4] : nullptr;
+          const bool useV2 = route && route->useV2(now);
+          if(useV2){
+            if(i==weatherIndex)path="/v2/pixovue/scenes/weather";
+            if(i==trafficIndex)path="/v2/pixovue/traffic/nearby";
+            if(i==outdoorIndex)path="/v2/pixovue/scenes/outdoor_conditions";
+            if(i==journeyIndex)path=journeyExtras_?"/v2/pixovue/scenes/journey?extras=1":"/v2/pixovue/scenes/journey";
+            if(i==costIndex)path="/v2/pixovue/scenes/cost";
+          }
+          const bool homeSource = route || i==0 || i==8 || i==ownIndex || i==elevationIndex;
           if(generation!=ambientGeneration_.load() || !(ambientEnabledMask_.load()&bit)) break;
           auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, body, 32768, 35000,
-              route ? miruba::transport::ContentMode::HomeJson : miruba::transport::ContentMode::Json,
+              (route||i>=ownIndex) ? miruba::transport::ContentMode::HomeJson : miruba::transport::ContentMode::Json,
               nullptr,false,nullptr,{},generation,homeSource ? bit : 0,permission);
           if(generation!=ambientGeneration_.load() || !(ambientEnabledMask_.load()&bit) ||
              (homeSource && permission!=homePermissionGeneration_.load())) break;
@@ -2115,11 +2243,21 @@ class App {
               case 0: ok = decodeAmbient(body, result.length, &SharedData::indoor, generation, bit, permission); break;
               case 1: ok = decodeAmbient(body, result.length, &SharedData::news, generation, bit); break;
               case 2:
-                ok = decodeAmbient(body, result.length, &SharedData::journey, generation, bit);
+                ok = useV2 ? decodeService(body,result.length,generation,permission,bit,&App::journeyPublished_,home_services::decodeJourneyV2)
+                           : decodeAmbient(body, result.length, &SharedData::journey, generation, bit, permission);
                 if (ok) mapAt = millis();
                 break;
               case 3: ok = decodeAmbient(body, result.length, &SharedData::astronomy, generation, bit); break;
-              case 4: ok = decodeAmbient(body, result.length, &SharedData::cost, generation, bit); break;
+              case 4:
+                ok = useV2 ? decodeService(body,result.length,generation,permission,bit,&App::costPublished_,home_services::decodeCostV2)
+                           : decodeAmbient(body, result.length, &SharedData::cost, generation, bit, permission);
+                break;
+              case ownIndex:
+                ok=decodeService(body,result.length,generation,permission,bit,&App::myInfraPublished_,home_services::decodeMyInfraV2);
+                break;
+              case elevationIndex:
+                ok=decodeService(body,result.length,generation,permission,bit,&App::elevationPublished_,home_services::decodeElevationV2);
+                break;
               case 5: ok = publishWeather(body, result.length, generation, bit, useV2 ? 2 : 1,permission); break;
               case 6: ok = decodeNearbyTraffic(body, result.length, generation, bit, interval, useV2 ? 2 : 1,permission); break;
               case 7: ok = decodeScene(body, result.length, &App::earthPublished_, generation, bit); if(ok)earthImageAt=millis(); break;
@@ -2132,7 +2270,15 @@ class App {
             }
             if (!ok) result.error = miruba::FetchError::Protocol;
           }
-          next[i] = millis() + backoff(result, failures[i], interval);
+          if(i==elevationIndex&&!elevationRequested_&&result.status==200){
+            // A reply abandoned on close must not lock out the next detail
+            // view for a full update interval. The Worker caches valid data.
+            next[i]=millis()+5000;
+            break;
+          }
+          const bool unsupported=i>=ownIndex&&result.status==404&&result.error==miruba::FetchError::None&&
+              std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})";
+          next[i] = millis() + (unsupported?home::ApiRoute::probeInterval:backoff(result, failures[i], interval));
           if (i == trafficIndex && result.status == 429) {
             trafficRetryDeadlineMs_ = next[i];
             trafficRateLimited_ = true;
@@ -2768,7 +2914,21 @@ class App {
     new (&shared_.restrictions) tab5::TrafficIncidentSnapshot{};
     ++shared_.revision;
   }
+  void clearJourneyLocked() {
+    journeyPublished_.reset();
+    elevationPublished_.reset();
+    profileMotion_={};
+    shared_.journey={};
+    shared_.journeyMap.reset();
+    shared_.journeyMapSize=0;
+    shared_.journeyMapId[0]=0;
+  }
   void clearHomeSourcesLocked() {
+    clearJourneyLocked();
+    costPublished_.reset();
+    myInfraPublished_.reset();
+    shared_.cost={};
+    ++serviceRevision_;
     shared_.weather.~WeatherData();
     new (&shared_.weather) miruba::WeatherData{};
     shared_.weatherMeta = {};
@@ -2798,12 +2958,7 @@ class App {
     new (&shared_.news) ambient::News{};
     lastNewsId_[0] = 0;
     newsSeenCount_ = 0;
-    shared_.journey = ambient::Journey{};
-    shared_.journeyMap.reset();
-    shared_.journeyMapSize = 0;
-    shared_.journeyMapId[0] = 0;
     shared_.astronomy = ambient::Astronomy{};
-    shared_.cost = ambient::Cost{};
     disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{};
     eewState_.clear(); eewNotice_={}; ++eewGeneration_; ++audioGeneration_;
     typhoons_.reset(); seismic_.reset();liveQuake_.reset();liveTsunami_.reset();seismicInterrupt_=false;
@@ -3436,12 +3591,14 @@ class App {
       for (unsigned i = 0; i < news.itemCount; ++i)
         available_[5] |= newsItemValid(news.items[i], now);
     const auto& journey = shared_.journey;
-    available_[6] = journey.meta.available && notExpired(journey.meta.fetchedAt, now, 3600) && date == journey.date;
+    available_[6] = !ambientAuthBlocked_ && journey.meta.available && notExpired(journey.meta.fetchedAt, now, 3600) && date == journey.date;
+    available_[static_cast<unsigned>(SceneId::MyInfra)] = enabled(SceneId::MyInfra) && !ambientAuthBlocked_ &&
+        myInfraPublished_ && myInfraPublished_->meta.available;
     const auto& astro = shared_.astronomy;
     available_[8] = astro.meta.available && notExpired(astro.meta.fetchedAt, now, 86400) && date == astro.date &&
                     (astro.sunriseValid || astro.sunsetValid || astro.moonAgeValid);
     const auto& cost = shared_.cost;
-    available_[static_cast<unsigned>(SceneId::Cost)] = cost.meta.available && date == cost.date &&
+    available_[static_cast<unsigned>(SceneId::Cost)] = !ambientAuthBlocked_ && cost.meta.available && date == cost.date &&
         notExpired(cost.meta.fetchedAt, now, 3600) && notExpired(cost.meta.observedAt, now, 3600);
     int64_t expires = 0;
     if (shared_.traffic.valid && tab5::detail::timestamp(shared_.traffic.displayUntil, expires) &&
@@ -3634,6 +3791,41 @@ class App {
           input.evidence[id]=(static_cast<uint32_t>(point.time)^static_cast<uint32_t>(point.time>>32)^static_cast<uint32_t>(point.value*10));if(!input.evidence[id])input.evidence[id]=1;input.reason[id]=SmartReason::OutdoorForecast;}break;
       }
     }
+    const auto stamp=trusted_&&now>0?uint32_t(now):0;
+    if(config.profilesEnabled && config.journey && available_[6] && journeyPublished_ && stamp &&
+       journeyPublished_->extrasValid && journeyPublished_->extras.acceptedSegments.valid &&
+       !journeyPublished_->base.meta.stale && now<journeyPublished_->base.meta.expiresAt){
+      const auto observed=journeyPublished_->base.meta.observedAt;
+      profileMotion_.update(uint32_t(observed),(stamp+32400u)/86400u,
+          uint32_t(journeyPublished_->extras.acceptedSegments.value),observed>0&&observed<=now&&now-observed<=1800);
+    }else profileMotion_={};
+    if(config.profilesEnabled && config.infraAnomaly && available_[static_cast<size_t>(SceneId::MyInfra)] && stamp &&
+       myInfraPublished_ && !myInfraPublished_->meta.stale && now<myInfraPublished_->meta.expiresAt){
+      for(size_t i=0;i<myInfraPublished_->serviceCount;++i){
+        const auto& row=myInfraPublished_->services[i];
+        int64_t expiry=0;
+        if(!home_services::attention(row.state)||!ambient::isoEpoch(row.expiresAt,expiry)||now>=expiry)continue;
+        const auto id=static_cast<size_t>(SceneId::MyInfra);
+        input.reason[id]=SmartReason::OwnService;
+        input.priority[id]=60;
+        input.evidence[id]=(revision(row.id)^revision(row.reasonCode)^uint32_t(row.state))|1u;
+        break;
+      }
+    }
+    if(config.profilesEnabled && stamp && available_[static_cast<size_t>(SceneId::Cost)] &&
+       costPublished_ && v2::current(costPublished_->base.meta,now)){
+      const auto& cost=*costPublished_;
+      for(size_t i=0;i<cost.alertCount;++i){
+        const auto& alert=cost.criticalAlerts[i];
+        if(alert.state!=home_services::CostV2::AlertState::Active||!alert.startedAtValid||alert.endedAtValid)continue;
+        const auto id=static_cast<size_t>(SceneId::Cost);
+        input.reason[id]=SmartReason::UsageAlert;
+        input.priority[id]=60;
+        input.evidence[id]=(revision(alert.id)^revision(alert.startedAt))|1u;
+        break;
+      }
+    }
+    weightProfile(input,activeProfile(config,stamp,profileMotion_.moving,controller_.scheduledNight()),stamp,config);
     xSemaphoreGive(lock_);
     smartCachedInput_=input;
     return input;
@@ -3924,7 +4116,56 @@ class App {
     otaScreenStage_ = progress.stage;
   }
 
+  void drawProfile(DisplayCanvas& c) {
+    const auto& cfg=draft_.smartRotation;
+    const auto stamp=trusted_?uint32_t(time(nullptr)):0;
+    v2::RotationView view;
+    view.enabled=cfg.enabled&&cfg.profilesEnabled;
+    view.automatic=cfg.automatic;
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const bool moving=profileMotion_.moving;
+    xSemaphoreGive(lock_);
+    const bool manual=stamp&&cfg.untilEpoch>stamp&&cfg.profile!=SmartProfile::Automatic;
+    view.profile=manual?cfg.profile:activeProfile(cfg,stamp,moving,controller_.scheduledNight());
+    if(manual)view.until=clockText(cfg.untilEpoch);
+    view.reason=!stamp?"時刻未確認":!cfg.automatic?"従来の順序":moving?"移動区間を連続確認":"曜日と時刻で選択";
+    SmartRotationInput preview{};
+    weightProfile(preview,view.profile,stamp,cfg);
+    for(const auto& e:draft_.rotation){
+      const auto id=static_cast<size_t>(e.id);
+      if(id<kSceneCount&&e.enabled&&available_[id]&&preview.priority[id]&&view.candidateCount<view.candidates.size())
+        view.candidates[view.candidateCount++]=settings_style::settingsSceneLabel(e.id);
+    }
+    home::background(c,home::Tone::Green,draft_.theme==Theme::Dark||(draft_.theme==Theme::Auto&&controller_.scheduledNight()));
+    v2::rotation(c,view);
+  }
+  void editProfile(int x,int y){
+    auto& cfg=draft_.smartRotation;
+    const auto stamp=trusted_?uint32_t(time(nullptr)):0;
+    switch(v2::rotationTap(x,y)){
+      case v2::TapAction::Close:profileOpen_=false;return;
+      case v2::TapAction::SelectProfile:
+        if(!cfg.enabled||!cfg.profilesEnabled){
+          cfg.enabled=cfg.profilesEnabled=cfg.automatic=true;
+          cfg.profile=SmartProfile::Automatic;
+        }else if(cfg.profile==SmartProfile::Evening||!stamp){
+          cfg.profilesEnabled=false;
+          cfg.profile=SmartProfile::Automatic;
+        }else {
+          cfg.profile=static_cast<SmartProfile>(static_cast<unsigned>(cfg.profile)+1);
+        }
+        break;
+      case v2::TapAction::SelectDuration:
+        if(!stamp||!cfg.profilesEnabled||cfg.profile==SmartProfile::Automatic)return;
+        profileHours_=profileHours_==1?3:profileHours_==3?6:1;
+        break;
+      case v2::TapAction::ToggleAutomatic:cfg.automatic=!cfg.automatic;return;
+      default:return;
+    }
+    cfg.untilEpoch=cfg.profile==SmartProfile::Automatic?0:stamp+3600u*profileHours_;
+  }
   void drawSettings(DisplayCanvas& c) {
+    if(settingsPage_==8&&profileOpen_){drawProfile(c);return;}
     settings_style::header(c,settingsPage_);
     if (settingsPage_ == 7) {
       ota::Offer offered{};
@@ -3958,6 +4199,7 @@ class App {
     editAt_ = now;
     dirty_ = true;
     editNotice_ = "";
+    if(settingsPage_==8&&profileOpen_){editProfile(x,y);return;}
     // Consume the entire modal layer, including touches over the settings footer.
     if (settingsPage_==7 && (otaConfirmOpen_ || otaRollbackConfirmOpen_)) {
       const bool execute=home::update::confirm.contains(x,y);
@@ -4026,6 +4268,9 @@ class App {
       auto& smart=draft_.smartRotation;
       using Action=smart_controls::Action;
       switch(smart_controls::at(x,y)){
+        case Action::Profile:
+          if(smart.untilEpoch<=uint32_t(time(nullptr))) {smart.profile=SmartProfile::Automatic;smart.untilEpoch=0;}
+          profileHours_=1;profileOpen_=true;break;
         case Action::Fixed:smart.enabled=false;break;
         case Action::Smart:smart.enabled=true;break;
         case Action::Quiet:smart.quietAtNight=!smart.quietAtNight;break;
@@ -4041,7 +4286,15 @@ class App {
       }
       return;
     }
-    if(settingsPage_==9){auto& s=draft_.smartRotation;if(y>=470&&y<535&&x>=80&&x<600){s.outdoorForecastThreshold=s.outdoorForecastThreshold>=31?25:s.outdoorForecastThreshold==25?28:31;return;}if(y<150||y>=384||x<80||x>=1200)return;const int index=((y-150)/78)*2+(x<640?0:1);switch(index){case 0:s.transitDisruption=!s.transitDisruption;break;case 1:s.nationwideRailDisruption=!s.nationwideRailDisruption;break;case 2:s.fuelUpdated=!s.fuelUpdated;break;case 3:s.livingPriceUpdated=!s.livingPriceUpdated;break;case 4:s.outdoorExtreme=!s.outdoorExtreme;break;case 5:s.outdoorForecast=!s.outdoorForecast;break;}return;}
+    if(settingsPage_==9){
+      if(smart_controls::journeyExtras.contains(x,y)){draft_.journeyExtras=!draft_.journeyExtras;return;}
+      if(smart_controls::journeyElevation.contains(x,y)){draft_.journeyElevation=!draft_.journeyElevation;return;}
+      if(smart_controls::costBudget.contains(x,y)){
+        constexpr uint16_t amounts[]={5,10,20,50,100,200,500,1000};
+        for(auto amount:amounts)if(draft_.costBudgetUsd<amount){draft_.costBudgetUsd=amount;return;}
+        draft_.costBudgetUsd=0;return;
+      }
+      auto& s=draft_.smartRotation;if(y>=470&&y<535&&x>=80&&x<600){s.outdoorForecastThreshold=s.outdoorForecastThreshold>=31?25:s.outdoorForecastThreshold==25?28:31;return;}if(y<150||y>=384||x<80||x>=1200)return;const int index=((y-150)/78)*2+(x<640?0:1);switch(index){case 0:s.transitDisruption=!s.transitDisruption;break;case 1:s.nationwideRailDisruption=!s.nationwideRailDisruption;break;case 2:s.fuelUpdated=!s.fuelUpdated;break;case 3:s.livingPriceUpdated=!s.livingPriceUpdated;break;case 4:s.outdoorExtreme=!s.outdoorExtreme;break;case 5:s.outdoorForecast=!s.outdoorForecast;break;}return;}
     if(settingsPage_==10){auto& d=draft_.daily;if(y<145)return;
       auto changeCode=[&](char code[3],bool& automatic,int delta){int value=code[0]&&code[1]?((code[0]-'0')*10+code[1]-'0'):1;value+=delta;if(value<1)value=47;if(value>47)value=1;snprintf(code,3,"%02d",value);automatic=false;};
       if(y<225)d.showNationwide=!d.showNationwide;
@@ -4427,13 +4680,76 @@ class App {
   int themePhase(int minute) const {
     return minute < 360 || minute >= 1200 ? 3 : minute < 600 ? 0 : minute < 1020 ? 1 : 2;
   }
+  bool handleServiceTap(SceneId scene,int x,int y,uint32_t now){
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const auto own=myInfraPublished_;
+    const auto elevation=elevationPublished_;
+    const bool sameRows=drawnServiceRevision_==serviceRevision_.load();
+    xSemaphoreGive(lock_);
+    // Resolve a tap against the same row order and expiry cutoffs that were
+    // rendered. A publication between touch-down and release requires a repaint.
+    if(!sameRows&&scene==SceneId::MyInfra)return true;
+    const auto hit=v2::serviceTap(scene,serviceUi_,x,y,own.get(),trusted_?serviceUi_.nowEpoch:0,elevation.get());
+    if(hit.page==v2::Page::MyInfraService && own && hit.index<own->serviceCount)
+      strlcpy(selectedServiceId_,own->services[hit.index].id,sizeof(selectedServiceId_));
+    if(hit.action==v2::TapAction::None)return false;
+    if(hit.action==v2::TapAction::Close){
+      homeDetail_.close();
+      controller_.restartSceneTimer(now);
+    }else if(hit.page==v2::Page::Home){
+      serviceUi_.offset=hit.index;
+    }else if(homeDetail_.enter(scene,now)){
+      serviceUi_.page=hit.page;
+      if(hit.page==v2::Page::MyInfraService||hit.page==v2::Page::JourneyAltitude)serviceUi_.selected=hit.index;
+      else serviceUi_.offset=hit.index;
+    }
+    return true;
+  }
+  void drawService(DisplayCanvas& c,SceneId scene,const Data& data,int64_t stamp){
+    xSemaphoreTake(lock_,portMAX_DELAY);
+    const auto journey=journeyPublished_;
+    const auto cost=costPublished_;
+    const auto own=myInfraPublished_;
+    const auto altitude=elevationPublished_;
+    drawnServiceRevision_=serviceRevision_;
+    xSemaphoreGive(lock_);
+    const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&
+        (data.daylightKnown?!data.daylight:data.minuteOfDay<360||data.minuteOfDay>=1200));
+    home::background(c,scene==SceneId::Journey?home::Tone::Green:home::Tone::Blue,dark);
+    serviceUi_.costBudgetUsd=settings_.costBudgetUsd;
+    serviceUi_.elevationEnabled=settings_.journeyElevation;
+    serviceUi_.nowEpoch=stamp;
+    const bool allowed=stamp>0&&!ambientAuthBlocked_&&available_[static_cast<size_t>(scene)];
+    if(scene==SceneId::MyInfra){
+      if(serviceUi_.page==v2::Page::MyInfraService&&own){
+        serviceUi_.selected=own->serviceCount;
+        for(uint8_t i=0;i<own->serviceCount;++i){
+          if(!strcmp(own->services[i].id,selectedServiceId_)){serviceUi_.selected=i;break;}
+        }
+      }
+      v2::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_);
+    }
+    else if(scene==SceneId::Cost)v2::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_);
+    else if(serviceUi_.page==v2::Page::JourneyAltitude)
+      v2::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_);
+    else v2::journey(c,data,allowed?journey.get():nullptr,serviceUi_,disasterBanner_);
+  }
   uint64_t homeRenderTime(SceneId scene, int64_t now) {
     // Check exact expiry boundaries without allocating a display snapshot each second.
     std::shared_ptr<const scenedata::AirQuality> air;
     std::shared_ptr<const dailydata::OutdoorConditions> outdoor;
     xSemaphoreTake(lock_,portMAX_DELAY);
     uint64_t key=0;
-    if (scene==SceneId::AirQuality) air=airQualityPublished_;
+    std::shared_ptr<const home_services::MyInfraV2> own;
+    if(home::usesServiceLayout(scene)){
+      const auto& meta=scene==SceneId::Journey?shared_.journey.meta:shared_.cost.meta;
+      key=uint64_t((now+32400)/86400)<<40;
+      if(scene==SceneId::MyInfra)own=myInfraPublished_;
+      else key|=unsigned(now>=meta.expiresAt)|(unsigned(now-meta.fetchedAt>=1800)<<1)|
+        (unsigned(now-meta.fetchedAt>3600)<<2)|(unsigned(now-meta.observedAt>3600)<<3)|
+        (unsigned(elevationPublished_&&now>=elevationPublished_->meta.expiresAt)<<4);
+    }
+    else if (scene==SceneId::AirQuality) air=airQualityPublished_;
     else if (scene==SceneId::OutdoorConditions) outdoor=outdoorPublished_;
     else if (scene==SceneId::Traffic) {
       key=(home::locationKey(now,shared_.restrictions.locationAt)<<1) |
@@ -4452,6 +4768,13 @@ class App {
       if (scene==SceneId::Indoor) key|=uint64_t((now/60)%60)<<48;
     }
     xSemaphoreGive(lock_);
+    if(own){
+      if(now>=own->meta.expiresAt)key|=1ULL<<32;
+      for(size_t i=0;i<own->serviceCount;++i){
+        int64_t expiry=0;
+        if(ambient::isoEpoch(own->services[i].expiresAt,expiry)&&now>=expiry)key|=1ULL<<i;
+      }
+    }
     if (air) key=(scenerender::airRenderState(*air,now)<<8)|home::locationKey(now,air->locationAt);
     if (outdoor) key=(daily_render::outdoorRenderState(*outdoor,now,settings_.daily.wbgtEnabled)<<8)|
                       home::locationKey(now,outdoor->locationAt);
@@ -4471,6 +4794,7 @@ class App {
     };
     byte(static_cast<unsigned>(scene));
     byte(static_cast<unsigned>(d.theme));
+    if(home::usesServiceLayout(scene))numeric(serviceRevision_.load());
     byte(themePhase(d.minuteOfDay));
     if (scene==SceneId::Clock || scene==SceneId::Weather || scene==SceneId::Forecast) {
       str(d.weatherLocation.status);
@@ -4612,6 +4936,7 @@ class App {
         str(d.moonAge);
         byte(d.astroValid);
         break;
+      case SceneId::MyInfra: break;
       case SceneId::Cost:
         byte(d.costValid);
         numeric(d.todayUsd);
@@ -5017,6 +5342,12 @@ class App {
         homeDetail_.close();
         controller_.restartSceneTimer(now);
         dirty_ = true;
+      } else if (home::usesServiceLayout(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
+                 wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ &&
+                 touchTravel_<24 && now-downAt_<800 && releaseGesture==Gesture::TogglePause &&
+                 !(disasterBanner_ && touch.y>=platform_.display().height()-45) &&
+                 handleServiceTap(touchScene,touch.x,touch.y,now)) {
+        dirty_=true;
       } else if (!galleryTap && !homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
@@ -5301,10 +5632,16 @@ class App {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else if(galleryTap&&!galleryDetailOpen_){
         xSemaphoreTake(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
+        galleryDescriptionPage_=0;galleryDescriptionPages_=1;
         galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();galleryDetailRequestId_[0]='\0';
         if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
         ++galleryRevision_;++shared_.revision;
         xSemaphoreGive(lock_);dirty_=true;
+      } else if(const int page=gallery::descriptionPageAt(touch.x,touch.y);
+                galleryTap&&galleryDetailOpen_&&galleryDescriptionPages_>1&&page>=0){
+        if(page==0&&galleryDescriptionPage_>0)--galleryDescriptionPage_;
+        if(page==1&&galleryDescriptionPage_+1<galleryDescriptionPages_)++galleryDescriptionPage_;
+        dirty_=true;
       } else if(const int action=gallery::workActionAt(touch.x,touch.y);
                 galleryTap&&galleryDetailOpen_&&action>=0&&action<3){
         char id[97]{};bool actionOk=false;
@@ -5368,8 +5705,13 @@ class App {
           const size_t base=galleryHasPendingSelection_&&!galleryPendingData_?galleryPendingIndex_:galleryIndex_;
           const size_t target=galleryAdjacentArtworkIndex(*galleryPublished_,galleryLibrary_,base,previous?-1:1,static_cast<uint32_t>(time(nullptr)),&galleryFailedImages_);
           closeGalleryDetailLocked();
-          selectGalleryArtworkLocked(target);
-          galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
+          if(!previous&&!galleryHasUnseenArtwork(*galleryPublished_,galleryLibrary_,uint32_t(time(nullptr)),&galleryFailedImages_)){
+            // Wake the same bounded refill path used by automatic rotation.
+            galleryArtworkNextAt_=now;
+          }else{
+            selectGalleryArtworkLocked(target);
+            galleryArtworkNextAt_=now+settings_.gallery.artworkIntervalSeconds*1000u;
+          }
         }
         xSemaphoreGive(lock_);dirty_=true;
       } else {
@@ -5408,6 +5750,13 @@ class App {
       xSemaphoreGive(lock_);
     }
     homeDetail_.sceneChanged(scene);
+    if(!settingsOpen_)profileOpen_=false;
+    if(!homeDetail_.activeFor(scene)){
+      selectedServiceId_[0]=0;
+      if(serviceUi_.page!=v2::Page::Home||scene!=SceneId::MyInfra)serviceUi_={};
+    }
+    elevationRequested_=scene==SceneId::Journey&&serviceUi_.page==v2::Page::JourneyAltitude&&
+        elevationEnabled_&&!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&!eewDetail_;
     if(!homeDetail_.activeFor(SceneId::CostOfLiving)&&strcmp(costHistoryId_,overallCpi)!=0)
       selectCostHistory(nullptr);
     if(!homeDetail_.active && infraView_==infra::View::Detail){
@@ -5447,7 +5796,9 @@ class App {
     xSemaphoreTake(lock_, portMAX_DELAY);
     spaceViewRevision=spaceAlertsRevision_.load();
     revision = shared_.revision + internetHealthRevision_ + spaceViewRevision;
-    monitorRevision=monitorSceneRevision_;
+    // Image and detail fetches finish independently of environmental sensors.
+    // Use the same generation as the data published under this lock.
+    monitorRevision=scene==SceneId::Gallery?galleryRevision_:monitorSceneRevision_;
     xSemaphoreGive(lock_);
     if (scene != lastScene_ && scene != SceneId::Night && lastScene_ != SceneId::Night && !settingsOpen_ &&
         trusted_ && settings_.motion == Motion::Gentle && settings_.transitionMs) {
@@ -5466,6 +5817,7 @@ class App {
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     const bool galleryView = !ui && scene == SceneId::Gallery;
+    if(!galleryView)galleryVisible_=false;
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);
     refreshDeviceStatus(now, epoch, scene, ui);
@@ -5502,7 +5854,7 @@ class App {
     const bool patchSpaceHome=spaceHomeChanged&&spaceHomeCanPatch_&&scene==lastScene_&&!dirty_&&!phaseChanged&&
         lastTrusted_==trusted_&&!spaceVisualPending&&!disasterBanner_&&!otaBusy_&&!otaInstallScreen_&&!eewApiPriority_;
     const bool spaceVisualNeedsFrame=spaceHomeView&&spaceVisualPending&&revision!=lastRevision_;
-    const bool checkHome = !ui && (scene==SceneId::Clock || scene==SceneId::Weather ||
+    const bool checkHome = !ui && (home::usesServiceLayout(scene) || scene==SceneId::Clock || scene==SceneId::Weather ||
         scene==SceneId::Forecast || scene==SceneId::Indoor || scene==SceneId::Traffic ||
         scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions);
     bool timeChanged=false;
@@ -5519,7 +5871,7 @@ class App {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
-      const bool dynamicMonitor = scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
+      const bool dynamicMonitor = home::usesServiceLayout(scene) || scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
       const auto key = fingerprint(scene, data, monitorRevision, epoch/300) ^ (dynamicMonitor ? homeTimeKey_ : 0);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kFingerprintDoneStage);
       const bool unchanged =
@@ -5677,6 +6029,10 @@ class App {
           }
           renderedView_=sceneName(scene);
         }
+        else if(home::usesServiceLayout(scene)){
+          drawService(canvas,scene,data,spaceEpoch);
+          renderedView_=sceneName(scene);
+        }
         else if(scene==SceneId::Gallery){
           std::shared_ptr<const GalleryData> works,detailWorks;gallery::Image image;size_t selected=0;
           GalleryViewMode mode=GalleryViewMode::Museum;bool showClock=true,detail=false,favorite=false,pinned=false,hidden=false,favoritesOnly=false,historyMode=false,emptyFiltered=false;
@@ -5691,9 +6047,15 @@ class App {
           xSemaphoreGive(lock_);
           if(emptyFiltered)works.reset();
           const auto* detailArtwork=detail?gallery::selected(detailWorks.get(),0):nullptr;
+          if(!detailArtwork||!works||!current||strcmp(current->id,detailArtwork->id)){
+            detailArtwork=nullptr;
+            detailWorks.reset();
+          }
           gallery::render(canvas,works.get(),selected,&image,mode,showClock,deviceStatus_.time,
                           favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
-                          exhibitionTitle,emptyFiltered,detailArtwork);
+                          exhibitionTitle,emptyFiltered,detailArtwork,detailWorks.get(),
+                          galleryDescriptionPage_,&galleryDescriptionPages_);
+          if(works&&!emptyFiltered){xSemaphoreTake(lock_,portMAX_DELAY);recordGalleryDisplayedLocked(current,image);xSemaphoreGive(lock_);}
           renderedView_="gallery";
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {

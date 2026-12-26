@@ -29,7 +29,7 @@ const shows=[
   {id:'colour-studies',title:'色面の習作（合成）',works:[0,1]},
   {id:'green-and-ochre',title:'緑と黄土（合成）',works:[2]},
 ];
-export function galleryFixture(now:Date,request?:Pick<GalleryRequest,'artwork'|'exhibition'|'detail'>){
+export function galleryFixture(now:Date,request?:Pick<GalleryRequest,'artwork'|'exhibition'|'detail'|'skip'|'longDescription'>){
   const artworks=images.map<GalleryArtwork>(({id,width,height},i)=>({
       id,provider:'fixture',providerId:String(i+1),category:themes[i],
       title:'Synthetic colour study',titleJa:titles[i],creator:'Pixovue',creationDate:'2026',
@@ -45,7 +45,16 @@ export function galleryFixture(now:Date,request?:Pick<GalleryRequest,'artwork'|'
   const visible=selected?[request?.detail?galleryDetailArtwork(selected):selected]
     :show?show.works.map(index=>artworks[index]!):artworks;
   return makeEnvelope<GalleryCatalog>('gallery',isoSeconds(now),now,3600,{
-    artworks:visible,exhibitions:shows.map(({id,title})=>({id,title})),
+    ...(request?.longDescription&&selected?{
+      descriptionLong:'この画像は、作品表示を検証するために制作した合成見本です。画面の中で色がどのように隣り合うか、明るい部分と暗い部分の境界をたどってみてください。'
+        +'まずは少し離れて全体の明るさを見比べ、次に近づいて輪郭や色の移り変わりに注目すると、同じ画面の中でも距離による見え方の違いが分かります。'
+        +'展示画面から詳細を開いたときには、作品の全体像を左側に残し、作品名や制作年、所蔵に関する情報を右側にまとめています。'
+        +'解説が一度に収まらない場合には、本文の下にあるボタンでページを送れます。前のページに戻ると、同じ作品を見ながら気になった部分を読み返せます。'
+        +'作品自体を切り替えるボタンは画面の下端にあります。説明を読み終えたら、閉じるボタンで元の展示に戻ってみてください。',
+      descriptionLongAi:false,
+    }:{}),
+    artworks:visible.some(w=>!request?.skip?.includes(w.id.slice(0,4)))
+      ?visible.filter(w=>!request?.skip?.includes(w.id.slice(0,4))):visible,exhibitions:shows.map(({id,title})=>({id,title})),
   });
 }
 export function galleryFixtureImage(id:string):Response|null {

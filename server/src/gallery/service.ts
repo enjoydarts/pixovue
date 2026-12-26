@@ -3,7 +3,7 @@ import { readScopedScene } from '../scoped-cache.ts';
 import { isoSeconds, makeEnvelope, SourceError, unavailable } from '../types.ts';
 import { cacheArtworkImage } from './assets.ts';
 import {
-  galleryProviderIds, galleryText, galleryThemes, normalizeArtwork, selectArtwork, sha256Hex, workKey,
+  galleryDescription, galleryProviderIds, gallerySearchPage, galleryText, galleryThemes, galleryUrl, normalizeArtwork, selectArtwork, sha256Hex, workKey,
   type GalleryArtwork, type GalleryCandidate, type GalleryProvider, type GalleryQuery, type GallerySelection, type GalleryTheme,
 } from './model.ts';
 import { galleryProviders } from './providers.ts';
@@ -28,12 +28,15 @@ export type GalleryEnv=GalleryLocalizationEnv&{
   GALLERY_EUROPEANA_API_KEY?:string; GALLERY_SMITHSONIAN_API_KEY?:string; PIXOVUE_GALLERY_EXHIBITIONS?:string;
 };
 type Exhibition={id:string;title:string;theme:GalleryTheme;providers?:string[];start?:string;end?:string;query:Omit<GalleryQuery,'theme'|'limit'|'page'>};
-export type GalleryRequest={theme:GallerySelection;providers:string[];exhibition?:string;artwork?:string;detail:boolean;translate:boolean;ai:boolean};
-export type GalleryCatalog={artworks:GalleryArtwork[];exhibitions:{id:string;title:string}[]};
+export type GalleryRequest={longDescription?:boolean;skip?:string[];theme:GallerySelection;providers:string[];exhibition?:string;artwork?:string;detail:boolean;translate:boolean;ai:boolean};
+export type GalleryCatalog={descriptionLong?:string;descriptionLongAi?:boolean;artworks:GalleryArtwork[];exhibitions:{id:string;title:string}[]};
 type ProviderStats={retry_at:number;failures:number};
 
-export function gallerySelection(params:URLSearchParams):GalleryRequest|null {
+export function gallerySelection(params:URLSearchParams,rotation=false):GalleryRequest|null {
   const keys=['theme','providers','exhibition','artwork','detail','translate','ai'];
+  if(rotation)keys.push('skip');
+  const skip=params.get('skip');
+  if(skip!==null&&(!/^(?:[a-f0-9]{4}){1,38}$/u.test(skip)||params.has('artwork')))return null;
   if([...params.keys()].some(key=>!keys.includes(key)||params.getAll(key).length!==1))return null;
   const theme=(params.get('theme')??'mixed') as GallerySelection;
   if(theme!=='mixed'&&!galleryThemes.includes(theme))return null;
@@ -45,7 +48,7 @@ export function gallerySelection(params:URLSearchParams):GalleryRequest|null {
   const detail=params.get('detail');
   if(detail!==null&&(!artwork||detail!=='1'))return null;
   for(const key of ['translate','ai'])if(params.has(key)&&!['0','1'].includes(params.get(key)!))return null;
-  return {theme,providers:providers.sort(),exhibition,artwork,detail:detail==='1',
+  return {...(rotation&&detail==='1'?{longDescription:true}:{}),...(skip?{skip:skip.match(/.{4}/gu)!}:{}),theme,providers:providers.sort(),exhibition,artwork,detail:detail==='1',
     translate:params.get('translate')!=='0',ai:params.get('ai')==='1'};
 }
 
@@ -130,7 +133,6 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
     outbound++;
     return fetcher(input,{...init,signal:init?.signal?AbortSignal.any([init.signal,deadline]):deadline});
   };
-  const hourPage=1+hour%6;
   const reports=await Promise.allSettled(providers.map((provider,index)=>{
     const providerBudget=discoveryBudgets[provider.id]??1;
     const providerLimit=providerBudget>=6?Math.max(providerBudget,Math.floor(maxDiscoveryRequests/providers.length)):providerBudget;
@@ -143,7 +145,7 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
     };
     const mixedTheme=dedicatedArt.has(provider.id)?'fine-art':galleryThemes[(hour+index)%galleryThemes.length]!;
     const theme=show?.theme??(selection.theme==='mixed'?mixedTheme:selection.theme);
-    return fromProvider(db,provider,{theme,page:hourPage,limit:8,...show?.query},now,discover);
+    return fromProvider(db,provider,{theme,page:gallerySearchPage(hour,provider.id),limit:8,...show?.query},now,discover);
   }));
   const candidates=reports.flatMap(report=>report.status==='fulfilled'?report.value.works:[])
     .filter(work=>!show||withinExhibition(work,show.query));
@@ -198,8 +200,48 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
     imageAttempts,available:artworks.length,cachedWorks,selectedByProvider}));
   if(!artworks.length)return null;
   const partial=cachedWorks>0||reports.some(report=>report.status==='rejected'||!report.value.ok)||artworks.length<maxCatalogItems;
-  return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,partial?900:catalogLifetime,
-    {artworks,exhibitions:displayExhibitions},partial?'partial':'ok');
+  return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,artworks.length<maxCatalogItems?900:catalogLifetime,
+    {artworks:artworks.map(caption),exhibitions:displayExhibitions},partial?'partial':'ok');
+}
+
+async function roundForDevice(db:D1Database,catalog:GalleryArtwork[],providers:GalleryProvider[],
+                              selection:GalleryRequest,now:Date):Promise<GalleryArtwork[]>{
+  const recent=new Set(selection.skip);
+  const allowed=new Set(providers.map(p=>p.id));
+  const images=new Set<string>(),pool:GalleryArtwork[]=[];
+  function include(work:GalleryArtwork){
+    if(!work?.image?.id||!allowed.has(work.provider)||images.has(work.image.id)||
+       typeof work.id!=='string'||!/^[0-9a-f]{64}$/u.test(work.id)||typeof work.title!=='string'||
+       !galleryThemes.includes(work.category)||!galleryUrl(work.sourceUrl))return;
+    if(!selection.exhibition&&selection.theme!=='mixed'&&work.category!==selection.theme)return;
+    images.add(work.image.id);
+    pool.push(work);
+  }
+  catalog.forEach(include);
+  // An exhibition may have upstream search constraints not present in a
+  // saved record. Never expand its membership from the general collection.
+  if(!selection.exhibition){
+    const saved=await db.prepare(`SELECT w.json FROM gallery_artworks w
+      JOIN gallery_assets a ON a.id=w.asset_id WHERE a.expires_at>?1
+      ORDER BY w.rowid DESC LIMIT 192`).bind(Math.floor(now.getTime()/1000)).all<{json:string}>();
+    for(const row of saved.results){
+      try{include(JSON.parse(row.json) as GalleryArtwork);}catch{/* Ignore an invalid cache entry. */}
+    }
+  }
+  const unseen=pool.filter(w=>!recent.has(w.id.slice(0,4)));
+  // Prefix collisions only affect priority. On a small collection return the
+  // least recent eligible work rather than leaving an empty display.
+  const seed=String(Math.floor(now.getTime()/60_000));
+  if(!unseen.length)return pool.sort((a,b)=>
+    selection.skip!.indexOf(b.id.slice(0,4))-selection.skip!.indexOf(a.id.slice(0,4))).slice(0,maxCatalogItems);
+  return selectArtwork(unseen,seed,maxCatalogItems,selection.theme==='mixed'?2:0);
+}
+
+// Save source text once on the individual D1 work. Keep the shared catalog,
+// legacy clients and the per-artwork fields of a detail response compact.
+function caption(work:GalleryArtwork):GalleryArtwork {
+  return {...work,description:galleryDescription(work.description,180),
+    descriptionJa:galleryDescription(work.descriptionJa,150)};
 }
 
 export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Date,fetcher:typeof fetch,
@@ -210,14 +252,20 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
   const softwareJpeg=env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true';
   const shows=exhibitions(env.PIXOVUE_GALLERY_EXHIBITIONS,now);
   const displayExhibitions=shows.map(({id,title})=>({id,title}));
-  const localize=async(works:GalleryArtwork[])=>{
+  const localize=async(works:GalleryArtwork[],long=false)=>{
     if(!env.GALLERY_AI||(!selection.translate&&!selection.ai))return works;
     const translated=[...works];
     const task=Promise.all(works.map(async(art,index)=>{
-      translated[index]=await localizeArtwork(db,env,art,now,selection.translate,selection.ai).catch(()=>art);
+      const localized=await localizeArtwork(db,env,art,now,selection.translate,selection.ai,false,long).catch(()=>art);
+      if(long&&!localized.descriptionAi){
+        // Reuse an already paid-for caption if the expanded explanation failed.
+        const cached=await localizeArtwork(db,env,caption(art),now,selection.translate,selection.ai,true).catch(()=>art);
+        translated[index]={...localized,titleJa:localized.titleJa??cached.titleJa,creatorJa:localized.creatorJa??cached.creatorJa,
+          descriptionJa:localized.descriptionJa??cached.descriptionJa,descriptionAi:!localized.descriptionJa&&cached.descriptionAi};
+      }else translated[index]=localized;
     }));
     if(defer)defer(task);
-    const waitMs=Math.max(0,Math.min(5000,17000-(Date.now()-startedAt)));
+    const waitMs=Math.max(0,Math.min(long?16000:5000,17000-(Date.now()-startedAt)));
     if(!waitMs)return works;
     let timeout:ReturnType<typeof setTimeout>|undefined;
     try{
@@ -231,9 +279,20 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
     const work=found?JSON.parse(found.json) as GalleryArtwork:
       await restoreGalleryWork(db,bucket,selection.artwork,galleryProviders(env),now,fetcher,softwareJpeg);
     if(!work)return unavailable<GalleryCatalog>(gallerySource,now);
-    const artwork=(await localize([work]))[0]??work;
+    const detail=selection.detail&&selection.longDescription;
+    const original=caption(work);
+    // Exact-length old rows may already have lost their last sentence.
+    const source=detail?{...work,
+      description:Array.from(work.description??'').length===180?original.description:galleryDescription(work.description,500),
+      descriptionJa:Array.from(work.descriptionJa??'').length===150?original.descriptionJa:galleryDescription(work.descriptionJa,500),
+    }:original;
+    const long=Boolean(detail&&selection.ai&&!source.descriptionJa);
+    const localized=(await localize([source],long))[0]??source;
+    const artwork=caption(localized);
+    const descriptionLong=detail&&(localized.descriptionJa??localized.description);
     return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,catalogLifetime,
-      {artworks:[selection.detail?galleryDetailArtwork(artwork):artwork],exhibitions:displayExhibitions});
+      {artworks:[selection.detail?galleryDetailArtwork(artwork):artwork],exhibitions:displayExhibitions,
+        ...(descriptionLong?{descriptionLong,descriptionLongAi:Boolean(localized.descriptionAi)}:{})});
   }
   const show=shows.find(x=>x.id===selection.exhibition);
   if(selection.exhibition&&!show)return unavailable<GalleryCatalog>(gallerySource,now);
@@ -246,8 +305,12 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
     ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,softwareJpeg),
     {maxStaleSeconds:48*3600,minimumNewScopeIntervalSeconds:10,scopeFamily:gallerySource});
   const catalog=result.payload as GalleryCatalog|null;
-  if(!catalog)return displayExhibitions.length?makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,60,
-    {artworks:[],exhibitions:displayExhibitions},'partial'):result;
-  const artworks=await localize(catalog.artworks);
+  // Discovery and retained assets have independent lifetimes. A backoff or
+  // exhausted discovery budget must not strand a device on its previous batch.
+  const available=catalog?.artworks??[];
+  const works=selection.skip?await roundForDevice(db,available,providers,selection,now):available;
+  const artworks=await localize(works.map(caption));
+  if(!catalog)return artworks.length||displayExhibitions.length?
+    makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,60,{artworks,exhibitions:displayExhibitions},'partial'):result;
   return {...result,payload:{artworks,exhibitions:displayExhibitions}};
 }

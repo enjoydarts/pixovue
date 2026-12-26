@@ -52,7 +52,7 @@ test('rejects wrong image dimensions and does not cache an invalid response', as
   assert.equal(await cachedJourneyMap(db, 'invalid-region', new Date(), async () => wrong), null);
 });
 
-test('map image requires an authenticated live device and active location consent', async () => {
+test('map image rejects an asset without a current owner-scoped scene reference', async () => {
   const { handle, hashToken } = await import('../src/index.ts');
   const db = fixtureDb(), now = new Date('2026-12-20T00:00:00Z');
   const map = await cachedJourneyMap(db, 'synthetic-area', now, async () => pngHeader());
@@ -64,9 +64,5 @@ test('map image requires an authenticated live device and active location consen
   const request = () => new Request(url, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal((await handle(new Request(url), env, now)).status, 401);
   assert.equal((await handle(request(), { ...env, GEOLOGKIT_LOCATION_CONSENT: 'false' }, now)).status, 404);
-  const response = await handle(request(), env, now);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('Content-Type'), 'image/png');
-  assert.equal(response.headers.get('Content-Length'), String(pngHeader().length));
-  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), pngHeader());
+  assert.equal((await handle(request(), env, now)).status, 404);
 });

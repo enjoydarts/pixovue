@@ -193,6 +193,29 @@ inline bool galleryWasRecentlyShown(const GalleryLibraryState& state,const char*
   }
   return false;
 }
+inline bool gallerySkipId(const char* id) {
+  if(!id||std::strlen(id)!=64)return false;
+  for(size_t i=0;i<64;++i)if(!((id[i]>='0'&&id[i]<='9')||(id[i]>='a'&&id[i]<='f')))return false;
+  return true;
+}
+inline void galleryBuildSkip(char* output,size_t capacity,const GalleryLibraryState& library,
+                           const GalleryData* batch,uint32_t now) {
+  if(!output||capacity<5){if(output&&capacity)output[0]='\0';return;}
+  output[0]='\0';size_t used=0,count=0;char seen[38][5]{};
+  const auto append=[&](const char* id){
+    if(count>=38||!gallerySkipId(id)||used+4>=capacity)return;
+    char prefix[5]{};std::memcpy(prefix,id,4);
+    for(size_t i=0;i<count;++i)if(!std::strcmp(seen[i],prefix))return;
+    std::memcpy(seen[count++],prefix,5);std::memcpy(output+used,prefix,4);used+=4;output[used]='\0';
+  };
+  // Prefer explicit exclusions and works in the current batch, then newest history.
+  for(size_t i=0;i<library.hiddenCount;++i)append(library.hiddenArtworkIds[i]);
+  if(batch)for(size_t i=0;i<batch->count;++i)append(batch->artworks[i].id);
+  for(size_t i=0;i<library.historyCount;++i){
+    const auto& entry=library.history[library.historyCount-1-i];
+    if(entry.shownAt<=now&&now-entry.shownAt<=30u*24*3600)append(entry.artworkId);
+  }
+}
 inline constexpr size_t kGalleryTransientImageFailureCapacity=kGalleryArtworkCapacity;
 inline constexpr uint8_t kGalleryTransientImageFailureThreshold=2;
 inline constexpr uint32_t kGalleryTransientImageFailureCooldownSeconds=15u*60u;

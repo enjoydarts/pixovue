@@ -2,7 +2,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { type Availability, type Envelope, SourceError, unavailable } from './types.ts';
 
 type ScopedRow = {json:string|null;expires_at:number;lease_until:number;last_access:number};
-type ScopedOptions = {maxStaleSeconds:number;minimumNewScopeIntervalSeconds?:number;scopeFamily?:string};
+type ScopedOptions = {maxStaleSeconds:number;minimumNewScopeIntervalSeconds?:number;scopeFamily?:string; retryBackoff?:boolean;minimumIntervalSeconds?:number};
 
 function parse(row:ScopedRow|null):Envelope<unknown>|null {
   if(!row?.json)return null;
@@ -11,7 +11,7 @@ function parse(row:ScopedRow|null):Envelope<unknown>|null {
 
 export async function readScopedScene(
   db:D1Database,scene:string,scopeKey:string,source:string,now:Date,
-  loader:()=>Promise<Envelope<unknown>|null>,options:ScopedOptions,
+  loader:(previous:Envelope<unknown>|null)=>Promise<Envelope<unknown>|null>,options:ScopedOptions,
 ):Promise<Envelope<unknown>> {
   const time=Math.floor(now.getTime()/1000);
   const row=await db.prepare('SELECT json,expires_at,lease_until,last_access FROM scene_scoped_cache WHERE scene=?1 AND scope_key=?2')
@@ -52,13 +52,18 @@ export async function readScopedScene(
   let result:Envelope<unknown>;
   let next=time+60;
   try{
-    const fetched=await loader();
+    const fetched=await loader(previous);
     result=fetched??stale();
     if(fetched)next=Math.max(time+30,Math.floor(Date.parse(fetched.expiresAt)/1000));
   }catch(error){
     result=stale();
     if(error instanceof SourceError)next=time+(error.status===401||error.status===403?3600:Math.max(60,error.retryAfter));
   }
+  if(options.retryBackoff&&result.payload===null&&previous?.payload===null&&row){
+    const previousDelay=row.expires_at-Math.floor(Date.parse(previous.fetchedAt)/1000);
+    if(Number.isFinite(previousDelay))next=Math.max(next,time+Math.min(3600,Math.max(60,previousDelay*2)));
+  }
+  next=Math.max(next,time+(options.minimumIntervalSeconds??0));
   if(new TextEncoder().encode(JSON.stringify(result)).byteLength>30_000){result=unavailable(source,now);next=time+60;}
   await db.prepare(`UPDATE scene_scoped_cache SET json=?1,expires_at=?2,lease_until=0,lease_token=NULL,last_access=?3
     WHERE scene=?4 AND scope_key=?5 AND lease_token=?6`).bind(JSON.stringify(result),next,time,scene,scopeKey,lease).run();

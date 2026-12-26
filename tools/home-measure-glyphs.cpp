@@ -47,8 +47,11 @@ int main(){
     if(!SmoothFont::drawScaled(traced,startX,baseline,value,drawnSize,source,white).complete)return 1;
     Bounds digits(128);
     int x=startX;
-    for(char character:value){
-      if(character!='-'&&character!='.'&&character!=':'&&(character<'0'||character>'9'))return 1;
+    // The service profile uses a Japanese label in the primary region.
+    if(value.find_first_of("0123456789")==std::string::npos){
+      SmoothFont::drawScaled(digits,startX,baseline,value,drawnSize,source,white);
+    }else for(char character:value){
+      if(character!='<'&&character!='-'&&character!='.'&&character!=':'&&(character<'0'||character>'9'))return 1;
       const std::string_view glyph(&character,1);
       if(character>='0'&&character<='9')SmoothFont::drawScaled(digits,x,baseline,glyph,drawnSize,source,white);
       x+=SmoothFont::measureScaled(glyph,drawnSize,source).advance;

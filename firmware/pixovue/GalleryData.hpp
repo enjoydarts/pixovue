@@ -46,6 +46,9 @@ struct GalleryExhibition { char id[41]{}, title[129]{}; };
 struct GalleryData {
   std::array<GalleryArtwork,kGalleryArtworkCapacity> artworks{};
   std::array<GalleryExhibition,kGalleryExhibitionCapacity> exhibitions{};
+  // Populated only by the single artwork detail response, never catalog batches.
+  char descriptionLong[2001]{};
+  bool descriptionLongAi=false;
   uint8_t count=0;
   uint8_t exhibitionCount=0;
   uint32_t fetchedAt=0;
@@ -168,6 +171,18 @@ inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output
   if(deserializeJson(document,bytes,length,DeserializationOption::NestingLimit(8)))return false;
   JsonObjectConst payload=document["payload"].as<JsonObjectConst>();
   if(payload.isNull())return false;
+  // A long explanation belongs to one work. Fail closed on an oversized
+  // response instead of displaying a truncated sentence for another work.
+  const auto longText=payload["descriptionLong"];
+  if(!longText.isNull()&&(payload["artworks"].size()!=1||!longText.is<const char*>()||
+     longText.as<JsonString>().size()>=sizeof(output.descriptionLong)||
+     !galleryCopy(longText,output.descriptionLong,sizeof(output.descriptionLong)))){
+    resetGalleryData(output);return false;
+  }
+  if(!payload["descriptionLongAi"].isNull()){
+    if(!payload["descriptionLongAi"].is<bool>()){resetGalleryData(output);return false;}
+    output.descriptionLongAi=payload["descriptionLongAi"].as<bool>();
+  }
   JsonArrayConst artworks=payload["artworks"].as<JsonArrayConst>();
   if(artworks.isNull()||artworks.size()>kGalleryArtworkCapacity)return false;
   const JsonArrayConst exhibitions=payload["exhibitions"].as<JsonArrayConst>();

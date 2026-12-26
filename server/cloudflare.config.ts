@@ -23,6 +23,8 @@ export default defineConfig(({mode})=>{
   const dailyOutdoorEnabled=enabled('daily-outdoor')&&process.env.OPEN_METEO_NONCOMMERCIAL_CONFIRMED==='true';
   const dailyTransitAutoEnabled=enabled('daily-transit-auto');
   const spaceWeatherAlertsEnabled=enabled('space-weather-alerts');
+  const myInfraEnabled=enabled('my-infra');
+  const myInfraWorker=process.env.PIXOVUE_MY_INFRA_MONITOR_WORKER;
   const nictWdcPersonalPilot=process.env.PIXOVUE_NICT_WDC_PERSONAL_PILOT==='true';
   const nictWdcArchiveEnabled=nictWdcScheduleAllowed(enabled('space-weather')&&enabled('nict-wdc-archive'),nictWdcPersonalPilot);
   const nictMailEnabled=enabled('space-weather')&&enabled('nict-mail');
@@ -33,7 +35,7 @@ export default defineConfig(({mode})=>{
   const atlasSourceMode=enabled('atlas')?(process.env.ATLAS_SOURCE_MODE??'rest'):'rest';
   if(!['rest','stream'].includes(atlasSourceMode))throw new Error('Invalid Atlas source mode');
   const scheduledAmbient=enabled('earth')||enabled('space-weather')||satelliteEnabled;
-  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled,spaceWeatherAlertsEnabled);
+  const schedule=sharedCron(enabled('infra'),enabled('atlas'),enabled('dmdata'),scheduledAmbient,airQualityEnabled||galleryEnabled||enabled('journey')||enabled('cost')||myInfraEnabled,spaceWeatherAlertsEnabled);
   const locationSource=process.env.PIXOVUE_LOCATION_SOURCE??'geologkit';
   if(!['vistink','geologkit'].includes(locationSource))throw new Error('Invalid location source');
   const needsLocation=enabled('weather')||dailyOutdoorEnabled||dailyTransitAutoEnabled||dailyFuelEnabled||airQualityEnabled||enabled('astronomy')||enabled('traffic')||((enabled('jma-alerts')||enabled('dmdata'))&&process.env.PIXOVUE_JMA_LOCATION_MODE!=='fixed');
@@ -52,6 +54,12 @@ export default defineConfig(({mode})=>{
       MIRUBA_DEVICE_TOKEN:enabled('miruba')?bindings.secret():undefined,
       SIFTO_NEWS_READ_TOKEN:enabled('news')?bindings.secret():undefined,
       SIFTO_COST_READ_TOKEN:enabled('cost')?bindings.secret():undefined,
+      SIFTO_COST_API_ORIGIN:enabled('cost')&&process.env.SIFTO_COST_API_ORIGIN?bindings.text(process.env.SIFTO_COST_API_ORIGIN):undefined,
+      PIXOVUE_MY_INFRA_ENABLED:myInfraEnabled?bindings.text('true'):undefined,
+      PIXOVUE_MY_INFRA_SOURCES:myInfraEnabled?bindings.text(process.env.PIXOVUE_MY_INFRA_SOURCES??''):undefined,
+      PIXOVUE_MY_INFRA_CONSENT_GENERATION:myInfraEnabled&&process.env.PIXOVUE_MY_INFRA_CONSENT_GENERATION?
+        bindings.text(process.env.PIXOVUE_MY_INFRA_CONSENT_GENERATION):undefined,
+      MY_INFRA_MONITOR:myInfraEnabled&&myInfraWorker?bindings.worker({worker:myInfraWorker}):undefined,
       VISTINK_AMBIENT_READ_TOKEN:vistinkNeeded?bindings.secret():undefined,
       VISTINK_LOCATION_ORIGIN:vistinkNeeded?bindings.text(process.env.VISTINK_LOCATION_ORIGIN??'https://api.vistink.com'):undefined,
       PIXOVUE_JMA_ALERTS_ENABLED:bindings.text(String(enabled('jma-alerts'))),
@@ -132,6 +140,8 @@ export default defineConfig(({mode})=>{
       GEOLOGKIT_TOKEN_SEAL_KEY:geologkitNeeded?bindings.secret():undefined,
       GEOLOGKIT_DEVICE_ID:geologkitNeeded?bindings.text(process.env.GEOLOGKIT_DEVICE_ID??''):undefined,
       GEOLOGKIT_LOCATION_CONSENT:bindings.text(process.env.GEOLOGKIT_LOCATION_CONSENT??'false'),
+      GEOLOGKIT_CONSENT_GENERATION:geologkitNeeded&&process.env.GEOLOGKIT_CONSENT_GENERATION?
+        bindings.text(process.env.GEOLOGKIT_CONSENT_GENERATION):undefined,
       GEOLOGKIT_ENABLED:bindings.text(String(enabled('journey'))),
       GEOLOGKIT_MAP_ENABLED:bindings.text(String(enabled('journey') && process.env.PIXOVUE_JOURNEY_MAP_ENABLED!=='false')),
     }

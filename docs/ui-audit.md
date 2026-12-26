@@ -134,3 +134,15 @@ SHARP_MODULE=/absolute/path/to/node_modules/sharp node tools/ui-audit-compare.mj
 ```
 
 `sh tools/ui-gallery.sh` copies the explicitly listed synthetic images into `docs/screenshots/`. Its `--home` option refreshes just the six home observation images from `build/home-check/after/`.
+
+## Service scenes
+
+Use Node.js 24 or later, the existing D1001 ArduinoJson headers, a C++17 compiler, Python 3.10 or later and libpng. Run the following in the repository root. The reference revision must predate the service renderers and include the original Journey and Cost home screens.
+
+```sh
+sh tools/home-services-preview.sh before f72426bec7ae99c2568159e067e8d5d985d350aa
+sh tools/home-services-preview.sh after
+python3 tools/home-services-measure.py
+```
+
+The output in `build/services-check/` includes full, half and quarter resolution PNGs, text traces and a separate `primary.csv` with the actual glyph raster at 128/255 coverage. The fixtures include missing and expired data, small and large amounts, a discontinuous route, detail pages, both themes, RGB888 and RGB565, with and without a banner. The script measures new primary values independently and compares only scenes that also existed in the reference. Host timings exclude PNG encoding, network requests and physical display transfer. Object sizes exclude dynamic allocations.

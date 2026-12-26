@@ -34,6 +34,8 @@ inline constexpr ButtonBounds actionBounds[]={{720,52,176,44},{908,52,156,44},{1
 inline constexpr ButtonBounds previousButton{824,710,164,44};
 inline constexpr ButtonBounds nextButton{1000,710,232,44};
 inline constexpr ButtonBounds closeDetailButton{48,710,184,44};
+inline constexpr ButtonBounds descriptionPrevButton{620,646,156,44};
+inline constexpr ButtonBounds descriptionNextButton{1056,646,156,44};
 
 inline bool ownsTap(SceneId scene,bool shortStationaryTap) {
   return scene==SceneId::Gallery&&shortStationaryTap;
@@ -42,6 +44,36 @@ inline bool ownsTap(SceneId scene,bool shortStationaryTap) {
 inline int workActionAt(int x,int y) {
   for(size_t i=0;i<std::size(actionBounds);++i)if(actionBounds[i].contains(x,y))return int(i);
   return -1;
+}
+
+inline int descriptionPageAt(int x,int y) {
+  if(descriptionPrevButton.contains(x,y))return 0;
+  if(descriptionNextButton.contains(x,y))return 1;
+  return -1;
+}
+
+// Prefer a Japanese sentence boundary near the foot of a page. The second
+// page begins at the very next byte, even for an unusually long sentence.
+inline std::vector<size_t> descriptionBreaks(std::string_view text,int width,int font,size_t linesPerPage){
+  std::vector<size_t> breaks{0};
+  const auto lines=uitext::wrapPixels(text,width,font,1000);
+  size_t bytes=0,lastStop=0,linesAfterStop=0,used=0;
+  for(size_t i=0;i<lines.size();++i){
+    const auto& line=lines[i];
+    const auto stop=line.rfind("。");
+    if(stop!=std::string::npos){
+      lastStop=bytes+stop+std::strlen("。");
+      linesAfterStop=lastStop==bytes+line.size()?0:1;
+    }else ++linesAfterStop;
+    bytes+=line.size();
+    if(++used==linesPerPage&&i+1<lines.size()){
+      const bool canBreak=lastStop>breaks.back()&&linesAfterStop<=2&&linesAfterStop<linesPerPage;
+      breaks.push_back(canBreak?lastStop:bytes);
+      used=canBreak?linesAfterStop:0;
+    }
+  }
+  breaks.push_back(text.size());
+  return breaks;
 }
 
 inline const GalleryArtwork* selected(const GalleryData* data, size_t index) {
@@ -119,7 +151,10 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
                    bool favorite=false,bool pinned=false,bool notificationVisible=false,
                    bool detail=false,bool hidden=false,bool favoritesOnly=false,bool historyMode=false,
                    std::string_view exhibition={},bool emptyFiltered=false,
-                   const GalleryArtwork* detailArtwork=nullptr) {
+                   const GalleryArtwork* detailArtwork=nullptr,
+                   const GalleryData* detailData=nullptr,size_t descriptionPage=0,
+                   size_t* descriptionPages=nullptr) {
+  if(descriptionPages)*descriptionPages=1;
   const auto* work=selected(data,index);
   if(detail&&work&&detailArtwork&&detailArtwork->id[0]&&std::strcmp(work->id,detailArtwork->id)==0)
     work=detailArtwork;
@@ -197,14 +232,29 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
     c.rect(metadataX,y,contentWidth,1,rgb(0x344148));
     y+=25;
     c.text(metadataX,y,15,"作品解説",accent);
-    if(work->descriptionAi)c.text(1212,y,14,"AI生成の解説",accent,true);
-    const std::string_view description=work->descriptionJa[0]?work->descriptionJa:
+    const bool hasLongDescription=detailData&&detailData->descriptionLong[0];
+    if(hasLongDescription?detailData->descriptionLongAi:work->descriptionAi)c.text(1212,y,14,"AI生成の解説",accent,true);
+    const std::string_view description=hasLongDescription?detailData->descriptionLong:
+      work->descriptionJa[0]?work->descriptionJa:
       (work->description[0]?work->description:"提供元の作品解説はありません");
     y+=26;
-    const int lineLimit=std::max(1,(672-y)/24+1);
-    for(const auto& line:uitext::wrapPixels(description,contentWidth,18,lineLimit)){
-      print(metadataX,y,line,18,contentWidth,secondary);
-      y+=24;
+    const bool longText=hasLongDescription;
+    const int descriptionFont=longText?20:18;
+    const int descriptionLineHeight=longText?27:24;
+    const size_t pageLineLimit=static_cast<size_t>(std::max(1,(641-y)/descriptionLineHeight+1));
+    const auto breaks=descriptionBreaks(description,contentWidth,descriptionFont,pageLineLimit);
+    const size_t pageCount=breaks.size()-1;
+    if(descriptionPages)*descriptionPages=pageCount;
+    const size_t page=std::min(descriptionPage,pageCount-1);
+    const auto pageText=description.substr(breaks[page],breaks[page+1]-breaks[page]);
+    for(const auto& line:uitext::wrapPixels(pageText,contentWidth,descriptionFont,1000)){
+      print(metadataX,y,line,descriptionFont,contentWidth,secondary);
+      y+=descriptionLineHeight;
+    }
+    if(pageCount>1){
+      button(c,descriptionPrevButton,"解説 前へ",page>0?foreground:secondary,16);
+      button(c,descriptionNextButton,"解説 次へ",page+1<pageCount?foreground:secondary,16);
+      c.text(916,676,16,"解説 "+std::to_string(page+1)+" / "+std::to_string(pageCount),secondary,false,true);
     }
     navigation(c,index,data?data->count:0,foreground,secondary);
     if(notificationVisible)c.rect(0,796,1280,4,accent);
@@ -268,7 +318,12 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
     c.text(784,y,17,uitext::fitText(work->creationDate[0]?work->creationDate:"制作年不詳",436,17,13,0).value,secondary);y+=29;
     c.text(784,y,17,uitext::fitText(institution,436,17,13,0).value,secondary);y+=20;
     c.rect(784,y,436,1,rgb(0x344148));y+=28;
-    const auto lines=wrap(description[0]?description:"提供元に日本語解説はありません",42,8);
+    const std::string_view curatorDescription=description[0]?description:"提供元に日本語解説はありません";
+    // Use the full vertical space above the fixed attribution footer. The
+    // provider payload is bounded to 512 UTF-8 bytes, so this also leaves room
+    // for the longest supported Japanese descriptions without a page control.
+    const size_t descriptionLineLimit=static_cast<size_t>(std::max(1,(670-y)/28));
+    const auto lines=wrap(curatorDescription,42,descriptionLineLimit);
     for(const auto& line:lines){c.text(784,y,18,uitext::fitText(line,436,18,14,0).value,secondary);y+=28;}
     c.text(784,702,15,work->descriptionAi?"AI生成の解説":"提供元の作品情報",accent);
     c.text(48,creditBaseline,15,uitext::fitText(rights,690,15,12,0).value,secondary);

@@ -18,6 +18,17 @@ int main() {
   const std::string json((std::istreambuf_iterator<char>(input)), {});
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
+  Settings profiles=defaults;
+  profiles.smartRotation.profilesEnabled=true;profiles.smartRotation.profile=SmartProfile::Work;
+  profiles.smartRotation.untilEpoch=1798180000;profiles.journeyExtras=true;profiles.journeyElevation=true;
+  profiles.costBudgetUsd=200; profiles.rotation.back().enabled=true;
+  JsonDocument serviceDoc;encodeSettings(profiles,serviceDoc);
+  std::string serviceJson;serializeJson(serviceDoc,serviceJson);Settings loaded;
+  assert(decodeSettings(serviceJson.data(),serviceJson.size(),loaded));
+  assert(loaded.smartRotation.profile==SmartProfile::Work&&loaded.smartRotation.untilEpoch==1798180000);
+  assert(loaded.journeyExtras&&loaded.journeyElevation&&loaded.costBudgetUsd==200&&loaded.rotation.back().enabled);
+  serviceDoc["services"]["profile"]=255;serviceJson.clear();serializeJson(serviceDoc,serviceJson);
+  assert(!decodeSettings(serviceJson.data(),serviceJson.size(),loaded));
   Settings invalidRegion=defaults;
   invalidRegion.daily.transitFixedRegion[0]='1';
   invalidRegion.daily.transitFixedRegion[1]='3';
@@ -65,7 +76,7 @@ int main() {
   assert(restored.gallery.artworkIntervalSeconds==3600&&restored.gallery.providerMask==0xa5&&restored.gallery.translateJapanese&&restored.gallery.showClock);
   assert(restored.spaceWeatherAlerts.pollingEnabled&&restored.spaceWeatherAlerts.visualInterruptEnabled&&restored.spaceWeatherAlerts.nightPolling&&restored.spaceWeatherAlerts.soundEnabled);
   assert(restored.spaceWeatherAlerts.soundVolumePct==65&&restored.spaceWeatherAlerts.nightVolumePct==15);
-  assert(restored.rotation.size() == 23 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
+  assert(restored.rotation.size() == 24 && restored.rotation[9].id == SceneId::Cost && restored.rotation[9].enabled);
   assert(restored.rotation[12].id==SceneId::InternetHealth&&!restored.rotation[12].enabled&&restored.rotation[12].seconds==30);
   assert(restored.rotation[13].id==SceneId::Earth&&!restored.rotation[13].enabled);
   assert(restored.rotation[14].id==SceneId::AirQuality&&!restored.rotation[14].enabled);
@@ -78,6 +89,13 @@ int main() {
   assert(restored.rotation[21].id==SceneId::DayNight&&!restored.rotation[21].enabled);
   assert(restored.rotation[22].id==SceneId::Gallery&&!restored.rotation[22].enabled);
   JsonDocument preGalleryDoc;encodeSettings(defaults,preGalleryDoc);
+  preGalleryDoc["dailyRotationExtensions"].as<JsonArray>().remove(7);
+  preGalleryDoc["dailyRotationOrder"].as<JsonArray>().remove(23);
+  preGalleryDoc.remove("services");
+  std::string v213;serializeJson(preGalleryDoc,v213);Settings migratedV213;
+  assert(decodeSettings(v213.data(),v213.size(),migratedV213));
+  assert(!migratedV213.journeyExtras&&!migratedV213.journeyElevation&&!migratedV213.smartRotation.profilesEnabled);
+  assert(migratedV213.rotation.back().id==SceneId::MyInfra&&!migratedV213.rotation.back().enabled);
   preGalleryDoc["dailyRotationExtensions"].as<JsonArray>().remove(6);
   preGalleryDoc["dailyRotationOrder"].as<JsonArray>().remove(22);
   preGalleryDoc.remove("gallery");
@@ -86,9 +104,9 @@ int main() {
   assert(preGallerySettings.rotation[22].id==SceneId::Gallery&&!preGallerySettings.gallery.enabled);
   assert(encoded["rotation"].as<JsonArrayConst>().size() == 13);
   assert(encoded["rotationExtensions"].as<JsonArrayConst>().size() == 3);
-  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 7);
+  assert(encoded["dailyRotationExtensions"].as<JsonArrayConst>().size() == 8);
   assert(encoded["rotationOrder"].as<JsonArrayConst>().size() == 16);
-  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 23);
+  assert(encoded["dailyRotationOrder"].as<JsonArrayConst>().size() == 24);
   JsonDocument baseEncoded;encodeLegacySettings(defaults,baseEncoded);std::string baseJson;serializeJson(baseEncoded,baseJson);
   assert(baseJson.size()<=2048&&baseEncoded["rotation"].as<JsonArrayConst>().size()==13);
   assert(baseEncoded["rotationExtensions"].as<JsonArrayConst>().size()==3);
@@ -110,7 +128,7 @@ int main() {
   for(size_t oldCount:{size_t(10),size_t(11),size_t(12)}){
     JsonDocument old;assert(!deserializeJson(old,roundTrip));old.remove("rotationExtensions");old.remove("rotationOrder");old.remove("dailyRotationExtensions");old.remove("dailyRotationOrder");auto oldEntries=old["rotation"].as<JsonArray>();while(oldEntries.size()>oldCount)oldEntries.remove(oldEntries.size()-1);
     std::string oldJson;serializeJson(old,oldJson);Settings converted;assert(decodeSettings(oldJson.data(),oldJson.size(),converted));
-    assert(converted.rotation.size()==23&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
+    assert(converted.rotation.size()==24&&converted.rotation[12].id==SceneId::InternetHealth&&!converted.rotation[12].enabled);
     assert(converted.rotation[0].id==SceneId::Clock&&converted.rotation[0].enabled&&converted.rotation[0].seconds==60);
     assert(converted.rotation[9].id==SceneId::Cost&&converted.rotation[10].id==SceneId::Infra&&converted.rotation[11].id==SceneId::InfraWorld);
   }

@@ -55,7 +55,7 @@ int main() {
   assert(settings_navigation::rotationRowHeight(800)==50);
   assert(settings_navigation::rotationRowAt(120,800,false)==0&&settings_navigation::rotationRowAt(713,800,false)==11);
   assert(settings_navigation::rotationRowAt(620,800,true)==22&&settings_navigation::rotationRowAt(669,800,true)==22);
-  assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(670,800,true)==-1);
+  assert(settings_navigation::rotationRowAt(119,800,false)==-1&&settings_navigation::rotationRowAt(670,800,true)==23&&settings_navigation::rotationRowAt(720,800,true)==-1);
   for(int index=0;index<int(kRotationCount);++index){
     using namespace settings_navigation;
     const auto r=rotationActionRect(RotationAction::Toggle,index,800);
@@ -352,7 +352,7 @@ int main() {
   assert(retryDelayMs(true, 200, 0, failures, 300000, 0) == 300000 && failures == 0);
   // Accelerated 8-hour host exercise of the state machine, normal and sparse rotations.
   Controller longRun;
-  bool all[kRotationCount];
+  bool all[kSceneCount];
   std::fill(std::begin(all), std::end(all), true);
   unsigned changes = 0;
   for (uint32_t now = 0; now < 8u * 3600000u; now += 1000) {
