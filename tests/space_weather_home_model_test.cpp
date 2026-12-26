@@ -137,6 +137,17 @@ int main() {
            std::strstr(m.rows[3].status,"陽子実測"));
     assert(m.rows[4].state==ValueState::Stale&&!std::strcmp(m.rows[4].value,"4局")&&
            !std::strcmp(m.rows[4].source,"NICT WDC")&&m.rows[4].observedAt==now-12*3600); }
+  // An above-threshold X-ray sample keeps its previous radio level as it ages.
+  { scenedata::SpaceWeather d{};d.meta.available=true;d.meta.fetchedAt=now;d.xrayValid=true;
+    d.xrayAt=now-301;d.xrayFlux=1.2e-4f;std::strcpy(d.xrayClass,"X1.2");
+    Focus f{};const auto previous=run(d,nullptr,f);
+    assert(previous.rows[2].state==ValueState::Stale&&previous.rows[2].level==3&&
+           !std::strcmp(previous.rows[2].value,"R3相当")&&previous.rows[2].observedAt==d.xrayAt);
+    assert(previous.primary.state==ValueState::Unknown&&!f.valid);
+    spacealert::Snapshot s{};setup(s);event(s,"fixture-r2","radio",2,spacealert::Origin::Official);
+    const auto official=run(d,&s,f);
+    assert(official.rows[2].state==ValueState::Current&&official.rows[2].origin==Origin::Official&&
+           !std::strcmp(official.rows[2].value,"R2")); }
   // A station containing only null placeholders is not counted as an observation.
   { scenedata::SpaceWeather d{};d.meta.available=true;d.meta.fetchedAt=now;d.nict.valid=true;
     d.nict.sourceCount=1;std::strcpy(d.nict.sources[0].id,"nict_wdc_archive");

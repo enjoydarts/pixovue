@@ -440,10 +440,13 @@ inline void select(Model& model, const scenedata::SpaceWeather& space, const spa
           ? (space.kp.kind == scenedata::KpKind::Estimated ? "Kp推定値" : "Kp観測値")
           : (space.kp.kind == scenedata::KpKind::Estimated ? "前回推定" : "前回観測"));
     } else if (i == 2 && xrayKnown) {
+      const int radioLevel = detail::rLevel(space.xrayFlux);
       row.state = xrayFresh ? ValueState::Below : ValueState::Stale;
       row.origin = Origin::Observed;
+      row.level = static_cast<uint8_t>(radioLevel);
       row.observedAt = space.xrayAt;
-      detail::copy(row.value, sizeof(row.value), "閾値未満");
+      if (radioLevel > 0) std::snprintf(row.value, sizeof(row.value), "R%d相当", radioLevel);
+      else detail::copy(row.value, sizeof(row.value), "閾値未満");
       detail::copy(row.source,sizeof(row.source),"GOES");
       detail::copy(row.status,sizeof(row.status),xrayFresh ? "X線換算" : "前回換算");
     } else if (i == 3 && space.protonValid && detail::timestampUsable(space.protonObservedAt, now) &&

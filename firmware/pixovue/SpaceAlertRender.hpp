@@ -224,7 +224,7 @@ inline void domestic(Canvas& c, const controls::Palette& p, const NictPublicSnap
     home::label(c,672,591,350,dailyReport->label,16,p.ink);
     c.text(1030,591,15,"日報",home::info,true);
     c.text(672,626,15,std::string("発表 ")+localTime(dailyReport->issuedAt),p.muted);
-    c.text(955,626,15,std::string("受信 ")+localTime(dailyReport->receivedAt),p.muted,true);
+    c.text(1204,626,15,std::string("受信 ")+localTime(dailyReport->receivedAt),p.muted,true);
   } else if (nict && nict->reportCount) {
     for (size_t i = 0; i < nict->reportCount; ++i) {
       const auto& report = nict->reports[i];

@@ -2,6 +2,7 @@
 #include "DailyRender.hpp"
 #include "DisasterRender.hpp"
 #include "SmoothFont.hpp"
+#include <algorithm>
 #include <cassert>
 #include <array>
 #include <cstring>
@@ -13,7 +14,7 @@ using namespace pixovue;
 
 class RecordingCanvas final : public Canvas {
  public:
-  struct TextRecord { int x,y,size; Color color; std::string value; };
+  struct TextRecord { int x,y,size; Color color; std::string value; bool right; };
   std::vector<std::string> labels;
   std::vector<TextRecord> texts;
   std::vector<std::array<int,4>> rectangles;
@@ -32,8 +33,8 @@ class RecordingCanvas final : public Canvas {
   }
   void line(Point,Point,Color,int) override {++lineCount;}
   void circle(Point,int,Color) override {}
-  void text(int x,int y,int size,std::string_view value,Color color,bool,bool) override {
-    labels.emplace_back(value);texts.push_back({x,y,size,color,std::string(value)});
+  void text(int x,int y,int size,std::string_view value,Color color,bool right,bool) override {
+    labels.emplace_back(value);texts.push_back({x,y,size,color,std::string(value),right});
   }
   bool mapPng(int,int,int,int,const uint8_t*,size_t) override {++mapPngCalls;return mapPngSucceeds;}
   bool contains(std::string_view value) const {
@@ -296,6 +297,18 @@ int main() {
   RecordingCanvas dailyReportCanvas;space(dailyReportCanvas,dailyReportSpace,spaceUi,now,false,&spaceAlerts);
   assert(dailyReportCanvas.contains("宇宙天気情報")&&dailyReportCanvas.contains("日報")&&
          dailyReportCanvas.contains("発表 12/23")&&dailyReportCanvas.contains("受信 12/23"));
+  const auto reportTime = [&](std::string_view prefix) {
+    return std::find_if(dailyReportCanvas.texts.begin(),dailyReportCanvas.texts.end(),
+        [&](const auto& row){return std::string_view(row.value).substr(0,prefix.size())==prefix;});
+  };
+  const auto issued=reportTime("発表 "),received=reportTime("受信 ");
+  assert(issued!=dailyReportCanvas.texts.end()&&received!=dailyReportCanvas.texts.end());
+  assert(issued->y==received->y&&!issued->right&&received->right);
+  constexpr int reportCardLeft=652,reportCardWidth=572,reportCardInset=20;
+  const int reportCardMiddle=reportCardLeft+reportCardWidth/2;
+  assert(issued->x+home::advance(issued->value,issued->size)<=reportCardMiddle);
+  assert(received->x-home::advance(received->value,received->size)>=reportCardMiddle);
+  assert(received->x==reportCardLeft+reportCardWidth-reportCardInset);
   auto syntheticNictSpace=nictSpace;syntheticNictSpace.nict.synthetic=true;
   RecordingCanvas syntheticDomestic;space(syntheticDomestic,syntheticNictSpace,spaceUi,now,false,&spaceAlerts);
   assert(syntheticDomestic.contains("合成データ")&&syntheticDomestic.contains("2.54 MHz"));
