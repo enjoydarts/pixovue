@@ -21,7 +21,7 @@ test-cellular:
 test-pixovue: test-cellular
 	mkdir -p build/host
 	$(PYTHON) -m unittest discover -s tests -p 'test_d1001_wdt_*.py'
-	for test in timing crash lcd; do $(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ifirmware/platform/d1001 tests/d1001_$$test"_test.cpp" -o build/host/$$test && build/host/$$test || exit 1; done
+	for test in timing crash lcd orientation; do $(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ifirmware/platform/d1001 tests/d1001_$$test"_test.cpp" -o build/host/$$test && build/host/$$test || exit 1; done
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/eew_state_test.cpp -o build/host/eew-state
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/chime -Ifirmware/platform/d1001 tests/chime_delivery_test.cpp -o build/host/chime-delivery
 	build/host/chime-delivery
@@ -119,6 +119,10 @@ test-settings:
 	build/host/scene-data
 	build/host/daily-scene
 	build/host/scene-render
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/portrait_scenes_test.cpp -o build/host/portrait-scenes
+	build/host/portrait-scenes
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/portrait_disaster_test.cpp -o build/host/portrait-disaster
+	build/host/portrait-disaster
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/solar_terminator_test.cpp -o build/host/solar-terminator
 	build/host/solar-terminator
 

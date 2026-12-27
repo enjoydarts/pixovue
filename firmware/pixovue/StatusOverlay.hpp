@@ -21,11 +21,12 @@ struct StatusOverlayState {
   bool limited = false;
   bool cappedOffline = false;
   bool dataWarning = false;
+  bool settingsHeader = false;
 
   bool operator==(const StatusOverlayState& other) const {
     return batteryPercent == other.batteryPercent && charging == other.charging &&
            wifiConnected == other.wifiConnected && wifiBars == other.wifiBars && time == other.time &&
-           showTime == other.showTime && dim == other.dim && home == other.home && detail == other.detail &&
+           showTime == other.showTime && dim == other.dim && home == other.home && detail == other.detail && settingsHeader == other.settingsHeader &&
            lte == other.lte && limited == other.limited && cappedOffline == other.cappedOffline &&
            dataWarning == other.dataWarning;
   }
@@ -44,7 +45,9 @@ inline int wifiSignalBars(int rssi) {
   return 1;
 }
 
-inline StatusOverlayRect statusOverlayRect(int width, int height, bool home = false) {
+inline StatusOverlayRect statusOverlayRect(int width, int height, bool home = false, bool settingsHeader = false) {
+  if (width == 800 && height == 1280 && settingsHeader) return {470, 24, 294, 64};
+  if (width == 800 && height == 1280) return {394, 1216, 370, 52};
   if (home && width >= 394 && height >= 96) return {width - 394, 40, 330, 56};
   const int w = std::min(370, std::max(0, width));
   const int h = std::min(40, std::max(0, height));
@@ -53,10 +56,19 @@ inline StatusOverlayRect statusOverlayRect(int width, int height, bool home = fa
 
 inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int width, int height) {
   if (state.dim && !state.showTime) return;
-  const auto box = statusOverlayRect(width, height, state.home);
+  const auto box = statusOverlayRect(width, height, state.home, state.settingsHeader);
   const char* cellular = state.cappedOffline ? "受信停止" :
                          state.lte ? (state.limited ? "LTE 制限" : state.dataWarning ? "LTE 警告" : "LTE") : nullptr;
   const bool warn = state.cappedOffline || (state.lte && (state.limited || state.dataWarning));
+  if (state.settingsHeader && width < height) {
+    const auto fg = rgb(0xd6e1ec);
+    if (state.showTime) c.text(478,65,22,state.time.empty()?"--:--":state.time,fg);
+    c.text(614,65,19,cellular?cellular:state.wifiConnected?"Wi-Fi":"未接続",
+           warn ? rgb(0xf0cb91) : fg,false,true);
+    c.text(764,65,21,std::string(state.charging?"+ ":"")+
+        (state.batteryPercent<0?"--":std::to_string(std::clamp(state.batteryPercent,0,100)))+"%",fg,true);
+    return;
+  }
   if ((state.home || state.detail) && box.w >= 330) {
     const bool large = state.home;
     const auto fg = rgb(0xf3f5f6), muted = rgb(0x8095a7);

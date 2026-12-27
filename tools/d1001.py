@@ -286,6 +286,13 @@ def in_docker():
                "-e", "PIXOVUE_CELLULAR", "-e", "PIXOVUE_EC21J_DIAL_APPROVED", "-e", "PIXOVUE_EC21J_PROFILE_FINGERPRINT"]
     for host, container, mode in mounts:
         command.extend(["-v", f"{ROOT / host}:/project/{container}{mode}"])
+    # A linked worktree's .git file points to an absolute path. Keep both
+    # the common object store and its per-worktree index read-only.
+    if (ROOT / ".git").is_file():
+        common = subprocess.check_output(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, text=True
+        ).strip()
+        command.extend(["-v", f"{common}:{common}:ro"])
     command.extend([LOCK["docker_image"], "bash", "-c",
                     'python -m pip install "idf-component-manager==$1" && shift && python tools/d1001.py "$@"',
                     "pixovue-d1001", LOCK["idf_component_manager"], *sys.argv[1:]])

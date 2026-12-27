@@ -34,6 +34,9 @@ inline Color color8(quality::ColorF c) {
 }
 struct Canvas {
   virtual ~Canvas() = default;
+  // Default dimensions keep legacy host canvases and landscape fixtures intact.
+  virtual int width() const { return 1280; }
+  virtual int height() const { return 800; }
   virtual void fill(Color) = 0;
   virtual void rect(int, int, int, int, Color) = 0;
   virtual void line(Point, Point, Color, int) = 0;
@@ -334,7 +337,9 @@ enum class Tone { Sky, Green, Finance, Blue };
 inline constexpr Color ink{251,250,246}, muted{182,195,204}, normal{168,226,196},
                        caution{255,212,158}, issue{255,184,155}, info{165,218,254};
 
-inline void background(Canvas& c,Tone tone,bool dark=false,int width=1280,int height=800,bool detail=false) {
+inline void background(Canvas& c,Tone tone,bool dark=false,int width=0,int height=0,bool detail=false) {
+  if (!width) width=c.width();
+  if (!height) height=c.height();
   struct ThemeColors { unsigned top,mid,bottom,light; };
   constexpr ThemeColors colors[]={
     {0x1b354d,0x182d42,0x101e2e,0xa7b9c3},

@@ -244,7 +244,20 @@ inline void page(Canvas& c, const Snapshot& s, bool dark, int mode, Coverage cov
     alerts(c, p, s, coverage, mode == 3);
 }
 inline void page(Canvas& c, const Snapshot& s, bool dark, int mode = 2) { page(c, s, dark, mode, s.coverage); }
+inline constexpr home::Rect portraitClose{564,366,176,64};
 inline void interrupt(Canvas& c, const Event& e) {
+  if(c.width()<c.height()){
+    c.rect(24,120,752,338,rgb(0x17293a));
+    c.rect(24,120,6,338,home::info);
+    c.text(56,174,26,"宇宙天気速報（Pixovue）",home::info);
+    c.text(740,174,19,originLabel(e),home::muted,true);
+    paragraph(c,56,239,30,684,3,e.summaryJa,home::ink);
+    home::label(c,56,407,486,"補助情報・通信や測位への影響の可能性",21,home::muted);
+    const auto b=portraitClose;
+    c.rect(b.x,b.y,b.w,b.h,rgb(0x304659));
+    c.text(b.x+b.w/2,b.y+42,23,"閉じる",home::ink,false,true);
+    return;
+  }
   c.rect(100, 120, 1080, 142, rgb(0x17293a));
   c.rect(100, 120, 6, 142, home::info);
   c.text(132, 155, 20, "宇宙天気速報（Pixovue）", home::info);

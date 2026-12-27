@@ -184,7 +184,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       row(c,580,"位置情報秘匿","ON",640,1200,sub);
       panel(c,80,616,500,62,surface);
       c.text(104,657,28,"初期設定に戻す",home::caution);
-      home::label(c,640,657,560,state.status,25,sub);
+      home::label(c,640,700,560,state.status,19,sub);
     } else if (settingsPage_ == 2) {
       row(c,180,"描画品質",qualityName(draft_.renderQuality));
       row(c,270,"ディザリング",enabledText(draft_.dithering));

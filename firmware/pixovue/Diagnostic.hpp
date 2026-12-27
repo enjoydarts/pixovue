@@ -11,7 +11,58 @@ struct DiagnosticInfo {
   const char* version = "unknown";
   bool dithering = true;
 };
+inline void portraitStats(Canvas& c,const DiagnosticInfo& info){
+  c.rect(36,595,728,240,rgb(0x101418));
+  c.text(36,640,30,"描画 "+std::to_string(info.frameMicros)+" us",home::ink);
+  c.text(36,693,30,"転送 "+std::to_string(info.transferMicros)+" us",home::ink);
+  c.text(36,746,30,"更新 "+std::to_string(info.lastTransferBytes)+" B",home::ink);
+  c.text(36,799,30,"FPS "+number(info.fps,1)+" / frames "+std::to_string(info.frameCount),home::normal);
+}
+inline void portraitDiagnostic(Canvas& c,int page,const DiagnosticInfo& info){
+  const auto ink=home::ink, accent=home::normal;
+  c.fill(rgb(0x101418));
+  c.text(36,80,38,"描画品質診断",ink);
+  c.text(764,80,28,std::to_string(page+1)+" / 3",accent,true);
+  c.text(36,1230,24,"タップで次へ　長押しで閉じる",home::muted);
+  if(page==0){
+    const char* labels[]={"RGB565・8px帯","OKLab","OFF","Bayer 4×4","Bayer 8×8","Blue-noise-like"};
+    for(int i=0;i<6;++i){
+      GradientOptions option;
+      option.horizontal=true;option.legacy=i==0;option.simulate565=i!=1;
+      option.interpolation=int(quality::Interpolation::OKLab);
+      if(i>=2)option.dither=i==2?int(quality::Dither::Off):i==3?int(quality::Dither::Bayer4):
+                          i==4?int(quality::Dither::Bayer8):int(quality::Dither::BlueNoiseLike8);
+      const int y=176+i*161;
+      c.text(36,y,28,labels[i],ink);
+      c.gradientRect(36,y+18,728,88,{{0,colorF(rgb(0x05070c))},{1,colorF(rgb(i<2?0xffffff:0x2c4559))}},option);
+    }
+  }else if(page==1){
+    GradientOptions radial;radial.radial=true;
+    c.gradientRect(36,153,728,314,{{0,colorF(rgb(0xffd3a4))},{1,colorF(rgb(0x142d46))}},radial);
+    c.text(36,550,46,"日本語　時刻と天気",ink);
+    c.text(36,738,162,"07:24",ink);
+    c.text(36,832,45,"-14.5°  156.42",accent);
+    c.circle({143,998},90,accent);
+    c.circle({270,998},66,rgb(0xf5ce84));
+    c.line({42,1112},{364,914},ink,5);
+    for(int y=0;y<80;++y)for(int x=0;x<160;++x)c.rect(420+x,910+y,1,1,((x+y)&1)?ink:rgb(0x101418));
+    c.alphaRect(440,1020,188,86,accent,170);
+    c.alphaRect(524,1056,194,80,rgb(0xf99b80),130);
+  }else{
+    const std::string rows[]={"解像度　800 × 1280","描画・LCD出力　"+std::to_string(info.colorBits)+"bit",
+      "フレームバッファ　"+std::to_string(info.framebufferBytes)+" B",
+      "空き内部RAM　"+std::to_string(info.internalFree)+" B","空きPSRAM　"+std::to_string(info.psramFree)+" B",
+      "PSRAM最大連続　"+std::to_string(info.largest)+" B",std::string("モード　")+info.mode,
+      std::string("背景ディザー　")+(info.dithering?(info.colorBits==16?"ON":"RGB888・不要"):"OFF")};
+    for(int i=0;i<8;++i)c.text(36,163+56*i,29,rows[i],ink);
+    portraitStats(c,info);
+    c.text(36,888,26,std::string("アプリ版　")+(info.version?info.version:"unknown"),accent);
+    c.rect(36,930,728,150,rgb(0x1a2736));
+    c.text(36,1140,24,"30fps目標の部分更新ベンチマーク",home::muted);
+  }
+}
 inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
+  if(width<height)return portraitDiagnostic(c,page,info);
   const auto black = rgb(0x101418), white = home::ink, muted = home::muted, accent = home::normal;
   c.fill(black);
   c.rect(32,25,5,34,accent);

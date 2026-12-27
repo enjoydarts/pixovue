@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "D1001OrientationImu.hpp"
 #include "PlatformTypes.hpp"
 #include "LcdTransferState.hpp"
 #include "display.h"
@@ -28,7 +29,6 @@
 #include "esp_attr.h"
 #include "esp_wifi.h"
 #include "freertos/semphr.h"
-#include "generated/Layout.hpp"
 #include "touch.h"
 
 // The pinned Seeed BSP owns this I/O expander handle after bsp_power_init.
@@ -114,8 +114,9 @@ class DevicePlatform {
 #else
     sprite_.setColorDepth(lgfx::color_depth_t::rgb565_nonswapped);
 #endif
-    if (sprite_.createSprite(800, 1280) == nullptr) return false;
-    sprite_.setRotation(3);
+    if (sprite_.createSprite(pixovue::kPhysicalDisplayWidth, pixovue::kPhysicalDisplayHeight) == nullptr)
+      return false;
+    sprite_.setRotation(spriteRotation(orientation_));
     sprite_.fillScreen(TFT_BLACK);
     sprite_.setSwapBytes(false);
     if (esp_lcd_panel_disp_on_off(panel_, true) != ESP_OK) return false;
@@ -138,11 +139,42 @@ class DevicePlatform {
 #endif
   }
   static constexpr int bytesPerPixel() { return colorBits() / 8; }
-  static constexpr size_t framebufferBytes() { return size_t(800) * 1280 * bytesPerPixel(); }
+  static constexpr size_t framebufferBytes() {
+    return size_t(pixovue::kPhysicalDisplayWidth) * pixovue::kPhysicalDisplayHeight * bytesPerPixel();
+  }
   void* framebuffer() { return sprite_.getBuffer(); }
   const void* framebuffer() const { return sprite_.getBuffer(); }
-  static constexpr size_t pixelIndex(int x, int y) { return size_t(1279 - x) * 800 + y; }
+  pixovue::DisplayOrientation orientation() const { return orientation_; }
+  uint32_t orientationGeneration() const { return orientationGeneration_; }
+  int width() const { return transform().width(); }
+  int height() const { return transform().height(); }
+
+  bool setOrientation(pixovue::DisplayOrientation orientation) {
+    if (!pixovue::isFixedOrientation(orientation)) return false;
+    if (orientation_ == orientation) return true;
+    if (!canRender()) return false;
+    sprite_.setRotation(spriteRotation(orientation));
+    if (sprite_.width() != pixovue::orientationWidth(orientation) ||
+        sprite_.height() != pixovue::orientationHeight(orientation)) {
+      sprite_.setRotation(spriteRotation(orientation_));
+      return false;
+    }
+    orientation_ = orientation;
+    ++orientationGeneration_;
+    dirty_ = true;
+    fullRedrawPending_ = true;
+    previousPressed_ = false;
+    waitForTouchRelease_ = true;
+    lastX_ = lastY_ = -1;
+    return true;
+  }
+
+  void setOrientationMonitoring(bool enabled) { orientationImu_.setMonitoring(enabled); }
+  pixovue::OrientationSample orientationSample() const { return orientationImu_.latest(); }
+
+  size_t pixelIndex(int x, int y) const { return transform().pixelIndex({x, y}); }
   uint32_t readRgb(int x, int y) const {
+    if (!transform().containsLogical({x, y})) return 0;
     const size_t i = pixelIndex(x, y);
     if constexpr (colorBits() == 24) {
       const auto* b = static_cast<const uint8_t*>(framebuffer()) + i * 3;
@@ -154,6 +186,7 @@ class DevicePlatform {
     }
   }
   void writeRgb(int x, int y, uint32_t rgb) {
+    if (!transform().containsLogical({x, y})) return;
     const size_t i = pixelIndex(x, y);
     if constexpr (colorBits() == 24) {
       auto* b = static_cast<uint8_t*>(framebuffer()) + i * 3;
@@ -164,9 +197,10 @@ class DevicePlatform {
       static_cast<uint16_t*>(framebuffer())[i] = lgfx::color565(rgb >> 16, rgb >> 8, rgb);
   }
   void write565(int x, int y, uint16_t value) {
-    if constexpr (colorBits() == 16)
-      static_cast<uint16_t*>(framebuffer())[pixelIndex(x, y)] = value;
-    else {
+    if constexpr (colorBits() == 16) {
+      if (transform().containsLogical({x, y}))
+        static_cast<uint16_t*>(framebuffer())[pixelIndex(x, y)] = value;
+    } else {
       const uint32_t r = (value >> 11) & 31, g = (value >> 5) & 63, b = value & 31;
       writeRgb(x, y, ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2)));
     }
@@ -186,7 +220,9 @@ class DevicePlatform {
   uint32_t lcdTimeoutCount() const { return transferState_.timeoutCount(); }
   uint32_t lcdStaleCompletionCount() const { return transferState_.staleCompletionCount(); }
 
-  UpdateResult update(int x = 0, int y = 0, int w = 1280, int h = 800) {
+  UpdateResult update() { return update(0, 0, width(), height()); }
+
+  UpdateResult update(int x, int y, int w, int h) {
     lastUpdateOk_ = false;
     if (panel_ == nullptr || !framebuffer()) return UpdateResult::recovery_failed;
     consumeTransferCompletion();
@@ -199,33 +235,35 @@ class DevicePlatform {
       return UpdateResult::no_change;
     }
 
-    const int px = std::clamp(y, 0, 800), py = std::clamp(1280 - x - w, 0, 1280);
-    const int pw = std::clamp(h, 0, 800 - px), ph = std::clamp(w, 0, 1280 - py);
-    if (pw <= 0 || ph <= 0) {
-      dirty_ = false;
+    const auto region = transform().toPhysicalRect({x, y, w, h});
+    if (region.empty()) {
       lastUpdateOk_ = true;
       return UpdateResult::no_change;
     }
+    const bool isFullFrame = region.w == pixovue::kPhysicalDisplayWidth &&
+                             region.h == pixovue::kPhysicalDisplayHeight;
+    if (fullRedrawPending_ && !isFullFrame) return UpdateResult::in_flight;
     auto* source = static_cast<const uint8_t*>(framebuffer());
-    int sx = px, sy = py, sw = pw, sh = ph;
+    int sx = region.x, sy = region.y, sw = region.w, sh = region.h;
     bool renderBufferPinned = true;
-    if (px || py || pw != 800 || ph != 1280) {
+    if (!isFullFrame) {
       // Align rectangles to four physical pixels for DMA2D bursts.
-      sx = px & ~3;
-      sw = std::min(800, (px + pw + 3) & ~3) - sx;
+      const auto aligned = pixovue::alignDisplayTransferRect(region);
+      sx = aligned.x;
+      sw = aligned.w;
       const size_t size = size_t(sw) * sh * bytesPerPixel();
       if (ensurePartialCapacity(size)) {
         for (int row = 0; row < sh; ++row)
           memcpy(partial_ + size_t(row) * sw * bytesPerPixel(),
-                 source + (size_t(sy + row) * 800 + sx) * bytesPerPixel(), size_t(sw) * bytesPerPixel());
+                 source + (size_t(sy + row) * pixovue::kPhysicalDisplayWidth + sx) * bytesPerPixel(), size_t(sw) * bytesPerPixel());
         source = partial_;
         renderBufferPinned = false;
       } else {
         // Fall back to a whole-frame zero-copy submit; the sprite stays owned
         // by DMA until the callback, so rendering is gated by canRender().
         sx = sy = 0;
-        sw = 800;
-        sh = 1280;
+        sw = pixovue::kPhysicalDisplayWidth;
+        sh = pixovue::kPhysicalDisplayHeight;
       }
     }
     const size_t bytes = size_t(sw) * sh * bytesPerPixel();
@@ -245,6 +283,7 @@ class DevicePlatform {
       return UpdateResult::submit_error;
     }
 
+    if (fullRedrawPending_) orientationFrameGeneration_ = generation;
     dirty_ = false;
     xSemaphoreTake(transferDone_, pdMS_TO_TICKS(kTransferTimeoutMs));
     consumeTransferCompletion();
@@ -263,10 +302,22 @@ class DevicePlatform {
 
   TouchSample touch() {
     TouchSample sample{};
-    if (!touch_ || esp_lcd_touch_read_data(touch_) != ESP_OK) return sample;
+    touchCancelled_ = false;
+    if (!touch_) return sample;
+
     esp_lcd_touch_point_data_t points[5]{};
     uint8_t count = 0;
-    if (esp_lcd_touch_get_data(touch_, points, &count, 5) != ESP_OK) return sample;
+    if (esp_lcd_touch_read_data(touch_) != ESP_OK ||
+        esp_lcd_touch_get_data(touch_, points, &count, 5) != ESP_OK) {
+      cancelTouch();
+      touchActive_ = false;
+      return sample;
+    }
+    touchActive_ = count != 0;
+    if (fullRedrawPending_ || waitForTouchRelease_) {
+      waitForTouchRelease_ = touchActive_;
+      return sample;
+    }
     if (count == 0) {
       sample.released = previousPressed_;
       sample.x = lastX_;
@@ -274,12 +325,27 @@ class DevicePlatform {
       previousPressed_ = false;
       return sample;
     }
-    sample.rawX = points[0].x;
-    sample.rawY = points[0].y;
-    const auto point = tab5::landscapeFromPortrait(sample.rawX, sample.rawY, 800, 1280);
-    sample.x = point.x;
-    sample.y = point.y;
-    if(count>=2){const auto second=tab5::landscapeFromPortrait(points[1].x,points[1].y,800,1280);sample.x2=second.x;sample.y2=second.y;}
+
+    // esp_lcd_touch_get_data has already applied the BSP mirror flags.
+    const auto mapping = transform();
+    const pixovue::DisplayPoint raw{points[0].x, points[0].y};
+    if (!mapping.containsPhysical(raw)) {
+      cancelTouch();
+      return sample;
+    }
+    const auto first = mapping.toLogical(raw);
+    sample.rawX = raw.x;
+    sample.rawY = raw.y;
+    sample.x = first.x;
+    sample.y = first.y;
+    if (count >= 2) {
+      const pixovue::DisplayPoint rawSecond{points[1].x, points[1].y};
+      if (mapping.containsPhysical(rawSecond)) {
+        const auto second = mapping.toLogical(rawSecond);
+        sample.x2 = second.x;
+        sample.y2 = second.y;
+      }
+    }
     sample.count = count;
     sample.pressed = true;
     lastX_ = sample.x;
@@ -289,6 +355,8 @@ class DevicePlatform {
   }
 
   bool touchEnabled() const { return touch_ != nullptr; }
+  bool touchActive() const { return touchActive_; }
+  bool touchCancelled() const { return touchCancelled_; }
   BatteryState battery() const {
     int millivolts = 0;
     int percent = -1;
@@ -329,6 +397,14 @@ class DevicePlatform {
   lgfx::LGFX_Sprite sprite_;
   esp_lcd_panel_handle_t panel_ = nullptr;
   esp_lcd_touch_handle_t touch_ = nullptr;
+  pixovue::DisplayOrientation orientation_ = pixovue::DisplayOrientation::Landscape0;
+  d1001::OrientationImu orientationImu_;
+  uint32_t orientationGeneration_ = 0;
+  uint32_t orientationFrameGeneration_ = 0;
+  bool fullRedrawPending_ = false;
+  bool waitForTouchRelease_ = false;
+  bool touchActive_ = false;
+  bool touchCancelled_ = false;
   bool previousPressed_ = false;
   int lastX_ = -1;
   int lastY_ = -1;
@@ -348,6 +424,18 @@ class DevicePlatform {
   static constexpr uint32_t kTransferTimeoutMs = 1000;
   static constexpr uint32_t kTransferTimeoutUs = kTransferTimeoutMs * 1000;
   static_assert(std::atomic<uint32_t>::is_always_lock_free, "LCD ISR counters must be lock-free");
+
+  constexpr pixovue::DisplayTransform transform() const { return pixovue::DisplayTransform(orientation_); }
+
+  static constexpr uint8_t spriteRotation(pixovue::DisplayOrientation orientation) {
+    return pixovue::d1001SpriteRotation(orientation);
+  }
+
+  void cancelTouch() {
+    touchCancelled_ = previousPressed_;
+    waitForTouchRelease_ |= previousPressed_ || touchActive_;
+    previousPressed_ = false;
+  }
 
   bool ensurePartialCapacity(size_t bytes) {
     if (bytes <= partialCapacity_ && partial_) return true;
@@ -377,7 +465,12 @@ class DevicePlatform {
         return;
       }
       const auto completedAt = callbackAtUs_.load(std::memory_order_relaxed);
-      transferState_.complete(transferState_.activeGeneration(), completedAt);
+      const auto generation = transferState_.activeGeneration();
+      transferState_.complete(generation, completedAt);
+      if (generation == orientationFrameGeneration_) {
+        fullRedrawPending_ = false;
+        orientationFrameGeneration_ = 0;
+      }
       transferMicros_ = transferState_.elapsedUs();
       transferBytes_ = transferState_.completedBytes();
       lastUpdateOk_ = true;

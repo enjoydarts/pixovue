@@ -168,7 +168,7 @@ bool serial(Runtime& runtime, Port& port, const char* line, bool settingsOpen,
 }
 
 inline void drawLink(Runtime& runtime, Canvas& canvas, int page, const Config& draft,
-                     const Config& saved, bool showCoordinates) {
+                     const Config& saved, bool showCoordinates, bool portrait = false) {
   ui::CommunicationView comm{};
   ui::LocationView location{};
 #if PIXOVUE_CELLULAR
@@ -229,14 +229,14 @@ inline void drawLink(Runtime& runtime, Canvas& canvas, int page, const Config& d
   (void)showCoordinates;
   comm.dialLocked = saved.mode != LinkMode::WifiOnly;
 #endif
-  if (page == settings_navigation::kCommunicationPage) ui::drawCommunication(canvas, draft, comm);
-  else if (page == settings_navigation::kLocationPage) ui::drawLocation(canvas, draft, location);
+  if (page == settings_navigation::kCommunicationPage) ui::drawCommunication(canvas, draft, comm, portrait);
+  else if (page == settings_navigation::kLocationPage) ui::drawLocation(canvas, draft, location, portrait);
 }
 
 inline const char* editLink(Runtime& runtime, int page, int x, int y, Config& draft, const Config& saved,
-                            bool& showCoordinates) {
+                            bool& showCoordinates, bool portrait = false) {
 #if PIXOVUE_CELLULAR
-  switch (ui::edit(page, x, y, draft)) {
+  switch (ui::edit(page, x, y, draft, portrait)) {
     case ui::Action::None:
     case ui::Action::Changed: return "";
     case ui::Action::PauseLte: return runtime.request(Action::Pause) ? "LTE 停止要求" : "停止を再試行";
@@ -263,6 +263,7 @@ inline const char* editLink(Runtime& runtime, int page, int x, int y, Config& dr
   (void)y;
   (void)draft;
   (void)saved;
+  (void)portrait;
   showCoordinates = false;
   return "利用不可";
 #endif

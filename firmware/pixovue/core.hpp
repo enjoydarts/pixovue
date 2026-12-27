@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "CellularSettings.hpp"
+#include "DisplayOrientation.hpp"
 #include "Quality.hpp"
 
 namespace pixovue {
@@ -332,6 +333,7 @@ struct DailyMonitorSettings {
 };
 struct Settings {
   uint16_t schemaVersion = 1;
+  DisplayOrientation displayOrientation = DisplayOrientation::Auto;
   Theme theme = Theme::Auto;
   Motion motion = Motion::Gentle;
   quality::RenderQuality renderQuality = quality::RenderQuality::Auto;

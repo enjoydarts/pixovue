@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DisplayOrientation.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,15 +30,33 @@ inline bool validRegion(int width, int height, int bytesPerPixel, int x, int y,
 
 }  // namespace framebuffer_region_detail
 
-// The framebuffer stores each logical x column as a contiguous physical row.
+// Convert to the native row-copy convention below. At 0 degrees these
+// helpers also support the small, generic framebuffers used by host tests.
+inline bool nativeRegion(DisplayOrientation orientation, int& width, int& height,
+                         int& x, int& y, int& w, int& h) {
+  if (orientation == DisplayOrientation::Landscape0) return true;
+  const DisplayTransform transform(orientation);
+  if (!isFixedOrientation(orientation) || width != transform.width() || height != transform.height())
+    return false;
+  const auto box = transform.toPhysicalRect({x,y,w,h});
+  width = kPhysicalDisplayHeight;
+  height = kPhysicalDisplayWidth;
+  x = width - box.y - box.h;
+  y = box.x;
+  w = box.h;
+  h = box.w;
+  return true;
+}
 inline bool captureFramebufferRegion(const std::uint8_t* framebuffer, int width,
                                      int height, int bytesPerPixel, int x, int y,
                                      int w, int h, std::uint8_t* saved,
-                                     std::size_t capacity) {
+                                     std::size_t capacity,
+                                     DisplayOrientation orientation = DisplayOrientation::Landscape0) {
   std::size_t required = 0;
   if (!framebuffer || !saved ||
       !framebuffer_region_detail::validRegion(width, height, bytesPerPixel, x, y,
-                                               w, h, capacity, required)) {
+                                               w, h, capacity, required) ||
+      !nativeRegion(orientation, width, height, x, y, w, h)) {
     return false;
   }
 
@@ -56,11 +75,13 @@ inline bool captureFramebufferRegion(const std::uint8_t* framebuffer, int width,
 inline bool restoreFramebufferRegion(std::uint8_t* framebuffer, int width,
                                      int height, int bytesPerPixel, int x, int y,
                                      int w, int h, const std::uint8_t* saved,
-                                     std::size_t capacity) {
+                                     std::size_t capacity,
+                                     DisplayOrientation orientation = DisplayOrientation::Landscape0) {
   std::size_t required = 0;
   if (!framebuffer || !saved ||
       !framebuffer_region_detail::validRegion(width, height, bytesPerPixel, x, y,
-                                               w, h, capacity, required)) {
+                                               w, h, capacity, required) ||
+      !nativeRegion(orientation, width, height, x, y, w, h)) {
     return false;
   }
 
@@ -78,10 +99,11 @@ inline bool restoreFramebufferRegion(std::uint8_t* framebuffer, int width,
 
 inline bool copyFramebufferRegion(std::uint8_t* target, const std::uint8_t* source,
                                   int width, int height, int bytesPerPixel,
-                                  int x, int y, int w, int h) {
+                                  int x, int y, int w, int h,
+                                  DisplayOrientation orientation = DisplayOrientation::Landscape0) {
   std::size_t required=0;
   if(!target||!source||!framebuffer_region_detail::validRegion(width,height,bytesPerPixel,
-      x,y,w,h,std::numeric_limits<std::size_t>::max(),required))return false;
+      x,y,w,h,std::numeric_limits<std::size_t>::max(),required) || !nativeRegion(orientation,width,height,x,y,w,h))return false;
   const auto stride=static_cast<std::size_t>(height)*bytesPerPixel;
   const auto rowBytes=required/static_cast<std::size_t>(w);
   auto offset=static_cast<std::size_t>(width-x-w)*stride+static_cast<std::size_t>(y)*bytesPerPixel;

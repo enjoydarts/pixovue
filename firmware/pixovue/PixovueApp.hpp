@@ -70,6 +70,9 @@
 #include "ResetDiagnostics.hpp"
 #include "CellularRuntime.hpp"
 #include "CellularControls.hpp"
+#include "PortraitSettings.hpp"
+#include "PortraitDisaster.hpp"
+#include "PortraitScenes.hpp"
 
 namespace pixovue {
 inline std::string clockText(time_t epoch) {
@@ -129,6 +132,76 @@ class App {
   miruba::DevicePlatform platform_;
   miruba::ConfigStore configStore_;
   SettingsStore settingsStore_;
+  OrientationFilter orientationFilter_;
+  display_orientation_controls::Preview orientationPreview_;
+  DisplayOrientation restoreOrientation_ = DisplayOrientation::Auto;
+  DisplayOrientation priorOrientation_ = DisplayOrientation::Auto;
+  bool orientationSensorAvailable_ = false, previewAuto_ = false;
+  bool portraitDisplay() const { return isPortrait(platform_.orientation()); }
+
+  void invalidateGesture() {
+    touchDown_ = mapGesture_ = clockTapCandidate_ = false;
+    touchCancelled_ = true;
+    pinchDistance_ = 0;
+    touchTravel_ = 0;
+    targetsAtDown_.fill(-1);
+  }
+  void revertOrientation() {
+    if (!orientationPreview_.revert(draft_.displayOrientation, settings_.displayOrientation)) return;
+    previewAuto_ = false;
+    restoreOrientation_ = orientationPreview_.previousEffective();
+    orientationFilter_.resetCandidate();
+    dirty_ = true;
+  }
+
+  // UI task only. Never advance scene timers, reconfigure links or synthesize
+  // a user interaction when the device moves.
+  void serviceOrientation(uint32_t now) {
+    namespace controls = display_orientation_controls;
+    const bool previewPage = settingsOpen_ && settingsPage_ == controls::kPage;
+    if (orientationPreview_.active() && (!previewPage || !orientationPreview_.secondsLeft(now))) {
+      revertOrientation();
+      if (previewPage) editNotice_ = "向きを元に戻しました";
+    }
+    const auto mode = orientationPreview_.active() ? draft_.displayOrientation : settings_.displayOrientation;
+    const bool automatic = mode == DisplayOrientation::Auto;
+    platform_.setOrientationMonitoring(automatic || previewPage);
+    const auto sample = platform_.orientationSample();
+    if (previewPage && orientationSensorAvailable_ != sample.available) dirty_ = true;
+    orientationSensorAvailable_ = sample.available;
+    const bool busy = touchDown_ || platform_.touchActive() || mapGesture_ || eewDetail_ ||
+        otaBusy_.load() || otaInstallScreen_.load();
+    const bool hold = busy || (settingsOpen_ && (!previewPage || !previewAuto_)) ||
+        wifiUi_.page != miruba::WifiSettings::Page::Closed ||
+        (disasterDetail_ && disasterTab_==3 && displayedLiveTsunami_ &&
+         displayedLiveTsunami_->major && !displayedLiveTsunami_->canceled);
+    orientationFilter_.sample(sample,platform_.orientation(),!automatic || hold);
+    const bool restoring = isFixedOrientation(restoreOrientation_);
+    const auto target = restoring ? restoreOrientation_ : automatic ? orientationFilter_.pending() : mode;
+    if (!isFixedOrientation(target) || (busy && !restoring)) return;
+    if (target == platform_.orientation()) {
+      restoreOrientation_ = DisplayOrientation::Auto;
+      return;
+    }
+    if (!canDraw(now)) return;
+    const auto previous = platform_.orientation();
+    if (!platform_.setOrientation(target)) {
+      revertOrientation();
+      editNotice_ = "画面の向きを変更できません";
+      return;
+    }
+    if (!restoring) priorOrientation_ = previous;
+    restoreOrientation_ = DisplayOrientation::Auto;
+    orientationFilter_.commit(now);
+    invalidateGesture();
+    benchmarkPosition_ = 0;
+    wifiUi_.setScreen({int16_t(platform_.width()),int16_t(platform_.height())},false);
+    renderResources_.invalidateClock();
+    renderResources_.invalidateStatus();
+    renderResources_.gradientKey = 0;
+    renderResources_.mapValid = deviceStatusDrawn_ = spaceHomeCanPatch_ = false;
+    dirty_ = true;
+  }
   cellular::Runtime links_;
   bool showLocalFix_=false;
   uint32_t linkUiAt_=0;
@@ -183,6 +256,7 @@ class App {
   uint32_t galleryLibraryRevision_=0,galleryLibraryRetryAt_=0;
   bool galleryLibraryDirty_=false;
   size_t galleryIndex_ = 0;
+  gallery::ReadingPosition galleryReading_{};
   size_t galleryDescriptionPage_=0,galleryDescriptionPages_=1; // UI task only
   bool galleryDetailOpen_=false,galleryDetailLoaded_=false,galleryBrowsingHistory_=false;
   bool galleryBrowseEmpty_=false;
@@ -2734,8 +2808,23 @@ class App {
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
     takeMutex(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
     if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
-    giveMutex(lock_);if(!snap){home::background(c,home::Tone::Blue);home::label(c,184,64,650,"稼働情報を待っています",32,home::ink);return;}
+    giveMutex(lock_);if(!snap){
+      home::background(c,home::Tone::Blue);
+      if(portraitDisplay())portrait::title(c,"稼働情報を待っています",{},true);
+      else home::label(c,184,64,650,"稼働情報を待っています",32,home::ink);
+      return;
+    }
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
+    if(portraitDisplay()){
+      if(view==infra::View::Services)portrait::renderInfraServices(c,*snap,infraOffset_,logos,sizes,stale);
+      else if(view==infra::View::Aws)portrait::renderInfraAws(c,*snap,stale,infraAwsOffset_);
+      else if(view==infra::View::Detail){
+        if(detailReady)portrait::renderInfraDetail(c,*detail);
+        else portrait::renderInfraDetailPending(c,detailFailed);
+      }else portrait::renderInfraWorld(c,*snap,country,stale,infraWorldOffset_);
+      if(notice[0]&&view==infra::View::Services)home::label(c,36,1053,728,notice,20,home::caution);
+      return;
+    }
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
     else if(view==infra::View::Detail){if(detailReady)infra::renderDetail(c,*detail,c.width(),c.height());else infra::renderDetailPending(c,c.width(),c.height(),detailFailed);}
@@ -3838,6 +3927,9 @@ class App {
         if (decodeSettings(serialLine_ + 9, serialSize_ - 9, candidate) && settingsStore_.save(candidate)) {
           settings_ = candidate;
           draft_ = candidate;
+          orientationPreview_.confirm();
+          restoreOrientation_ = DisplayOrientation::Auto;
+          orientationFilter_.resetCandidate();
           configureLinks();
           controller_.apply(settings_);
           refreshSceneSettings();
@@ -4425,25 +4517,32 @@ class App {
   uint8_t lcdResult_ = 0;
   uint32_t lcdRetryAt_ = 0;
   bool canDraw(uint32_t now) {
-#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
     if ((lcdRetryAt_ && int32_t(now-lcdRetryAt_)<0) || !platform_.canRender()) return false;
     lcdRetryAt_ = 0;
-#else
-    (void)now;
-#endif
     return true;
   }
-  bool submitFrame(int x=0,int y=0,int width=1280,int height=800) {
+  bool submitFrame() { return submitFrame(0,0,platform_.width(),platform_.height()); }
+  bool submitFrame(int x,int y,int width,int height) {
 #if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
-    const bool full = width == 1280 && height == 800;
+    const bool full = !x && !y && width == platform_.width() && height == platform_.height();
     wdt::stage(resetdiag::TaskId::lcd,52,full?1:2);
     const auto start=wdt::now();
-    const auto result=platform_.update(x,y,width,height);
+#endif
+    lcdResult_=uint8_t(platform_.update(x,y,width,height));
+#if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
     wdt::finish(full?wdt::Full:wdt::Partial,start);
     wdt::submits=platform_.lcdSubmitCount(); wdt::completed=platform_.lcdCompleteCount();
-    lcdResult_=uint8_t(result);
     wdt::stage(resetdiag::TaskId::lcd,53,lcdResult_);
+#endif
     if (!platform_.lastUpdateOk()) {
+      // A rejected/timed-out first scanout must not leave the input transform
+      // on an unseen orientation. Restore only after canRender releases DMA.
+      if (isFixedOrientation(priorOrientation_)) {
+        revertOrientation();
+        restoreOrientation_=priorOrientation_;
+        priorOrientation_=DisplayOrientation::Auto;
+        editNotice_="画面転送に失敗しました。元の向きに戻します";
+      }
       dirty_=true;
       galleryVisible_=false;
       deviceStatusDrawn_=false;
@@ -4454,11 +4553,11 @@ class App {
       lcdRetryAt_=millis()+500;
       return false;
     }
-#else
-    if(width==1280 && height==800) platform_.update();
-    else platform_.update(x,y,width,height);
-#endif
+    priorOrientation_=DisplayOrientation::Auto;
     return true;
+  }
+  home::Rect otaCancelButton() const {
+    return portraitDisplay() ? portrait_settings::kOtaStop : home::Rect{450,572,380,68};
   }
   void drawOtaInstallScreen(uint32_t now) {
     if (!canDraw(now)) return;
@@ -4476,6 +4575,17 @@ class App {
     const auto bg = rgb(0x14253a), ink = home::ink, sub = home::muted, accent = home::normal;
     DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering,
                          controller_.scene(), false);
+    if(portraitDisplay()){
+      if(first){
+        renderResources_.invalidateClock();
+        renderResources_.invalidateStatus();
+        deviceStatusDrawn_=false;
+      }
+      const auto b=portrait_settings::kOtaProgress;
+      portrait_settings::drawOtaInstall(canvas,offer.version,otaStageText(progress.stage),percent,
+                                        progress.stage==ota::Stage::Downloading,first);
+      if(!(first?submitFrame():submitFrame(b.x,b.y,b.w,b.h)))return;
+    } else {
     if (first) {
       renderResources_.invalidateClock();
       renderResources_.invalidateStatus();
@@ -4495,6 +4605,7 @@ class App {
       canvas.text(640, 620, 30, "更新を中止", ink, false, true);
     }
     if (!(first ? submitFrame() : submitFrame(100,300,1080,350))) return;
+    }
     renderedView_ = "ota";
     otaScreenDrawn_ = true;
     otaScreenReady_ = true;
@@ -4524,7 +4635,8 @@ class App {
         view.candidates[view.candidateCount++]=settings_style::settingsSceneLabel(e.id);
     }
     home::background(c,home::Tone::Green,draft_.theme==Theme::Dark||(draft_.theme==Theme::Auto&&controller_.scheduledNight()));
-    v2::rotation(c,view);
+    if (portraitDisplay()) portrait_settings::profile(c,view);
+    else v2::rotation(c,view);
   }
   void editProfile(int x,int y){
     auto& cfg=draft_.smartRotation;
@@ -4553,9 +4665,16 @@ class App {
   }
   void drawSettings(DisplayCanvas& c) {
     if(settingsPage_==8&&profileOpen_){drawProfile(c);return;}
-    settings_style::header(c,settingsPage_);
+    const bool portrait = portraitDisplay();
+    if (settingsPage_ == display_orientation_controls::kPage) {
+      display_orientation_controls::draw(c,portrait,draft_.displayOrientation,platform_.orientation(),
+          orientationSensorAvailable_,orientationPreview_,millis(),editNotice_);
+      return;
+    }
+    if(portrait)portrait_settings::header(c,settingsPage_);
+    else settings_style::header(c,settingsPage_);
     if (settingsPage_==settings_navigation::kCommunicationPage || settingsPage_==settings_navigation::kLocationPage) {
-      cellular::drawLink(links_,c,settingsPage_,draft_.cellular,settings_.cellular,showLocalFix_);
+      cellular::drawLink(links_,c,settingsPage_,draft_.cellular,settings_.cellular,showLocalFix_,portrait);
     } else if (settingsPage_ == 7) {
       ota::Offer offered{};
       ota::Progress progress{};
@@ -4569,7 +4688,7 @@ class App {
       giveMutex(lock_);
       const esp_app_desc_t* running = esp_app_get_description();
       if(!ota::previousSlotVersion(otaPreviousVersion_))otaPreviousVersion_[0]=0;
-      settings_style::updatePage(c,{running?running->version:"unknown",int(platform_.colorBits()),
+      (portrait ? portrait_settings::updatePage : settings_style::updatePage)(c,{running?running->version:"unknown",int(platform_.colorBits()),
         {offered.version,offered.profile,offered.size},otaBusy_.load()||otaAction_.load()!=OtaAction::None,
         offerValid,otaStageText(progress.stage),otaStatusText(status),progress.received,progress.total,
         otaBusy_.load()&&progress.stage==ota::Stage::Downloading,otaPreviousVersion_,otaConfirmOpen_,otaRollbackConfirmOpen_});
@@ -4578,16 +4697,69 @@ class App {
       takeMutex(lock_,portMAX_DELAY);
       const std::string status=shared_.status;
       giveMutex(lock_);
-      settings_style::content(c,settingsPage_,draft_,available_,{
+      (portrait ? portrait_settings::content : settings_style::content)(c,settingsPage_,draft_,available_,{
         chimeFailed_,bool(customWarningSamples_.load()),bool(eewEnabled_),bool(eewConnected_),
         int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight(),bool(eewGap_.load()),eewReasonCode_==2});
     }
-    settings_style::footer(c,settingsPage_,editNotice_);
+    if (settingsPage_ == 1) display_orientation_controls::drawEntry(c,portrait,draft_.displayOrientation);
+    if (portrait) portrait_settings::footer(c,settingsPage_,editNotice_);
+    else settings_style::footer(c,settingsPage_,editNotice_);
   }
   void changeSettings(int x, int y, uint32_t now) {
     editAt_ = now;
     dirty_ = true;
     editNotice_ = "";
+    namespace controls = display_orientation_controls;
+    const bool portrait = portraitDisplay();
+    if (settingsPage_ == 1 && controls::entryRect(portrait).contains(x,y)) {
+      previewAuto_ = false;
+      settingsPage_ = controls::kPage;
+      return;
+    }
+    if (settingsPage_ == controls::kPage) {
+      if (orientationPreview_.active() && !orientationPreview_.secondsLeft(now)) {
+        revertOrientation();
+        editNotice_ = "向きを元に戻しました";
+        return;
+      }
+      using Action = controls::Action;
+      const auto action = controls::actionAt(portrait,x,y);
+      if (action == Action::None) return;
+      if (action == Action::Revert || action == Action::Back) {
+        revertOrientation();
+        if (action == Action::Back) settingsPage_ = 1;
+      } else if (action == Action::Save) {
+        // Persist only this preview. Keep other unsaved edits in the draft.
+        takeMutex(lock_,portMAX_DELAY);
+        auto saved = settings_;
+        giveMutex(lock_);
+        saved.displayOrientation = draft_.displayOrientation;
+        if (settingsStore_.save(saved)) {
+          takeMutex(lock_,portMAX_DELAY);
+          settings_.displayOrientation = saved.displayOrientation;
+          giveMutex(lock_);
+          orientationPreview_.confirm();
+          editNotice_ = "画面の向きを保存しました";
+        } else editNotice_ = "保存できません";
+      } else {
+        const auto requested = action == Action::FixCurrent && draft_.displayOrientation != DisplayOrientation::Auto
+            ? DisplayOrientation::Auto : controls::selection(action,platform_.orientation());
+        previewAuto_ = requested == DisplayOrientation::Auto;
+        if (orientationPreview_.select(draft_.displayOrientation,settings_.displayOrientation,
+                                       requested,platform_.orientation(),now)) {
+          restoreOrientation_ = previewAuto_ && !orientationPreview_.active() ?
+              orientationPreview_.previousEffective() : DisplayOrientation::Auto;
+          orientationFilter_.resetCandidate();
+        }
+      }
+      return;
+    }
+    if (portrait) {
+      const auto point = settingsPage_ == 8 && profileOpen_ ? portrait_settings::profileTouch(x,y) :
+          portrait_settings::mapTouch(settingsPage_,x,y,draft_,otaConfirmOpen_||otaRollbackConfirmOpen_);
+      if (point.x < 0) return;
+      x=point.x; y=point.y;
+    }
     if(settingsPage_==8&&profileOpen_){editProfile(x,y);return;}
     // Consume the entire modal layer, including touches over the settings footer.
     if (settingsPage_==7 && (otaConfirmOpen_ || otaRollbackConfirmOpen_)) {
@@ -4598,7 +4770,7 @@ class App {
       if(execute)queueOtaAction(rollback?OtaAction::Rollback:OtaAction::Install);
       return;
     }
-    const int footerAction=settings_navigation::footerActionAt(x,y,platform_.display().height());
+    const int footerAction=settings_navigation::footerActionAt(x,y,800);
     if (footerAction>=0) {
       showLocalFix_=false;
       if (footerAction==0) {
@@ -4618,6 +4790,11 @@ class App {
       else if(footerAction==4&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,1);
       return;
     }
+    if(portrait && (settingsPage_==settings_navigation::kCommunicationPage ||
+                    settingsPage_==settings_navigation::kLocationPage)) {
+      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_,true);
+      return;
+    }
     if(y<110||y>=720||x<56||x>=1224)return;
     if(settingsPage_==settings_navigation::kMenuPage){
       const int item=settings_navigation::menuItemAt(x,y);
@@ -4625,11 +4802,11 @@ class App {
       return;
     }
     if(settingsPage_==settings_navigation::kCommunicationPage || settingsPage_==settings_navigation::kLocationPage) {
-      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_);
+      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_,portrait);
       return;
     }
     if(settingsPage_==0||settingsPage_==11){
-      const auto hit=settings_navigation::rotationActionAt(x,y,platform_.display().height(),settingsPage_==11);
+      const auto hit=settings_navigation::rotationActionAt(x,y,800,settingsPage_==11);
       if(hit.row<0||hit.action==settings_navigation::RotationAction::None)return;
       auto& row=draft_.rotation[hit.row];
       if(hit.action==settings_navigation::RotationAction::Toggle){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}
@@ -4900,20 +5077,25 @@ class App {
     const int y = c.height() - 45;
     const auto& a = displayedAlerts_;
     const auto color = eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled ? rgb(0xb64c40) : a.count && disasterFresh_ ? (a.alerts[0].severity >= 2 ? rgb(0xb64c40) : rgb(0xb4a25b)) : rgb(0x657c8b);
+    const char* connection=eewConnected_?"速報 受信中":eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
+    if(portraitDisplay())
+      return disaster_render::portrait::banner(c,color,disasterSummary(),eewEnabled_?connection:nullptr);
     c.rect(0, y, c.width(), 45, rgb(0x101a26));
     c.rect(0, y, 6, 45, color);
     if(eewEnabled_){
       home::label(c,24,y+32,c.width()-440,disasterSummary(),25,rgb(0xe6edf4));
-      const char* connection=eewConnected_?"速報 受信中":eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
       c.text(c.width()-20,y+31,22,connection,home::muted,true);
     }else c.text(24,y+32,25,disasterSummary(),rgb(0xe6edf4));
 
   }
   void drawHomeDetailClose(DisplayCanvas& c) {
     if (!homeDetail_.activeFor(controller_.scene())) return;
-    home::drawClose(c);
+    if (portraitDisplay()) disaster_render::portrait::drawBack(c);
+    else home::drawClose(c);
   }
   void drawEewDetail(DisplayCanvas& c) {
+    if(portraitDisplay())return disaster_render::portrait::eewDetail(c,displayedEew_,eewConnected_,
+        displayedLiveTsunami_&&displayedLiveTsunami_->major,marketTimestamp(displayedEew_.reportedAt),eewGap_);
     disaster_render::renderEewDetail(c, c.height(), displayedEew_, eewConnected_,
         displayedLiveTsunami_ && displayedLiveTsunami_->major, marketTimestamp(displayedEew_.reportedAt),eewGap_);
   }
@@ -4923,11 +5105,15 @@ class App {
   void drawDisasterDetail(DisplayCanvas& c) {
     if(disasterTab_==0&&weatherMap_){drawWeatherMap(c);return;}
     if(disasterTab_!=0){home::background(c,home::Tone::Blue,true);drawDisasterOther(c);return;}
+    if(portraitDisplay())return disaster_render::portrait::warnings(c,displayedAlerts_,disasterFresh_,disasterPage_,marketTimestamp);
     disaster_render::renderWeatherAlert(c, c.height(), displayedAlerts_, disasterFresh_, disasterPage_, marketTimestamp);
   }
   std::string historyTime(const char* value) const {int64_t epoch=0;return value&&*value&&eew::detail::epoch(value,epoch)?marketTimestamp(epoch):"時刻未確認";}
   bool mapRepresentative(disaster_map::GeoPoint& p) const {int64_t until=0;return displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,until)&&time(nullptr)<until&&disaster_map::representative(displayedRegion_.weatherCode,0,p);}
   void drawHistoryList(DisplayCanvas& c){
+    if(portraitDisplay())return disaster_render::portrait::historyList(c,shownHistoryPage_.get(),
+        [this](const char* value){return historyTime(value);},historyOffset_,historyOffset_||historyCursorIndex_,
+        historyNew_,historyDays_,historyLocal_,historyMinimum_,historyBusy_,historyFailed_);
     auto ink=home::ink,sub=home::muted,accent=home::normal,panel=rgb(0x172a3b);
     home::sectionTitle(c,"地震情報");
     if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x263546),25);
@@ -4958,7 +5144,7 @@ class App {
     disaster_map::GeoPoint local,epicenter{e.latitude,e.longitude};const bool localValid=mapRepresentative(local);
     if(!quakeViewportReady_){disaster_map::automatic(quakeViewport_,localValid?&local:nullptr,e.coordinates?&epicenter:nullptr,nearby,736./465.);quakeViewportReady_=true;}
     const bool canceled=e.canceled||(displayedLiveQuake_&&displayedLiveQuake_->canceled&&!strcmp(e.id,displayedLiveQuake_->quake.id));
-    disaster_render::renderQuakeMap(c,e,matching?detail.get():nullptr,quakeViewport_,points,
+    (portraitDisplay() ? disaster_render::portrait::quake : disaster_render::renderQuakeMap)(c,e,matching?detail.get():nullptr,quakeViewport_,points,
         localValid?&local:nullptr,quakeObservationOffset_,displayedRegion_.lastKnown,displayedRegion_.fixed,
         canceled,displayedLiveTsunami_&&displayedLiveTsunami_->major,historyTime(e.occurred[0]?e.occurred:e.reported));
   }
@@ -4980,11 +5166,16 @@ class App {
     int64_t validUntil=0;const bool resolved=displayedRegion_.meta.available&&ambient::isoEpoch(displayedRegion_.validUntil,validUntil)&&time(nullptr)<validUntil&&displayedRegion_.tsunamiCount;
     disaster_map::GeoPoint local;
     const bool localValid=mapRepresentative(local);
+    if(portraitDisplay())return disaster_render::portrait::tsunami(c,selected,counts,coasts,tsunamiViewport_,
+        localValid?&local:nullptr,resolved,eewConnected_,selected&&ambient::tsunamiSeverity(*selected)>=2,
+        [this](const char* value){return historyTime(value);},tsunamiCoverage_);
     disaster_render::renderTsunamiMap(c, selected, counts, coasts, tsunamiViewport_,
         localValid?&local:nullptr, resolved, eewConnected_, selected&&ambient::tsunamiSeverity(*selected)>=2,
         [this](const char* value){return historyTime(value);},tsunamiCoverage_);
   }
   void drawTsunamiHistory(DisplayCanvas& c){
+    if(portraitDisplay())return disaster_render::portrait::tsunamiHistory(c,shownTsunamiHistory_.get(),
+        [this](const char* value){return historyTime(value);},tsunamiHistoryOffset_,historyBusy_,historyFailed_);
     const auto ink=home::ink,sub=home::muted,accent=home::normal;
     home::sectionTitle(c,"津波情報　発表履歴");
     c.text(42,140,24,"直近30日間　全国の発表・観測",sub);
@@ -5013,6 +5204,8 @@ class App {
     c.alphaRect(495,135,2,525,sub,60);
     const auto& a=displayedAlerts_;int severity=a.count?a.alerts[0].severity:0;
     uint32_t code=known&&disasterFresh_&&severity?strtoul(displayedRegion_.weatherCode,nullptr,10):0;
+    if(portraitDisplay())return disaster_render::portrait::weatherArea(c,a,disasterFresh_,
+        displayedRegion_.areaName,viewport,known?&local:nullptr,code,severity);
     disaster_map::renderBase(c,viewport,map,{},code,severity>=3?3:severity);
     if(known)disaster_map::renderMarker(c,viewport,map,local,false);
     home::label(c,50,180,424,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",31,ink);
@@ -5026,6 +5219,11 @@ class App {
     disaster_render::renderTyphoonMap(c, storm, [this](const char* value){return historyTime(value);});
   }
   void drawTsunamiAreas(DisplayCanvas& c){
+    if(portraitDisplay()){
+      const auto ledger=displayedLiveTsunami_;
+      return disaster_render::portrait::tsunamiAreas(c,ledger?&ledger->areas[0]:nullptr,
+          ledger?ledger->areaCount:0,tsunamiAreaOffset_,tsunamiCoverage_);
+    }
     const auto ink=home::ink,sub=home::muted,accent=home::normal;home::sectionTitle(c,"津波情報　全国の発表区");
     auto ledger=displayedLiveTsunami_;unsigned active=0,shown=0;
     if(ledger)for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;
@@ -5053,6 +5251,10 @@ class App {
       home::sectionTitle(c,"気象庁　台風情報");
       const auto& data=displayedTyphoons_;
       const bool fresh=data&&data->meta.available&&!data->meta.stale&&trusted_&&now<=data->meta.expiresAt;
+      if(portraitDisplay())return disaster_render::portrait::typhoon(c,
+          data&&data->count?&data->storms[std::min<size_t>(disasterPage_,data->count-1)]:nullptr,
+          [this](const char* value){return historyTime(value);},typhoonMap_,fresh,
+          fresh&&data->complete&&!data->activeCount,data&&data->count>1);
       if(!fresh)c.text(70,175,32,"最新状況未確認",accent);
       if(data&&data->count){
         const auto& storm=data->storms[std::min<size_t>(disasterPage_,data->count-1)];
@@ -5084,7 +5286,7 @@ class App {
     // Resolve a tap against the same row order and expiry cutoffs that were
     // rendered. A publication between touch-down and release requires a repaint.
     if(!sameRows&&scene==SceneId::MyInfra)return true;
-    const auto hit=v2::serviceTap(scene,serviceUi_,x,y,own.get(),trusted_?serviceUi_.nowEpoch:0,elevation.get());
+    const auto hit=(portraitDisplay()?portrait::serviceTap:v2::serviceTap)(scene,serviceUi_,x,y,own.get(),trusted_?serviceUi_.nowEpoch:0,elevation.get());
     if(hit.page==v2::Page::MyInfraService && own && hit.index<own->serviceCount)
       strlcpy(selectedServiceId_,own->services[hit.index].id,sizeof(selectedServiceId_));
     if(hit.action==v2::TapAction::None)return false;
@@ -5122,11 +5324,16 @@ class App {
           if(!strcmp(own->services[i].id,selectedServiceId_)){serviceUi_.selected=i;break;}
         }
       }
-      v2::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_);
+      if(portraitDisplay())portrait::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_,dark);
+      else v2::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_);
     }
-    else if(scene==SceneId::Cost)v2::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_);
-    else if(serviceUi_.page==v2::Page::JourneyAltitude)
-      v2::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_);
+    else if(scene==SceneId::Cost){
+      if(portraitDisplay())portrait::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_,dark);
+      else v2::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_);
+    }else if(serviceUi_.page==v2::Page::JourneyAltitude){
+      if(portraitDisplay())portrait::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_,dark);
+      else v2::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_);
+    }else if(portraitDisplay())portrait::journey(c,data,allowed?journey.get():nullptr,serviceUi_,disasterBanner_,dark);
     else v2::journey(c,data,allowed?journey.get():nullptr,serviceUi_,disasterBanner_);
   }
   uint64_t homeRenderTime(SceneId scene, int64_t now) {
@@ -5421,6 +5628,19 @@ class App {
       lastBenchmark_ = now - lastBenchmark_ > 66 ? now : lastBenchmark_ + 33;
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering);
       const int old = benchmarkPosition_;
+      if(portraitDisplay()){
+        benchmarkPosition_=(benchmarkPosition_+8)%652;
+        canvas.rect(36,945,728,116,rgb(0x1a2736));
+        canvas.circle({75+int(benchmarkPosition_),1003},32,home::normal);
+        const bool stats=now-lastDiagnosticStats_>=1000;
+        if(stats){
+          lastDiagnosticStats_=now;
+          portraitStats(canvas,diagnosticInfo());
+        }
+        if(!submitFrame(36,stats?595:945,728,stats?466:116))return;
+        recordFrame(start,now);
+        return;
+      }
       benchmarkPosition_ = (benchmarkPosition_ + 8) % 1120;
       int left = 40 + std::min<int>(old, benchmarkPosition_),
           right = 40 + std::max<int>(old, benchmarkPosition_) + 70;
@@ -5455,7 +5675,12 @@ class App {
     resetDiagnostics_.begin(platform_.serial());
 #endif
     platform_.setBrightness(13);
-    settings_ = settingsStore_.load();
+    const auto configState = configStore_.load(config_);
+    settings_ = settingsStore_.load(configState != miruba::ConfigStore::Load::Missing);
+    if (isFixedOrientation(settings_.displayOrientation) &&
+        settings_.displayOrientation!=platform_.orientation() && platform_.setOrientation(settings_.displayOrientation))
+      priorOrientation_=DisplayOrientation::Landscape0;
+    platform_.setOrientationMonitoring(settings_.displayOrientation == DisplayOrientation::Auto);
     galleryLibraryStore_.load(galleryLibrary_);
     dailyFuelUi_.product=settings_.daily.fuelProduct;
     controller_.apply(settings_);
@@ -5467,7 +5692,7 @@ class App {
 #endif
     refreshSceneSettings();
     ambientEndpoint_ = AmbientEndpoint::load();
-    if (configStore_.load(config_) == miruba::ConfigStore::Load::Missing &&
+    if (configState == miruba::ConfigStore::Load::Missing &&
         configStore_.loadInitialWifi(config_.wifi[0]))
       config_.wifiCount = 1;
     lock_ = xSemaphoreCreateMutex();
@@ -5492,7 +5717,7 @@ class App {
     if (!active_) active_ = this;
     sntp_set_time_sync_notification_cb(onTime);
     platform_.beginWireless();
-    wifiUi_.setScreen(tab5::d1001Screen, false);
+    wifiUi_.setScreen({int16_t(platform_.width()),int16_t(platform_.height())},false);
 #ifdef PIXOVUE_FIXTURE
     trusted_ = true;
     setenv("TZ", "JST-9", 1);
@@ -5642,13 +5867,14 @@ class App {
       xQueueOverwrite(chimeQueue_, &volume);
     }
     if (otaInstallScreen_.load()) {
+      orientationFilter_.resetCandidate();
       resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 18);
       refreshDisaster(now, epoch, controller_.scene());
       if (!eewDetail_) {
         resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
         const auto sample = platform_.touch();
-        if (otaScreenDrawn_ && sample.released && sample.x >= 450 && sample.x < 830 &&
-            sample.y >= 572 && sample.y < 640 && otaScreenStage_ == ota::Stage::Downloading) {
+        if (otaScreenDrawn_ && sample.released && otaCancelButton().contains(sample.x,sample.y) &&
+            otaScreenStage_ == ota::Stage::Downloading) {
           otaCancelRequested_ = true;
         }
         touchDown_ = false;
@@ -5662,9 +5888,11 @@ class App {
       dirty_ = true;
     }
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 17);
-    const auto touch = [&] { PX_TIME(Touch); return platform_.touch(); }();
+    auto touch = [&] { PX_TIME(Touch); return platform_.touch(); }();
+    if (platform_.touchCancelled()) invalidateGesture();
+    const bool portrait = portraitDisplay();
     PX_DIAG(wdt::stage(wdt::TaskId::loop,54));  // BSP returned, input dispatch follows.
-    const bool transitFavoriteEdit=controller_.scene()==SceneId::Transit&&dailyRailUi_.view==2;
+    const bool transitFavoriteEdit=homeDetail_.activeFor(SceneId::Transit)&&dailyRailUi_.view==2;
     const bool detailTimeoutSuppressed = settingsOpen_ || diagnosticOpen_ ||
         wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_ ||
         disasterBanner_ || otaInstallScreen_.load() || otaBusy_.load() || transitFavoriteEdit;
@@ -5673,7 +5901,7 @@ class App {
       homeDetail_.close();controller_.restartSceneTimer(now);dirty_=true;
     }
     const bool mapOpen=disasterDetail_&&((disasterTab_==2&&historyMap_)||(disasterTab_==3&&disasterPage_==0))&&!eewDetail_;
-    constexpr auto mapArea=disaster_render::seismicMap;
+    const auto mapArea=portrait?disaster_render::portrait::seismic:disaster_render::seismicMap;
     if(mapOpen&&touch.pressed&&touch.x>=mapArea.x&&touch.x<mapArea.x+mapArea.w&&
        touch.y>=mapArea.y&&touch.y<mapArea.y+mapArea.h){
       auto& viewport=disasterTab_==3?tsunamiViewport_:quakeViewport_;
@@ -5711,9 +5939,13 @@ class App {
           touchEewDetailAtDown_!=eewDetail_||touchDisasterDetailAtDown_!=disasterDetail_;
       if (touchCancelled_||contextChanged) { clockTapCandidate_ = false; return; }
       bool spaceVisualShown=false;takeMutex(lock_,portMAX_DELAY);spaceVisualShown=spaceAlertsVisualPending_&&spaceAlertsVisualShown_;giveMutex(lock_);
-      if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252;if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
+      if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&(portrait?
+          spacealert::render::portraitClose.contains(touch.x,touch.y):
+          touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252);if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
+      const auto map=portrait::internetMap;
+      const auto internetMap=portrait?internet_health::MapControlRect{map.x,map.y,map.w,map.h}:internet_health::kMapRect;
       const bool clockShortcutScene = touchScene != SceneId::Clock;
       const bool shortStationaryTap = touchTravel_ < 24 && now - downAt_ < 800;
       const bool galleryTap=gallery::ownsTap(touchScene,shortStationaryTap)&&
@@ -5747,6 +5979,16 @@ class App {
       } else {
         clockTapCandidate_ = false;
       }
+      if(portrait && (eewDetail_ || disasterDetail_)){
+        const auto hit=disaster_render::portrait::action(touch.x,touch.y,eewDetail_,disasterTab_,
+            disasterPage_,historyMap_,weatherMap_,typhoonMap_);
+        if(hit.x<0)return;
+        touch.x=hit.x; touch.y=hit.y;
+      }else if(portrait && galleryTap && galleryDetailOpen_ && !(disasterBanner_ && touch.y>=1170)){
+        const auto hit=gallery::portraitAction(touch.x,touch.y);
+        if(hit.x<0)return;
+        touch.x=hit.x; touch.y=hit.y;
+      }
       if(eewDetail_){
         if(touch.y>=682&&touch.y<776&&touch.x>=40&&touch.x<760){
           takeMutex(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;giveMutex(lock_);
@@ -5755,7 +5997,7 @@ class App {
         }else if(touch.y>=682&&touch.y<776&&touch.x>=1008&&touch.x<1240){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && touchTravel_ < 24 && now - downAt_ < 800 &&
-                 home::closeRegion.contains(touch.x,touch.y) && !settingsOpen_ && !diagnosticOpen_ &&
+                 (portrait ? disaster_render::portrait::detailBack.contains(touch.x,touch.y) : home::closeRegion.contains(touch.x,touch.y)) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_) {
         homeDetail_.close();
         controller_.restartSceneTimer(now);
@@ -5763,18 +6005,19 @@ class App {
       } else if (home::usesServiceLayout(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ &&
                  touchTravel_<24 && now-downAt_<800 && releaseGesture==Gesture::TogglePause &&
-                 !(disasterBanner_ && touch.y>=platform_.display().height()-45) &&
+                 !(disasterBanner_ && touch.y>=(portrait?1170:755)) &&
                  handleServiceTap(touchScene,touch.x,touch.y,now)) {
         dirty_=true;
       } else if (!galleryTap && !homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
-                 !(disasterBanner_ && touch.y >= platform_.display().height() - 45)) {
+                 !(disasterBanner_ && touch.y >= (portrait?1170:755))) {
         const auto spaceTarget=touchScene==SceneId::SpaceWeather
-            ?spacehome::detailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):spacehome::DetailTarget::None;
+            ?(portrait?portrait::spaceDetailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):
+                        spacehome::detailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y)):spacehome::DetailTarget::None;
         const int homeRegion=touchScene==SceneId::SpaceWeather
             ?(spaceTarget==spacehome::DetailTarget::None?-1:0)
-            :home::detailRegionAt(touchScene,touch.x,touch.y);
+            :(portrait?portrait::homeRegionAt:home::detailRegionAt)(touchScene,touch.x,touch.y);
         bool homeTargetValid=true;
         if(homeRegion>0&&touchScene==SceneId::FuelPrices){
           std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
@@ -5813,7 +6056,7 @@ class App {
         }
         else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){homeTargetValid=scenerender::setSpaceDetail(spaceUi_,spaceTarget);}
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=earthPublished_;giveMutex(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
-        else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=internet_health::homeRootActionAt(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
+        else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=(portrait?portrait::homeRootActionAt:internet_health::homeRootActionAt)(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
           if(touchScene==SceneId::Infra||touchScene==SceneId::InfraWorld){
             takeMutex(lock_,portMAX_DELAY);
@@ -5841,13 +6084,13 @@ class App {
           dirty_ = true;
         }
       } else if(homeDetail_.activeFor(touchScene)&&!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&
-                !(disasterBanner_&&touch.y>=platform_.display().height()-45)&&
+                !(disasterBanner_&&touch.y>=(portrait?1170:755))&&
                 !(touchTravel_<24&&now-downAt_>=800)&&
                 (controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)&&
                 touchTravel_<=50&&releaseGesture!=Gesture::Next&&releaseGesture!=Gesture::Previous){
         homeDetail_.touch(now);
         if(infraView_==infra::View::World){
-          const int worldCard=infra::worldCardAt(touch.x,touch.y);
+          const int worldCard=(portrait?portrait::infraWorldCardAt:infra::worldCardAt)(touch.x,touch.y);
           if(worldCard>=0){
             const size_t index=infraWorldOffset_+size_t(worldCard);
             takeMutex(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
@@ -5855,21 +6098,23 @@ class App {
             if(index<count)openInfraDetailLocked(rows[index].event->id,infra::View::World);
             giveMutex(lock_);
           }else if(touch.y<platform_.display().height()-100){
-            const char* code=infra_world::countryAt(touch.x,touch.y,infra::worldMapX,96,824,platform_.display().height()-192);
+            const auto map=portrait::infraWorldMap;
+            const char* code=portrait?infra_world::countryAt(touch.x,touch.y,map.x,map.y,map.w,map.h):
+                infra_world::countryAt(touch.x,touch.y,infra::worldMapX,96,824,platform_.display().height()-192);
             if(code){if(!strcmp(infraCountry_,code))infraCountry_[0]=0;else strlcpy(infraCountry_,code,sizeof(infraCountry_));infraWorldOffset_=0;infraWorldPageAt_=now;}
           }
           dirty_=true;
         }
         else if(infraView_==infra::View::Services){
-          if(touch.x>=948&&touch.y>=704&&touch.y<755){
+          if(portrait?portrait::pageNext.contains(touch.x,touch.y):touch.x>=948&&touch.y>=704&&touch.y<755){
             takeMutex(lock_,portMAX_DELAY);
             const size_t count=infraPublished_?infraPublished_->serviceCount:0;
             giveMutex(lock_);
             infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
-          }else if(infra::awsLink.contains(touch.x,touch.y)){
+          }else if((portrait?portrait::infraAwsLink.contains(touch.x,touch.y):infra::awsLink.contains(touch.x,touch.y))){
             infraAwsOffset_=0;
             infraView_=infra::View::Aws;
-          }else if(const int card=infra::serviceCardAt(touch.x,touch.y);card>=0){
+          }else if(const int card=(portrait?portrait::infraServiceCardAt:infra::serviceCardAt)(touch.x,touch.y);card>=0){
             const size_t i=infraOffset_+size_t(card);
             takeMutex(lock_,portMAX_DELAY);
             if(infraPublished_&&i<infraPublished_->serviceCount){
@@ -5888,11 +6133,13 @@ class App {
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
           if(infraAwsOffset_>=count)infraAwsOffset_=0;
           size_t selected=count;
-          if(infra::returnLink.contains(touch.x,touch.y)){infraView_=infra::View::Services;}
-          else if(touch.y>=704){
-            if(touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
+          if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){infraView_=infra::View::Services;}
+          else if(portrait&&portrait::infraAwsGlobal.contains(touch.x,touch.y))selected=6;
+          else if(portrait&&portrait::infraAwsUnknown.contains(touch.x,touch.y))selected=7;
+          else if(portrait?portrait::pageNext.contains(touch.x,touch.y):touch.y>=704){
+            if(portrait||touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
             else selected=touch.x<360?6:7;
-          } else if(const int card=infra::awsCardAt(touch.x,touch.y);card>=0){
+          } else if(const int card=(portrait?portrait::infraAwsCardAt:infra::awsCardAt)(touch.x,touch.y);card>=0){
             selected=infraAwsOffset_+size_t(card);
           }
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
@@ -5902,9 +6149,9 @@ class App {
         }
         else {
           takeMutex(lock_,portMAX_DELAY);
-          if(infra::returnLink.contains(touch.x,touch.y)){
+          if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){
             infraView_=infraPreviousView_;infraWorldPageAt_=now;closeInfraDetailLocked();dirty_=true;
-          }else if(touch.y>=704&&touch.x>=1000&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
+          }else if((portrait?portrait::infraDetailNext.contains(touch.x,touch.y):touch.y>=704&&touch.x>=1000)&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
             strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
             ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
           }
@@ -5912,14 +6159,14 @@ class App {
         }
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
-                 !(disasterBanner_ && touch.y >= platform_.display().height() - 45) &&
+                 !(disasterBanner_ && touch.y >= (portrait?1170:755)) &&
                  (controller_.scene()==SceneId::Transit||controller_.scene()==SceneId::FuelPrices||
                   controller_.scene()==SceneId::CostOfLiving||controller_.scene()==SceneId::OutdoorConditions)){
         const SceneId scene=controller_.scene();bool handled=false;
         if(scene==SceneId::Transit){
           std::shared_ptr<const dailydata::Railway> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=railwayPublished_;giveMutex(lock_);
           static const dailydata::Railway empty{};const int oldView=dailyRailUi_.view,oldPage=dailyRailUi_.page;
-          takeMutex(lock_,portMAX_DELAY);handled=daily_render::touchRailway(snapshot?*snapshot:empty,dailyRailUi_,touch.x,touch.y);giveMutex(lock_);
+          takeMutex(lock_,portMAX_DELAY);handled=(portrait?portrait::touchRailway:daily_render::touchRailway)(snapshot?*snapshot:empty,dailyRailUi_,touch.x,touch.y);giveMutex(lock_);
           if(handled){
             if(oldView!=dailyRailUi_.view&&dailyRailUi_.view==1)dailyRailUi_.page=0;
             if(dailyRailUi_.view==1&&(dailyRailUi_.page!=oldPage||oldView!=1)){dailyRailServerPage_=static_cast<uint32_t>(dailyRailUi_.page);++dailyQueryRevision_;}
@@ -5934,36 +6181,36 @@ class App {
           }
         }else if(scene==SceneId::FuelPrices){
           std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
-          takeMutex(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=daily_render::touchFuel(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);giveMutex(lock_);
+          takeMutex(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=(portrait?portrait::touchFuel:daily_render::touchFuel)(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);giveMutex(lock_);
           if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};takeMutex(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);giveMutex(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
         }else if(scene==SceneId::CostOfLiving){
           std::shared_ptr<const dailydata::CostOfLiving> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;giveMutex(lock_);
           static const dailydata::CostOfLiving empty{};
           int previousView=0;
-          takeMutex(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=daily_render::touchCost(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);giveMutex(lock_);
+          takeMutex(lock_,portMAX_DELAY);previousView=dailyCostUi_.view;handled=(portrait?portrait::touchCost:daily_render::touchCost)(snapshot?*snapshot:empty,dailyCostUi_,touch.x,touch.y);giveMutex(lock_);
           if(handled&&daily_render::costCpiNeedsRefresh(previousView,dailyCostUi_.view,snapshot?snapshot->cpiSeriesCount:0))++dailyQueryRevision_;
           if(handled&&dailyCostUi_.view!=0)selectCostHistory(snapshot.get());
-        }else{takeMutex(lock_,portMAX_DELAY);handled=daily_render::touchOutdoor(dailyOutdoorUi_,touch.x,touch.y);giveMutex(lock_);}
+        }else{takeMutex(lock_,portMAX_DELAY);handled=(portrait?portrait::touchOutdoor:daily_render::touchOutdoor)(dailyOutdoorUi_,touch.x,touch.y);giveMutex(lock_);}
         if(handled)homeDetail_.touch(now);
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
-                 !(disasterBanner_ && touch.y >= platform_.display().height() - 45) &&
+                 !(disasterBanner_ && touch.y >= (portrait?1170:755)) &&
                  (controller_.scene() == SceneId::Earth || controller_.scene() == SceneId::AirQuality ||
                   controller_.scene() == SceneId::SpaceWeather)) {
         bool handled = false;
-        if (controller_.scene() == SceneId::Earth) { static const scenedata::Earth empty{}; takeMutex(lock_,portMAX_DELAY);auto earth=earthPublished_;giveMutex(lock_);handled=scenerender::touchEarth(earth?*earth:empty,earthUi_,touch.x,touch.y); }
-        else if (controller_.scene() == SceneId::AirQuality) handled = scenerender::touchAir(airUi_, touch.x, touch.y);
-        else handled = scenerender::touchSpace(spaceUi_, touch.x, touch.y);
+        if (controller_.scene() == SceneId::Earth) { static const scenedata::Earth empty{}; takeMutex(lock_,portMAX_DELAY);auto earth=earthPublished_;giveMutex(lock_);handled=(portrait?portrait::touchEarth:scenerender::touchEarth)(earth?*earth:empty,earthUi_,touch.x,touch.y); }
+        else if (controller_.scene() == SceneId::AirQuality) handled = (portrait?portrait::touchAir:scenerender::touchAir)(airUi_, touch.x, touch.y);
+        else handled = (portrait?portrait::touchSpace:scenerender::touchSpace)(spaceUi_, touch.x, touch.y);
         if (handled) homeDetail_.touch(now);
         else if (releaseGesture == Gesture::TogglePause) controller_.togglePause(now);
         dirty_ = true;
-      } else if(const auto control=internet_health::mapControlAt(touch.x,touch.y);
+      } else if(const auto control=(portrait?portrait::internetMapControlAt:internet_health::mapControlAt)(touch.x,touch.y);
                 homeDetail_.activeFor(touchScene)&&!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&controller_.scene()==SceneId::InternetHealth&&
                 touchTravel_<24&&now-downAt_<800&&
                 (control.family||control.root>=0||
-                 (touch.x>=internet_health::kMapRect.x&&touch.x<internet_health::kMapRect.x+internet_health::kMapRect.w&&
-                  touch.y>=internet_health::kMapRect.y&&touch.y<internet_health::kMapRect.y+internet_health::kMapRect.h))){
+                 (touch.x>=internetMap.x&&touch.x<internetMap.x+internetMap.w&&
+                  touch.y>=internetMap.y&&touch.y<internetMap.y+internetMap.h))){
         if(control.family){homeDetail_.touch(now);internetHealthIpv6_=!internetHealthIpv6_;}
         else if(control.root>=0){homeDetail_.touch(now);internetHealthRoot_=static_cast<size_t>(control.root);}
         else {
@@ -5971,7 +6218,7 @@ class App {
           const auto snapshot=internetHealthPublished_;
           giveMutex(lock_);
           static const internet_health::WorldSnapshot empty{};
-          constexpr auto map=internet_health::kMapRect;
+          const auto map=internetMap;
           const char* code=internet_health::mapCountryAt(snapshot?*snapshot:empty,touch.x,touch.y,map.x,map.y,map.w,map.h);
           if(code){homeDetail_.touch(now);takeMutex(lock_,portMAX_DELAY);if(strcmp(internetHealthCountry_,code)){strlcpy(internetHealthCountry_,code,sizeof(internetHealthCountry_));internetHealthDetailRetryAt_.store(0);++internetHealthRevision_;}giveMutex(lock_);}else controller_.togglePause(now);
         }
@@ -6016,7 +6263,14 @@ class App {
                   disaster_render::contains(disaster_render::kTsunamiAreasNextButton,touch.x,touch.y)||
                   disaster_render::contains(disaster_render::kTsunamiReturnMapButton,touch.x,touch.y))){
           if(disaster_render::contains(disaster_render::kTsunamiReturnMapButton,touch.x,touch.y))disasterPage_=0;
-          else if(disaster_render::contains(disaster_render::kTsunamiAreasNextButton,touch.x,touch.y))tsunamiAreaOffset_+=5;
+          else if(disaster_render::contains(disaster_render::kTsunamiAreasNextButton,touch.x,touch.y)){
+            unsigned active=0;
+            if(displayedLiveTsunami_)for(size_t i=0;i<displayedLiveTsunami_->areaCount;++i){
+              const auto& a=displayedLiveTsunami_->areas[i];
+              if(a.active&&!a.cancel)++active;
+            }
+            if(tsunamiAreaOffset_+5<active)tsunamiAreaOffset_+=5;
+          }
           else if(tsunamiAreaOffset_>=5)tsunamiAreaOffset_-=5;
           dirty_=true;
         }else if(disasterTab_==3&&disasterPage_==1&&
@@ -6046,17 +6300,18 @@ class App {
         editAt_ = now;
       } else if (settingsOpen_)
         changeSettings(touch.x, touch.y, now);
-      else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= platform_.display().height() - 45) {
+      else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= (portrait?1170:755)) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else if(galleryTap&&!galleryDetailOpen_){
         takeMutex(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
-        galleryDescriptionPage_=0;galleryDescriptionPages_=1;
+        galleryReading_={};galleryDescriptionPage_=0;galleryDescriptionPages_=1;
         galleryDetailOpen_=true;galleryDetailLoaded_=false;galleryDetailData_.reset();galleryDetailRequestId_[0]='\0';
         if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
         ++galleryRevision_;++shared_.revision;
         giveMutex(lock_);dirty_=true;
       } else if(const int page=gallery::descriptionPageAt(touch.x,touch.y);
                 galleryTap&&galleryDetailOpen_&&galleryDescriptionPages_>1&&page>=0){
+        galleryReading_={};
         if(page==0&&galleryDescriptionPage_>0)--galleryDescriptionPage_;
         if(page==1&&galleryDescriptionPage_+1<galleryDescriptionPages_)++galleryDescriptionPage_;
         dirty_=true;
@@ -6189,6 +6444,7 @@ class App {
     if(scene!=lastScene_&&infraView_==infra::View::Detail){takeMutex(lock_,portMAX_DELAY);closeInfraDetailLocked();giveMutex(lock_);infraView_=infra::View::Services;}
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 18);
     refreshDisaster(now, epoch, scene);
+    serviceOrientation(now);
     if(scene==SceneId::Infra||scene==SceneId::InfraWorld){
       if(scene!=lastScene_){infraView_=scene==SceneId::Infra?infra::View::Services:infra::View::World;infraAutoPage_=controller_.infraPage();infraWorldOffset_=0;infraWorldPageAt_=now;if(scene==SceneId::Infra)infraOffset_=0;}
       else if(scene==SceneId::Infra&&!homeDetail_.activeFor(scene)&&infraAutoPage_!=controller_.infraPage()){infraAutoPage_=controller_.infraPage();infraOffset_=0;infraView_=infra::View::Services;dirty_=true;}
@@ -6239,6 +6495,8 @@ class App {
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     const bool galleryView = !ui && scene == SceneId::Gallery;
+    deviceStatus_.settingsHeader = portraitDisplay() && !eewDetail_ &&
+        (settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed);
 #if PIXOVUE_CELLULAR
     galleryForeground_=galleryView;
 #endif
@@ -6298,7 +6556,7 @@ class App {
       auto data = snapshot(epoch);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
       const bool dynamicMonitor = home::usesServiceLayout(scene) || scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
-      const auto key = fingerprint(scene, data, monitorRevision, epoch/300) ^ (dynamicMonitor ? homeTimeKey_ : 0);
+      const auto key = uint64_t(platform_.orientationGeneration()) ^ fingerprint(scene, data, monitorRevision, epoch/300) ^ (dynamicMonitor ? homeTimeKey_ : 0);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kFingerprintDoneStage);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
@@ -6310,7 +6568,8 @@ class App {
         if (canvas.restoreClock()) {
           const bool dark =
               data.theme == Theme::Dark || (data.theme == Theme::Auto && (minute < 360 || minute >= 1200));
-          if (scene == SceneId::Night)
+          if (portraitDisplay()) portrait::drawClockTime(canvas,data,scene==SceneId::Night);
+          else if (scene == SceneId::Night)
             canvas.text(canvas.width() / 2, canvas.height() / 2 + 100, 220, data.time, rgb(0xb48066), false,
                         true);
           else if (scene == SceneId::Clock)
@@ -6370,7 +6629,9 @@ class App {
             giveMutex(lock_);
             static const infra::Snapshot emptyInfra{};
             const auto homeView=scene==SceneId::Infra?infra::View::Services:infra::View::World;
-            infra::renderHome(canvas,snapshot?*snapshot:emptyInfra,homeView,disasterBanner_,infraAutoPage_,expired,logo.get(),logoBytes);
+            if(portraitDisplay())portrait::renderInfraHome(canvas,snapshot?*snapshot:emptyInfra,homeView,
+                disasterBanner_,infraAutoPage_,expired,logo.get(),logoBytes);
+            else infra::renderHome(canvas,snapshot?*snapshot:emptyInfra,homeView,disasterBanner_,infraAutoPage_,expired,logo.get(),logoBytes);
           }
 
           renderedView_=sceneName(scene);
@@ -6379,7 +6640,9 @@ class App {
           std::shared_ptr<const internet_health::WorldSnapshot> health;takeMutex(lock_,portMAX_DELAY);health=internetHealthPublished_;giveMutex(lock_);
           static const internet_health::WorldSnapshot empty{};
           std::shared_ptr<const internet_health::WorldDetail> detail;takeMutex(lock_,portMAX_DELAY);detail=internetHealthDetail_;giveMutex(lock_);
-          if(homeDetail_.activeFor(scene))internet_health::renderWorld(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
+          if(portraitDisplay())portrait::internetHealth(canvas,health?*health:empty,detail.get(),
+              internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,epoch,homeDetail_.activeFor(scene),disasterBanner_);
+          else if(homeDetail_.activeFor(scene))internet_health::renderWorld(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),display.width(),display.height());
           else internet_health::renderHome(canvas,health?*health:empty,detail.get(),internetHealthCountry_,internetHealthIpv6_,internetHealthRoot_,trusted_,static_cast<int64_t>(epoch),disasterBanner_);
 
           renderedView_=sceneName(scene);
@@ -6394,20 +6657,24 @@ class App {
             static const scenedata::Earth empty{};
             const auto& dataEarth=earth?*earth:empty;
             if(scene==SceneId::Earth&&homeDetail_.activeFor(scene)){
-              scenerender::earth(canvas,dataEarth,earthUi_,epoch,dark);
+              if(portraitDisplay())portrait::earth(canvas,dataEarth,earthUi_,epoch,dark,true);
+              else scenerender::earth(canvas,dataEarth,earthUi_,epoch,dark);
             }else{
               auto view=scene==SceneId::Earth?earthUi_:scenerender::EarthUi{};
               view.view=scene==SceneId::Satellite?1:scene==SceneId::DayNight?2:0;
               const bool matching=scene==SceneId::Satellite&&image&&dataEarth.satellite.assetId[0]&&!std::strcmp(dataEarth.satellite.assetId,imageId);
-              scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
+              if(portraitDisplay())portrait::earth(canvas,dataEarth,view,epoch,dark,false,
+                  matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
+              else scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
             }
           }
           else if(scene==SceneId::AirQuality) {
             static const scenedata::AirQuality empty{};
             const auto& view = air && !ambientAuthBlocked_ ? *air : empty;
-            if (homeDetail_.activeFor(scene)) scenerender::air(canvas,view,airUi_,spaceEpoch,dark);
-            else {
-              scenerender::airHome(canvas,view,airUi_,spaceEpoch,dark,disasterBanner_);
+            if(portraitDisplay())portrait::air(canvas,view,airUi_,spaceEpoch,dark,homeDetail_.activeFor(scene),disasterBanner_);
+            else if(homeDetail_.activeFor(scene))scenerender::air(canvas,view,airUi_,spaceEpoch,dark);
+            else scenerender::airHome(canvas,view,airUi_,spaceEpoch,dark,disasterBanner_);
+            if(!homeDetail_.activeFor(scene)){
               drawnHomeScene_ = scene;
               for (size_t i=0; i<drawnHomeTargets_.size(); ++i)
                 drawnHomeTargets_[i]=scenerender::airHomeMetric(view,spaceEpoch,i);
@@ -6423,15 +6690,17 @@ class App {
             if(!alertSettings.pollingEnabled)coverage=spacealert::Coverage::Disabled;
             else if(!spaceAlertsDecoded_)coverage=spacealert::Coverage::Unknown;
             if(homeDetail_.activeFor(scene)){
-              scenerender::space(canvas,dataSpace,spaceUi_,spaceEpoch,dark,alertView,coverage);
+              if(portraitDisplay())portrait::space(canvas,dataSpace,spaceUi_,spaceHomeModel_,spaceEpoch,dark,true,alertView,coverage);
+              else scenerender::space(canvas,dataSpace,spaceUi_,spaceEpoch,dark,alertView,coverage);
               spaceDetailDrawnAlertsRevision_=spaceViewRevision;
             }else{
-              spacehome::render(canvas,spaceHomeModel_,dark,disasterBanner_);
+              if(portraitDisplay())portrait::space(canvas,dataSpace,spaceUi_,spaceHomeModel_,spaceEpoch,dark,false,alertView,coverage,disasterBanner_);
+              else spacehome::render(canvas,spaceHomeModel_,dark,disasterBanner_);
               spaceHomeDrawnKey_=spaceHomeModel_.visualKey;
               spaceHomeDrawnFamily_=spaceHomeModel_.primary.family;
               spaceHomeDrawnPrimary_=spaceHomeModel_.primary.state!=spacehome::ValueState::Unknown;
               spaceHomeDrawnProton_=spaceHomeModel_.auxiliary[2].state!=spacehome::ValueState::Unknown;
-              spaceHomeCanPatch_=!disasterBanner_&&!spaceVisualPending;
+              spaceHomeCanPatch_=!portraitDisplay()&&!disasterBanner_&&!spaceVisualPending;
             }
           }
           lastSolarBucket_=epoch/300;
@@ -6450,19 +6719,27 @@ class App {
           giveMutex(lock_);
           const bool dark=data.theme==Theme::Dark||(data.theme==Theme::Auto&&(minute<360||minute>=1200));
           const bool ambientHome=!homeDetail_.activeFor(scene);
-          if(scene==SceneId::Transit){static const dailydata::Railway empty{};if(ambientHome)daily_render::railwayHome(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark,disasterBanner_);else daily_render::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark);}
-          else if(scene==SceneId::FuelPrices){static const dailydata::FuelPrices empty{};if(ambientHome)daily_render::fuelHome(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark,disasterBanner_);else daily_render::fuelPrices(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark);}
-          else if(scene==SceneId::CostOfLiving){static const dailydata::CostOfLiving empty{};if(ambientHome)daily_render::costHome(canvas,living?*living:empty,dailyCostUi_,epoch,dark,disasterBanner_);else daily_render::cost(canvas,living?*living:empty,dailyCostUi_,epoch,dark);}
+          if(scene==SceneId::Transit){static const dailydata::Railway empty{};
+            if(portraitDisplay())portrait::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark,!ambientHome,disasterBanner_);
+            else if(ambientHome)daily_render::railwayHome(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark,disasterBanner_);else daily_render::railway(canvas,rail?*rail:empty,dailyRailUi_,epoch,dark);}
+          else if(scene==SceneId::FuelPrices){static const dailydata::FuelPrices empty{};
+            if(portraitDisplay())portrait::fuelPrices(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark,!ambientHome,disasterBanner_);
+            else if(ambientHome)daily_render::fuelHome(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark,disasterBanner_);else daily_render::fuelPrices(canvas,fuel?*fuel:empty,dailyFuelUi_,epoch,dark);}
+          else if(scene==SceneId::CostOfLiving){static const dailydata::CostOfLiving empty{};
+            if(portraitDisplay())portrait::costOfLiving(canvas,living?*living:empty,dailyCostUi_,epoch,dark,!ambientHome,disasterBanner_);
+            else if(ambientHome)daily_render::costHome(canvas,living?*living:empty,dailyCostUi_,epoch,dark,disasterBanner_);else daily_render::cost(canvas,living?*living:empty,dailyCostUi_,epoch,dark);}
           else {
             static const dailydata::OutdoorConditions empty{};
             const auto& view = outdoor && !ambientAuthBlocked_ ? *outdoor : empty;
             const bool wbgt = settings_.daily.wbgtEnabled;
+            if(portraitDisplay())portrait::outdoor(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,!ambientHome,disasterBanner_,wbgt);
+            else if(ambientHome)daily_render::outdoorHome(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,disasterBanner_,wbgt);
+            else daily_render::outdoor(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,wbgt);
             if (ambientHome) {
-              daily_render::outdoorHome(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,disasterBanner_,wbgt);
               drawnHomeScene_ = scene;
               for (size_t i=0; i<drawnHomeTargets_.size(); ++i)
                 drawnHomeTargets_[i]=daily_render::outdoorHomeMetric(view,spaceEpoch,i,wbgt);
-            } else daily_render::outdoor(canvas,view,dailyOutdoorUi_,spaceEpoch,dark,wbgt);
+            }
           }
           renderedView_=sceneName(scene);
         }
@@ -6492,13 +6769,18 @@ class App {
           gallery::render(canvas,works.get(),selected,&image,mode,showClock,deviceStatus_.time,
                           favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
                           exhibitionTitle,emptyFiltered,detailArtwork,detailWorks.get(),
-                          galleryDescriptionPage_,&galleryDescriptionPages_);
+                          galleryDescriptionPage_,&galleryDescriptionPages_,&galleryReading_);
+          galleryDescriptionPage_=galleryReading_.page;
           if (works && !emptyFiltered) {
             renderedGallery=std::move(works);
             renderedArtwork=current;
             renderedImage=std::move(image);
           }
           renderedView_="gallery";
+        }
+        else if (portraitDisplay()) {
+          portrait::classic(canvas,scene,data,homeDetail_.activeFor(scene),disasterBanner_);
+          renderedView_=sceneName(scene);
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {
           renderedView_=sceneName(scene);
@@ -6523,7 +6805,12 @@ class App {
           if(visualSafe){spaceHomeCanPatch_=false;spacealert::render::interrupt(canvas,visualEvent);if(!visualShown){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualShown_=true;spaceAlertsVisualShownAt_=now;giveMutex(lock_);}}
           if(disasterBanner_)drawDisasterBanner(canvas);
 
-          if(!galleryView&&!controller_.night()) {
+          if(portraitDisplay()&&!galleryView&&!controller_.night()&&!disasterBanner_){
+            if(controller_.paused())for(int x:{36,48})canvas.rect(x,1220,6,23,home::muted);
+            if(!trusted_)canvas.text(80,1245,22,"時刻を確認中",home::muted);
+            else if(settings_.smartRotation.enabled&&settings_.smartRotation.showReason&&controller_.smartPriority())
+              home::label(canvas,80,1245,290,smartReasonLabel(controller_.smartReason()),21,home::normal);
+          }else if(!portraitDisplay()&&!galleryView&&!controller_.night()) {
             if(controller_.paused()) {
               for(int x:{848,859})canvas.rect(x,17,6,22,home::muted);
             }
@@ -6535,7 +6822,10 @@ class App {
           }
         }
 #ifdef PIXOVUE_FIXTURE
-        if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
+        if(portraitDisplay()){
+          if(!settingsOpen_&&!disasterBanner_&&wifiUi_.page==miruba::WifiSettings::Page::Closed)
+            canvas.text(36,1203,18,"合成データ・訓練表示",home::caution);
+        }else if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
         else if(homeView && scene!=SceneId::InternetHealth && scene!=SceneId::SpaceWeather)
           canvas.text(1216,disasterBanner_?739:757,20,"合成データ",home::caution,true);
         else if(!ui && !homeView && !controller_.night() && scene!=SceneId::InternetHealth)
@@ -6547,7 +6837,7 @@ class App {
         if(galleryView){
           renderResources_.invalidateStatus();
         }else{
-          canvas.captureStatusBackdrop(deviceStatus_.home);
+          canvas.captureStatusBackdrop(deviceStatus_.home,deviceStatus_.settingsHeader);
           resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 6);
           drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
         }
@@ -6593,12 +6883,12 @@ class App {
     if (!galleryView && (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_)) {
       const auto start = esp_timer_get_time();
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene, false);
-      if (!canvas.restoreStatusBackdrop(deviceStatus_.home)) {
+      if (!canvas.restoreStatusBackdrop(deviceStatus_.home,deviceStatus_.settingsHeader)) {
         dirty_ = true; // If the backdrop could not be captured, redraw the scene instead of leaving ghost text.
         return;
       }
       drawStatusOverlay(canvas, deviceStatus_, canvas.width(), canvas.height());
-      const auto rect = statusOverlayRect(canvas.width(), canvas.height(), deviceStatus_.home);
+      const auto rect = statusOverlayRect(canvas.width(), canvas.height(), deviceStatus_.home, deviceStatus_.settingsHeader);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
       if (!submitFrame(rect.x, rect.y, rect.w, rect.h)) return;
       drawnDeviceStatus_ = deviceStatus_;

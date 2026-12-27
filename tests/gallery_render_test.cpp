@@ -19,6 +19,9 @@ struct GalleryCanvas final : Canvas {
   struct ImageCall { int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0; };
   struct TextCall { int x=0,y=0,px=0; std::string text; bool right=false; };
   struct RectCall { int x=0,y=0,w=0,h=0; };
+  bool portrait=false;
+  int width()const override{return portrait?800:1280;}
+  int height()const override{return portrait?1280:800;}
   int rectCount=0;
   ImageCall image{};
   bool imageDrawn=false;
@@ -74,8 +77,33 @@ int main() {
   copyText(work.descriptionJa,"公開データに含まれる作品解説を使った合成文章です。");
   work.descriptionAi=true;
 
+  // Rotation can change the page count. Keep the selected byte through
+  // repeated reflows, then advance from the page currently on screen.
+  gallery::ReadingPosition position;
+  assert(position.resolve({0,110,220,330,400},2)==2);
+  assert(position.resolve({0,200,400},2)==1);
+  assert(position.resolve({0,110,220,330,400},1)==2);
+  position={};
+  assert(position.resolve({0,200,400},99)==1);
+  for(const auto& key:gallery::portraitButtons){
+    assert(key.box.w>=56&&key.box.h>=56&&key.box.x>=0&&key.box.x+key.box.w<=800);
+    assert(key.box.y>=0&&key.box.y+key.box.h<=1170);
+    const auto mapped=gallery::portraitAction(key.box.x,key.box.y);
+    assert(key.landscape.contains(mapped.x,mapped.y));
+  }
+  assert(gallery::portraitAction(0,0).x<0);
   const auto landscape=makeImage(work.imageId,1200,600);
   const auto portrait=makeImage(work.imageId,600,800);
+  for(const auto* sample:{&landscape,&portrait}){
+    for(bool detail:{false,true}){
+      GalleryCanvas c;c.portrait=true;
+      gallery::render(c,&data,0,sample,GalleryViewMode::Museum,true,"13:41",false,false,true,detail);
+      assert(c.imageDrawn&&c.image.x>=36&&c.image.y>=0&&c.image.x+c.image.w<=764&&c.image.y+c.image.h<=1170);
+      assert(std::abs(c.image.w*sample->height-c.image.h*sample->width)<=std::max(sample->width,sample->height));
+      assert(hasText(c,"Example Museum")&&hasText(c,"Public Domain"));
+      if(detail)assert(hasText(c,"閉じる"));
+    }
+  }
   for(const auto mode:{GalleryViewMode::Museum,GalleryViewMode::Immersive,
                        GalleryViewMode::Curator,GalleryViewMode::Historical}){
     GalleryCanvas canvas;

@@ -8,16 +8,10 @@
 
 #include "BoardIcons.hpp"
 #include "HomeRender.hpp"
+#include "PortraitWifiSettings.hpp"
 #include "generated/Layout.hpp"
 
 namespace miruba {
-
-struct WifiAccessPoint {
-  char ssid[33]{};
-  int16_t rssi = 0;
-  bool supported = false;
-  bool saved = false;
-};
 
 class WifiSettings {
  public:
@@ -121,6 +115,18 @@ class WifiSettings {
 
   void draw(lgfx::LGFXBase& display,pixovue::Canvas& canvas) const {
     if (page == Page::Closed) return;
+    if (portrait()) {
+      if (page == Page::List) {
+        const unsigned highlight=keyboardIndex_ < count && networks[keyboardIndex_].supported
+            ? keyboardIndex_ : firstSupported(0);
+        portrait_wifi::list(canvas,networks,count,firstVisible_,highlight,scanning,notice,keyboardReady_);
+      } else if (page == Page::Password) {
+        portrait_wifi::password(canvas,networks[selected],passwordLength_,symbolLayer_,shifted_,notice,keyboardReady_);
+      } else {
+        portrait_wifi::connecting(canvas,networks[selected],notice);
+      }
+      return;
+    }
     pixovue::home::background(canvas,pixovue::home::Tone::Blue);
     canvas.rect(32,30,5,34,pixovue::home::normal);
     canvas.text(56,62,34,page==Page::List?"Wi-Fi ネットワーク":page==Page::Password?"Wi-Fi パスワード":"Wi-Fi 接続中",pixovue::home::ink);
@@ -158,16 +164,25 @@ class WifiSettings {
   static constexpr tab5::Rect PasswordBox{32, 132, 1216, 68};
   static constexpr int ListTop = 138;
   static constexpr int ListRowHeight = 76;
-  unsigned visibleNetworks() const { return (screen_.height - 264) / ListRowHeight; }
+  bool portrait() const { return screen_.width < screen_.height; }
+  unsigned visibleNetworks() const {
+    return portrait() ? portrait_wifi::kVisibleNetworks : (screen_.height - 264) / ListRowHeight;
+  }
+  static constexpr tab5::Rect wifiRect(portrait_wifi::Rect box) {
+    return {int16_t(box.x),int16_t(box.y),int16_t(box.w),int16_t(box.h)};
+  }
+  tab5::Rect footer(tab5::Rect button,portrait_wifi::Rect portraitButton) const {
+    return portrait() ? wifiRect(portraitButton) : screen_.footer(button);
+  }
   tab5::ScreenLayout screen_ = tab5::tab5Screen;
   bool keyboardReady_ = false;
   static constexpr int KeyTop = 246;
   static constexpr int KeyHeight = 58;
   static constexpr int KeyGap = 8;
-  static constexpr char AlphaTop[] = "qwertyuiop";
-  static constexpr char AlphaHome[] = "asdfghjkl";
-  static constexpr char AlphaBottom[] = "zxcvbnm";
-  static constexpr char Symbols[][11] = {"!@#$%^&*()", "-_=+[]{};:", "'\",.<>/?\\|"};
+  static constexpr auto& AlphaTop = portrait_wifi::kAlphaTop;
+  static constexpr auto& AlphaHome = portrait_wifi::kAlphaHome;
+  static constexpr auto& AlphaBottom = portrait_wifi::kAlphaBottom;
+  static constexpr auto& Symbols = portrait_wifi::kSymbols;
 
   unsigned firstVisible_ = 0;
   unsigned keyboardIndex_ = 0;
@@ -175,11 +190,13 @@ class WifiSettings {
   bool symbolLayer_ = false;
   bool shifted_ = false;
 
-  static constexpr tab5::Rect listRow(unsigned row) {
+  tab5::Rect listRow(unsigned row) const {
+    if (portrait()) return wifiRect(portrait_wifi::listRow(row));
     return {32, static_cast<int16_t>(ListTop + int(row) * ListRowHeight), 1216, 68};
   }
 
   tab5::Rect key(unsigned row, unsigned column, unsigned columns = 10) const {
+    if (portrait()) return wifiRect(portrait_wifi::key(row,column,columns));
     const int width = 114;
     const int gap = 8;
     const int total = int(columns) * width + int(columns - 1) * gap;
@@ -334,21 +351,21 @@ class WifiSettings {
   }
 
   Input tapList(int x, int y) {
-    if (screen_.footer(Back).has(x, y)) return {Action::Back, 0};
-    if (screen_.footer(Rescan).has(x, y)) {
+    if (footer(Back,portrait_wifi::kBack).has(x, y)) return {Action::Back, 0};
+    if (footer(Rescan,portrait_wifi::kScan).has(x, y)) {
       firstVisible_ = 0;
       keyboardIndex_ = firstSupported(0);
       return {Action::Scan, 0};
     }
-    if (screen_.footer(Previous).has(x, y) && firstVisible_ >= visibleNetworks()) {
-      firstVisible_ -= visibleNetworks();
+    if (footer(Previous,portrait_wifi::kPrevious).has(x, y) && firstVisible_ > 0) {
+      firstVisible_ -= std::min(firstVisible_,visibleNetworks());
       if (keyboardIndex_ >= firstVisible_ + visibleNetworks()) {
         keyboardIndex_ = firstVisible_;
         skipUnsupported(true);
       }
       return {};
     }
-    if (screen_.footer(Next).has(x, y) && firstVisible_ + visibleNetworks() < count) {
+    if (footer(Next,portrait_wifi::kNext).has(x, y) && firstVisible_ + visibleNetworks() < count) {
       firstVisible_ += visibleNetworks();
       if (keyboardIndex_ < firstVisible_) {
         keyboardIndex_ = firstVisible_;
@@ -367,11 +384,11 @@ class WifiSettings {
   }
 
   Input tapPassword(int x, int y) {
-    if (screen_.footer(Back).has(x, y)) {
+    if (footer(Back,portrait_wifi::kBack).has(x, y)) {
       clearPassword();
       return {Action::Back, selected};
     }
-    if (networks[selected].saved && screen_.footer(Saved).has(x, y)) return {Action::UseSaved, selected};
+    if (networks[selected].saved && footer(Saved,portrait_wifi::kSaved).has(x, y)) return {Action::UseSaved, selected};
     if (hitKey(x, y, symbolLayer_)) return {};
     if (wideKey(4, 8, 2).has(x, y)) {
       return passwordLength_ >= 8 ? Input{Action::Submit, selected} : Input{};

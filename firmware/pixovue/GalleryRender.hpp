@@ -146,6 +146,123 @@ inline void detailControls(Canvas& c,const GalleryData* data,bool favorite,bool 
   button(c,closeDetailButton,"閉じる",foreground,18);
 }
 
+// Anchor at the first byte the reader selected. Reflow can change the page
+// containing it, but repeated turns must not walk the anchor backwards.
+struct ReadingPosition {
+  size_t byte = SIZE_MAX, page = 0;
+  size_t resolve(const std::vector<size_t>& breaks,size_t requested) {
+    const size_t last = breaks.size()-2;
+    if (byte == SIZE_MAX) byte=breaks[std::min(requested,last)];
+    const auto end=std::upper_bound(breaks.begin(),breaks.end(),byte);
+    page=std::min(last,size_t(end-breaks.begin()-1));
+    return page;
+  }
+};
+
+// Same actions and selected artwork as landscape. The filter and work
+// toolbars sit above the artwork, leaving the bottom strip for navigation.
+struct PortraitButton {
+  ButtonBounds box, landscape;
+};
+inline constexpr PortraitButton portraitButtons[] = {
+  {{36,30,300,62},exhibitionButton},{{348,30,214,62},favoritesFilterButton},
+  {{574,30,190,62},historyFilterButton},{{36,106,234,62},actionBounds[0]},
+  {{282,106,234,62},actionBounds[1]},{{528,106,236,62},actionBounds[2]},
+  {{36,1090,202,64},closeDetailButton},{{368,1090,184,64},previousButton},
+  {{564,1090,200,64},nextButton},{{36,1008,204,60},descriptionPrevButton},
+  {{560,1008,204,60},descriptionNextButton}
+};
+inline Point portraitAction(int x,int y) {
+  for(const auto& b:portraitButtons)
+    if(b.box.contains(x,y))return {b.landscape.x+b.landscape.w/2,b.landscape.y+b.landscape.h/2};
+  return {-1,-1};
+}
+
+inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* image,
+    size_t index,size_t count,GalleryViewMode mode,bool detail,bool showClock,std::string_view clock,
+    bool favorite,bool pinned,bool hidden,bool favoritesOnly,bool historyMode,
+    std::string_view exhibition,bool emptyFiltered,const GalleryData* detailData,
+    size_t descriptionPage,size_t* descriptionPages,ReadingPosition* position) {
+  const Color ink=rgb(0xf1eee5),muted=rgb(0xb9c1bd),gold=rgb(0xd7ad72);
+  auto label=[&](int x,int y,int w,std::string_view value,int size,Color color){
+    const auto t=uitext::fitText(value,w,size,std::min(18,size),0);
+    c.text(x,y,t.size,t.value,color);
+  };
+  auto control=[&](int i,std::string_view text,bool selected=false){
+    button(c,portraitButtons[i].box,text,selected?gold:ink,23);
+  };
+  if(detail){
+    control(0,exhibition.empty()?"展示を選ぶ":exhibition);
+    control(1,favoritesOnly?"★ お気に入り":"すべての作品",favoritesOnly);
+    control(2,historyMode?"履歴を表示中":"履歴",historyMode);
+    if(work){
+      control(3,favorite?"★ お気に入り":"☆ お気に入り",favorite);
+      control(4,pinned?"固定中":"作品を固定",pinned);
+      control(5,hidden?"非表示中":"今後非表示",hidden);
+    }
+    control(6,"閉じる");
+    control(7,"前の作品");control(8,"次の作品");
+    if(count)c.text(302,1135,21,std::to_string(index+1)+" / "+std::to_string(count),muted,false,true);
+  }else{
+    c.text(36,78,24,"GALLERY",gold);
+    if(showClock)c.text(764,78,30,clock,muted,true);
+  }
+  if(!work){
+    c.text(400,592,32,emptyFiltered?"表示できる作品がありません":"作品を読み込み中",ink,false,true);
+    c.text(400,650,24,emptyFiltered?"フィルターを解除してください":"通信が回復すると自動で取得します",muted,false,true);
+    return;
+  }
+  const bool curator=!detail&&mode==GalleryViewMode::Curator;
+  const bool historical=!detail&&mode==GalleryViewMode::Historical;
+  const int top=detail?188:124, height=detail?310:curator?500:historical?600:736;
+  if(!artwork(c,image,work,36,top,728,height,true))
+    c.text(400,top+height/2,27,"作品画像を読み込み中",muted,false,true);
+  const auto title=work->titleJa[0]?work->titleJa:work->title;
+  const auto creator=work->creatorJa[0]?work->creatorJa:work->creator[0]?work->creator:"作者情報なし";
+  const auto provider=work->institution[0]?work->institution:work->provider;
+  const int y=detail?550:top+height+75;
+  const int w=detail&&work->hasQr?552:728;
+  label(36,y,w,title,detail?34:43,ink);
+  label(36,y+48,w,std::string(creator)+"　"+work->creationDate,27,gold);
+  label(36,y+89,w,provider,23,muted);
+  label(36,y+123,w,std::string(work->rightsIdentifier)+"　"+work->rightsAttribution,21,muted);
+  if(!detail){
+    if(curator){
+      c.text(36,874,22,work->descriptionAi?"AI生成の解説":"作品解説",gold);
+      const auto description=work->descriptionJa[0]?work->descriptionJa:
+          work->description[0]?work->description:"提供元の作品解説はありません";
+      paragraph(c,36,921,26,728,4,description,ink);
+    }else if(historical){
+      label(36,996,728,std::string(work->country)+"　"+work->category,25,muted);
+      if(work->titleJa[0]&&work->title[0])label(36,1052,728,std::string("原題　")+work->title,23,ink);
+    }
+    c.rect(36,1094,728,1,rgb(0x495253));
+    c.text(36,1144,23,"タップで作品解説と操作を表示",muted);
+    c.text(764,1144,23,std::to_string(index+1)+" / "+std::to_string(count),gold,true);
+    return;
+  }
+  if(work->hasQr)renderSourceQr(c,612,518,152,work->qrSize,work->qrBits,(size_t(work->qrSize)*work->qrSize+7)/8);
+  if(work->sourceUrl[0])label(36,709,728,work->sourceUrl,19,muted);
+  const bool expanded=detailData&&detailData->descriptionLong[0];
+  const std::string_view desc=expanded?detailData->descriptionLong:work->descriptionJa[0]?work->descriptionJa:
+      work->description[0]?work->description:"提供元の作品解説はありません";
+  c.rect(36,727,728,1,rgb(0x495253));
+  c.text(36,765,22,expanded? "作品解説　全文":"作品解説",gold);
+  if(expanded?detailData->descriptionLongAi:work->descriptionAi)c.text(764,765,20,"AI生成の解説",gold,true);
+  const auto breaks=descriptionBreaks(desc,728,24,6);
+  const size_t pages=breaks.size()-1;
+  const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pages-1);
+  if(descriptionPages)*descriptionPages=pages;
+  int lineY=809;
+  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),728,24,6)){
+    label(36,lineY,728,line,24,ink);lineY+=34;
+  }
+  if(pages>1){
+    control(9,"解説　前へ");control(10,"解説　次へ");
+    c.text(400,1050,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
+  }
+}
+
 inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* image,
                    GalleryViewMode mode,bool showClock,std::string_view clock,
                    bool favorite=false,bool pinned=false,bool notificationVisible=false,
@@ -153,7 +270,7 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
                    std::string_view exhibition={},bool emptyFiltered=false,
                    const GalleryArtwork* detailArtwork=nullptr,
                    const GalleryData* detailData=nullptr,size_t descriptionPage=0,
-                   size_t* descriptionPages=nullptr) {
+                   size_t* descriptionPages=nullptr,ReadingPosition* position=nullptr) {
   if(descriptionPages)*descriptionPages=1;
   const auto* work=selected(data,index);
   if(detail&&work&&detailArtwork&&detailArtwork->id[0]&&std::strcmp(work->id,detailArtwork->id)==0)
@@ -161,6 +278,11 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
   const Color bg=rgb(0x11191e), panel=rgb(0x19242a), foreground=rgb(0xf1eee5);
   const Color secondary=rgb(0xb9c1bd), accent=rgb(0xd7ad72);
   c.fill(bg);
+  if(c.width()<c.height()){
+    portraitArtwork(c,work,image,index,data?data->count:0,mode,detail,showClock,clock,favorite,pinned,
+        hidden,favoritesOnly,historyMode,exhibition,emptyFiltered,detailData,descriptionPage,descriptionPages,position);
+    return;
+  }
   const bool imageFirst=!detail&&(mode==GalleryViewMode::Museum||mode==GalleryViewMode::Immersive);
   if(!imageFirst&&showClock&&!clock.empty())c.text(48,37,19,clock,secondary);
 
@@ -245,7 +367,7 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
     const auto breaks=descriptionBreaks(description,contentWidth,descriptionFont,pageLineLimit);
     const size_t pageCount=breaks.size()-1;
     if(descriptionPages)*descriptionPages=pageCount;
-    const size_t page=std::min(descriptionPage,pageCount-1);
+    const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pageCount-1);
     const auto pageText=description.substr(breaks[page],breaks[page+1]-breaks[page]);
     for(const auto& line:uitext::wrapPixels(pageText,contentWidth,descriptionFont,1000)){
       print(metadataX,y,line,descriptionFont,contentWidth,secondary);

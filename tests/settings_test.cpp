@@ -7,8 +7,143 @@
 #include "CellularUi.hpp"
 #include "SettingsStore.hpp"
 #include "SmartSettingsControls.hpp"
+#include "PortraitSettings.hpp"
+#include "PortraitWifiSettings.hpp"
 
 using namespace pixovue;
+static void displayOrientationSettings(const Settings& defaults) {
+  using Orientation = DisplayOrientation;
+  using namespace display_orientation_controls;
+  assert(Settings{}.displayOrientation==Orientation::Auto);
+  assert(defaults.displayOrientation==Orientation::Landscape0);
+  SettingsStore store;
+  assert(store.load().displayOrientation==Orientation::Auto);
+  assert(store.load(true).displayOrientation==Orientation::Landscape0);
+
+  Settings saved=defaults;
+  const Orientation modes[]{Orientation::Landscape0,Orientation::Portrait90,Orientation::Landscape180,
+                            Orientation::Portrait270,Orientation::Auto};
+  for (const auto mode:modes) {
+    saved.displayOrientation=mode;
+    assert(store.save(saved));
+    assert(store.load(true).displayOrientation==mode);
+    JsonDocument exported;
+    encodeSettings(saved,exported);
+    assert(exported["displayOrientation"]==displayOrientationName(mode));
+    std::string json;
+    serializeJson(exported,json);
+    Settings imported;
+    assert(decodeSettings(json.data(),json.size(),imported));
+    assert(imported.displayOrientation==mode);
+  }
+
+  JsonDocument exported;
+  encodeSettings(saved,exported);
+  const auto checkFallback=[&]() {
+    std::string json;
+    serializeJson(exported,json);
+    Settings imported;
+    assert(decodeSettings(json.data(),json.size(),imported));
+    assert(imported.displayOrientation==Orientation::Landscape0);
+    assert(imported.brightnessPct==saved.brightnessPct);
+  };
+  exported["displayOrientation"]="portrait";
+  checkFallback();
+  exported["displayOrientation"]=90;
+  checkFallback();
+  exported.remove("displayOrientation");
+  checkFallback();
+
+  Settings draft=saved;
+  draft.brightnessPct=81;
+  Preview preview;
+  constexpr uint32_t start=UINT32_MAX-500;
+  assert(preview.select(draft.displayOrientation,saved.displayOrientation,Orientation::Portrait90,
+                        Orientation::Landscape180,start));
+  assert(preview.active() && preview.secondsLeft(start)==15);
+  assert(!preview.expire(draft.displayOrientation,saved.displayOrientation,start+14999));
+  assert(draft.displayOrientation==Orientation::Portrait90);
+  assert(preview.expire(draft.displayOrientation,saved.displayOrientation,start+15000));
+  assert(draft.displayOrientation==Orientation::Auto && draft.brightnessPct==81);
+  assert(preview.previousEffective()==Orientation::Landscape180);
+  assert(preview.select(draft.displayOrientation,saved.displayOrientation,Orientation::Portrait270,
+                        Orientation::Landscape0,2));
+  assert(preview.select(draft.displayOrientation,saved.displayOrientation,Orientation::Portrait90,
+                        Orientation::Portrait270,3));
+  assert(preview.previousEffective()==Orientation::Landscape0);
+  assert(preview.revert(draft.displayOrientation,saved.displayOrientation));
+  assert(draft.displayOrientation==Orientation::Auto && draft.brightnessPct==81);
+  assert(preview.select(draft.displayOrientation,saved.displayOrientation,Orientation::Portrait270,
+                        Orientation::Landscape0,4));
+  preview.confirm();
+  assert(!preview.expire(draft.displayOrientation,saved.displayOrientation,25000));
+  assert(draft.displayOrientation==Orientation::Portrait270);
+
+  const auto original=store.load();
+  Preferences::failKey="active";
+  assert(!store.save(draft));
+  Preferences::failKey.clear();
+  assert(store.load().displayOrientation==original.displayOrientation);
+  assert(store.load().brightnessPct==original.brightnessPct);
+  assert(store.save(draft));
+  assert(store.load().displayOrientation==Orientation::Portrait270);
+  assert(store.load().brightnessPct==81);
+  assert(store.reset());
+  Preferences::values["pixovue/active"]={99};
+  assert(store.load().displayOrientation==Orientation::Landscape0);
+  assert(store.reset());
+  assert(store.load().displayOrientation==Orientation::Auto);
+
+  for (bool portrait:{false,true}) {
+    const auto fix=portrait_settings::center(shortcutRect(portrait));
+    assert(actionAt(portrait,fix.x,fix.y)==Action::FixCurrent);
+    for (unsigned i=0;i<5;++i) {
+      const auto point=portrait_settings::center(choiceRect(portrait,i));
+      assert(selection(actionAt(portrait,point.x,point.y),Orientation::Portrait270)==modes[(i+4)%5]);
+    }
+    const auto save=portrait_settings::center(footerRect(portrait,0));
+    const auto revert=portrait_settings::center(footerRect(portrait,1));
+    assert(actionAt(portrait,save.x,save.y)==Action::Save);
+    assert(actionAt(portrait,revert.x,revert.y)==Action::Revert);
+  }
+}
+
+static void portraitSettingsInput(const Settings& defaults) {
+  using namespace portrait_settings;
+  const auto scene=mapTouch(11,80,1050,defaults);
+  assert(settings_navigation::rotationActionAt(scene.x,scene.y,800,true).row==23);
+  const auto save=mapTouch(9,80,1200,defaults);
+  assert(settings_navigation::footerActionAt(save.x,save.y,800)==0);
+  const auto install=mapTouch(7,400,466,defaults);
+  assert(home::update::install.contains(install.x,install.y));
+  const auto confirm=mapTouch(7,200,550,defaults,true);
+  const auto modalFooter=mapTouch(7,80,1200,defaults,true);
+  assert(home::update::confirm.contains(confirm.x,confirm.y));
+  assert(modalFooter.x<0);
+  const auto profileClose=profileTouch(400,1200);
+  assert(home::closeRegion.contains(profileClose.x,profileClose.y));
+  for (const auto page:{settings_navigation::kCommunicationPage,settings_navigation::kLocationPage}) {
+    const auto footer=mapTouch(page,80,1200,defaults);
+    assert(settings_navigation::footerActionAt(footer.x,footer.y,800)==0);
+    const auto status=mapTouch(page,80,748,defaults);
+    assert(status.x<0 && settings_navigation::footerActionAt(status.x,status.y,800)<0);
+  }
+  auto draft=defaults.cellular;
+  const auto communication=cellular::ui::control(5,true);
+  const auto location=cellular::ui::control(3,true);
+  assert(cellular::ui::edit(settings_navigation::kCommunicationPage,40,communication.y+1,draft,true)==cellular::ui::Action::PauseLte);
+  assert(cellular::ui::edit(settings_navigation::kLocationPage,40,location.y+1,draft,true)==cellular::ui::Action::ToggleLocationDetails);
+
+  namespace wifi=miruba::portrait_wifi;
+  for(unsigned row=0;row<5;++row)for(unsigned column=0;column<10;++column) {
+    const auto key=wifi::key(row,column);
+    assert(key.x>=36&&key.x+key.w<=764&&key.y>=wifi::kPasswordField.y+wifi::kPasswordField.h);
+    assert(key.w>=56&&key.h>=56&&key.y+key.h<wifi::kBack.y);
+  }
+  const auto lastNetwork=wifi::listRow(wifi::kVisibleNetworks-1);
+  assert(lastNetwork.y+lastNetwork.h<wifi::kBack.y);
+}
+
 int main() {
   using SmartAction = pixovue::smart_controls::Action;
   assert(pixovue::smart_controls::at(540,126)==SmartAction::Fixed);
@@ -19,6 +154,8 @@ int main() {
   const std::string json((std::istreambuf_iterator<char>(input)), {});
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
+  displayOrientationSettings(defaults);
+  portraitSettingsInput(defaults);
   using namespace pixovue::cellular;
   assert(defaults.cellular.mode == LinkMode::WifiOnly && defaults.cellular.gnssMode == GnssMode::Off);
   assert(!defaults.cellular.configured() && !defaults.cellular.roamingAllowed);

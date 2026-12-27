@@ -92,6 +92,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     add(packed(options.glowColor));
     add(uint32_t(options.glowStrength * 10000));
     add(platform_.colorBits());
+    add(platform_.orientationGeneration());
     return hash;
   }
 
@@ -114,7 +115,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   int height() const override { return display_.height(); }
   bool restoreGradientRegion(int x,int y,int w,int h) {
     return copyFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),resources_.gradient,
-                                 width(),height(),platform_.bytesPerPixel(),x,y,w,h);
+                                 width(),height(),platform_.bytesPerPixel(),x,y,w,h,platform_.orientation());
   }
   void renderCheckpoint() override {
     const uint32_t now = millis();
@@ -123,15 +124,18 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
       vTaskDelay(1);
     }
   }
-  bool restoreCachedRegion(uint64_t key, int x, int y, int w, int h) override {
-    auto& r = resources_;
-    const uint64_t fullKey = key ^ (uint64_t(uint32_t(x)) << 32) ^ uint32_t(y) ^
+  uint64_t regionKey(uint64_t key,int x,int y,int w,int h) const {
+    return key ^ platform_.orientationGeneration() ^ (uint64_t(uint32_t(x)) << 32) ^ uint32_t(y) ^
         (uint64_t(uint32_t(w)) << 17) ^ (uint64_t(uint32_t(h)) << 1) ^
         (uint64_t(platform_.colorBits()) << 56) ^ (uint64_t(quality_.mode) << 48) ^ quality_.dithering;
+  }
+  bool restoreCachedRegion(uint64_t key, int x, int y, int w, int h) override {
+    auto& r = resources_;
+    const uint64_t fullKey = regionKey(key,x,y,w,h);
     return r.mapValid && r.mapKey == fullKey && r.mapX == x && r.mapY == y && r.mapW == w && r.mapH == h &&
         r.mapBpp == platform_.bytesPerPixel() && restoreFramebufferRegion(
             static_cast<uint8_t*>(platform_.framebuffer()), width(), height(), platform_.bytesPerPixel(),
-            x, y, w, h, r.mapBase, r.mapCapacity);
+            x, y, w, h, r.mapBase, r.mapCapacity, platform_.orientation());
   }
   void captureCachedRegion(uint64_t key, int x, int y, int w, int h) override {
     auto& r = resources_;
@@ -144,12 +148,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
       r.mapCapacity = r.mapBase ? need : 0;
     }
     if (!r.mapBase) return;
-    r.mapKey = key ^ (uint64_t(uint32_t(x)) << 32) ^ uint32_t(y) ^
-        (uint64_t(uint32_t(w)) << 17) ^ (uint64_t(uint32_t(h)) << 1) ^
-        (uint64_t(platform_.colorBits()) << 56) ^ (uint64_t(quality_.mode) << 48) ^ quality_.dithering;
+    r.mapKey = regionKey(key,x,y,w,h);
     r.mapX=x; r.mapY=y; r.mapW=w; r.mapH=h; r.mapBpp=platform_.bytesPerPixel();
     r.mapValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()), width(), height(),
-        r.mapBpp, x, y, w, h, r.mapBase, r.mapCapacity);
+        r.mapBpp, x, y, w, h, r.mapBase, r.mapCapacity, platform_.orientation());
   }
   aa::Rgb read(int x, int y) const override {
     auto c = platform_.readRgb(x, y);
@@ -170,7 +172,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {
     PX_TIME(Pixels);
-    if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||w>1280||h>800||sourceW>1280||sourceH>800||
+    if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||w>width()||h>height()||sourceW>1280||sourceH>800||
        bytes<size_t(sourceW)*size_t(sourceH)*2||x<0||y<0||x+w>width()||y+h>height())return false;
     // The decoder writes native little-endian RGB565. A uint16_t pointer
     // would follow the sprite's global swap setting and read swapped colors.
@@ -242,7 +244,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
       }
     } else {
       quality::GradientLut lut(stops, q.interpolation);
-      if (full && !options.radial && !options.horizontal) {
+      if (full && !options.radial && !options.horizontal && !isPortrait(platform_.orientation())) {
         // Logical vertical gradients become physical horizontal scanlines after
         // rotation 3. Generate one (or eight fixed dither) packed rows, then
         // copy them in native PSRAM order rather than striding 1280 columns.
@@ -250,7 +252,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
         for (int y = 0; y < h; ++y) {
           const auto c = lut.sample(float(y) / std::max(1, h - 1));
           for (int row = 0; row < repeat; ++row) {
-            const int logicalX = w - 1 - row;
+            const int logicalX = platform_.orientation() == DisplayOrientation::Landscape0 ? w - 1 - row : row;
             if (quant)
               platform_.write565(logicalX, y, quality::packRgb565(c, logicalX, y, q));
             else
@@ -365,10 +367,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     display_.drawString(str.c_str(), x, y);
     display_.setTextSize(1);
   }
-  bool captureStatusBackdrop(bool home = false) {
+  bool captureStatusBackdrop(bool home = false, bool settingsHeader = false) {
     auto& r = resources_;
     r.statusValid = false;
-    const auto rect = statusOverlayRect(width(), height(), home);
+    const auto rect = statusOverlayRect(width(), height(), home, settingsHeader);
     const size_t need = size_t(rect.w) * rect.h * platform_.bytesPerPixel();
     if (!need) return false;
     if (need > r.statusCapacity) {
@@ -378,16 +380,16 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     }
     r.statusRect = rect;
     r.statusValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()),
-        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity);
+        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity, platform_.orientation());
     return r.statusValid;
   }
-  bool restoreStatusBackdrop(bool home = false) {
+  bool restoreStatusBackdrop(bool home = false, bool settingsHeader = false) {
     auto& r = resources_;
-    const auto rect = statusOverlayRect(width(), height(), home);
+    const auto rect = statusOverlayRect(width(), height(), home, settingsHeader);
     if (!r.statusValid || rect.x != r.statusRect.x || rect.y != r.statusRect.y ||
         rect.w != r.statusRect.w || rect.h != r.statusRect.h) return false;
     return restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
-        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity);
+        width(), height(), platform_.bytesPerPixel(), rect.x, rect.y, rect.w, rect.h, r.statusBase, r.statusCapacity, platform_.orientation());
   }
   void clockBackdrop() override {
     if (!cacheClock_) return;
@@ -396,6 +398,10 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     r.patchX = scene_ == SceneId::Night ? (width() - r.patchW) / 2 : 48;
     r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : 140;
     r.patchH = scene_ == SceneId::Night ? 320 : 286;
+    if (isPortrait(platform_.orientation())) {
+      const auto box = home::portraitClockTimeRect;
+      r.patchX=box.x; r.patchY=box.y; r.patchW=box.w; r.patchH=box.h;
+    }
     const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();
     if (need > r.clockCapacity) {
       if (r.clockBase) heap_caps_free(r.clockBase);
@@ -404,24 +410,15 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     }
     r.clockValid = r.clockBase != nullptr;
     if (!r.clockValid) return;
-    // Logical rectangle is a contiguous range of physical columns per row.
-    const auto* buffer = static_cast<const uint8_t*>(platform_.framebuffer());
-    const int bytes = platform_.bytesPerPixel();
-    const int start = 1280 - r.patchX - r.patchW;
-    for (int row = 0; row < r.patchW; ++row)
-      memcpy(r.clockBase + size_t(row) * r.patchH * bytes,
-             buffer + (size_t(start + row) * 800 + r.patchY) * bytes, size_t(r.patchH) * bytes);
+    r.clockValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()),
+        width(), height(), platform_.bytesPerPixel(), r.patchX, r.patchY, r.patchW, r.patchH,
+        r.clockBase, r.clockCapacity, platform_.orientation());
   }
   bool restoreClock() {
-    auto& r = resources_;
-    if (!r.clockValid) return false;
-    auto* buffer = static_cast<uint8_t*>(platform_.framebuffer());
-    const int bytes = platform_.bytesPerPixel();
-    const int start = 1280 - r.patchX - r.patchW;
-    for (int row = 0; row < r.patchW; ++row)
-      memcpy(buffer + (size_t(start + row) * 800 + r.patchY) * bytes,
-             r.clockBase + size_t(row) * r.patchH * bytes, size_t(r.patchH) * bytes);
-    return true;
+    const auto& r = resources_;
+    return r.clockValid && restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
+        width(), height(), platform_.bytesPerPixel(), r.patchX, r.patchY, r.patchW, r.patchH,
+        r.clockBase, r.clockCapacity, platform_.orientation());
   }
 };
 }  // namespace pixovue

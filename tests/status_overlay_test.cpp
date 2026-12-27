@@ -179,6 +179,21 @@ int main() {
   drawStatusOverlay(canvas, noMiniClock, canvas.width, canvas.height);
   assert(canvas.calls == beforeNight);
 
+  canvas.width=800;
+  canvas.height=1280;
+  for(bool header:{true,false}){
+    auto portrait=full;
+    portrait.home=!header;
+    portrait.settingsHeader=header;
+    portrait.lte=true;
+    portrait.dataWarning=true;
+    const auto box=statusOverlayRect(800,1280,portrait.home,header);
+    assert(box.x>=0 && box.x+box.w<=800 && box.y>=0 && box.y+box.h<=1280);
+    assert(header ? box.y+box.h<116 : box.y>1192);
+    canvas.texts.clear();
+    drawStatusOverlay(canvas,portrait,800,1280);
+    assert(std::find(canvas.texts.begin(),canvas.texts.end(),"LTE 警告")!=canvas.texts.end());
+  }
   for (const auto& dims : {std::pair<int, int>{1280, 800}, {1280, 720}, {800, 480}}) {
     const auto box = statusOverlayRect(dims.first, dims.second);
     assert(box.x >= 0 && box.y >= 0 && box.x + box.w <= dims.first && box.y + box.h <= dims.second);

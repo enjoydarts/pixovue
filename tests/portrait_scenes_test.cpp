@@ -1,0 +1,196 @@
+#include "PortraitScenes.hpp"
+#include <cassert>
+
+using namespace pixovue;
+
+namespace {
+struct BoundsCanvas final : Canvas, aa::PixelWriter {
+  std::vector<std::string> textRuns;
+  bool clockCaptured=false,clockOnly=false;
+  int latestBaseline=0;
+  unsigned circles=0;
+  int width()const override{return 800;}
+  int height()const override{return 1280;}
+  void fill(Color)override{}
+  void rect(int x,int y,int w,int h,Color)override{
+    assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
+  }
+  void line(Point a,Point b,Color,int)override{
+    assert(inBounds(a)&&inBounds(b));
+  }
+  void circle(Point p,int r,Color)override{
+    assert(inBounds({p.x-r,p.y-r})&&inBounds({p.x+r,p.y+r}));++circles;
+  }
+  void text(int x,int y,int px,std::string_view value,Color,bool right=false,bool center=false)override{
+    assert(inBounds({x,y}));
+    latestBaseline=std::max(latestBaseline,y);
+    const auto font=px>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
+    const auto metric=aa::SmoothFont::measureScaled(value,px,font);
+    if(!metric.complete)return;
+    const int left=right?x-metric.advance:center?x-metric.advance/2:x;
+    assert(left>=0&&left+metric.advance<=width());
+    textRuns.emplace_back(value);
+    if(clockOnly) {
+      assert(clockCaptured);
+      aa::SmoothFont::drawScaled(*this,left,px>=100?y:y-std::max(2,px/9),value,px,font,{255,255,255});
+    }
+  }
+  aa::Rgb read(int,int)const override{return {};}
+  void write(int x,int y,aa::Rgb)override{
+    assert(home::portraitClockTimeRect.contains(x,y));
+  }
+  void clockBackdrop()override{clockCaptured=true;}
+  bool contains(std::string_view text)const{
+    return std::any_of(textRuns.begin(),textRuns.end(),[&](const auto& row){return row.find(text)!=std::string::npos;});
+  }
+  bool inBounds(Point p)const{return p.x>=0&&p.x<width()&&p.y>=0&&p.y<height();}
+};
+Point middle(controls::Rect r){return {r.x+r.w/2,r.y+r.h/2};}
+}
+
+int main() {
+  auto data=fixtureData();
+  data.weatherForecastDays=7;
+  for(const auto scene:{SceneId::Clock,SceneId::Night,SceneId::Weather,SceneId::Forecast,SceneId::Markets,
+      SceneId::Indoor,SceneId::News,SceneId::Traffic,SceneId::Astronomy}){
+    BoundsCanvas c;
+    assert(portrait::classic(c,scene,data));
+    assert(!c.textRuns.empty());
+    if(scene==SceneId::Clock||scene==SceneId::Night)assert(c.clockCaptured);
+  }
+  for(const bool night:{false,true}){
+    BoundsCanvas c;
+    c.clockOnly=true;c.clockCaptured=true;
+    for(const auto* time:{"00:00","23:59","12:34:56","--:--"}){
+      data.time=time;
+      portrait::drawClockTime(c,data,night);
+      assert(c.contains(time));
+    }
+  }
+  {
+    auto valid=fixtureData();
+    valid.marketName="USD / JPY";
+    valid.marketValue=123456789.12;
+    BoundsCanvas c;
+    portrait::classic(c,SceneId::Markets,valid);
+    assert(c.contains("123456789.12")&&c.contains("JPY"));
+  }
+  const auto field=middle(portrait::primaryTap);
+  assert(portrait::homeRegionAt(SceneId::Earth,field.x,field.y)==0);
+  assert(portrait::homeRegionAt(SceneId::Clock,field.x,field.y)==-1);
+  for(const auto scene:{SceneId::OutdoorConditions,SceneId::Transit,SceneId::Earth,SceneId::CostOfLiving,
+      SceneId::AirQuality,SceneId::FuelPrices,SceneId::InternetHealth}){
+    const int n=home::detailColumns(scene);
+    for(int i=0;i<n;++i){
+      const auto r=portrait::detailTile(i,n);
+      const auto tap=middle(r);
+      assert(r.w>=56&&r.h>=56);
+      assert(portrait::homeRegionAt(scene,tap.x,tap.y)==(scene==SceneId::AirQuality&&i==2?-1:i+1));
+      assert(portrait::homeRegionAt(scene,tap.x,r.y+r.h)==-1);
+    }
+  }
+  {
+    scenedata::Earth earth{};
+    earth.count=5;
+    for(int i=0;i<earth.count;++i){
+      auto& item=earth.events[i];
+      item.latitudeValid=item.longitudeValid=true;
+      item.longitude=-60+40*i;
+    }
+    scenerender::EarthUi ui;
+    const auto marker=scenerender::project(portrait::earthMap,earth.events[4].latitude,earth.events[4].longitude);
+    assert(portrait::touchEarth(earth,ui,marker.x,marker.y));
+    assert(ui.selected==4&&ui.page==1);
+    const auto back=middle(portrait::pageBack);
+    assert(portrait::touchEarth(earth,ui,back.x,back.y)&&ui.page==0&&ui.selected==-1);
+  }
+  {
+    dailydata::Railway rail;
+    rail.region.pageCount=5;
+    rail.region.routeCount=3;
+    rail.region.page=3;
+    daily_render::RailUi ui{1,3};
+    const auto row=middle(portrait::railRow(2));
+    assert(portrait::touchRailway(rail,ui,row.x,row.y)&&ui.selected==2&&ui.page==3);
+    const auto star=middle(portrait::railFavorite);
+    assert(portrait::touchRailway(rail,ui,star.x,star.y)&&ui.favoriteToggle);
+    const auto next=middle(portrait::pageNext);
+    assert(portrait::touchRailway(rail,ui,next.x,next.y)&&ui.page==4&&ui.selected==-1);
+    assert(!portrait::touchRailway(rail,ui,row.x,row.y));
+  }
+  {
+    daily_render::FuelUi ui;
+    const auto product=middle(controls::rowButton(portrait::fuelProducts,3,4,10));
+    const auto period=middle(controls::rowButton(portrait::fuelPeriods,0,3,10));
+    assert(portrait::touchFuel(ui,product.x,product.y)&&ui.product==3);
+    assert(portrait::touchFuel(ui,period.x,period.y)&&ui.period==0);
+    assert(portrait::touchFuel(ui,product.x,portrait::detailsTabs.y+1)&&ui.view==1);
+  }
+  {
+    dailydata::CostOfLiving living{};
+    living.cpiSeriesCount=dailydata::kCpiSeries;
+    daily_render::CostUi ui;
+    const auto cell=middle(portrait::livingSeriesCard(5,living.cpiSeriesCount));
+    assert(portrait::touchCost(living,ui,cell.x,cell.y)&&ui.selected==5&&ui.view==2);
+  }
+  {
+    BoundsCanvas c;
+    portrait::footer(c,"Open-Meteo / CAMS global\n屋外モデル値");
+    assert(c.latestBaseline<1170);
+  }
+  {
+    home_services::MyInfraV2 services;
+    services.meta.available=true;services.meta.observedAt=10;services.meta.expiresAt=120;
+    services.serviceCount=32;
+    for(auto& item:services.services){
+      item.state=home_services::MyInfraState::Outage;
+      item.expiresAtValid=true;std::strcpy(item.expiresAt,"2026-12-20T06:56:00Z");
+    }
+    const auto next=middle(portrait::pageNext);
+    using namespace v2;
+    const auto more=portrait::serviceTap(SceneId::MyInfra,{},next.x,next.y,&services,80);
+    assert(more.action==TapAction::PageForward&&more.index==home::serviceLayout::homeRows);
+    const auto location=middle(portrait::personalRow(2,true));
+    const auto item=portrait::serviceTap(SceneId::MyInfra,{Page::Home,more.index},location.x,location.y,&services,80);
+    assert(item.action==TapAction::Open&&item.page==Page::MyInfraService&&item.index==7);
+  }
+  for(int i=0;i<portrait::infraServiceRows;++i){
+    const auto tap=middle(portrait::infraServiceCard(i));
+    assert(portrait::infraServiceCardAt(tap.x,tap.y)==i);
+  }
+  for(int i=0;i<portrait::infraWorldRows;++i){
+    const auto tap=middle(portrait::infraWorldCard(i));
+    assert(portrait::infraWorldCardAt(tap.x,tap.y)==i);
+    assert(!portrait::infraWorldMap.contains(tap.x,tap.y));
+  }
+  for(int i=0;i<portrait::infraAwsRows;++i){
+    const auto tap=middle(portrait::infraAwsCard(i));
+    assert(portrait::infraAwsCardAt(tap.x,tap.y)==i);
+  }
+  const auto af=middle(controls::rowButton(portrait::internetTabs,0,4,10));
+  assert(portrait::internetMapControlAt(af.x,af.y).family);
+  const auto r=middle(controls::rowButton(portrait::internetTabs,3,4,10));
+  assert(portrait::internetMapControlAt(r.x,r.y).root==2);
+  const auto kp=middle(controls::Rect{portrait::spaceRows.x,portrait::spaceRows.y+65,portrait::spaceRows.w,65});
+  assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,kp.x,kp.y)==spacehome::DetailTarget::Geomagnetic);
+  const auto history=middle(portrait::spaceHistory);
+  assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,history.x,history.y)==spacehome::DetailTarget::AlertsHistory);
+
+  BoundsCanvas c;
+  const auto now=data.nowEpoch;
+  portrait::earth(c,{}, {},now,true,true);
+  portrait::earth(c,{}, {2},now,true,false);
+  portrait::air(c,{}, {},now,true,true);
+  portrait::space(c,{}, {},{},now,true,false,nullptr,spacealert::Coverage::Disabled);
+  portrait::space(c,{}, {1},{},now,true,true,nullptr,spacealert::Coverage::Disabled);
+  portrait::railway(c,{}, {},now,true,true);
+  portrait::fuelPrices(c,{}, {},now,true,true);
+  portrait::costOfLiving(c,{}, {},now,true,true);
+  portrait::outdoor(c,{}, {},now,true,true);
+  portrait::journey(c,data,nullptr);
+  portrait::journeyAltitude(c,nullptr);
+  portrait::cost(c,data,nullptr);
+  portrait::myInfra(c,nullptr,now);
+  portrait::renderInfraWorld(c,{});
+  portrait::internetHealth(c,{},nullptr,"JP",false,0,true,now,true);
+}

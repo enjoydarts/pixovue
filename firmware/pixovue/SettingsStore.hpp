@@ -8,6 +8,7 @@
 #include <new>
 #if defined(ESP_PLATFORM)
 #include <esp_heap_caps.h>
+#include <nvs.h>
 #endif
 
 #include "core.hpp"
@@ -118,6 +119,7 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   d["timeZone"] = "Asia/Tokyo";
   d["theme"] = s.theme == Theme::Auto ? "auto" : s.theme == Theme::Light ? "light" : "dark";
   d["motion"] = s.motion == Motion::Off ? "off" : "gentle";
+  d["displayOrientation"] = displayOrientationName(s.displayOrientation);
   d["renderQuality"] = qualityName(s.renderQuality);
   d["dithering"] = s.dithering;
   d["brightnessPct"] = s.brightnessPct;
@@ -254,6 +256,7 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
 }
 inline void encodeLegacySettings(const Settings& s, JsonDocument& d) {
   encodeSettings(s, d);
+  d.remove("displayOrientation");
   d.remove("smartRotation");
   d.remove("services");
   d.remove("cellular");
@@ -279,6 +282,10 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
   JsonDocument d;
   if (deserializeJson(d, bytes, length, DeserializationOption::NestingLimit(5))) return false;
   Settings s;
+  const auto orientation = d["displayOrientation"].as<JsonString>();
+  const char* mode = orientation.c_str();
+  s.displayOrientation = mode && orientation.size() == std::strlen(mode)
+      ? parseDisplayOrientation(mode) : DisplayOrientation::Landscape0;
   if (!decodeCellularSettings(d["cellular"].as<JsonVariantConst>(), s.cellular)) return false;
   if (!d["schemaVersion"].is<uint16_t>() || d["schemaVersion"].as<uint16_t>() != 1 ||
       !d["brightnessPct"].is<uint8_t>() || !d["transitionMs"].is<uint16_t>() ||
@@ -781,11 +788,24 @@ class SettingsStore {
   uint8_t lastSaveAttempt() const {return lastSaveAttempt_;}
   size_t lastLegacyBytes() const {return lastLegacyBytes_;}
   size_t lastExtensionBytes() const {return lastExtensionBytes_;}
-  Settings load() {
+  Settings load(bool previouslyProvisioned = false) {
     Settings s;
+    if (previouslyProvisioned) s.displayOrientation = DisplayOrientation::Landscape0;
     Preferences p;
-    if (!p.begin("pixovue", true)) return s;
+    if (!p.begin("pixovue", true)) {
+#if defined(ESP_PLATFORM)
+      nvs_handle_t handle{};
+      const auto error = nvs_open("pixovue", NVS_READONLY, &handle);
+      if (error == ESP_OK) nvs_close(handle);
+      if (error == ESP_ERR_NVS_NOT_FOUND) return s;
+#endif
+      s.displayOrientation = DisplayOrientation::Landscape0;
+      return s;
+    }
     const auto active = p.getUChar("active", 0);
+    const bool empty = !p.isKey("active") && !p.isKey("a") && !p.isKey("b") &&
+                       !p.isKey("xa") && !p.isKey("xb") && !p.isKey("ha") && !p.isKey("hb") &&
+                       !p.isKey(kCellularAuthKey);
     bool found=false,migrate=false,recoveredFallback=false;
     uint8_t loadedSlot=0;
     if (active == 1 || active == 2) {
@@ -819,6 +839,7 @@ class SettingsStore {
       else{safeToMigrate=repair.putUChar("active",loadedSlot)==1;repair.end();}
     }
     if(found&&migrate&&safeToMigrate)save(s);
+    if(!found&&!empty)s.displayOrientation=DisplayOrientation::Landscape0;
     return s;
   }
   bool save(const Settings& s) {

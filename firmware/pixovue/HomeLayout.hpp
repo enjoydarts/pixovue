@@ -12,6 +12,7 @@ inline constexpr Rect check{80,352,320,70},install{430,352,360,70},rollback{820,
 inline constexpr Rect stop{80,568,340,64},confirm{400,400,220,62},cancel{660,400,220,62};
 }
 inline constexpr Rect primaryRegion{64,145,1152,340};
+inline constexpr Rect portraitClockTimeRect{36,127,728,211};
 inline constexpr Rect lowerRegion{64,525,1152,178};
 inline constexpr Rect closeRegion{32,16,128,68};
 inline constexpr int edge=64, right=1216, contentWidth=1152;

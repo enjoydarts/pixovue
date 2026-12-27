@@ -1,5 +1,6 @@
 #include "FramebufferRegion.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <vector>
@@ -76,6 +77,68 @@ void exercise(int bytesPerPixel) {
   }
 }
 
+void exerciseRotated(int bytesPerPixel) {
+  using pixovue::DisplayOrientation;
+  using pixovue::DisplayRect;
+  constexpr int stride = pixovue::kPhysicalDisplayWidth;
+  constexpr int rows = pixovue::kPhysicalDisplayHeight;
+  constexpr DisplayRect logical{14, 25, 17, 31};
+  constexpr DisplayRect expectedPhysical[] = {
+      {25, 1249, 31, 17}, {769, 1224, 17, 31}, {744, 14, 31, 17}, {14, 25, 17, 31}};
+  constexpr DisplayRect expectedCorner[] = {
+      {799, 0, 1, 1}, {0, 0, 1, 1}, {0, 1279, 1, 1}, {799, 1279, 1, 1}};
+
+  const std::size_t frameSize = static_cast<std::size_t>(stride) * rows * bytesPerPixel;
+  std::vector<std::uint8_t> source(frameSize);
+  for (int v = 0; v < rows; ++v) {
+    for (int u = 0; u < stride; ++u) {
+      const auto pixel = (static_cast<std::size_t>(v) * stride + u) * bytesPerPixel;
+      for (int channel = 0; channel < bytesPerPixel; ++channel)
+        source[pixel + channel] = static_cast<std::uint8_t>((v * 19 + u * 37 + channel * 3) & 0x7f);
+    }
+  }
+
+  for (const auto orientation : pixovue::kFixedOrientations) {
+    const auto index = static_cast<std::size_t>(orientation);
+    const bool portrait = index % 2 != 0;
+    const int width = portrait ? stride : rows;
+    const int height = portrait ? rows : stride;
+    const auto exerciseRegion = [&](DisplayRect area, DisplayRect physical) {
+      const std::size_t rowBytes = static_cast<std::size_t>(physical.w) * bytesPerPixel;
+      std::vector<std::uint8_t> saved(rowBytes * physical.h + 2, 0xfe);
+      assert(pixovue::captureFramebufferRegion(source.data(), width, height, bytesPerPixel,
+          area.x, area.y, area.w, area.h, saved.data() + 1, saved.size() - 2, orientation));
+      assert(saved.front() == 0xfe && saved.back() == 0xfe);
+
+      std::vector<std::uint8_t> expected(frameSize, 0xff);
+      for (int row = 0; row < physical.h; ++row) {
+        const auto offset = (static_cast<std::size_t>(physical.y + row) * stride + physical.x) * bytesPerPixel;
+        assert(std::equal(source.data() + offset, source.data() + offset + rowBytes,
+                          saved.data() + 1 + static_cast<std::size_t>(row) * rowBytes));
+        std::copy_n(source.data() + offset, rowBytes, expected.data() + offset);
+      }
+
+      std::vector<std::uint8_t> restored(frameSize, 0xff);
+      std::vector<std::uint8_t> copied(frameSize, 0xff);
+      assert(pixovue::restoreFramebufferRegion(restored.data(), width, height, bytesPerPixel,
+          area.x, area.y, area.w, area.h, saved.data() + 1, saved.size() - 2, orientation));
+      assert(pixovue::copyFramebufferRegion(copied.data(), source.data(), width, height, bytesPerPixel,
+          area.x, area.y, area.w, area.h, orientation));
+      assert(restored == expected && copied == expected);
+    };
+    exerciseRegion(logical, expectedPhysical[index]);
+    exerciseRegion({width - 1, height - 1, 1, 1}, expectedCorner[index]);
+  }
+
+  std::uint8_t invalid[4]{};
+  assert(!pixovue::captureFramebufferRegion(source.data(), stride, rows, bytesPerPixel,
+      0, 0, 1, 1, invalid, sizeof(invalid), DisplayOrientation::Auto));
+  assert(!pixovue::restoreFramebufferRegion(source.data(), rows, stride, bytesPerPixel,
+      0, 0, 1, 1, invalid, sizeof(invalid), DisplayOrientation::Portrait90));
+  assert(!pixovue::copyFramebufferRegion(source.data(), invalid, stride, rows, bytesPerPixel,
+      stride - 1, rows - 1, 2, 1, DisplayOrientation::Portrait270));
+}
+
 void rejectsInvalidInputs() {
   std::uint8_t frame[64]{};
   std::uint8_t saved[64]{};
@@ -96,6 +159,8 @@ void rejectsInvalidInputs() {
 int main() {
   exercise(2);
   exercise(3);
+  exerciseRotated(2);
+  exerciseRotated(3);
   rejectsInvalidInputs();
   return 0;
 }
