@@ -9,6 +9,8 @@ namespace {
 struct BoundsCanvas final : Canvas, aa::PixelWriter {
   std::vector<std::string> textRuns;
   bool clockCaptured=false,clockOnly=false;
+  bool mapReady=false;
+  bool mapPng(int,int,int,int,const uint8_t*,size_t)override{return mapReady;}
   int latestBaseline=0;
   unsigned circles=0,indoorDashes=0,indoorSolid=0;
   std::vector<int> timePoints;
@@ -62,6 +64,24 @@ Point middle(controls::Rect r){return {r.x+r.w/2,r.y+r.h/2};}
 }
 
 int main() {
+  {
+    constexpr int64_t now=1798005600;
+    scenedata::Earth scene{};
+    auto& sat=scene.satellite;
+    sat.available=true;
+    sat.observedAt=now-1800;
+    sat.fetchedAt=now;
+    sat.expiresAt=now+3600;
+    std::strcpy(sat.assetId,"synthetic-image");
+    const uint8_t image[]={0x89,0x50,0x4e,0x47};
+    BoundsCanvas shown;
+    shown.mapReady=true;
+    portrait::earth(shown,scene,{1},now,false,false,image,sizeof image);
+    assert(shown.contains("観測時刻")&&!shown.contains("画像表示中"));
+    BoundsCanvas waiting;
+    portrait::earth(waiting,scene,{1},now,false,false);
+    assert(waiting.contains("画像を取得中"));
+  }
   for(int selected=0;selected<4;++selected){
     BoundsCanvas c;
     portrait::tabs(c,controls::palette(false),portrait::detailsTabs,
@@ -112,8 +132,16 @@ int main() {
     room.indoorTimes[3]=room.nowEpoch;
     BoundsCanvas gaps;
     assert(portrait::classic(gaps,SceneId::Indoor,room));
-    assert(gaps.indoorSolid==1&&gaps.indoorDashes==4&&gaps.contains("欠測あり"));
+    assert(gaps.indoorSolid==1&&gaps.indoorDashes==8&&gaps.contains("欠測あり"));
     assert((gaps.timePoints==std::vector<int>{116,142,195,752}));
+    room.indoorSeries.fill(NAN);
+    room.indoorTimes[0]=room.nowEpoch-6*3600;
+    room.indoorTimes[12]=room.nowEpoch-3*3600;
+    room.indoorSeries[0]=18.f;
+    room.indoorSeries[12]=20.f;
+    BoundsCanvas sparse;
+    assert(portrait::classic(sparse,SceneId::Indoor,room));
+    assert(sparse.indoorDashes==4&&sparse.contains("欠測あり"));
     room.indoorSeries.fill(NAN);
     room.indoorSeries[23]=22.4f;
     BoundsCanvas collecting;
@@ -264,7 +292,13 @@ int main() {
   assert(portrait::detailsTabs.y+portrait::detailsTabs.h+14<=portrait::footerRule);
   assert(portrait::pageBack.y+portrait::pageBack.h+14<=portrait::detailsTabs.y);
   assert(portrait::railRow(4).y+portrait::railRow(4).h+12<=portrait::pageBack.y);
-  assert(portrait::infraServiceCard(11).y+portrait::infraServiceCard(11).h+12<=portrait::pageNext.y);
+  const auto serviceLast=portrait::infraServiceCard(portrait::infraServiceRows-1);
+  assert(serviceLast.y+serviceLast.h+12<=portrait::pageNext.y);
+  assert(portrait::infraListStep(0,11,4,true)==4);
+  assert(portrait::infraListStep(4,11,4,true)==8);
+  assert(portrait::infraListStep(8,11,4,true)==8);
+  assert(portrait::infraListStep(8,11,4,false)==4);
+  assert(portrait::infraListOffset(12,7,4)==4);
   assert(portrait::homeRegionAt(SceneId::Transit,100,300)==0);
   assert(portrait::homeRegionAt(SceneId::Transit,100,670)==-1);
   using Target=spacehome::DetailTarget;
@@ -322,6 +356,35 @@ int main() {
   portrait::journey(c,data,nullptr);
   portrait::journeyAltitude(c,nullptr);
   portrait::cost(c,data,nullptr);
+  v2::CostV2 observedCost{};
+  observedCost.base.meta.available=true;
+  strlcpy(observedCost.base.date,"2026-12-20",sizeof(observedCost.base.date));
+  observedCost.base.meta.observedAt=data.nowEpoch-1;
+  observedCost.base.meta.fetchedAt=data.nowEpoch-1;
+  observedCost.base.meta.expiresAt=data.nowEpoch+300;
+  observedCost.articles.todaySummarized={310,true};
+  observedCost.evaluation.today={3,true};
+  observedCost.evaluation.acceptedToday={2,true};
+  observedCost.evaluationDetail.accepted={1,true}; // Incomplete extension must not be mixed with legacy counts.
+  BoundsCanvas observedCostCanvas;
+  portrait::cost(observedCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  assert(observedCostCanvas.contains("310 件"));
+  assert(observedCostCanvas.contains("観測内通過率"));
+  assert(observedCostCanvas.contains("66.7%"));
+  assert(observedCostCanvas.contains("2 / 3 件"));
+  assert(observedCostCanvas.contains("母集団の完全性は未提供"));
+  observedCost.base.meta.expiresAt=data.nowEpoch-1;
+  observedCost.base.meta.fetchedAt=data.nowEpoch-301;
+  observedCost.base.meta.observedAt=data.nowEpoch-302;
+  BoundsCanvas staleCostCanvas;
+  portrait::cost(staleCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  assert(staleCostCanvas.contains("310 件"));
+  assert(staleCostCanvas.contains("前回集計（更新待ち）"));
+  observedCost.base.meta.fetchedAt=data.nowEpoch-3601;
+  observedCost.base.meta.observedAt=data.nowEpoch-3602;
+  BoundsCanvas expiredCostCanvas;
+  portrait::cost(expiredCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  assert(!expiredCostCanvas.contains("310 件"));
   portrait::myInfra(c,nullptr,now);
   portrait::renderInfraWorld(c,{});
   portrait::internetHealth(c,emptyInternetWorld,nullptr,"JP",false,0,true,now,true);

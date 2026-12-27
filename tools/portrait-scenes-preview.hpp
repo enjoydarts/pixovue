@@ -207,12 +207,25 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   save("infra-incident",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::Services,false,1);});
   save("infra-world",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::World);});
   save("infra-services-detail",[&](Canvas& c){portrait::renderInfraServices(c,*infrastructure);});
+  save("infra-services-detail-page2",[&](Canvas& c){
+    portrait::renderInfraServices(c,*infrastructure,portrait::infraServiceRows);
+  });
   save("infra-world-detail",[&](Canvas& c){portrait::renderInfraWorld(c,*infrastructure);});
   save("infra-aws-detail",[&](Canvas& c){portrait::renderInfraAws(c,*infrastructure);});
+  save("infra-aws-detail-page2",[&](Canvas& c){
+    portrait::renderInfraAws(c,*infrastructure,false,portrait::infraAwsRows);
+  });
   int64_t asOf=0;
   if(!ambient::isoEpoch(incident->event.updatedAt,asOf))
     throw std::runtime_error("Missing event fixture timestamp");
-  save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,*incident,asOf);});
+  auto pagedIncident=*incident;
+  pagedIncident.count=infra::kUpdates;
+  std::strcpy(pagedIncident.updates[2].at,"2026-12-20T01:41:00Z");
+  std::strcpy(pagedIncident.updates[2].text,"開発用の合成記録。最初の報告を受信しました。");
+  save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,pagedIncident,asOf);});
+  save("infra-event-detail-page2",[&](Canvas& c){
+    portrait::renderInfraDetail(c,pagedIncident,asOf,portrait::infraUpdateRows);
+  });
   save("infra-loading-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c);});
 
   save("infra-failure-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c,true);});
@@ -289,6 +302,12 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   cost->dayCount=0;
   save("cost-collecting",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
   landscape("cost-collecting",landscapeCost);
+  cost->base.meta.expiresAt=classic.nowEpoch-5;
+  std::strcpy(cost->base.date,classic.costDate.c_str());
+  cost->evaluationDetail={};
+  cost->evaluation.today={61,true};
+  cost->evaluation.acceptedToday={32,true};
+  save("cost-update-wait",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
   auto own=std::make_unique<home_services::MyInfraV2>();
   own->meta=meta;own->checkedAt=classic.nowEpoch-84;
   own->serviceCount=3;

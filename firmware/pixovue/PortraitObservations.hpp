@@ -64,7 +64,8 @@ inline void earth(Canvas& c,const scenedata::Earth& d,const scenerender::EarthUi
       c.mapPng(frame.x,frame.y,frame.w,frame.h,image,bytes);
     const auto state=scenerender::satelliteImageState(sat,now,image&&bytes,shown);
     centered(c,244,sat.japanRegion?"日本周辺":"アジア・西太平洋",42,ink);
-    centered(c,280,scenerender::satelliteImageLabel(state),29,shown?info:caution);
+    if(state!=scenerender::SatelliteImageState::Current)
+      centered(c,280,scenerender::satelliteImageLabel(state),29,shown?info:caution);
     if(!shown){
       c.circle({400,572},221,rgb(0x254352));
       c.circle({400,572},212,rgb(0x122d39));

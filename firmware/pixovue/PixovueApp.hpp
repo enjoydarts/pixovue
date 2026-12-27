@@ -484,7 +484,7 @@ class App {
   infra::View infraView_=infra::View::Services;
   infra::View infraPreviousView_=infra::View::Services;
   std::atomic<size_t> infraOffset_{0};
-  size_t infraAwsOffset_=0,infraAutoPage_=0,infraWorldOffset_=0;
+  size_t infraAwsOffset_=0,infraAutoPage_=0,infraWorldOffset_=0,infraDetailUpdateOffset_=0;
   uint32_t infraWorldPageAt_=0;
   char displayedIncidentService_[32]{};
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
@@ -2632,6 +2632,17 @@ class App {
               case 4:
                 ok = useV2 ? decodeService(body,result.length,generation,permission,bit,&App::costPublished_,home_services::decodeCostV2)
                            : decodeAmbient(body, result.length, &SharedData::cost, generation, bit, permission);
+                if(ok&&useV2){
+                  std::shared_ptr<const home_services::CostV2> snapshot;
+                  takeMutex(lock_,portMAX_DELAY);snapshot=costPublished_;giveMutex(lock_);
+                  const int64_t epoch=time(nullptr);
+                  if(snapshot&&snapshot->base.meta.available&&epoch>0){
+                    const int64_t secondsUntilExpiry=snapshot->base.meta.expiresAt-epoch;
+                    interval=secondsUntilExpiry>0
+                      ?static_cast<uint32_t>(std::min<int64_t>(300000,secondsUntilExpiry*1000+2000))
+                      :5000u;
+                  }
+                }
                 break;
               case ownIndex:
                 ok=decodeService(body,result.length,generation,permission,bit,&App::myInfraPublished_,home_services::decodeMyInfraV2);
@@ -2775,7 +2786,7 @@ class App {
   // prevents late responses from a closed or superseded detail being shown.
   void openInfraDetailLocked(const char* id,infra::View previous){
     strlcpy(infraSelectedId_,id,sizeof(infraSelectedId_));
-    infraPreviousView_=previous;infraDetailCursor_[0]=0;
+    infraPreviousView_=previous;infraDetailCursor_[0]=0;infraDetailUpdateOffset_=0;
     ++infraDetailRequest_;infraDetailRetryAt_=0;infraDetailFailed_=false;
 #ifdef PIXOVUE_FIXTURE
     infraDetailReady_=infraDetailPublished_&&!strcmp(infraDetailPublished_->event.id,id);
@@ -2899,7 +2910,17 @@ class App {
   void drawInfra(DisplayCanvas& c,SceneId scene){
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
     takeMutex(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
-    if(snap&&view==infra::View::Services)for(size_t i=0;i<12&&i+infraOffset_<snap->serviceCount;++i)for(auto& entry:infraLogos_)if(entry.bytes&&!strcmp(entry.hash,snap->services[i+infraOffset_].logoHash)){refs[i]=entry.bytes;sizes[i]=entry.size;break;}
+    const size_t requestedOffset=infraOffset_.load();
+    const bool vertical=portraitDisplay();
+    const size_t serviceOffset=vertical&&snap?
+      portrait::infraListOffset(requestedOffset,snap->serviceCount,portrait::infraServiceRows):requestedOffset;
+    const size_t serviceRows=vertical?portrait::infraServiceRows:12;
+    if(snap&&view==infra::View::Services)
+      for(size_t i=0;i<serviceRows&&i+serviceOffset<snap->serviceCount;++i)
+        for(auto& entry:infraLogos_)
+          if(entry.bytes&&!strcmp(entry.hash,snap->services[i+serviceOffset].logoHash)){
+            refs[i]=entry.bytes;sizes[i]=entry.size;break;
+          }
     giveMutex(lock_);if(!snap){
       home::background(c,home::Tone::Blue);
       if(portraitDisplay())portrait::title(c,"稼働情報を待っています",{},true);
@@ -2908,10 +2929,10 @@ class App {
     }
     const uint8_t* logos[12]{};for(size_t i=0;i<12;++i)logos[i]=refs[i].get();
     if(portraitDisplay()){
-      if(view==infra::View::Services)portrait::renderInfraServices(c,*snap,infraOffset_,logos,sizes,stale);
+      if(view==infra::View::Services)portrait::renderInfraServices(c,*snap,serviceOffset,logos,sizes,stale);
       else if(view==infra::View::Aws)portrait::renderInfraAws(c,*snap,stale,infraAwsOffset_);
       else if(view==infra::View::Detail){
-        if(detailReady)portrait::renderInfraDetail(c,*detail);
+        if(detailReady)portrait::renderInfraDetail(c,*detail,0,infraDetailUpdateOffset_);
         else portrait::renderInfraDetailPending(c,detailFailed);
       }else portrait::renderInfraWorld(c,*snap,country,stale,infraWorldOffset_);
       if(notice[0]&&view==infra::View::Services)home::label(c,36,1053,728,notice,20,home::caution);
@@ -6335,7 +6356,8 @@ class App {
             if(touchScene==SceneId::Infra&&infraAutoPage_&&infraPublished_){
               const auto* incident=infra::incidentAt(*infraPublished_,infraAutoPage_-1);
               if(incident&&!strcmp(incident->id,displayedIncidentService_)){
-                infraOffset_=size_t(incident-infraPublished_->services)/12*12;
+                const size_t rows=portrait?portrait::infraServiceRows:12;
+                infraOffset_=size_t(incident-infraPublished_->services)/rows*rows;
                 if(incident->eventId[0])openInfraDetailLocked(incident->eventId,infra::View::Services);
                 else if(!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
               }
@@ -6372,17 +6394,21 @@ class App {
           dirty_=true;
         }
         else if(infraView_==infra::View::Services){
-          if(portrait?portrait::pageNext.contains(touch.x,touch.y):touch.x>=948&&touch.y>=704&&touch.y<755){
+          const bool forward=portrait?portrait::pageNext.contains(touch.x,touch.y):touch.x>=948&&touch.y>=704&&touch.y<755;
+          if(forward||(portrait&&portrait::pageBack.contains(touch.x,touch.y))){
             takeMutex(lock_,portMAX_DELAY);
             const size_t count=infraPublished_?infraPublished_->serviceCount:0;
             giveMutex(lock_);
-            infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
+            if(portrait)infraOffset_=portrait::infraListStep(infraOffset_,count,portrait::infraServiceRows,forward);
+            else infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
           }else if((portrait?portrait::infraAwsLink.contains(touch.x,touch.y):infra::awsLink.contains(touch.x,touch.y))){
             infraAwsOffset_=0;
             infraView_=infra::View::Aws;
           }else if(const int card=(portrait?portrait::infraServiceCardAt:infra::serviceCardAt)(touch.x,touch.y);card>=0){
-            const size_t i=infraOffset_+size_t(card);
             takeMutex(lock_,portMAX_DELAY);
+            const size_t offset=portrait&&infraPublished_?
+              portrait::infraListOffset(infraOffset_,infraPublished_->serviceCount,portrait::infraServiceRows):infraOffset_.load();
+            const size_t i=offset+size_t(card);
             if(infraPublished_&&i<infraPublished_->serviceCount){
               const auto& service=infraPublished_->services[i];
               if(!strcmp(service.id,"aws")){
@@ -6400,13 +6426,15 @@ class App {
           if(infraAwsOffset_>=count)infraAwsOffset_=0;
           size_t selected=count;
           if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){infraView_=infra::View::Services;}
-          else if(portrait&&portrait::infraAwsGlobal.contains(touch.x,touch.y))selected=6;
-          else if(portrait&&portrait::infraAwsUnknown.contains(touch.x,touch.y))selected=7;
-          else if(portrait?portrait::pageNext.contains(touch.x,touch.y):touch.y>=704){
-            if(portrait||touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
+          else if(portrait&&(portrait::pageNext.contains(touch.x,touch.y)||portrait::pageBack.contains(touch.x,touch.y))){
+            infraAwsOffset_=portrait::infraListStep(infraAwsOffset_,count,portrait::infraAwsRows,
+              portrait::pageNext.contains(touch.x,touch.y));
+          } else if(!portrait&&touch.y>=704){
+            if(touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
             else selected=touch.x<360?6:7;
           } else if(const int card=(portrait?portrait::infraAwsCardAt:infra::awsCardAt)(touch.x,touch.y);card>=0){
-            selected=infraAwsOffset_+size_t(card);
+            const size_t offset=portrait?portrait::infraListOffset(infraAwsOffset_,count,portrait::infraAwsRows):infraAwsOffset_;
+            selected=offset+size_t(card);
           }
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
             openInfraDetailLocked(infraPublished_->regions[selected].eventId,infra::View::Aws);
@@ -6417,9 +6445,18 @@ class App {
           takeMutex(lock_,portMAX_DELAY);
           if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){
             infraView_=infraPreviousView_;infraWorldPageAt_=now;closeInfraDetailLocked();dirty_=true;
-          }else if((portrait?portrait::infraDetailNext.contains(touch.x,touch.y):touch.y>=704&&touch.x>=1000)&&infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)&&infraDetailPublished_->nextCursor[0]){
-            strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
-            ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
+          }else if(infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)){
+            if(portrait&&portrait::infraDetailBack.contains(touch.x,touch.y)&&infraDetailUpdateOffset_){
+              infraDetailUpdateOffset_=0;dirty_=true;
+            }else if(portrait?portrait::infraDetailNext.contains(touch.x,touch.y):touch.y>=704&&touch.x>=1000){
+              if(portrait&&infraDetailUpdateOffset_+portrait::infraUpdateRows<infraDetailPublished_->count){
+                infraDetailUpdateOffset_+=portrait::infraUpdateRows;dirty_=true;
+              }else if(infraDetailPublished_->nextCursor[0]){
+                strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
+                infraDetailUpdateOffset_=0;
+                ++infraDetailRequest_;infraDetailReady_=false;infraDetailFailed_=false;infraDetailRetryAt_=0;dirty_=true;
+              }
+            }
           }
           giveMutex(lock_);
         }

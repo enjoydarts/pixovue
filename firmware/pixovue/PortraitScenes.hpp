@@ -513,7 +513,7 @@ inline void indoor(Canvas& c,const Data& d) {
       if(previousAt>0 && at>previousAt){
         const auto gap=at-previousAt;
         if(gap<=900)c.line(previous,point,normal,4);
-        else if(gap<=3600)for(int k=0;k<8;k+=2){
+        else if(gap<=6*3600)for(int k=0;k<8;k+=2){
           const auto p=[&](int t){return Point{previous.x+(point.x-previous.x)*t/8,previous.y+(point.y-previous.y)*t/8};};
           c.line(p(k),p(k+1),muted,2);
         }

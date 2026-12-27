@@ -25,9 +25,14 @@ inline const Family* family(const Country* c,bool ipv6){if(!c)return nullptr;ret
 enum class MapMarker:uint8_t{Unobserved,Partial,BaselineWarming,WithinBaseline,Watch,Suspected,Stale};
 inline MapMarker mapMarker(const Snapshot& s,const char* code,bool ipv6,bool stale){if(s.unavailable)return MapMarker::Unobserved;const auto* row=find(s,code);const Family* f=family(row,ipv6);if(!f||!(ipv6?row->v6Supported:row->v4Supported))return MapMarker::Unobserved;if(stale||f->quality==Quality::Stale)return MapMarker::Stale;bool hasReports=false;for(const auto& root:f->roots)hasReports|=root.reporting>0;if(!hasReports)return MapMarker::Unobserved;if(f->quality==Quality::Partial||f->quality==Quality::Unknown)return MapMarker::Partial;if(f->quality!=Quality::Fresh)return MapMarker::Unobserved;if(f->state==State::WithinBaseline)return MapMarker::WithinBaseline;if(f->state==State::Watch)return MapMarker::Watch;if(f->state==State::SuspectedDegradation)return MapMarker::Suspected;return MapMarker::BaselineWarming;}
 inline Color qualityColor(Quality q,State s){if(q!=Quality::Fresh)return rgb(0x778493);switch(s){case State::WithinBaseline:return rgb(0x58b69a);case State::Watch:return rgb(0xd6ad58);case State::SuspectedDegradation:return rgb(0xe08d57);default:return rgb(0x778493);}}
-inline const char* stateText(State s){switch(s){case State::WithinBaseline:return "通常範囲（観測対象）";case State::Watch:return "観測上の変動";case State::SuspectedDegradation:return "観測上の変動疑い";default:return "データ不足 / 未観測";}}
-inline const char* familyStateText(const Family& f){return f.state==State::Unknown&&f.quality==Quality::Fresh&&!f.baselineReady?"基準作成中":stateText(f.state);}
+inline const char* stateText(State s){switch(s){case State::WithinBaseline:return "通常範囲（観測対象）";case State::Watch:return "観測上の変動";case State::SuspectedDegradation:return "観測上の変動疑い";default:return "状態未判定";}}
 inline const char* reasonText(Reason r){switch(r){case Reason::LowCoverage:return "対象Probeの観測率不足";case Reason::TooFewAsns:return "観測網の多様性不足";case Reason::NoSamples:return "この期間の観測なし";case Reason::FetchFailed:return "取得失敗";case Reason::SchemaInvalid:return "データ形式を確認できません";case Reason::BaselineWarming:return "比較基準を作成中";case Reason::MetadataStale:return "Probe情報が古い";case Reason::CohortChanged:return "対象集合が変更され基準を再作成中";case Reason::Unsupported:return "このアドレスファミリーは未対応";case Reason::Budget:return "観測枠のため一時停止中";case Reason::Stale:return "過去の観測";case Reason::DuplicateConflict:return "重複データに不整合";case Reason::TargetChanged:return "観測対象が変更されました";default:return "";}}
+inline const char* familyStateText(const Family& f){
+  if(f.state!=State::Unknown)return stateText(f.state);
+  if(f.quality==Quality::Fresh&&!f.baselineReady)return "基準作成中";
+  const auto reason=reasonText(f.reason);
+  return reason[0]?reason:"状態未判定";
+}
 inline const Root* selectedRoot(const Family* f,size_t index){return f&&index<kRoots?&f->roots[index]:nullptr;}
 inline std::string lossText(const Root* r){if(!r||!r->sent)return "--";char out[24]{};snprintf(out,sizeof(out),"%.1f%%",100.0*(r->sent-r->received)/r->sent);return out;}
 inline void panelText(Canvas& c,int y,int px,std::string_view value,Color color){paragraph(c,48,y,px,324,1,value,color);}
@@ -105,7 +110,7 @@ inline bool renderHome(Canvas& c,const WorldSnapshot& s,const WorldDetail* detai
   else if(matching&&familyDetail->region.quality==Quality::Partial)status="一部取得";
   else if(matching&&familyDetail->region.quality==Quality::Stale)status="過去の観測";
   else if(matching&&familyDetail->region.quality==Quality::Fresh&&familyDetail->region.state==State::Unknown&&!familyDetail->region.baselineReady)status="基準作成中";
-  else if(matching)status=familyDetail->region.state==State::Unknown?"データ不足 / 未観測":stateText(familyDetail->region.state);
+  else if(matching)status=familyStateText(familyDetail->region);
   else if(summary->quality==Quality::Partial)status="一部取得";
   else if(summary->quality!=Quality::Fresh)status="データ不足";
   else status="国別詳細を取得中";

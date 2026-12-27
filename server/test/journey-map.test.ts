@@ -44,6 +44,17 @@ test("keeps a return path connected when every fix is valid", () => {
   assert.equal(plan.points.at(-1) === null, false);
 });
 
+test("a distant isolated GNSS fix does not zoom a continuous journey route out to the world", () => {
+  const route = [point(35, 139, 0), point(35.002, 139, 30), point(35.004, 139, 60)];
+  const expected = planJourneyMap(route)!;
+  const withOutlier = planJourneyMap([
+    ...route,
+    point(43, 145, 180),
+  ])!;
+  assert.equal(withOutlier.areaKey, expected.areaKey);
+  assert.deepEqual(withOutlier.points, expected.points);
+});
+
 test("plots successful GNSS fixes with accuracy above 30m and stationary fixes", () => {
   const rows = [0, 1, 2].map((i) => ({ ...point(35, 139, i * 30), accuracy_m: 55 }));
   const plan = planJourneyMap(rows);

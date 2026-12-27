@@ -48,9 +48,27 @@ function tileBlock(z: number, midX: number, midY: number): JourneyMapPlan {
 export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
   const good = validRows(rows.slice(0, 3000));
   if (!good.length) return null;
+  let run: JourneyMapRow[] = [], previous: JourneyMapRow | undefined;
+  const runs: JourneyMapRow[][] = [];
+  const finish = () => { if (run.length) runs.push(run); run = []; previous = undefined; };
+  for (const point of rows.slice(0, 3000)) {
+    if (!validRows([point]).length) { finish(); continue; }
+    if (previous) {
+      const seconds = (Date.parse(point.observed_at as string) - Date.parse(previous.observed_at as string)) / 1000;
+      const metres = distance(previous, point);
+      if (!(seconds > 0 && seconds <= 120 && metres <= 2000 && metres / seconds <= 100)) finish();
+    }
+    run.push(point);
+    previous = point;
+  }
+  finish();
+  // A lone distant fix cannot describe a travelled route, but it can force the
+  // basemap down to zoom 5. Keep isolated fixes when no continuous path exists.
+  const continuous = runs.filter((segment) => segment.length > 1).flat();
+  const mapped = continuous.length ? continuous : good;
   let z = MAX_ZOOM, minX = 0, maxX = 0, minY = 0, maxY = 0;
   for (; z >= MIN_ZOOM; z--) {
-    const xy = good.map((p) => world(p.lat as number, p.lon as number, z));
+    const xy = mapped.map((p) => world(p.lat as number, p.lon as number, z));
     minX = Math.min(...xy.map((p) => p.x)); maxX = Math.max(...xy.map((p) => p.x));
     minY = Math.min(...xy.map((p) => p.y)); maxY = Math.max(...xy.map((p) => p.y));
     if (Math.floor(minX / 2) === Math.floor(maxX / 2) && Math.floor(minY / 2) === Math.floor(maxY / 2)) break;
@@ -59,21 +77,8 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
   const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
   const plan = tileBlock(z, midX, midY);
   const { x: x0, y: y0 } = plan.tiles[0];
-  let run: JourneyMapRow[] = [], prev: JourneyMapRow | undefined;
-  const runs: JourneyMapRow[][] = [];
-  const finish = () => { if (run.length) runs.push(run); run = []; prev = undefined; };
-  for (const p of rows.slice(0, 3000)) {
-    if (!validRows([p]).length) { finish(); continue; }
-    if (prev) {
-      const dt = (Date.parse(p.observed_at as string) - Date.parse(prev.observed_at as string)) / 1000;
-      const d = distance(prev, p);
-      if (!(dt > 0 && dt <= 120 && d <= 2000 && d / dt <= 100)) finish();
-    }
-    run.push(p); prev = p;
-  }
-  finish();
   const segments: Array<Array<{ x: number; y: number }>> = [];
-  for (const r of runs) {
+  for (const r of continuous.length ? runs.filter((segment) => segment.length > 1) : runs) {
     let segment: Array<{ x: number; y: number }> = [];
     const flush = () => { if (segment.length) segments.push(segment); segment = []; };
     for (const p of r) {

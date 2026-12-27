@@ -35,15 +35,28 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
     "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
   home::background(c,Tone::Green,dark);
   if(ui.page==Page::JourneyLogger){
-    title(c,"移動の詳細　ロガー",logger?v2::charging(logger):unavailable,true);
+    title(c,"移動の詳細　ロガー",logger&&logger->chargingStateValid?v2::charging(logger):"ロガー状態",true);
     centered(c,248,"ロガーの電池",31);
     value(c,edge,387,width,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%",133);
+    int row=0;
+    const auto addReading=[&](bool available,std::string_view name,const std::string& reading){
+      if(!available)return;
+      fact(c,542+row++*90,name,reading);
+    };
     fact(c,452,"最終測位",fixText);
-    fact(c,542,"測位精度",logger?v2::quantity(logger->accuracyM," m",1):"未確認");
-    fact(c,632,"RSRP",logger?v2::quantity(logger->rsrpDbm," dBm",1):"未確認");
-    fact(c,722,"RSRQ",logger?v2::quantity(logger->rsrqDb," dB",1):"未確認");
-    fact(c,812,"SNR",logger?v2::quantity(logger->snrDb," dB",1):"未確認");
-    fact(c,902,"測位種別",logger&&logger->locationSourceValid?logger->locationSource:"未確認",observed);
+    addReading(logger&&logger->accuracyM.valid,"測位精度",v2::quantity(logger?logger->accuracyM:v2::Optional<double>{}," m",1));
+    addReading(logger&&logger->rsrpDbm.valid,"RSRP",v2::quantity(logger?logger->rsrpDbm:v2::Optional<double>{}," dBm",1));
+    addReading(logger&&logger->rsrqDb.valid,"RSRQ",v2::quantity(logger?logger->rsrqDb:v2::Optional<double>{}," dB",1));
+    addReading(logger&&logger->snrDb.valid,"SNR",v2::quantity(logger?logger->snrDb:v2::Optional<double>{}," dB",1));
+    addReading(logger&&logger->locationSourceValid,"測位種別",logger?std::string(logger->locationSource):std::string{});
+    if(!logger||(!logger->accuracyM.valid&&!logger->rsrpDbm.valid&&!logger->rsrqDb.valid&&
+        !logger->snrDb.valid&&!logger->locationSourceValid)) {
+      const bool consented=snapshot&&snapshot->locationConsent==home_services::Consent::Granted;
+      const std::string_view missing=logger
+        ?consented?"測位・通信の補助情報は未取得":"通信の補助情報は未取得"
+        :std::string_view(unavailable);
+      label(c,edge,560,width,missing,27,muted);
+    }
     footer(c,"GeoLogKit　・　残時間の推定には電池の残量履歴が必要です");
     return;
   }
@@ -91,13 +104,17 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
     label(c,edge,970,width,extras&&extras->maxSpeedMps.valid?"最高速度 "+number(extras->maxSpeedMps.value*3.6,1)+" km/h":observed,25);
     controls::button(c,controls::palette(dark),altitudeLink,"標高の詳細",false);
   }else{
-    column(c,detailTile(0,3),"移動時間",extras?v2::duration(extras->movingSeconds):"未確認",
-         extras&&extras->stoppedSeconds.valid?"停止 "+v2::duration(extras->stoppedSeconds):"7日間の移動履歴");
+    const bool movingKnown=extras&&extras->movingSeconds.valid;
+    const bool speedKnown=extras&&extras->averageSpeedMps.valid;
+    const bool batteryKnown=logger&&logger->batteryPct.valid;
+    column(c,detailTile(0,3),"移動時間",movingKnown?v2::duration(extras->movingSeconds):"--",
+         extras&&extras->stoppedSeconds.valid?"停止 "+v2::duration(extras->stoppedSeconds):"");
     column(c,detailTile(1,3),"平均速度",extras&&extras->averageSpeedMps.valid?
-         number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認",extras?"提供元の集計":unavailable);
-    column(c,detailTile(2,3),"ロガーの電池",logger?v2::quantity(logger->batteryPct,"%",0):"未確認",
-         logger?v2::charging(logger):unavailable);
-    centered(c,1134,fixText+"　・　"+observed,24);
+         number(extras->averageSpeedMps.value*3.6,1)+" km/h":"--",speedKnown?"提供元の集計":"");
+    column(c,detailTile(2,3),"ロガーの電池",batteryKnown?v2::quantity(logger->batteryPct,"%",0):"--",
+         logger&&logger->chargingStateValid?v2::charging(logger):"");
+    const bool optionalMissing=!movingKnown||!speedKnown||!batteryKnown;
+    centered(c,1134,fixText+"　・　"+(optionalMissing?"補助データ一部未取得":observed),24);
   }
   auto credit=d.journey.empty()?std::string("GeoLogKit　・　当日0時（JST）から集計"):"GeoLogKit　・　"+std::string(v2::geoLocality);
   if(rendered.map)credit+="\n"+std::string(v2::geoCredit);
@@ -149,21 +166,42 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
   using v2::quantity;
   using v2::amount;
   const bool valid=d.costValid&&std::isfinite(d.todayUsd)&&d.todayUsd>=0;
-  const auto* source=snapshot&&v2::current(snapshot->base.meta,d.nowEpoch)?snapshot:nullptr;
+  bool sourceStale=false;
+  const v2::CostV2* source=nullptr;
+  if(snapshot&&d.nowEpoch>0){
+    const auto& meta=snapshot->base.meta;
+    const int64_t today=(d.nowEpoch+9*3600)/86400;
+    const int64_t observedDay=v2::dayIndex(snapshot->base.date);
+    const bool sameDay=meta.available&&observedDay==today&&meta.observedAt>0&&meta.observedAt<=d.nowEpoch&&
+      meta.fetchedAt>0&&meta.fetchedAt<=d.nowEpoch&&d.nowEpoch-meta.observedAt<=3600&&d.nowEpoch-meta.fetchedAt<=3600;
+    if(v2::current(meta,d.nowEpoch)||sameDay){source=snapshot;sourceStale=!v2::current(meta,d.nowEpoch);}
+  }
   const auto asOf=source&&source->asOfValid?v2::localTime(source->asOf)+" 集計":
     d.costObserved.empty()?"集計時刻未確認":d.costObserved;
   const auto scope=source&&source->executionScopeValid?source->executionScope:"対象範囲未確認";
   const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:v2::dayIndex(d.costDate.c_str());
   using home_services::Optional;
-  const auto previous=valid&&source&&source->sameCutoffYesterday.complete&&source->sameCutoffYesterday.usd.valid&&
+  const auto previous=valid&&source&&!sourceStale&&source->sameCutoffYesterday.complete&&source->sameCutoffYesterday.usd.valid&&
     source->sameCutoffYesterday.usd.value>0?source->comparison.yesterdayPct:Optional<double>{};
-  const auto week=valid&&source&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
+  const auto week=valid&&source&&!sourceStale&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
     source->sameCutoff7d.usd.value>0?source->comparison.sevenDayMeanPct:Optional<double>{};
   const bool evaluation=source&&source->evaluationDetail.evaluated.valid&&
     source->evaluationDetail.evaluated.value>0&&source->evaluationDetail.accepted.valid&&
     source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value&&source->evaluationDetail.acceptedPct.valid;
+  const bool hasExtendedCounts=source&&source->evaluationDetail.accepted.valid&&source->evaluationDetail.evaluated.valid&&
+    source->evaluationDetail.evaluated.value>0&&source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value;
+  const auto observedAccepted=hasExtendedCounts?source->evaluationDetail.accepted:source?source->evaluation.acceptedToday:Optional<uint32_t>{};
+  const auto observedEvaluated=hasExtendedCounts?source->evaluationDetail.evaluated:source?source->evaluation.today:Optional<uint32_t>{};
+  const bool observedEvaluation=observedEvaluated.valid&&observedEvaluated.value>0&&observedAccepted.valid&&
+    observedAccepted.value<=observedEvaluated.value;
+  const double observedRate=observedEvaluation?100.0*observedAccepted.value/observedEvaluated.value:0;
+  const auto evaluationCounts=observedEvaluation?quantity(observedAccepted)+" / "+quantity(observedEvaluated," 件"):std::string("評価集計未取得");
+  const auto evaluationNote=evaluation?"完全な評価期間":observedEvaluation?"観測内の比率。母集団の完全性は未提供":"通過件数と評価対象数が必要";
+  const auto evaluationRate=evaluation?quantity(source->evaluationDetail.acceptedPct,"%",1):
+    observedEvaluation?number(observedRate,1)+"%":std::string("未算出");
+  const auto evaluationCaption=evaluation?"評価通過率":observedEvaluation?"観測内通過率":"評価通過率";
   const auto today=source?source->articles.todaySummarized:Optional<uint32_t>{};
-  const auto subtitle=asOf+"　・　"+scope;
+  const auto subtitle=asOf+"　・　"+scope+(sourceStale?"　・　前回集計（更新待ち）":"");
   home::background(c,Tone::Finance,dark);
   if(ui.page==Page::CostProviders){
     title(c,"Sifto プロバイダー別費用",subtitle,true);
@@ -181,13 +219,13 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
       fact(c,230,"今日の処理記事",quantity(today," 件"));
       fact(c,328,"今月の処理記事",quantity(source->articles.monthSummarized," 件"));
       fact(c,426,"費用／記事",amount(source->articleCost.usdPerArticle));
-      fact(c,524,"評価の通過率",evaluation?quantity(e.acceptedPct,"%",1):"保留",
-           evaluation?quantity(e.accepted)+" / "+quantity(e.evaluated," 件"):"通過件数と評価対象数が必要");
+      fact(c,524,evaluation?"評価の通過率":observedEvaluation?"観測内通過率":"評価の通過率",evaluationRate,
+           evaluationCounts+"　・　"+evaluationNote);
       fact(c,622,"評価期間と評価版",e.from[0]?v2::localTime(e.from,true)+" ～ "+v2::localTime(e.to,true):"未確認",e.judgeVersion);
       fact(c,720,"factsトークン／記事",quantity(e.factsTokensPerArticle," tokens",1));
       fact(c,818,"処理待ち",quantity(source->operations.backlog," 件"),
            source->operations.lastSuccessAt[0]?"最終成功 "+v2::localTime(source->operations.lastSuccessAt,true):"最終成功未確認");
-      for(size_t i=0;i<source->alertCount;++i)if(source->criticalAlerts[i].state==v2::CostV2::AlertState::Active){
+      for(size_t i=0;!sourceStale&&i<source->alertCount;++i)if(source->criticalAlerts[i].state==v2::CostV2::AlertState::Active){
         paragraph(c,edge,954,25,width,3,std::string("要確認　")+source->criticalAlerts[i].reason,caution);
         break;
       }
@@ -203,7 +241,7 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
       v2::costTrend(c,d,source,day,{110,601,625,196},552,true,29);
     }else{
       label(c,48,212,410,"本日の推定費用",34,muted);
-      label(c,752,212,270,asOf,24,muted,true);
+      label(c,752,212,270,sourceStale?"前回集計":asOf,24,muted,true);
       const std::string estimate=valid?v2::usd(d.todayUsd):"--";
       if(valid&&measure(estimate,182)+measure("USD",62)+16>704){
         featureValue(c,48,355,704,estimate,{},162,0,ink,info);
@@ -214,7 +252,7 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
       v2::costTrend(c,d,source,day,{122,680,601,220},627,true,29);
     }
     if(detail){
-      const auto projection=source&&source->monthProjection.complete&&source->monthProjection.basisValid&&
+      const auto projection=source&&!sourceStale&&source->monthProjection.complete&&source->monthProjection.basisValid&&
         std::string_view(source->monthProjection.basis)=="confirmed_plus_7d_average"?source->monthProjection.usd:Optional<double>{};
       column(c,detailTile(0,3),"前日同時刻比",v2::signedPercent(previous),
            source?amount(source->sameCutoffYesterday.usd):"比較対象未取得");
@@ -228,11 +266,12 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
            budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+number(d.monthUsd*100/ui.costBudgetUsd)+"%":"プロバイダー別費用");
       column(c,costMetric(1),"本日の処理記事",quantity(today," 件"),today.valid?"完了記事":
            valid?std::to_string(d.todayCalls)+" 回のAPI呼び出し":"未取得");
-      column(c,costMetric(2),"評価通過率",evaluation?quantity(source->evaluationDetail.acceptedPct,"%",1):"未確認",
-           evaluation?quantity(source->evaluationDetail.accepted)+" / "+quantity(source->evaluationDetail.evaluated," 件"):"評価集計未取得");
+      column(c,costMetric(2),evaluationCaption,evaluationRate,
+           evaluationCounts);
     }
   }
-  if(ui.page==Page::Home)featureFooter(c,source?"Sifto 推定値　／　"+v2::coverage(source->coverage)+"　・　請求は明細を参照":
+  if(ui.page==Page::Home)featureFooter(c,source?"Sifto 推定値　／　"+v2::coverage(source->coverage)+
+    (sourceStale?"　・　前回集計（更新待ち）":"　・　請求は明細を参照"):
     "Sifto　・　API呼び出し回数と推定費用");
   else footer(c,source?"Sifto　・　利用記録による推定　・　"+v2::coverage(source->coverage)+"　・　請求は請求明細を参照":
     "Sifto　・　API呼び出し回数と推定費用");

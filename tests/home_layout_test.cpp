@@ -151,8 +151,8 @@ int main() {
   auto gap=data;
   gap.indoorSeries[7]=NAN;
   Sample missing;
-  assert(renderHome(missing,SceneId::Indoor,gap)&&missing.dashed==24&&missing.solid==0);
-  assert(std::find(missing.textRuns.begin(),missing.textRuns.end(),"未観測")!=missing.textRuns.end());
+  assert(renderHome(missing,SceneId::Indoor,gap)&&missing.dashed==40&&missing.solid==0);
+  assert(std::find(missing.textRuns.begin(),missing.textRuns.end(),"破線は未観測区間")!=missing.textRuns.end());
   data.indoorSeries[5]=20.6f;
   indoor.dashed=0;
   assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.dashed==40&&indoor.solid==0);

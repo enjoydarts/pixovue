@@ -326,22 +326,23 @@ void disasterBannerLine() {
       assert(first.x + disaster::bannerTextAdvance(first.text, first.size) + 12 <=
              last.x - disaster::bannerTextAdvance(last.text, last.size));
     };
-    checkText(warning, Reception::Receiving, "速報 受信中");
+    for(const auto& summary:{warning,region}){
+      c.fill({});
+      disaster::drawBanner(c,accent,summary,Reception::Receiving);
+      assert(c.textCalls.size()==1&&c.draws(summary)&&!c.lines.empty());
+      const auto& text=c.textCalls.front();
+      const int end=text.x+disaster::bannerTextAdvance(text.text,text.size);
+      for(const auto& [from,to]:c.lines){
+        assert(from.x>=end+12&&to.x>=end+12);
+        assert(from.y>=top&&to.y>=top);
+      }
+    }
     checkText(warning, Reception::Disconnected, "速報 未接続・復旧待ち");
     checkText(warning + region + region, Reception::Disconnected, "未接続");
     checkText(warning + region + region, Reception::Subscribing, "購読中");
     c.fill({});
     disaster::drawBanner(c, accent, warning, Reception::Disabled);
     assert(c.lines.empty() && c.textCalls.size() == 1 && c.draws(warning));
-  }
-  RecordingCanvas c;
-  disaster::drawBanner(c, accent, region, Reception::Receiving);
-  assert(c.textCalls.size() == 1 && c.draws(region) && !c.lines.empty());
-  const auto& text = c.textCalls.front();
-  const int end = text.x + disaster::bannerTextAdvance(text.text, text.size);
-  for (const auto& [from, to] : c.lines) {
-    assert(from.x >= end + 12 && to.x >= end + 12);
-    assert(from.y >= disaster::bannerTop(true) && to.y >= disaster::bannerTop(true));
   }
 }
 

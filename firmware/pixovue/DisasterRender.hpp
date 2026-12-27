@@ -58,21 +58,18 @@ inline void drawBanner(Canvas& c, Color color, std::string_view summary, Recepti
   const int minWarning = portrait ? 19 : 18, minStatus = portrait ? 17 : 18;
   std::string_view status;
   switch (reception) {
-    case Reception::Receiving: status = "速報 受信中"; break;
+    case Reception::Receiving: break;
     case Reception::Subscribing: status = "速報 購読中"; break;
     case Reception::Disconnected: status = "速報 未接続・復旧待ち"; break;
     case Reception::Disabled: break;
   }
   int reserved = status.empty() ? 0 : gap + bannerTextAdvance(status, minStatus);
-  if (reserved && bannerTextAdvance(summary, minWarning) + reserved > width) {
-    if (reception == Reception::Receiving) {
-      status = {};
-      reserved = gap + glyphWidth;
-      drawReceptionGlyph(c, c.width() - inset - glyphWidth, baseline);
-    } else {
-      status = reception == Reception::Disconnected ? "未接続" : "購読中";
-      reserved = gap + bannerTextAdvance(status, minStatus);
-    }
+  if (reception == Reception::Receiving) {
+    reserved = gap + glyphWidth;
+    drawReceptionGlyph(c, c.width() - inset - glyphWidth, baseline);
+  } else if (reserved && bannerTextAdvance(summary, minWarning) + reserved > width) {
+    status = reception == Reception::Disconnected ? "未接続" : "購読中";
+    reserved = gap + bannerTextAdvance(status, minStatus);
   }
   const auto warning = uitext::fitText(summary, width - reserved, portrait ? 27 : 25, minWarning, 0);
   c.text(inset, baseline, warning.size, warning.value, rgb(0xe6edf4));

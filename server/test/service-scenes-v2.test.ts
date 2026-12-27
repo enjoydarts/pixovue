@@ -45,18 +45,21 @@ test('V2 private cost and v1 use one strict, tenant-scoped summary', async () =>
     calls++;
     return Response.json({
       as_of: NOW.toISOString(), as_of_jst: '2026-12-26',
-      today: { period_jst: '2026-12-26', estimated_cost_usd: 0.001, usage_calls: 0, articles_created: 0,
+      today: { period_jst: '2026-12-26', estimated_cost_usd: 0.001, usage_calls: 0, articles_created: 0, articles_summarized: 310,
         quality_evaluations: [{ evaluations: 500, accepted: 462, kind: 'quality', model: 'judge' }] },
-      month: { period_jst: '2026-12', estimated_cost_usd: 1.3, usage_calls: 183 },
+      month: { period_jst: '2026-12', estimated_cost_usd: 1.3, usage_calls: 183, articles_summarized: 4821 },
     });
   }) as typeof fetch;
   const v1 = await (await handle(request('cost', 1), env, NOW, api)).json() as { payload: unknown };
   assert.deepEqual(v1.payload, { date: '2026-12-26', month: '2026-12', todayUsd: 0.001, monthUsd: 1.3, todayCalls: 0, monthCalls: 183 });
   const v2 = await (await handle(request('cost'), env, NOW, api)).json() as { payload: {
-    version: number; articles: { todayCreated: number }; evaluation: { today: number; acceptedToday: number };
+    version: number; articles: { todayCreated: number; todaySummarized: number; monthSummarized: number };
+    evaluation: { today: number; acceptedToday: number };
   } };
   assert.equal(v2.payload.version, 2);
   assert.equal(v2.payload.articles.todayCreated, 0);
+  assert.equal(v2.payload.articles.todaySummarized, 310);
+  assert.equal(v2.payload.articles.monthSummarized, 4821);
   assert.equal(v2.payload.evaluation.today, 500);
   assert.equal(v2.payload.evaluation.acceptedToday, 462);
   assert.equal(calls, 1);

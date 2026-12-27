@@ -2,16 +2,16 @@
 
 // Included by PortraitScenes.hpp after the shared layout helpers.
 namespace pixovue::portrait {
-inline constexpr int infraServiceRows=12,infraWorldRows=3,infraAwsRows=6;
+inline constexpr int infraServiceRows=4,infraWorldRows=2,infraAwsRows=3,infraUpdateRows=2;
 inline constexpr Rect infraAwsLink{182,24,156,66};
 inline constexpr Rect infraReturnLink{182,24,216,66};
-inline constexpr Rect infraAwsGlobal{edge,888,356,68},infraAwsUnknown{408,888,356,68};
+inline constexpr Rect infraDetailBack{edge,1029,156,56};
 inline constexpr Rect infraDetailNext{right-156,1029,156,56};
 inline constexpr Rect infraWorldMap{edge,370,width,(width*3+2)/5};
 
-inline Rect infraServiceCard(int index) {return tile(index%2,2,210+index/2*128,116);}
+inline Rect infraServiceCard(int index) {return {edge,197+index*191,width,170};}
 inline Rect infraWorldCard(int index) {return {edge,852+index*92,width,84};}
-inline Rect infraAwsCard(int index) {return tile(index%2,2,216+index/2*220,206);}
+inline Rect infraAwsCard(int index) {return {edge,206+index*238,width,207};}
 template<class Row>
 inline int rowAt(Row row,int count,int x,int y){
   for(int i=0;i<count;++i)if(row(i).contains(x,y))return i;
@@ -20,6 +20,21 @@ inline int rowAt(Row row,int count,int x,int y){
 inline int infraServiceCardAt(int x,int y) {return rowAt(infraServiceCard,infraServiceRows,x,y);}
 inline int infraWorldCardAt(int x,int y) {return rowAt(infraWorldCard,infraWorldRows,x,y);}
 inline int infraAwsCardAt(int x,int y) {return rowAt(infraAwsCard,infraAwsRows,x,y);}
+inline size_t infraListOffset(size_t offset,size_t count,size_t rows) {
+  return count?std::min(offset/rows,(count-1)/rows)*rows:0;
+}
+inline size_t infraListStep(size_t offset,size_t count,size_t rows,bool forward) {
+  offset=infraListOffset(offset,count,rows);
+  if(forward)return offset+rows<count?offset+rows:offset;
+  return offset>=rows?offset-rows:0;
+}
+inline void infraPager(Canvas& c,const Palette& p,size_t offset,size_t count,size_t rows) {
+  if(count<=rows)return;
+  if(offset)controls::button(c,p,pageBack,"前へ",false);
+  if(offset+rows<count)controls::button(c,p,pageNext,"次へ",false);
+  centered(c,pageBack.y+39,std::to_string(offset/rows+1)+" / "+
+           std::to_string((count+rows-1)/rows),25,muted);
+}
 inline std::string infraStatus(const char* quality,const char* at,bool stale) {
   return std::string(stale?"更新停止":infra::qualityLabel(quality))+"　"+infra::timestamp(at);
 }
@@ -45,28 +60,21 @@ inline void renderInfraServices(Canvas& c,const infra::Snapshot& d,size_t offset
     label(c,edge,421,width,d.available?"登録サービスなし":"サービス状況を取得できません",35);
     return;
   }
-  const auto* important=stale?nullptr:infra::incidentAt(d,0);
+  offset=infraListOffset(offset,d.serviceCount,infraServiceRows);
   for(int i=0;i<infraServiceRows&&offset+size_t(i)<d.serviceCount;++i){
     const auto& service=d.services[offset+size_t(i)];
     const auto r=infraServiceCard(i);
-    panel(c,r,p.panel);
-    infraServiceLogo(c,service,r.x+12,r.y+11,45,cached?cached[i]:nullptr,cachedSizes?cachedSizes[i]:0);
-    label(c,r.x+68,r.y+31,r.w-80,service.name[0]?service.name:service.id,25,ink);
+    line(c,r.y+r.h);
+    infraServiceLogo(c,service,r.x+12,r.y+15,54,cached?cached[i]:nullptr,cachedSizes?cachedSizes[i]:0);
+    label(c,r.x+88,r.y+47,r.w-102,service.name[0]?service.name:service.id,34,ink);
     const auto color=stale?muted:mix(infra::serviceColor(service),ink,.46f);
-    label(c,r.x+68,r.y+59,r.w-80,infra::serviceLabel(service),21,color);
-    const auto scope=service.observationScope[0]?service.observationScope:service.scope[0]?service.scope:"対象範囲未確認";
-    label(c,r.x+12,r.y+82,r.w-24,scope,19);
-    label(c,r.x+12,r.y+104,r.w-24,
-      infraStatus(service.quality,service.observationAt[0]?service.observationAt:service.lastSuccess,stale),18,
-      stale?caution:muted);
+    label(c,r.x+88,r.y+93,r.w-102,infra::serviceLabel(service),30,color);
+    const auto scope=service.observationScope[0]?service.observationScope:service.scope;
+    if(scope[0])label(c,r.x+88,r.y+126,r.w-102,scope,23);
+    label(c,r.x+88,r.y+157,r.w-102,
+      infraStatus(service.quality,service.observationAt[0]?service.observationAt:service.lastSuccess,stale),21);
   }
-  if(d.serviceCount>infraServiceRows){
-    controls::button(c,p,pageNext,"次の一覧",false);
-    label(c,edge,pageNext.y+40,378,
-      std::to_string(offset+1)+"-"+std::to_string(std::min(offset+infraServiceRows,d.serviceCount))+
-      " / "+std::to_string(d.serviceCount),25);
-  }
-  if(important)label(c,edge,1108,width,std::string(important->name)+"　・　"+infra::serviceLabel(*important),27,caution);
+  infraPager(c,p,offset,d.serviceCount,infraServiceRows);
   footer(c,"各サービスの公式発表と観測値");
 }
 inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,size_t offset=0) {
@@ -79,7 +87,7 @@ inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,s
     label(c,edge,421,width,"AWS の地域状況を取得できません",34);
     return;
   }
-  if(offset>=d.regionCount)offset=0;
+  offset=infraListOffset(offset,d.regionCount,infraAwsRows);
   for(int i=0;i<infraAwsRows&&offset+size_t(i)<d.regionCount;++i){
     const auto& row=d.regions[offset+size_t(i)];
     const auto box=infraAwsCard(i);
@@ -91,11 +99,7 @@ inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,s
     label(c,box.x+18,box.y+153,box.w-36,infra::awsRegionLabel(row),34,color);
     label(c,box.x+18,box.y+187,box.w-36,stale?"更新停止":infra::qualityLabel(row.quality),20);
   }
-  if(d.regionCount>6)
-    controls::button(c,p,infraAwsGlobal,("グローバル　"+std::string(infra::awsRegionLabel(d.regions[6]))).c_str(),false);
-  if(d.regionCount>7&&d.regions[7].eventId[0])
-    controls::button(c,p,infraAwsUnknown,("未特定　"+std::string(infra::awsRegionLabel(d.regions[7]))).c_str(),false);
-  if(d.regionCount>8)controls::button(c,p,pageNext,infra::nextAwsPage(offset,d.regionCount)?"次の地域":"優先地域に戻る",false);
+  infraPager(c,p,offset,d.regionCount,infraAwsRows);
   footer(c,"AWS Health　・　公開情報");
 }
 inline void drawInfraWorldMap(Canvas& c,const infra::Snapshot& d,Rect map,const char* selected="") {
@@ -115,7 +119,7 @@ inline void renderInfraWorld(Canvas& c,const infra::Snapshot& d,const char* coun
   const size_t count=infra::worldRows(d,country,rows,std::size(rows));
   const size_t active=std::count_if(rows,rows+count,[](const infra::WorldRow& r){return !r.event->endedAt[0];});
   label(c,edge,252,width,(country&&*country?std::string(country)+"　":"全世界　")+
-    "進行中 "+std::to_string(active)+" / 終了7日 "+std::to_string(count-active)+(count>5?
+    "進行中 "+std::to_string(active)+" / 終了7日 "+std::to_string(count-active)+(count>infraWorldRows?
     "　"+std::to_string(std::min(offset+1,count))+"-"+std::to_string(std::min(offset+infraWorldRows,count)):""),25,info);
   for(int i=0;i<infraWorldRows&&offset+size_t(i)<count;++i){
     const auto& e=*rows[offset+size_t(i)].event;
@@ -140,7 +144,7 @@ inline void renderInfraDetailPending(Canvas& c,bool failed=false) {
   controls::button(c,p,infraReturnLink,"一覧に戻る",false);
   label(c,edge,405,width,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",35);
 }
-inline void renderInfraDetail(Canvas& c,const infra::Detail& detail,int64_t asOf=0) {
+inline void renderInfraDetail(Canvas& c,const infra::Detail& detail,int64_t asOf=0,size_t offset=0) {
   const auto p=controls::palette(true);
   const auto& event=detail.event;
   home::background(c,Tone::Blue,true);
@@ -166,15 +170,19 @@ inline void renderInfraDetail(Canvas& c,const infra::Detail& detail,int64_t asOf
   label(c,edge,525,width,"対象サービス　"+(services.empty()?"対象未確認":services),26,ink);
   label(c,edge,578,width,"更新履歴",33,info);
   if(!detail.count)label(c,edge,667,width,"更新履歴なし",27);
-  for(size_t i=0;i<std::min<size_t>(detail.count,infra::kUpdates);++i){
-    const int y=600+int(i)*140;
-    const auto& update=detail.updates[i];
+  const size_t count=std::min<size_t>(detail.count,infra::kUpdates);
+  offset=infraListOffset(offset,count,infraUpdateRows);
+  for(size_t i=0;i<infraUpdateRows&&offset+i<count;++i){
+    const int y=606+int(i)*182;
+    const auto& update=detail.updates[offset+i];
     line(c,y);
     label(c,edge,y+27,width,infra::timestamp(update.at),22,info);
-    const auto rows=uitext::wrapPixels(update.text,width,22,4);
+    const auto rows=uitext::wrapPixels(update.text,width,22,5);
     for(size_t j=0;j<rows.size();++j)c.text(edge,y+53+int(j)*25,22,rows[j],ink);
   }
-  if(detail.nextCursor[0])controls::button(c,p,infraDetailNext,"次の更新",false);
+  if(offset)controls::button(c,p,infraDetailBack,"前へ",false);
+  if(offset+infraUpdateRows<count||detail.nextCursor[0])
+    controls::button(c,p,infraDetailNext,"次へ",false);
   if(event.sourceUrl[0])footer(c,std::string("公式情報　")+event.sourceUrl);
 }
 inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
