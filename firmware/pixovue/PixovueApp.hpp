@@ -2562,10 +2562,12 @@ class App {
       bool acquired=infraPollDetail(endpoint,body);
       if(!acquired)acquired=pollSpaceWeatherAlerts(endpoint,body,spaceAlertNext,spaceAlertFailures,spaceAlertBaseline,
           spaceAlertRecovering,notBefore,generation,spaceAlertConfig,spaceAlertTag);
-      if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && cellular::light() &&
-          static_cast<int32_t>(now - notBefore) >= 0) {
-        acquired=pollNewsPart(endpoint,body,generation,notBefore);
+      const bool nightWeather=night_&&cellular::wifiOnly()&&(mask&home::weatherMask);
+      if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ &&
+          (!night_||nightWeather) && cellular::light() && static_cast<int32_t>(now - notBefore) >= 0) {
+        if(!night_)acquired=pollNewsPart(endpoint,body,generation,notBefore);
         for (unsigned i = 0; !acquired && i < count; ++i) {
+          if(night_&&(i!=weatherIndex||!cellular::wifiOnly()))continue;
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           const auto permission = homePermissionGeneration_.load();
@@ -2691,13 +2693,13 @@ class App {
           }
           break;
         }
-        if (cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
+        if (!night_ && cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - mapAt) >= 0) {
           acquired=true;
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
         }
-        if (cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
+        if (!night_ && cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - earthImageAt) >= 0) {
           std::shared_ptr<const scenedata::Earth> earth;
           takeMutex(lock_, portMAX_DELAY);
@@ -4533,8 +4535,7 @@ class App {
     const auto& b = shared_.board;
     const auto& tr = shared_.traffic;
     const auto scene = controller_.scene();
-    const bool weatherFrame = scene == SceneId::Weather || scene == SceneId::Clock ||
-                              scene == SceneId::Forecast || scene == SceneId::Indoor;
+    const bool weatherFrame = home::usesWeatherData(scene);
     const bool weatherAllowed = !ambientAuthBlocked_ && (ambientEnabledMask_.load() & home::weatherMask);
     const auto weatherMeta = shared_.weatherMeta;
     if (weatherFrame) weatherFrame_ = shared_.weather;
@@ -5640,7 +5641,7 @@ class App {
     byte(static_cast<unsigned>(d.theme));
     if(home::usesServiceLayout(scene))numeric(serviceRevision_.load());
     byte(themePhase(d.minuteOfDay));
-    if (scene==SceneId::Clock || scene==SceneId::Weather || scene==SceneId::Forecast) {
+    if (scene==SceneId::Clock || scene==SceneId::Night || scene==SceneId::Weather || scene==SceneId::Forecast) {
       str(d.weatherLocation.status);
       byte(d.weatherLocation.warning);
       byte(d.weatherStale);
@@ -5649,9 +5650,10 @@ class App {
       numeric(d.nowEpoch/3600);
       byte(d.weatherForecastDays);
       if (scene!=SceneId::Forecast) {
-        const size_t count = scene==SceneId::Clock ? d.hours.size() : d.weatherHours.size();
+        const bool clock = scene==SceneId::Clock || scene==SceneId::Night;
+        const size_t count = clock ? d.hours.size() : d.weatherHours.size();
         for (size_t i=0; i<count; ++i) {
-          const auto& hour = scene==SceneId::Clock ? d.hours[i] : d.weatherHours[i];
+          const auto& hour = clock ? d.hours[i] : d.weatherHours[i];
           numeric(hour.validAt);
           numeric(hour.temp);
           numeric(hour.rainPct);
@@ -5664,6 +5666,7 @@ class App {
     }
     switch (scene) {
       case SceneId::Clock:
+      case SceneId::Night:
         str(d.date);
         str(d.location);
         str(d.condition);
@@ -5673,8 +5676,6 @@ class App {
         numeric(d.temperature);
         byte(d.weatherValid);
         byte(d.trusted);
-        break;
-      case SceneId::Night:
         break;
       case SceneId::Weather:
         str(d.location);
@@ -6850,8 +6851,7 @@ class App {
     const bool patchSpaceHome=spaceHomeChanged&&spaceHomeCanPatch_&&scene==lastScene_&&!dirty_&&!phaseChanged&&
         lastTrusted_==trusted_&&!spaceVisualPending&&!disasterBanner_&&!otaBusy_&&!otaInstallScreen_&&!eewApiPriority_;
     const bool spaceVisualNeedsFrame=spaceHomeView&&spaceVisualPending&&revision!=lastRevision_;
-    const bool checkHome = !ui && (home::usesServiceLayout(scene) || scene==SceneId::Clock || scene==SceneId::Weather ||
-        scene==SceneId::Forecast || scene==SceneId::Indoor || scene==SceneId::Traffic ||
+    const bool checkHome = !ui && (home::usesServiceLayout(scene) || home::usesWeatherData(scene) || scene==SceneId::Traffic ||
         scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions);
     bool timeChanged=false;
     if (checkHome && (homeCheckedAt_!=spaceEpoch || scene!=lastScene_ || revision!=lastRevision_ || dirty_)) {

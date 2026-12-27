@@ -281,10 +281,16 @@ inline void clock(Canvas& c,const Data& d,bool night) {
   if(!night && placeValid && weatherVisual(d.weatherCode).kind!=WeatherKind::Unknown)
     skyIcon(c,{179,610},69,d.weatherCode,nightSky(d),rgb(0x21394c));
   if(night){
-    featureValue(c,48,838,704,valid?number(d.temperature):"--","°C",98,40,tone,secondary,true);
-    centered(c,906,condition,34,secondary);
+    if(valid)featureValue(c,48,838,704,number(d.temperature),"°C",98,40,tone,secondary,true);
+    centered(c,valid?906:824,nightWeatherSummary(d,false),34,secondary);
     c.alphaRect(48,966,704,2,secondary,42);
     const auto hours=classic::hourWindow(d);
+    if(std::none_of(hours.begin(),hours.begin()+4,[](const auto* hour){
+      return hour&&(std::isfinite(hour->temp)||classic::validRain(hour->rainPct));
+    })){
+      centered(c,1078,"時間別予報は未取得",27,secondary);
+      return;
+    }
     for(int i=0;i<4;++i){
       const int x=136+176*i;
       const auto* h=hours[i];

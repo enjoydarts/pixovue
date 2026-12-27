@@ -6,6 +6,10 @@ namespace pixovue::home {
 // Displaying a Clock or Indoor card alone is not permission to start using location.
 inline constexpr uint32_t weatherMask = (1u << static_cast<unsigned>(SceneId::Weather)) |
                                         (1u << static_cast<unsigned>(SceneId::Forecast));
+inline constexpr bool usesWeatherData(SceneId scene) {
+  return scene==SceneId::Weather||scene==SceneId::Forecast||scene==SceneId::Clock||
+         scene==SceneId::Night||scene==SceneId::Indoor;
+}
 inline bool confirmedSite(const DailyMonitorSettings& settings, const miruba::WeatherData& weather,
                           std::string_view legacyLocality={}) {
   if (!settings.indoorWeatherSameSite) return false;

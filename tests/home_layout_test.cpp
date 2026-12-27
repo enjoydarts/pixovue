@@ -36,6 +36,22 @@ struct Sample : Canvas {
   }
 };
 int main() {
+  {
+    Data night{};
+    night.time="23:41";
+    night.weatherValid=true;
+    night.temperature=8;
+    night.weatherCode=3;
+    night.condition="くもり";
+    Sample fresh;
+    render(fresh,SceneId::Night,night);
+    assert(fresh.captures==1);
+    assert(std::find(fresh.textRuns.begin(),fresh.textRuns.end(),"くもり　8 °C")!=fresh.textRuns.end());
+    night.weatherLocation.expired=true;
+    Sample expired;
+    render(expired,SceneId::Night,night);
+    assert(std::find(expired.textRuns.begin(),expired.textRuns.end(),"地点の再取得待ち")!=expired.textRuns.end());
+  }
   constexpr std::array<int,4> before{{0,-1,1,3}}, after{{0,-1,1,0}};
   const auto outdoor = SceneId::OutdoorConditions;
   assert(tapMetric(outdoor,outdoor,3,before,before)==3);

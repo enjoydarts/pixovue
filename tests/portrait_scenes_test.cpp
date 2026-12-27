@@ -65,6 +65,25 @@ Point middle(controls::Rect r){return {r.x+r.w/2,r.y+r.h/2};}
 
 int main() {
   {
+    Data night{};
+    night.time="23:41";
+    night.weatherValid=true;
+    night.temperature=8;
+    night.weatherCode=3;
+    night.condition="くもり";
+    night.weatherStale=true;
+    night.nowEpoch=1798371600;
+    night.hours[0]={ "0時",7.f,20.f,true,3,classic::nextHour(night.nowEpoch),true,false };
+    BoundsCanvas shown;
+    portrait::classic(shown,SceneId::Night,night);
+    assert(shown.contains("くもり")&&shown.contains("更新待ち")&&shown.contains("20%"));
+    night.weatherLocation.expired=true;
+    BoundsCanvas expired;
+    portrait::classic(expired,SceneId::Night,night);
+    assert(expired.contains("地点の再取得待ち")&&expired.contains("時間別予報は未取得"));
+    assert(!expired.contains("くもり")&&!expired.contains("20%"));
+  }
+  {
     constexpr int64_t now=1798005600;
     scenedata::Earth scene{};
     auto& sat=scene.satellite;

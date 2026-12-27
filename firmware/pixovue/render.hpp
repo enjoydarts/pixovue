@@ -375,6 +375,18 @@ inline Color ambientForeground(bool) { return home::ink; }
 inline void detailBackground(Canvas& c, int width, int height, SceneId scene, bool night) {
   home::background(c,home::sceneTone(scene),night,width,height,true);
 }
+inline std::string nightWeatherSummary(const Data& d,bool includeTemperature) {
+  if(d.weatherLocation.expired)return "地点の再取得待ち";
+  const bool temperature=d.weatherValid&&std::isfinite(d.temperature);
+  std::string summary=d.condition;
+  if(includeTemperature&&temperature){
+    if(!summary.empty())summary+="　";
+    summary+=number(d.temperature)+" °C";
+  }
+  if(summary.empty())summary=temperature?"現在の天気":"天気データ未取得";
+  if(d.weatherStale&&(temperature||d.weatherCode>=0))summary+="　・　更新待ち";
+  return summary;
+}
 inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int height = 800,
                    bool notificationVisible = false) {
   const int m = 80, bottom = height - 64;
@@ -387,6 +399,15 @@ inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int he
     c.fill(rgb(0x05070c));
     c.clockBackdrop();
     c.text(width / 2, height / 2 + 100, 220, d.time, dim, false, true);
+    if(width>=1000&&height>=720){
+      const auto text=uitext::fitText(nightWeatherSummary(d,true),width-128,52,28,0);
+      c.text(width/2,height-150,text.size,text.value,dim,false,true);
+      const auto place=home::locationTitle(d.location,d.weatherLocation);
+      if(!d.location.empty()&&!place.empty()&&!d.weatherLocation.expired){
+        const auto location=uitext::fitText(place,width-128,29,21,0);
+        c.text(width/2,height-83,location.size,location.value,rgb(0xa08378),false,true);
+      }
+    }
     return;
   }
   if (s != SceneId::Traffic) return;

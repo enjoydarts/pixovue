@@ -2,6 +2,8 @@
 #include <cassert>
 using namespace pixovue;
 int main() {
+  static_assert(home::usesWeatherData(SceneId::Night));
+  static_assert((home::weatherMask&(1u<<static_cast<unsigned>(SceneId::Night)))==0);
   // Synthetic 23:59 JST, crossing a year boundary.
   int64_t now=0;
   assert(ambient::isoEpoch("2026-12-31T14:59:00Z", now));
