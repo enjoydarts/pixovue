@@ -26,10 +26,13 @@ png_cflags=${PNG_CFLAGS:-$(pkg-config --cflags libpng)}
 png_libs=${PNG_LIBS:-$(pkg-config --libs libpng)}
 bulletin=0
 satellite=0
+shared_banner=0
+if rg -q 'enum class Reception ' "$source/DisasterRender.hpp"; then shared_banner=1; fi
 if rg -q 'enum class BulletinCoverage' "$source/DisasterRender.hpp"; then bulletin=1; fi
 if rg -q 'japanRegion' "$source/SceneData.hpp"; then satellite=1; fi
 # Conventional flags are split intentionally.
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror \
+  -DPIXOVUE_PREVIEW_SHARED_BANNER="$shared_banner" \
   -DPIXOVUE_PREVIEW_BULLETIN_COVERAGE="$bulletin" -DPIXOVUE_PREVIEW_SATELLITE_REGION="$satellite" \
   -I"$source" -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src \
   $png_cflags tools/infra-preview.cpp $png_libs -o "$root/$phase-preview"
