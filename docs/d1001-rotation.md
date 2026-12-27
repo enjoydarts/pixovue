@@ -23,6 +23,12 @@
 | [シーン](../firmware/pixovue/PortraitScenes.hpp)・[防災](../firmware/pixovue/PortraitDisaster.hpp)・[設定](../firmware/pixovue/PortraitSettings.hpp) | 800×1280の専用配置。地図投影、詳細操作、速報帯、端末状態、キーボード、設定、OTA、診断を含む。時計の分更新と状態欄は背景を復元して部分転送 |
 | [ビルド](../tools/d1001.py) | linked worktree の共通 Git ディレクトリをビルドコンテナから読み取り専用で参照。ビルド出力は作業ツリーごとに独立 |
 
+## 縦画面の調整（v2.16.1 以降）
+
+- Wi-Fi の電波強度、LTE の状態、充電と電池残量は縦横とも右上に集約。時計の重複を避け、夜間の時計と横画面の全画面アートは従来どおり表示を抑える。
+- [気象警報と速報の受信状態](screenshots/portrait/clock-banner.png)は同じ行に表示する。両方の文字が収まらない場合は[受信中を緑のアンテナ](screenshots/portrait/weather-banner-long.png)で示す。[未接続](screenshots/portrait/forecast-banner-disconnected.png)と購読中は短縮しても文字で区別する。警報自体が長すぎる場合は末尾を省略し、帯をタップすると詳細を開ける。
+- 縦の警報帯は画面下端の60px。提供元の表示をその上に確保し、一覧とページ送り、設定の操作ボタン、ギャラリーの解説、宇宙天気のグラフの間隔を調整した。警報帯の描画とタップ判定は同じ境界を使う。
+
 ## 画面確認
 
 次の画像は合成データによるホスト描画。実際の警報や観測結果は含まない。

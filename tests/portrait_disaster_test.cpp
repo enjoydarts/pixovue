@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "PortraitDisaster.hpp"
@@ -15,12 +16,16 @@ namespace disaster = pixovue::disaster_render;
 namespace portrait = pixovue::disaster_render::portrait;
 
 struct RecordingCanvas final : Canvas {
-  int width() const override { return 800; }
-  int height() const override { return 1280; }
+  explicit RecordingCanvas(int width = 800, int height = 1280) : width_(width), height_(height) {}
+
+  int width() const override { return width_; }
+  int height() const override { return height_; }
 
   void fill(Color) override {
     rectangles.clear();
     labels.clear();
+    textCalls.clear();
+    lines.clear();
   }
 
   void rect(int x, int y, int w, int h, Color) override {
@@ -31,6 +36,7 @@ struct RecordingCanvas final : Canvas {
 
   void line(Point start, Point end, Color, int) override {
     assert(onScreen(start) && onScreen(end));
+    lines.push_back({start, end});
   }
 
   void circle(Point center, int radius, Color) override {
@@ -38,9 +44,11 @@ struct RecordingCanvas final : Canvas {
     assert(onScreen({center.x + radius, center.y + radius}));
   }
 
-  void text(int x, int baseline, int, std::string_view text, Color, bool, bool) override {
+  void text(int x, int baseline, int size, std::string_view text, Color, bool rightAligned,
+            bool centered) override {
     assert(onScreen({x, baseline}));
     labels.emplace_back(text);
+    textCalls.push_back({x, baseline, size, std::string(text), rightAligned, centered});
   }
 
   bool draws(std::string_view label) const {
@@ -61,6 +69,10 @@ struct RecordingCanvas final : Canvas {
 
   std::vector<disaster::UiRect> rectangles;
   std::vector<std::string> labels;
+  struct TextCall { int x, baseline, size; std::string text; bool rightAligned, centered; };
+  std::vector<TextCall> textCalls;
+  std::vector<std::pair<Point, Point>> lines;
+  int width_, height_;
 };
 
 struct View {
@@ -191,6 +203,11 @@ void earthquakeHistory() {
   std::strcpy(earthquakes.entries[0].hypocenter, "震央の履歴");
   portrait::historyList(canvas, &earthquakes, seismicStamp, 0, false, true, 7, false, 3, false, false);
   assert(canvas.draws("震央の履歴"));
+  assert(portrait::newHistory.box.y == 48);
+  assert(portrait::newHistory.box.y >= 43 + 5);
+  assert(portrait::navTop == 1134);
+  assert(portrait::nav(0).box.y + portrait::nav(0).box.h <= disaster::bannerTop(true) - 18);
+  assert(portrait::more.box.y - portrait::event(4).box.y - portrait::event(4).box.h >= 0);
   checkNavigation(canvas, view);
   for (const auto& button : {portrait::newHistory, portrait::localFilter, portrait::intensityFilter, portrait::more}) {
     assert(canvas.drawsAccent(button.box));
@@ -238,6 +255,8 @@ void tsunamiBulletin() {
   std::strcpy(areas[0].name, "沿岸の津波警報");
   const unsigned counts[] = {0, 0, 6, 0};
   const disaster_map::Viewport viewport;
+  assert(portrait::tsunamiControls[0].box.y == 1034);
+  assert(portrait::nav(0).box.y - portrait::tsunamiControls[0].box.y - portrait::tsunamiControls[0].box.h == 36);
   portrait::tsunami(canvas, &areas[0], counts, {}, viewport, nullptr, false, true, true, seismicStamp,
                    disaster::BulletinCoverage::Partial);
   assert(canvas.draws("沿岸の津波警報"));
@@ -287,6 +306,44 @@ void tsunamiBulletin() {
   assert(view.tap(portrait::coast(0).box.x, portrait::coast(0).box.y).x < 0);
 }
 
+void disasterBannerLine() {
+  using disaster::Reception;
+  const std::string warning = "気象警報　大雨警報・洪水警報　監視地域で発表中";
+  const std::string region = "大雨警報　土砂災害・浸水害　合成市沿岸部・山間部・川沿いの地域　ほか3件";
+  const auto accent = rgb(0xb64c40);
+  for (const bool vertical : {true, false}) {
+    RecordingCanvas c(vertical ? 800 : 1280, vertical ? 1280 : 800);
+    const int top = disaster::bannerTop(vertical);
+    const auto checkText = [&](const std::string& summary, Reception reception, std::string_view expected) {
+      c.fill({});
+      disaster::drawBanner(c, accent, summary, reception);
+      assert(c.lines.empty() && c.textCalls.size() == 2);
+      const auto& first = c.textCalls[0];
+      const auto& last = c.textCalls[1];
+      assert(first.text.find("気象警報") == 0 && last.text == expected && last.rightAligned);
+      assert(first.baseline == last.baseline && first.baseline - first.size >= top);
+      assert(first.x + disaster::bannerTextAdvance(first.text, first.size) + 12 <=
+             last.x - disaster::bannerTextAdvance(last.text, last.size));
+    };
+    checkText(warning, Reception::Receiving, "速報 受信中");
+    checkText(warning, Reception::Disconnected, "速報 未接続・復旧待ち");
+    checkText(warning + region + region, Reception::Disconnected, "未接続");
+    checkText(warning + region + region, Reception::Subscribing, "購読中");
+    c.fill({});
+    disaster::drawBanner(c, accent, warning, Reception::Disabled);
+    assert(c.lines.empty() && c.textCalls.size() == 1 && c.draws(warning));
+  }
+  RecordingCanvas c;
+  disaster::drawBanner(c, accent, region, Reception::Receiving);
+  assert(c.textCalls.size() == 1 && c.draws(region) && !c.lines.empty());
+  const auto& text = c.textCalls.front();
+  const int end = text.x + disaster::bannerTextAdvance(text.text, text.size);
+  for (const auto& [from, to] : c.lines) {
+    assert(from.x >= end + 12 && to.x >= end + 12);
+    assert(from.y >= disaster::bannerTop(true) && to.y >= disaster::bannerTop(true));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -294,4 +351,5 @@ int main() {
   weatherWarning();
   earthquakeHistory();
   tsunamiBulletin();
+  disasterBannerLine();
 }

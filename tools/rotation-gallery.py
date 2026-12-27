@@ -71,6 +71,8 @@ VARIANTS = {
     "satellite-awaiting": "衛星画像 ／ 取得中",
     "satellite-expired": "衛星画像 ／ 期限切れ",
     "clock-banner": "時計 ／ 防災速報帯",
+    "weather-banner-long": "天気 ／ 長い警報・速報の受信アイコン",
+    "forecast-banner-disconnected": "週間予報 ／ 速報の再接続待ち",
     "space-weather-interrupt": "宇宙天気 ／ 割り込み速報",
     "air-quality-detail-1": "大気質詳細 ／ 米国 AQI",
     "air-quality-detail-2": "大気質詳細 ／ PM2.5",

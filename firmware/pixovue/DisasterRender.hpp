@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include <string>
 #include <string_view>
 
 #include "DisasterData.hpp"
@@ -16,6 +17,71 @@
 namespace pixovue::disaster_render {
 
 enum class BulletinCoverage : uint8_t { Unavailable, Partial, Complete };
+
+enum class Reception : uint8_t { Disabled, Receiving, Subscribing, Disconnected };
+
+inline constexpr int bannerTop(bool portrait) { return portrait ? 1220 : 755; }
+
+inline int bannerTextAdvance(std::string_view text, int size) {
+  const auto metrics = aa::SmoothFont::measureScaled(text, size, aa::SmoothFont::kUiSize);
+  return metrics.complete ? metrics.advance : uitext::conservativeTextAdvance(text, size);
+}
+
+inline void drawReceptionGlyph(Canvas& c, int x, int baseline) {
+  const auto color = rgb(0x89dfae);
+  const Point center{x + 12, baseline - 14};
+  c.circle(center, 3, color);
+  c.line({center.x, center.y + 2}, {center.x, baseline - 1}, color, 3);
+  for (int side : {-1, 1}) {
+    for (int r : {7, 12}) {
+      Point previous{center.x + side * (r * 2 / 3), center.y - r * 3 / 4};
+      for (int step = -5; step <= 6; ++step) {
+        const Point next{center.x + side * (r - r * step * step / 108), center.y + r * step / 8};
+        c.line(previous, next, color, 2);
+        previous = next;
+      }
+    }
+  }
+}
+
+// The warning and receiver share a baseline. Preserve explicit failure states
+// even when the warning needs the entire line.
+inline void drawBanner(Canvas& c, Color color, std::string_view summary, Reception reception) {
+  const bool portrait = c.height() > c.width();
+  const int y = bannerTop(portrait), inset = portrait ? 36 : 24;
+  const int width = c.width() - 2 * inset, baseline = y + (portrait ? 38 : 32);
+  if (c.height() <= y || width <= 0) return;
+  c.rect(0, y, c.width(), c.height() - y, rgb(0x101a26));
+  c.rect(0, y, portrait ? 7 : 6, c.height() - y, color);
+
+  constexpr int gap = 12, glyphWidth = 24;
+  const int minWarning = portrait ? 19 : 18, minStatus = portrait ? 17 : 18;
+  std::string_view status;
+  switch (reception) {
+    case Reception::Receiving: status = "速報 受信中"; break;
+    case Reception::Subscribing: status = "速報 購読中"; break;
+    case Reception::Disconnected: status = "速報 未接続・復旧待ち"; break;
+    case Reception::Disabled: break;
+  }
+  int reserved = status.empty() ? 0 : gap + bannerTextAdvance(status, minStatus);
+  if (reserved && bannerTextAdvance(summary, minWarning) + reserved > width) {
+    if (reception == Reception::Receiving) {
+      status = {};
+      reserved = gap + glyphWidth;
+      drawReceptionGlyph(c, c.width() - inset - glyphWidth, baseline);
+    } else {
+      status = reception == Reception::Disconnected ? "未接続" : "購読中";
+      reserved = gap + bannerTextAdvance(status, minStatus);
+    }
+  }
+  const auto warning = uitext::fitText(summary, width - reserved, portrait ? 27 : 25, minWarning, 0);
+  c.text(inset, baseline, warning.size, warning.value, rgb(0xe6edf4));
+  if (!status.empty()) {
+    const int available = width - gap - bannerTextAdvance(warning.value, warning.size);
+    const auto label = uitext::fitText(status, available, portrait ? 23 : 22, minStatus, 0);
+    c.text(c.width() - inset, baseline, label.size, label.value, home::muted, true);
+  }
+}
 
 inline std::string_view tsunamiStatusText(BulletinCoverage coverage, bool hasActive) {
   if (hasActive) {

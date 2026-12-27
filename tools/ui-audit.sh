@@ -84,6 +84,10 @@ bulletin_coverage=0
 if grep -q 'enum class BulletinCoverage' "$source/DisasterRender.hpp"; then
   bulletin_coverage=1
 fi
+shared_banner=0
+if grep -q 'enum class Reception ' "$source/DisasterRender.hpp"; then
+  shared_banner=1
+fi
 satellite_region=0
 if grep -q 'japanRegion' "$source/SceneData.hpp"; then
   satellite_region=1
@@ -91,6 +95,7 @@ fi
 # Intentional splitting of conventional compiler flag lists.
 # shellcheck disable=SC2086
 "$compiler" -std=c++17 -O2 -Wall -Wextra -Werror -DPIXOVUE_PREVIEW_BULLETIN_COVERAGE="$bulletin_coverage" \
+  -DPIXOVUE_PREVIEW_SHARED_BANNER="$shared_banner" \
   -DPIXOVUE_PREVIEW_SATELLITE_REGION="$satellite_region" -I"$source" -Ibuild/host \
   -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src $png_cflags \
   tools/infra-preview.cpp $png_libs -o "$root/$phase-preview"

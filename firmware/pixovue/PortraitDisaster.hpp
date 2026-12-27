@@ -12,6 +12,7 @@ using home::label;
 
 inline constexpr disaster_map::Rect seismic{32,302,736,465};
 inline constexpr disaster_map::Rect weather{32,260,736,525};
+inline constexpr int navTop=1134;
 
 // Route to the established commands, including the existing ledger and mute
 // handling. Only explicitly drawn controls have a destination.
@@ -22,24 +23,24 @@ struct Control {
     actionButton(c,box.x,box.y,box.w,box.h,text,color,rgb(0x263b4c),size);
   }
 };
-inline constexpr Control nav(int i){return {{36+i*147,1100,140,68},{80+i*216,745}};}
-inline constexpr Control close{{624,1100,140,68},{1100,745}};
+inline constexpr Control nav(int i){return {{36+i*147,navTop,140,68},{80+i*216,745}};}
+inline constexpr Control close{{624,navTop,140,68},{1100,745}};
 inline constexpr Control mute{{36,915,728,98},{100,720}},nextEew{{36,1035,350,92},{850,720}},
     closeEew{{414,1035,350,92},{1120,720}};
 inline constexpr Control toggle{{480,1010,284,64},{1120,690}},next{{36,1010,284,64},{1120,645}};
-inline constexpr Control quakeView(int i){return {{36+i*184,1010,176,64},{i?540+(i-1)*153:120,683}};}
+inline constexpr Control quakeView(int i){return {{36+i*184,1034,176,64},{i?540+(i-1)*153:120,683}};}
 inline constexpr Control observations{{592,815,172,60},{386,500}};
-inline constexpr Control newHistory{{504,32,260,60},{1000,75}},latest{{36,116,728,138},{130,150}};
+inline constexpr Control newHistory{{504,48,260,60},{1000,75}},latest{{36,116,728,138},{130,150}};
 inline constexpr Control period(int i){return {{36+i*146,276,140,62},{60+i*145,260}};}
 inline constexpr Control localFilter{{474,276,125,62},{820,260}},intensityFilter{{605,276,159,62},{1000,260}};
 inline constexpr Control event(int i){return {{36,365+i*117,728,108},{100,380+i*59}};}
-inline constexpr Control previous{{36,1010,204,64},{875,685}},more{{560,1010,204,64},{1100,685}};
+inline constexpr Control previous{{36,1034,204,64},{875,685}},more{{560,1034,204,64},{1100,685}};
 inline constexpr Control tsunamiControls[]={
-  {{36,1010,132,64},{85,692}},{{180,1010,130,64},{220,692}},{{322,1010,130,64},{564,688}},
-  {{464,1010,144,64},{120,562}},{{620,1010,144,64},{389,692}}};
+  {{36,1034,132,64},{85,692}},{{180,1034,130,64},{220,692}},{{322,1034,130,64},{564,688}},
+  {{464,1034,144,64},{120,562}},{{620,1034,144,64},{389,692}}};
 inline constexpr Control coast(int i){return {{36,195+i*150,728,139},{120,172+i*96}};}
-inline constexpr Control backMap{{524,1010,240,64},{1150,690}},
-    prevCoasts{{36,1010,214,64},{100,690}},nextCoasts{{265,1010,214,64},{875,690}};
+inline constexpr Control backMap{{524,1034,240,64},{1150,690}},
+    prevCoasts{{36,1034,214,64},{100,690}},nextCoasts{{265,1034,214,64},{875,690}};
 inline Point action(int x,int y,bool eew,int tab,int page,bool historyMap,bool weatherMap,bool typhoonMap){
   auto hit=[&](Control b){return contains(b.box,x,y);};
   if(eew){
@@ -76,13 +77,6 @@ inline constexpr home::Rect detailBack{36,24,128,66};
 inline void drawBack(Canvas& c) {
   const auto& b=detailBack;
   actionButton(c,b.x,b.y,b.w,b.h,"戻る",ink,rgb(0x263b4c),25);
-}
-inline constexpr int bannerTop=1170;
-inline void banner(Canvas& c,Color color,std::string_view summary,const char* connection) {
-  c.rect(0,bannerTop,c.width(),c.height()-bannerTop,rgb(0x101a26));
-  c.rect(0,bannerTop,7,c.height()-bannerTop,color);
-  label(c,36,1210,728,summary,27,rgb(0xe6edf4));
-  if(connection)label(c,36,1258,348,connection,23,muted);
 }
 inline void heading(Canvas& c,std::string_view title,int tab){
   c.fill(rgb(0x101f30));

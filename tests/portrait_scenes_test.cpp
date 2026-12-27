@@ -1,4 +1,6 @@
 #include "PortraitScenes.hpp"
+#include "StatusOverlay.hpp"
+#include "PortraitDisaster.hpp"
 #include <cassert>
 
 using namespace pixovue;
@@ -101,8 +103,12 @@ int main() {
     const auto marker=scenerender::project(portrait::earthMap,earth.events[4].latitude,earth.events[4].longitude);
     assert(portrait::touchEarth(earth,ui,marker.x,marker.y));
     assert(ui.selected==4&&ui.page==1);
-    const auto back=middle(portrait::pageBack);
+    const auto back=middle(portrait::earthBack);
+    assert(portrait::earthRow(2).y+portrait::earthRow(2).h+12<=portrait::earthBack.y);
     assert(portrait::touchEarth(earth,ui,back.x,back.y)&&ui.page==0&&ui.selected==-1);
+    const auto second=portrait::earthRow(1);
+    assert(!portrait::touchEarth(earth,ui,second.x,second.y+second.h));
+    assert(portrait::touchEarth(earth,ui,second.x,second.y)&&ui.selected==1);
   }
   {
     dailydata::Railway rail;
@@ -136,7 +142,8 @@ int main() {
   {
     BoundsCanvas c;
     portrait::footer(c,"Open-Meteo / CAMS global\n屋外モデル値");
-    assert(c.latestBaseline<1170);
+    assert(c.latestBaseline==portrait::footerFirst+portrait::footerLeading);
+    assert(c.latestBaseline+8<=disaster_render::bannerTop(true));
   }
   {
     home_services::MyInfraV2 services;
@@ -171,7 +178,36 @@ int main() {
   assert(portrait::internetMapControlAt(af.x,af.y).family);
   const auto r=middle(controls::rowButton(portrait::internetTabs,3,4,10));
   assert(portrait::internetMapControlAt(r.x,r.y).root==2);
-  const auto kp=middle(controls::Rect{portrait::spaceRows.x,portrait::spaceRows.y+65,portrait::spaceRows.w,65});
+  const auto status=statusOverlayRect(800,1280);
+  for(const auto r:{portrait::infraAwsLink,portrait::infraReturnLink}){
+    assert(r.x+r.w<status.x);
+    const auto back=disaster_render::portrait::detailBack;
+    assert(r.x>=back.x+back.w+12);
+  }
+  for(int n:{2,3,4}){
+    auto first=portrait::tile(0,n);
+    assert(first.x==portrait::edge);
+    for(int i=1;i<n;++i){
+      const auto left=portrait::tile(i-1,n),right=portrait::tile(i,n);
+      assert(right.x-left.x-left.w>=12);
+      assert(std::abs(right.w-first.w)<=1);
+      if(i==n-1)assert(right.x+right.w==portrait::right);
+    }
+  }
+  assert(portrait::spaceRows.y+portrait::spaceRows.h+12<=portrait::spaceAux.y);
+  assert(portrait::spaceAux.y+portrait::spaceAux.h+12<=portrait::spaceHistory.y);
+  assert(portrait::detailsTabs.y+portrait::detailsTabs.h+14<=portrait::footerRule);
+  assert(portrait::pageBack.y+portrait::pageBack.h+14<=portrait::detailsTabs.y);
+  assert(portrait::railRow(4).y+portrait::railRow(4).h+12<=portrait::pageBack.y);
+  assert(portrait::infraServiceCard(11).y+portrait::infraServiceCard(11).h+12<=portrait::pageNext.y);
+  for(int i=0;i<3;++i){
+    const auto tile=portrait::tile(i,3,portrait::spaceAux.y,portrait::spaceAux.h);
+    const auto pt=middle(tile);
+    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,pt.x,pt.y)!=spacehome::DetailTarget::None);
+    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,tile.x+tile.w,pt.y)==spacehome::DetailTarget::None);
+  }
+  constexpr int rowHeight=portrait::spaceRows.h/5;
+  const auto kp=middle(controls::Rect{portrait::spaceRows.x,portrait::spaceRows.y+rowHeight,portrait::spaceRows.w,rowHeight});
   assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,kp.x,kp.y)==spacehome::DetailTarget::Geomagnetic);
   const auto history=middle(portrait::spaceHistory);
   assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,history.x,history.y)==spacehome::DetailTarget::AlertsHistory);

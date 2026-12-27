@@ -284,10 +284,15 @@ inline bool capture(const std::string& output) {
     status.wifiBars=4;
     drawStatusOverlay(preview,status,preview.width(),preview.height());
     if(notice) {
+#if PIXOVUE_PREVIEW_SHARED_BANNER
+      disaster_render::drawBanner(preview, rgb(0xb4a25b), "訓練　気象情報", disaster_render::Reception::Receiving);
+#else
+      // Keep historical comparisons buildable against the older renderer.
       preview.rect(0,755,preview.width(),45,rgb(0x101a26));
       preview.rect(0,755,6,45,rgb(0xb4a25b));
       preview.text(24,787,25,"訓練　気象情報",rgb(0xe6edf4));
       preview.text(1260,786,22,"速報 受信中",home::muted,true);
+#endif
     }
     preview.text(1216,notice?739:757,20,"合成データ",home::caution,true);
     const auto filename=name+(dark?"-dark":"-light")+(low?"-rgb565":"-rgb888")+(notice?"-notice":"")+".png";

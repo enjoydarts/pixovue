@@ -71,7 +71,9 @@ inline void footerControls(Layout& ui, int page) {
   for (size_t i=0;i<std::size(labels);++i) {
     const bool disabled = (i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(settings_navigation::kPageOrder.size())));
     const auto action = disabled ? noTouch : Point{settings_navigation::kFooterX[i]+10,748};
-    const Rect box{kLeft+146*int(i),kFooterTop,144,68};
+    constexpr int gap=12;
+    constexpr int buttonWidth=(kWidth-4*gap)/5;
+    const Rect box{kLeft+(buttonWidth+gap)*int(i),kFooterTop,buttonWidth,68};
     ui.button(box,action,labels[i],{},i==0?accent:disabled?rgb(0x1a2a3c):surface,i==0?rgb(0x112d31):disabled?muted:ink);
   }
 }

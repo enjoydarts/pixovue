@@ -165,12 +165,12 @@ struct PortraitButton {
   ButtonBounds box, landscape;
 };
 inline constexpr PortraitButton portraitButtons[] = {
-  {{36,30,300,62},exhibitionButton},{{348,30,214,62},favoritesFilterButton},
-  {{574,30,190,62},historyFilterButton},{{36,106,234,62},actionBounds[0]},
-  {{282,106,234,62},actionBounds[1]},{{528,106,236,62},actionBounds[2]},
-  {{36,1090,202,64},closeDetailButton},{{368,1090,184,64},previousButton},
-  {{564,1090,200,64},nextButton},{{36,1008,204,60},descriptionPrevButton},
-  {{560,1008,204,60},descriptionNextButton}
+  {{36,48,300,62},exhibitionButton},{{348,48,214,62},favoritesFilterButton},
+  {{574,48,190,62},historyFilterButton},{{36,128,234,62},actionBounds[0]},
+  {{282,128,234,62},actionBounds[1]},{{528,128,236,62},actionBounds[2]},
+  {{36,1144,202,64},closeDetailButton},{{368,1144,184,64},previousButton},
+  {{564,1144,200,64},nextButton},{{36,1004,204,56},descriptionPrevButton},
+  {{560,1004,204,56},descriptionNextButton}
 };
 inline Point portraitAction(int x,int y) {
   for(const auto& b:portraitButtons)
@@ -214,7 +214,7 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
   }
   const bool curator=!detail&&mode==GalleryViewMode::Curator;
   const bool historical=!detail&&mode==GalleryViewMode::Historical;
-  const int top=detail?188:124, height=detail?310:curator?500:historical?600:736;
+    const int top=detail?208:124, height=detail?290:curator?500:historical?600:736;
   if(!artwork(c,image,work,36,top,728,height,true))
     c.text(400,top+height/2,27,"作品画像を読み込み中",muted,false,true);
   const auto title=work->titleJa[0]?work->titleJa:work->title;
@@ -249,17 +249,17 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
   c.rect(36,727,728,1,rgb(0x495253));
   c.text(36,765,22,expanded? "作品解説　全文":"作品解説",gold);
   if(expanded?detailData->descriptionLongAi:work->descriptionAi)c.text(764,765,20,"AI生成の解説",gold,true);
-  const auto breaks=descriptionBreaks(desc,728,24,6);
+  const auto breaks=descriptionBreaks(desc,728,24,5);
   const size_t pages=breaks.size()-1;
   const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pages-1);
   if(descriptionPages)*descriptionPages=pages;
   int lineY=809;
-  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),728,24,6)){
+  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),728,24,5)){
     label(36,lineY,728,line,24,ink);lineY+=34;
   }
   if(pages>1){
     control(9,"解説　前へ");control(10,"解説　次へ");
-    c.text(400,1050,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
+    c.text(400,1032,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
   }
 }
 

@@ -185,5 +185,6 @@ int main() {
   b.detail=true;
   assert(a!=b);
   auto box=statusOverlayRect(1280,800,true);
-  assert(box.x+box.w==1216 && box.y+box.h<primaryRegion.y);
+  assert(box.x>=980 && box.x+box.w<=1280 && box.y>=0 && box.y+box.h<=40);
+  assert(box.y+box.h<primaryRegion.y);
 }

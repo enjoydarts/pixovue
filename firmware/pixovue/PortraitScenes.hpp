@@ -18,14 +18,16 @@ using home::Tone;
 
 inline constexpr int edge=36, right=764, width=right-edge;
 inline constexpr Rect primaryTap{edge,184,width,596};
-inline constexpr Rect homeTiles{edge,796,width,254};
-inline constexpr Rect detailsTabs{edge,1054,width,56};
-inline constexpr Rect pageBack{edge,972,156,56}, pageNext{right-156,972,156,56};
+inline constexpr Rect homeTiles{edge,808,width,276};
+// Leave room for two lines of attribution above the single-line alert strip.
+inline constexpr int footerRule=1156, footerFirst=1184, footerLeading=26;
+inline constexpr Rect detailsTabs{edge,1076,width,62};
+inline constexpr Rect pageBack{edge,994,168,60}, pageNext{right-168,994,168,60};
 inline constexpr Rect clockTimeRect{home::portraitClockTimeRect.x,home::portraitClockTimeRect.y,
   home::portraitClockTimeRect.w,home::portraitClockTimeRect.h};
-inline constexpr Rect spaceRows{edge,598,width,328};
-inline constexpr Rect spaceAux{edge,936,width,91};
-inline constexpr Rect spaceHistory{right-236,1044,236,56};
+inline constexpr Rect spaceRows{edge,560,width,380};
+inline constexpr Rect spaceAux{edge,954,width,114};
+inline constexpr Rect spaceHistory{right-236,1082,236,56};
 
 inline void label(Canvas& c,int x,int baseline,int w,std::string_view value,
                   int preferred=28,Color color=muted,bool alignRight=false) {
@@ -46,9 +48,9 @@ inline void title(Canvas& c,std::string_view name,std::string_view context={},bo
 }
 inline void footer(Canvas& c,std::string_view source) {
   if(source.empty())return;
-  line(c,1116);
+  line(c,footerRule);
   const auto lines=uitext::wrapPixels(source,width,20,2);
-  for(size_t i=0;i<lines.size();++i)c.text(edge,1140+int(i)*26,20,lines[i],muted);
+  for(size_t i=0;i<lines.size();++i)c.text(edge,footerFirst+int(i)*footerLeading,20,lines[i],muted);
 }
 inline int measure(std::string_view value,int size) {
   const int source=size>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
@@ -73,18 +75,28 @@ inline void value(Canvas& c,int x,int baseline,int w,std::string_view amount,std
 inline void card(Canvas& c,Rect area,std::string_view title,std::string_view amount,
                  std::string_view context={},Color color=ink) {
   panel(c,area);
-  label(c,area.x+16,area.y+31,area.w-32,title,24,muted);
-  label(c,area.x+16,area.y+area.h-(context.empty()?14:34),area.w-32,amount,
-        area.h>=108?38:29,color);
-  if(!context.empty())label(c,area.x+16,area.y+area.h-10,area.w-32,context,20,muted);
+  // Insets and baselines follow the available height. Use the same value
+  // baseline for adjacent three-line tiles even when one caption is absent.
+  const bool compact=area.h<140;
+  const int inset=compact?15:18;
+  const int x=area.x+inset, w=area.w-2*inset;
+  const int heading=compact?32:41;
+  const int font=area.h<108?29:compact?32:38;
+  const int amountY=compact ? (context.empty()&&area.h<108 ? area.h-16 : (area.h+32)/2+3)
+                            : area.h-52;
+  label(c,x,area.y+heading,w,title,compact?22:24,muted);
+  label(c,x,area.y+amountY,w,amount,font,color);
+  if(!context.empty())label(c,x,area.y+area.h-(compact?11:16),w,context,compact?19:20,muted);
 }
 inline Rect tile(int index,int columns,int y=homeTiles.y,int height=120) {
-  const int pitch=width/columns;
-  return {edge+index*pitch,y,pitch-((index+1)==columns?0:10),height};
+  constexpr int gap=14;
+  const int start=index*(width+gap)/columns;
+  const int end=(index+1)*(width+gap)/columns-gap;
+  return {edge+start,y,end-start,height};
 }
 inline Rect detailTile(int index,int count) {
-  if(count<=3)return tile(index,count,homeTiles.y,166);
-  return tile(index%2,2,homeTiles.y+index/2*132,122);
+  if(count<=3)return tile(index,count,homeTiles.y,184);
+  return tile(index%2,2,homeTiles.y+index/2*146,130);
 }
 inline int homeRegionAt(SceneId scene,int x,int y) {
   if(!home::hasDetail(scene)||scene==SceneId::SpaceWeather||home::usesServiceLayout(scene))return -1;
@@ -101,16 +113,16 @@ inline void tabs(Canvas& c,const Palette& p,Rect row,const char* const (&labels)
   for(size_t i=0;i<N;++i)
     controls::button(c,p,controls::rowButton(row,int(i),int(N),10),labels[i],int(i)==active);
 }
-inline void paging(Canvas& c,const Palette& p,int current,int count) {
+inline void paging(Canvas& c,const Palette& p,int current,int count,Rect back=pageBack,Rect next=pageNext) {
   if(count<=1)return;
-  controls::button(c,p,pageBack,"前へ",false);
-  controls::button(c,p,pageNext,"次へ",false);
-  c.text(400,1010,24,std::to_string(current+1)+" / "+std::to_string(count),muted,false,true);
+  controls::button(c,p,back,"前へ",false);
+  controls::button(c,p,next,"次へ",false);
+  c.text(400,back.y+40,24,std::to_string(current+1)+" / "+std::to_string(count),muted,false,true);
 }
-inline bool pageTouch(int& page,int x,int y,int count) {
+inline bool pageTouch(int& page,int x,int y,int count,Rect back=pageBack,Rect next=pageNext) {
   if(count<=1)return false;
-  if(pageBack.contains(x,y))page=(page+count-1)%count;
-  else if(pageNext.contains(x,y))page=(page+1)%count;
+  if(back.contains(x,y))page=(page+count-1)%count;
+  else if(next.contains(x,y))page=(page+1)%count;
   else return false;
   return true;
 }
@@ -131,7 +143,7 @@ inline void drawClockTime(Canvas& c,const Data& d,bool night=false) {
 inline void currentWeatherPanel(Canvas& c,const Data& d,int y,int height,bool prominent=false) {
   const bool valid=currentWeather(d);
   const bool location=!d.weatherLocation.expired;
-  const int baseline=y+(prominent?173:227);
+  const int baseline=y+(prominent?167:210);
   panel(c,{edge,y,width,height},rgb(0x21394c));
   label(c,edge+22,y+50,width-44,location&&!d.condition.empty()?d.condition:"現在の天気",34,ink);
   value(c,edge+22,baseline,440,valid?number(d.temperature):"--","°C",prominent?112:144);
@@ -166,13 +178,13 @@ inline void clock(Canvas& c,const Data& d,bool night) {
   const auto hours=classic::hourWindow(d);
   const int64_t start=classic::nextHour(d.nowEpoch);
   for(int i=0;i<4;++i) {
-    const int x=edge+i*(width/4);
-    const int center=x+width/8-4;
+    const auto area=tile(i,4,754,308);
+    const int center=area.x+area.w/2;
     const auto* row=hours[i];
-    panel(c,{x,767,width/4-8,289},night?rgb(0x211e23):rgb(0x20374a));
-    c.text(center,816,26,classic::hourLabel(d.nowEpoch,start+i*classic::hourSeconds),secondary,false,true);
+    panel(c,area,night?rgb(0x211e23):rgb(0x20374a));
+    c.text(center,812,26,classic::hourLabel(d.nowEpoch,start+i*classic::hourSeconds),secondary,false,true);
     if(row&&row->weatherCode>=0&&!night)skyIcon(c,{center,885},35,row->weatherCode,classic::isNight(*row),rgb(0x20374a));
-    c.text(center,981,50,row&&std::isfinite(row->temp)?number(row->temp)+"°":"--",tone,false,true);
+    c.text(center,night?947:980,50,row&&std::isfinite(row->temp)?number(row->temp)+"°":"--",tone,false,true);
     c.text(center,1028,20,row&&classic::validRain(row->rainPct)?"降水 "+number(row->rainPct)+"%":"降水未取得",
            secondary,false,true);
   }
@@ -452,9 +464,15 @@ inline bool classic(Canvas& c,SceneId scene,const Data& d,bool detail=false,bool
 
 namespace pixovue::portrait {
 inline constexpr Rect earthMap{edge,218,width,width/2};
-inline constexpr Rect earthCategories{edge,690,width,56};
-inline constexpr Rect earthList{edge,756,width,207};
+inline constexpr Rect earthCategories{edge,706,width,60};
+inline constexpr Rect earthList{edge,782,width,279};
 inline constexpr int earthRows=scenerender::eventRows;
+inline constexpr Rect earthBack{edge,detailsTabs.y,pageBack.w,detailsTabs.h};
+inline constexpr Rect earthNext{right-pageNext.w,detailsTabs.y,pageNext.w,detailsTabs.h};
+inline Rect earthRow(int i) {
+  constexpr int pitch=earthList.h/earthRows;
+  return {edge,earthList.y+i*pitch,width,pitch-10};
+}
 
 inline int earthMatches(const scenedata::Earth& data,int category,std::array<int,scenedata::kEarthEvents>& indices) {
   int n=0;
@@ -469,13 +487,13 @@ inline bool touchEarth(const scenedata::Earth& data,scenerender::EarthUi& ui,int
   std::array<int,scenedata::kEarthEvents> indices{};
   const int count=earthMatches(data,ui.category,indices);
   const int first=scenerender::firstEvent(ui.page,count);
-  if(pageTouch(ui.page,x,y,(count+earthRows-1)/earthRows)){
+  if(pageTouch(ui.page,x,y,(count+earthRows-1)/earthRows,earthBack,earthNext)){
     ui.selected=-1;
     return true;
   }
   if(earthList.contains(x,y)){
     const int index=first+(y-earthList.y)/(earthList.h/earthRows);
-    if(index<count){ui.selected=indices[index];return true;}
+    if(index<count&&earthRow(index-first).contains(x,y)){ui.selected=indices[index];return true;}
   }
   if(!earthMap.contains(x,y))return false;
   int nearest=-1,distance=28*28;
@@ -551,24 +569,24 @@ inline void earth(Canvas& c,const scenedata::Earth& d,const scenerender::EarthUi
   if(selected>=0){
     const auto& item=d.events[selected];
     const std::string category=scenerender::earthCategories[scenerender::eventCategory(item.category)];
-    label(c,edge,613,width,category+"　・　"+timeText(item.observedAt),25,info);
+    label(c,edge,620,width,category+"　・　"+timeText(item.observedAt),25,info);
     if(detail){
       const auto lines=uitext::wrapPixels(item.title,width,26,2);
-      for(size_t i=0;i<lines.size();++i)c.text(edge,646+int(i)*30,26,lines[i],ink);
+      for(size_t i=0;i<lines.size();++i)c.text(edge,654+int(i)*33,26,lines[i],ink);
     }else paragraph(c,edge,658,30,width,2,item.title,ink);
   } else label(c,edge,638,width,visible?"該当する自然現象なし":"自然現象データ未取得",33);
   if(detail){
     tabs(c,p,earthCategories,scenerender::earthCategories,ui.category);
     for(int i=first;i<limit;++i){
-      const int y=earthList.y+(i-first)*(earthList.h/earthRows);
+      const auto row=earthRow(i-first);
       const auto& item=d.events[indices[i]];
-      panel(c,{edge,y,width,earthList.h/earthRows-5},indices[i]==selected?p.grid:p.panel);
-      label(c,edge+12,y+30,width-24,item.title,27,ink);
+      panel(c,row,indices[i]==selected?p.grid:p.panel);
+      label(c,edge+16,row.y+36,width-32,item.title,27,ink);
       const auto coordinate=item.latitudeValid&&item.longitudeValid?
         "　"+number(item.latitude,2)+"°, "+number(item.longitude,2)+"°":"";
-      label(c,edge+12,y+54,width-24,timeText(item.observedAt)+coordinate,20,muted);
+      label(c,edge+16,row.y+68,width-32,timeText(item.observedAt)+coordinate,21,muted);
     }
-    paging(c,p,ui.page,(count+earthRows-1)/earthRows);
+    paging(c,p,ui.page,(count+earthRows-1)/earthRows,earthBack,earthNext);
   }else for(int i=0;i<3;++i){
     const int category=visible?scenerender::earthHomeCategoryAt(d,i):-1;
     if(category<0)continue;
@@ -629,7 +647,7 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
     card(c,r,names[index],valid[index]?pixovue::number(reading[index],1):"未取得",valid[index]?"ug/m3":"");
   };
   if(detail){
-    for(int i=0;i<6;++i)pollutant(i+1,tile(i%3,3,796+i/3*119,109));
+    for(int i=0;i<6;++i)pollutant(i+1,tile(i%3,3,798+i/3*135,121));
     tabs(c,p,detailsTabs,{"米国 AQI","PM2.5","PM10"},metric);
   }else{
     pollutant(1,detailTile(0,3));
@@ -642,14 +660,16 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
 
 inline spacehome::DetailTarget spaceDetailAt(spacehome::Family family,bool primary,bool proton,int x,int y) {
   using Target=spacehome::DetailTarget;
-  if(Rect{edge,184,width,344}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
+  if(Rect{edge,164,width,382}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
   if(spaceRows.contains(x,y)){
     constexpr spacehome::Family families[]={spacehome::Family::Flare,spacehome::Family::Geomagnetic,
       spacehome::Family::Radio,spacehome::Family::Radiation,spacehome::Family::Ionosphere};
     return spacehome::detailTarget(families[std::min(4,(y-spaceRows.y)/(spaceRows.h/5))]);
   }
   if(spaceAux.contains(x,y)){
-    const int cell=(x-spaceAux.x)*3/spaceAux.w;
+    int cell=0;
+    while(cell<3&&!tile(cell,3,spaceAux.y,spaceAux.h).contains(x,y))++cell;
+    if(cell==3)return Target::None;
     return cell==0?Target::Wind:cell==1?Target::Magnetic:proton?Target::Radiation:Target::None;
   }
   if(spaceHistory.contains(x,y))return Target::AlertsHistory;
@@ -666,20 +686,25 @@ inline void spaceHome(Canvas& c,const Palette& p,const spacehome::Model& model,i
   const auto& row=model.rows[std::min<size_t>(model.selectedRow,std::size(model.rows)-1)];
   const Color color=spacehome::stateColor(primary.state,primary.level);
   title(c,"宇宙天気","観測・公式速報");
-  panel(c,{edge,184,width,181},p.panel);
-  label(c,edge+18,221,width-36,row.label,28,color);
-  value(c,edge+18,338,width-36,primary.value,primary.unit,112,color);
-  label(c,edge,411,width,primary.summary,33,ink);
-  label(c,edge,451,width,std::string(primary.source)+"　"+scenerender::timeText(primary.observedAt),22);
+  panel(c,{edge,164,width,184},p.panel);
+  label(c,edge+20,212,305,row.label,28,color);
+  value(c,edge+20,313,314,primary.value,primary.unit,104,color);
+  // Separate the current reading from its explanation so the trend gets
+  // a real plotting area and every observation has room for its timestamp.
+  const int summaryX=edge+358,summaryWidth=width-378;
+  const auto lines=uitext::wrapPixels(primary.summary,summaryWidth,27,2);
+  for(size_t i=0;i<lines.size();++i)
+    c.text(summaryX,lines.size()==1?253:224+int(i)*37,27,lines[i],ink);
+  label(c,summaryX,310,summaryWidth,std::string(primary.source)+"　"+scenerender::timeText(primary.observedAt),21);
   const bool xray=primary.family==spacehome::Family::Flare||primary.family==spacehome::Family::Radio;
   const bool proton=primary.family==spacehome::Family::Radiation;
-  label(c,edge,495,width,xray?"X線 過去24時間":proton?"陽子フラックス 過去24時間":
+  label(c,edge,392,width,xray?"X線 過去24時間":proton?"陽子フラックス 過去24時間":
         primary.family==spacehome::Family::Geomagnetic?"Kp 過去48時間":"観測履歴",23,info);
   const auto window=(xray||proton)?24*3600:48*3600;
   const auto oldest=now-window;
   const bool logarithmic=xray||proton;
   const float minimum=xray?-8.f:proton?-2.f:0.f,maximum=xray?-3.f:proton?5.f:9.f;
-  constexpr int top=510,bottom=558,left=edge+4,span=width-8;
+  constexpr int top=408,bottom=505,left=edge+4,span=width-8;
   bool drawn=false;
   Point previous{};
   int64_t previousAt=0;
@@ -700,20 +725,20 @@ inline void spaceHome(Canvas& c,const Palette& p,const spacehome::Model& model,i
     previousAt=sample.at;previous=at;drawn=true;
   }
   if(drawn){
-    label(c,edge,583,width/2,v2::localTime(oldest,true),19);
-    label(c,right,583,width/2,v2::localTime(now,true),19,muted,true);
-  }else label(c,edge,552,width,"履歴未取得",24);
+    label(c,edge,538,width/2,v2::localTime(oldest,true),19);
+    label(c,right,538,width/2,v2::localTime(now,true),19,muted,true);
+  }else label(c,edge,476,width,"履歴未取得",24);
   for(int i=0;i<5;++i){
     const auto& item=model.rows[i];
     const auto severity=spacehome::stateColor(item.state,item.level);
     const int y=spaceRows.y+i*(spaceRows.h/5);
-    if(item.selected)panel(c,{edge,y,width,spaceRows.h/5-2},p.grid);
+    if(item.selected)panel(c,{edge,y,width,spaceRows.h/5-3},p.grid);
     else line(c,y);
-    c.circle({edge+12,y+27},6,severity);
-    label(c,edge+28,y+32,207,item.label,25,item.selected?severity:ink);
-    label(c,edge+243,y+32,202,item.status,22,severity);
-    label(c,right-12,y+32,263,item.value,31,severity,true);
-    label(c,edge+28,y+55,width-56,std::string(item.source)+"　"+scenerender::timeText(item.observedAt),18);
+    c.circle({edge+16,y+25},5,severity);
+    label(c,edge+32,y+35,202,item.label,25,item.selected?severity:ink);
+    label(c,edge+243,y+35,202,item.status,22,severity);
+    label(c,right-16,y+48,256,item.value,30,severity,true);
+    label(c,edge+32,y+63,409,std::string(item.source)+"　"+scenerender::timeText(item.observedAt),19);
   }
   for(int i=0;i<3;++i){
     const auto& a=model.auxiliary[i];
@@ -914,7 +939,7 @@ inline std::string sourceText(const dailydata::SourceMeta& m,int64_t now) {
 }
 inline constexpr Rect railFavorite{right-338,484,338,56};
 inline constexpr Rect railMap{edge,213,width,309};
-inline Rect railRow(int i){return {edge,548+i*82,width,76};}
+inline Rect railRow(int i){return {edge,550+i*87,width,78};}
 inline int railPages(const dailydata::Railway& d,int view) {
   if(view==1)return static_cast<int>(d.region.pageCount);
   if(view==0)return (d.nationwideCount+4)/5;
@@ -1089,7 +1114,7 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
     label(c,edge,314,width,std::string(fuelLabel(ui.product))+"　都道府県平均　"+unit,30,ink);
     for(int i=0;matching&&i<12&&first+i<d.comparisonCount;++i){
       const auto& item=d.prefectureComparison[first+i];
-      const auto area=tile(i%2,2,340+i/2*99,91);
+      const auto area=tile(i%2,2,342+i/2*107,94);
       card(c,area,item.label,daily_render::amount(item.value,item.valueValid,ui.product==3?0:1),{},
            !strcmp(item.code,d.prefectureCode)?info:ink);
     }
@@ -1135,11 +1160,11 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
   footer(c,sourceText(d.meta.source,now));
 }
 
-inline constexpr Rect livingMetrics{edge,523,336,56};
-inline constexpr Rect livingPeriods{edge+360,523,width-360,56};
+inline constexpr Rect livingMetrics{edge,543,336,60};
+inline constexpr Rect livingPeriods{edge+360,543,width-360,60};
 inline Rect livingSeriesCard(int index,int count) {
   const int cols=std::clamp(count,1,3);
-  return controls::rowButton({edge,202+index/cols*62,width,56},index%cols,cols,10);
+  return controls::rowButton({edge,208+index/cols*70,width,58},index%cols,cols,10);
 }
 inline int periodChoices(dailydata::Frequency f){return f==dailydata::Frequency::Monthly?2:3;}
 inline bool touchCost(const dailydata::CostOfLiving& d,daily_render::CostUi& ui,int x,int y) {
@@ -1194,13 +1219,13 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
       controls::button(c,p,livingSeriesCard(i,count),
         cpi?daily_render::cpiTabLabel(values[i]):values[i].itemLabel,index==i);
     }
-    const int heading=detail?(count>3?376:321):224;
+    const int heading=detail?(count>3?395:330):224;
     label(c,edge,heading,width,chosen?chosen->itemLabel:cpi?"CPI未取得":"価格系列未取得",35,ink);
-    value(c,edge,heading+129,width,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
+    value(c,edge,heading+(detail?117:129),width,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
       yoy?chosen->yearOverYearValid:chosen->valueValid):"--",chosen?(yoy?"%":chosen->unit):"",115);
     if(chosen){
       const auto status=daily_render::statusText(daily_render::effectiveStatus(chosen->meta,now));
-      label(c,edge,detail?608:408,width,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
+      label(c,edge,detail?646:408,width,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
         "　"+status,24);
       if(cpi&&!detail)label(c,edge,451,width,"前年比　"+
         (chosen->yearOverYearValid?number(chosen->yearOverYearPct,1,true)+"%":"未確認"),30,info);
@@ -1224,11 +1249,11 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
       size_t used=0;
       if(matching)for(int i=detail?std::max(0,n-windows[period]):0;i<n&&used<points.size();++i)
         points[used++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,yoy?raw[i].yearOverYearValid:raw[i].valueValid};
-      const int chartY=detail?665:514;
+      const int chartY=detail?702:514;
       label(c,edge,chartY,width,cpi?"指数の推移":"価格の推移",29,ink);
       daily_render::priceChart(c,p,{edge,chartY+16,width,detail?294:239},points.data(),used,
         daily?1:weekly?8:32,yoy?"%":chosen->unit);
-      if(detail&&chosen->surveyMethod[0])label(c,edge,1001,width,chosen->surveyMethod,22);
+      if(detail&&chosen->surveyMethod[0])label(c,edge,1030,width,chosen->surveyMethod,22);
     }
     if(!detail)for(int i=0;i<3&&i<d.cardCount;++i){
       const auto& item=d.cards[i];
@@ -1301,10 +1326,10 @@ inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& d,const daily_
   const auto wind=amount(current.windKmh/3.6,content.current&&current.windValid)+" m/s";
   const auto gust=amount(current.windGustKmh/3.6,content.current&&current.windGustValid)+" m/s";
   if(detail){
-    card(c,tile(0,2,795,109),"風速 / 突風",wind+" / "+gust);
-    card(c,tile(1,2,795,109),"外気温",amount(current.temperatureC,content.current&&current.temperatureValid)+"°C");
-    card(c,tile(0,2,916,109),"今日の最大 UV",uvMax?pixovue::number(uvMax->uvIndexMax,1):"--");
-    card(c,tile(1,2,916,109),"暑さ指数",wbgt?heat+"°C":"--",
+    card(c,tile(0,2,800,122),"風速 / 突風",wind+" / "+gust);
+    card(c,tile(1,2,800,122),"外気温",amount(current.temperatureC,content.current&&current.temperatureValid)+"°C");
+    card(c,tile(0,2,936,122),"今日の最大 UV",uvMax?pixovue::number(uvMax->uvIndexMax,1):"--");
+    card(c,tile(1,2,936,122),"暑さ指数",wbgt?heat+"°C":"--",
       wbgt?(content.wbgt.forecast?"予報":wbgtLabel(content.wbgt.value)):outdoorWbgtStatus(d,now,wbgtEnabled));
     tabs(c,p,detailsTabs,{"体感温度","紫外線","暑さ指数","湿度"},metric);
   }else{
@@ -1632,15 +1657,15 @@ inline v2::Hit serviceTap(SceneId scene,v2::Ui ui,int x,int y,const v2::MyInfraV
 
 namespace pixovue::portrait {
 inline constexpr int infraServiceRows=12,infraWorldRows=5,infraAwsRows=6;
-inline constexpr Rect infraAwsLink{right-156,24,156,56};
-inline constexpr Rect infraReturnLink{right-216,24,216,56};
-inline constexpr Rect infraAwsGlobal{edge,853,354,68},infraAwsUnknown{410,853,354,68};
+inline constexpr Rect infraAwsLink{182,24,156,66};
+inline constexpr Rect infraReturnLink{182,24,216,66};
+inline constexpr Rect infraAwsGlobal{edge,888,356,68},infraAwsUnknown{408,888,356,68};
 inline constexpr Rect infraDetailNext{right-156,1029,156,56};
 inline constexpr Rect infraWorldMap{edge,204,width,(width*3+2)/5};
 
-inline Rect infraServiceCard(int index) {return tile(index%2,2,216+index/2*121,112);}
+inline Rect infraServiceCard(int index) {return tile(index%2,2,210+index/2*128,116);}
 inline Rect infraWorldCard(int index) {return {edge,infraWorldMap.y+infraWorldMap.h+52+index*74,width,69};}
-inline Rect infraAwsCard(int index) {return tile(index%2,2,216+index/2*201,189);}
+inline Rect infraAwsCard(int index) {return tile(index%2,2,216+index/2*220,206);}
 template<class Row>
 inline int rowAt(Row row,int count,int x,int y){
   for(int i=0;i<count;++i)if(row(i).contains(x,y))return i;
@@ -1691,11 +1716,11 @@ inline void renderInfraServices(Canvas& c,const infra::Snapshot& d,size_t offset
   }
   if(d.serviceCount>infraServiceRows){
     controls::button(c,p,pageNext,"次の一覧",false);
-    label(c,edge,1008,378,
+    label(c,edge,pageNext.y+40,378,
       std::to_string(offset+1)+"-"+std::to_string(std::min(offset+infraServiceRows,d.serviceCount))+
       " / "+std::to_string(d.serviceCount),25);
   }
-  if(important)label(c,edge,1080,width,std::string(important->name)+"　・　"+infra::serviceLabel(*important),27,caution);
+  if(important)label(c,edge,1108,width,std::string(important->name)+"　・　"+infra::serviceLabel(*important),27,caution);
   footer(c,"各サービスの公式発表と観測値");
 }
 inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,size_t offset=0) {
@@ -1714,8 +1739,8 @@ inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,s
     const auto box=infraAwsCard(i);
     const Color color=mix(infra::severityColor(row.severity),ink,.47f);
     card(c,box,row.name,infra::awsRegionLabel(row),stale?"更新停止":infra::qualityLabel(row.quality),color);
-    label(c,box.x+16,box.y+66,box.w-32,row.id,24);
-    label(c,box.x+16,box.y+102,box.w-32,std::to_string(row.affected)+" 影響サービス / 取得対象 "+std::to_string(row.covered),22);
+    label(c,box.x+18,box.y+76,box.w-36,row.id,23);
+    label(c,box.x+18,box.y+108,box.w-36,std::to_string(row.affected)+" 影響サービス / 取得対象 "+std::to_string(row.covered),22);
   }
   if(d.regionCount>6)
     controls::button(c,p,infraAwsGlobal,("グローバル　"+std::string(infra::awsRegionLabel(d.regions[6]))).c_str(),false);

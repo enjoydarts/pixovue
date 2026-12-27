@@ -5212,19 +5212,12 @@ class App {
     return "気象警報　発表なし（対応範囲）";
   }
   void drawDisasterBanner(DisplayCanvas& c) {
-    const int y = c.height() - 45;
+    using disaster_render::Reception;
     const auto& a = displayedAlerts_;
     const auto color = eewEnabled_&&displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled ? rgb(0xb64c40) : a.count && disasterFresh_ ? (a.alerts[0].severity >= 2 ? rgb(0xb64c40) : rgb(0xb4a25b)) : rgb(0x657c8b);
-    const char* connection=eewConnected_?"速報 受信中":eewReasonCode_==2?"速報 購読中":"速報 未接続・復旧待ち";
-    if(portraitDisplay())
-      return disaster_render::portrait::banner(c,color,disasterSummary(),eewEnabled_?connection:nullptr);
-    c.rect(0, y, c.width(), 45, rgb(0x101a26));
-    c.rect(0, y, 6, 45, color);
-    if(eewEnabled_){
-      home::label(c,24,y+32,c.width()-440,disasterSummary(),25,rgb(0xe6edf4));
-      c.text(c.width()-20,y+31,22,connection,home::muted,true);
-    }else c.text(24,y+32,25,disasterSummary(),rgb(0xe6edf4));
-
+    const auto reception = !eewEnabled_ ? Reception::Disabled : eewConnected_ ? Reception::Receiving :
+                           eewReasonCode_ == 2 ? Reception::Subscribing : Reception::Disconnected;
+    disaster_render::drawBanner(c, color, disasterSummary(), reception);
   }
   void drawHomeDetailClose(DisplayCanvas& c) {
     if (!homeDetail_.activeFor(controller_.scene())) return;
@@ -6122,7 +6115,7 @@ class App {
             disasterPage_,historyMap_,weatherMap_,typhoonMap_);
         if(hit.x<0)return;
         touch.x=hit.x; touch.y=hit.y;
-      }else if(portrait && galleryTap && galleryDetailOpen_ && !(disasterBanner_ && touch.y>=1170)){
+      }else if(portrait && galleryTap && galleryDetailOpen_ && !(disasterBanner_ && touch.y>=disaster_render::bannerTop(true))){
         const auto hit=gallery::portraitAction(touch.x,touch.y);
         if(hit.x<0)return;
         touch.x=hit.x; touch.y=hit.y;
@@ -6143,13 +6136,13 @@ class App {
       } else if (home::usesServiceLayout(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ &&
                  touchTravel_<24 && now-downAt_<800 && releaseGesture==Gesture::TogglePause &&
-                 !(disasterBanner_ && touch.y>=(portrait?1170:755)) &&
+                 !(disasterBanner_ && touch.y>=disaster_render::bannerTop(portrait)) &&
                  handleServiceTap(touchScene,touch.x,touch.y,now)) {
         dirty_=true;
       } else if (!galleryTap && !homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
-                 !(disasterBanner_ && touch.y >= (portrait?1170:755))) {
+                 !(disasterBanner_ && touch.y >= disaster_render::bannerTop(portrait))) {
         const auto spaceTarget=touchScene==SceneId::SpaceWeather
             ?(portrait?portrait::spaceDetailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):
                         spacehome::detailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y)):spacehome::DetailTarget::None;
@@ -6222,7 +6215,7 @@ class App {
           dirty_ = true;
         }
       } else if(homeDetail_.activeFor(touchScene)&&!settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&
-                !(disasterBanner_&&touch.y>=(portrait?1170:755))&&
+                !(disasterBanner_&&touch.y>=disaster_render::bannerTop(portrait))&&
                 !(touchTravel_<24&&now-downAt_>=800)&&
                 (controller_.scene()==SceneId::Infra||controller_.scene()==SceneId::InfraWorld)&&
                 touchTravel_<=50&&releaseGesture!=Gesture::Next&&releaseGesture!=Gesture::Previous){
@@ -6297,7 +6290,7 @@ class App {
         }
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
-                 !(disasterBanner_ && touch.y >= (portrait?1170:755)) &&
+                 !(disasterBanner_ && touch.y >= disaster_render::bannerTop(portrait)) &&
                  (controller_.scene()==SceneId::Transit||controller_.scene()==SceneId::FuelPrices||
                   controller_.scene()==SceneId::CostOfLiving||controller_.scene()==SceneId::OutdoorConditions)){
         const SceneId scene=controller_.scene();bool handled=false;
@@ -6333,7 +6326,7 @@ class App {
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 &&
-                 !(disasterBanner_ && touch.y >= (portrait?1170:755)) &&
+                 !(disasterBanner_ && touch.y >= disaster_render::bannerTop(portrait)) &&
                  (controller_.scene() == SceneId::Earth || controller_.scene() == SceneId::AirQuality ||
                   controller_.scene() == SceneId::SpaceWeather)) {
         bool handled = false;
@@ -6438,7 +6431,7 @@ class App {
         editAt_ = now;
       } else if (settingsOpen_)
         changeSettings(touch.x, touch.y, now);
-      else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= (portrait?1170:755)) {
+      else if (disasterBanner_ && touchTravel_ < 24 && now - downAt_ < 800 && touch.y >= disaster_render::bannerTop(portrait)) {
         disasterDetail_ = true; disasterDetailUntil_ = 0; disasterPage_ = 0; disasterTab_ = displayedLiveTsunami_&&displayedLiveTsunami_->major&&!displayedLiveTsunami_->canceled?3:(shownRecentQuake_&&epoch-shownRecentQuake_->reported<=1800)||(shownLocalQuake_&&static_cast<int32_t>(localQuakeNoticeUntil_.load()-now)>0)?2:0;if(disasterTab_==2)resetHistoryFilter(); dirty_ = true;
       } else if(galleryTap&&!galleryDetailOpen_){
         takeMutex(lock_,portMAX_DELAY);const auto* current=gallery::selected(galleryPublished_.get(),galleryIndex_);
@@ -6633,6 +6626,8 @@ class App {
     }
     const bool ui = settingsOpen_ || diagnosticOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed || disasterDetail_ || eewDetail_;
     const bool galleryView = !ui && scene == SceneId::Gallery;
+    // Portrait art leaves a separate top margin. Landscape art fills the screen.
+    const bool showDeviceStatus = !galleryView || portraitDisplay();
     deviceStatus_.settingsHeader = portraitDisplay() && !eewDetail_ &&
         (settingsOpen_ || wifiUi_.page != miruba::WifiSettings::Page::Closed);
 #if PIXOVUE_CELLULAR
@@ -6642,6 +6637,7 @@ class App {
     const bool homeView = !ui && scene != SceneId::Night && !homeDetail_.activeFor(scene);
     resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 12);
     refreshDeviceStatus(now, epoch, scene, ui);
+    if (galleryView) deviceStatus_.showTime = false;  // Gallery controls its own clock.
     if (!canDraw(now)) { dirty_=true; return; }
     if (diagnosticOpen_ && !eewDetail_) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 7);
@@ -6962,7 +6958,7 @@ class App {
 #ifdef PIXOVUE_FIXTURE
         if(portraitDisplay()){
           if(!settingsOpen_&&!disasterBanner_&&wifiUi_.page==miruba::WifiSettings::Page::Closed)
-            canvas.text(36,1203,18,"合成データ・訓練表示",home::caution);
+            canvas.text(764,1245,18,"合成データ・訓練表示",home::caution,true);
         }else if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
         else if(homeView && scene!=SceneId::InternetHealth && scene!=SceneId::SpaceWeather)
           canvas.text(1216,disasterBanner_?739:757,20,"合成データ",home::caution,true);
@@ -6972,7 +6968,7 @@ class App {
         deviceStatus_.home = homeView;
         deviceStatus_.detail = !ui && homeDetail_.activeFor(scene);
         if(!ui)drawHomeDetailClose(canvas);
-        if(galleryView){
+        if(!showDeviceStatus){
           renderResources_.invalidateStatus();
         }else{
           canvas.captureStatusBackdrop(deviceStatus_.home,deviceStatus_.settingsHeader);
@@ -6998,7 +6994,7 @@ class App {
           giveMutex(lock_);
         }
         drawnDeviceStatus_ = deviceStatus_;
-        deviceStatusDrawn_ = !galleryView;
+        deviceStatusDrawn_ = showDeviceStatus;
         recordFrame(start, now);
       }
       if (lcdRetryAt_) return;
@@ -7018,7 +7014,7 @@ class App {
     }
     // Restore the native scene pixels and redraw the transparent status corner.
     // The underlying gradient and the clock patch remain independent.
-    if (!galleryView && (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_)) {
+    if (showDeviceStatus && (!deviceStatusDrawn_ || deviceStatus_ != drawnDeviceStatus_)) {
       const auto start = esp_timer_get_time();
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene, false);
       if (!canvas.restoreStatusBackdrop(deviceStatus_.home,deviceStatus_.settingsHeader)) {

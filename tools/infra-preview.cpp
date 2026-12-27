@@ -299,9 +299,24 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
   gallery::Image image;
   image.pixels=std::shared_ptr<const uint8_t>(frame,frame->data());
   image.bytes=frame->size();image.width=imageW;image.height=imageH;std::strcpy(image.id,work.imageId);
+  auto galleryIndicators=[portrait](Preview& canvas) {
+#if PIXOVUE_HOME_PREVIEW
+    if(!portrait)return;
+    StatusOverlayState status;
+    status.wifiConnected=true;
+    status.wifiBars=3;
+    status.batteryPercent=86;
+    drawStatusOverlay(canvas,status,canvas.width(),canvas.height());
+#else
+    (void)portrait;
+    (void)canvas;
+#endif
+  };
   Preview museum(low,portrait);gallery::render(museum,&data,0,&image,GalleryViewMode::Museum,true,"15:10");
+  galleryIndicators(museum);
   if(!museum.save(output+"/gallery.png"))return false;
   Preview detail(low,portrait);gallery::render(detail,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true);
+  galleryIndicators(detail);
   if(!detail.save(output+"/gallery-detail.png"))return false;
 #if PIXOVUE_SERVICE_RENDER
   std::strcpy(data.descriptionLong,
@@ -316,6 +331,7 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     Preview expanded(low,portrait);
     gallery::render(expanded,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true,
                     false,false,false,{},false,&work,&data,page,&pages);
+    galleryIndicators(expanded);
     if(!expanded.save(output+"/gallery-long-"+std::to_string(page+1)+".png"))return false;
   }
 #endif

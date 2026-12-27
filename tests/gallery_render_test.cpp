@@ -87,10 +87,13 @@ int main() {
   assert(position.resolve({0,200,400},99)==1);
   for(const auto& key:gallery::portraitButtons){
     assert(key.box.w>=56&&key.box.h>=56&&key.box.x>=0&&key.box.x+key.box.w<=800);
-    assert(key.box.y>=0&&key.box.y+key.box.h<=1170);
+    assert(key.box.y>=44&&key.box.y+key.box.h<=1212);
     const auto mapped=gallery::portraitAction(key.box.x,key.box.y);
     assert(key.landscape.contains(mapped.x,mapped.y));
   }
+  assert(gallery::portraitButtons[0].box.y==48); // Keep the compact status band clear.
+  assert(gallery::portraitButtons[3].box.y-gallery::portraitButtons[0].box.y-
+         gallery::portraitButtons[0].box.h>=18);
   assert(gallery::portraitAction(0,0).x<0);
   const auto landscape=makeImage(work.imageId,1200,600);
   const auto portrait=makeImage(work.imageId,600,800);
@@ -101,7 +104,14 @@ int main() {
       assert(c.imageDrawn&&c.image.x>=36&&c.image.y>=0&&c.image.x+c.image.w<=764&&c.image.y+c.image.h<=1170);
       assert(std::abs(c.image.w*sample->height-c.image.h*sample->width)<=std::max(sample->width,sample->height));
       assert(hasText(c,"Example Museum")&&hasText(c,"Public Domain"));
-      if(detail)assert(hasText(c,"閉じる"));
+        if(detail){
+          assert(hasText(c,"閉じる"));
+          assert(c.image.y>=190);
+          assert(c.image.y>=gallery::portraitButtons[3].box.y+gallery::portraitButtons[3].box.h+16);
+        }else {
+          const auto ownClock=std::find_if(c.texts.begin(),c.texts.end(),[](const auto& t){return t.text=="13:41";});
+          assert(ownClock!=c.texts.end()&&ownClock->y>=44); // Keep the gallery clock below the status band.
+        }
     }
   }
   for(const auto mode:{GalleryViewMode::Museum,GalleryViewMode::Immersive,
@@ -272,6 +282,14 @@ int main() {
   assert(!overlaps(gallery::descriptionPrevButton,gallery::descriptionNextButton));
   assert(!overlaps(gallery::descriptionPrevButton,gallery::previousButton));
   assert(!overlaps(gallery::descriptionNextButton,gallery::nextButton));
+  assert(gallery::portraitButtons[9].box.y+gallery::portraitButtons[9].box.h+48<=
+         gallery::portraitButtons[6].box.y);
+  assert(gallery::portraitButtons[6].box.y+gallery::portraitButtons[6].box.h<=1212);
+  const auto portraitDescriptionAction=gallery::portraitAction(
+      gallery::portraitButtons[10].box.x+gallery::portraitButtons[10].box.w-1,
+      gallery::portraitButtons[10].box.y+gallery::portraitButtons[10].box.h-1);
+  assert(gallery::descriptionNextButton.contains(portraitDescriptionAction.x,
+                                                   portraitDescriptionAction.y));
   const std::string sentence="朝の光が山を照らし、山の向こうに光が広がります。";
   std::string paragraph;
   for(int i=0;i<20;++i)paragraph+=sentence;

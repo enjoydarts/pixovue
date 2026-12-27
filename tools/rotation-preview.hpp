@@ -12,7 +12,15 @@ void portraitAlertPreviews(Save save) {
   auto stamp=[](const char*){return std::string("12/20 13:41");};
   save("clock-banner",[](Canvas& c){
     portrait::classic(c,SceneId::Clock,portrait_preview::classicData(),false,true);
-    pd::banner(c,rgb(0xb64c40),"大雨警報　訓練用の監視地域","速報 受信中");
+    disaster_render::drawBanner(c,rgb(0xb64c40),"大雨警報　訓練用の監視地域",disaster_render::Reception::Receiving);
+  });
+  save("weather-banner-long",[](Canvas& c){
+    portrait::classic(c,SceneId::Weather,portrait_preview::classicData(),false,true);
+    disaster_render::drawBanner(c,rgb(0xb64c40),"大雨警報　土砂災害・浸水害　合成市沿岸部・山間部・川沿いの地域　ほか3件",disaster_render::Reception::Receiving);
+  });
+  save("forecast-banner-disconnected",[](Canvas& c){
+    portrait::classic(c,SceneId::Forecast,portrait_preview::classicData(),false,true);
+    disaster_render::drawBanner(c,rgb(0x657c8b),"気象警報　発表なし　合成市",disaster_render::Reception::Disconnected);
   });
   save("space-weather-interrupt",[](Canvas& c){
     home::background(c,home::Tone::Blue,true);
@@ -106,7 +114,7 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
   }else if(name=="settings-ota-install")c.action(portrait_settings::kOtaStop,"cancel");
   else if(name=="settings-1")c.action(display_orientation_controls::entryRect(true),"orientation");
   else if(name=="space-weather-interrupt")c.action(spacealert::render::portraitClose,"close");
-  else if(name=="clock-banner")c.action({0,pd::bannerTop,800,1280-pd::bannerTop},"alert");
+  else if(name=="clock-banner"||name=="weather-banner-long"||name=="forecast-banner-disconnected")c.action({0,disaster_render::bannerTop(true),800,1280-disaster_render::bannerTop(true)},"alert");
   else if(name=="earthquake-warning" || name=="earthquake-cancel"){
     for(const auto& b:{pd::mute,pd::closeEew,pd::nextEew})trace(b.box,"eew");
   }else if(name=="quake" || name=="quake-history" || name.rfind("tsunami-",0)==0 ||
@@ -171,9 +179,17 @@ inline bool rotationPreviews(const std::string& output) {
       tracePortraitControls(c,name);
       ok=c.save(dir+"/"+name+".png")&&ok;
     };
-    portraitSettingsPreviews(save,low);
+    // Exercise the same rendering paths used by the device, including the LTE variants.
+    portraitSettingsPreviews([&](const std::string& name,auto draw){
+      save(name,draw);
+      if(name=="settings-"+std::to_string(settings_navigation::kCommunicationPage))
+        save("settings-cellular-status",draw);
+    },low);
     portraitAlertPreviews(save);
-    portraitScenePreviews(save,[&](const std::string& name,auto draw){
+    portraitScenePreviews([&](const std::string& name,auto draw){
+      save(name,draw);
+      if(name=="weather")save("cellular-status-home",draw);
+    },[&](const std::string& name,auto draw){
       Preview c(low);draw(c);
       StatusOverlayState status;status.home=true;status.showTime=true;status.time="13:41";
       status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
@@ -185,21 +201,6 @@ inline bool rotationPreviews(const std::string& output) {
       renderDiagnostic(c,i,c.width(),c.height(),info);
     });
     ok=galleryScreenshots(dir,true,low)&&ok;
-    save("cellular-status-home",[](Canvas& c){
-      home::background(c,home::Tone::Blue,true);
-      c.text(36,190,34,"13:41",rgb(0xf2f5f6));
-      c.text(36,258,22,"東京",rgb(0xf2f5f6));
-      c.text(36,302,18,"くもり　18°",rgb(0xb8c9d1));
-      c.text(36,390,17,"現在の通信状態",rgb(0xa9bbc4));
-    });
-    save("settings-cellular-status",[](Canvas& c){
-      home::background(c,home::Tone::Blue,true);
-      c.text(36,170,28,"通信",rgb(0xf2f5f6));
-      c.text(36,238,19,"通信方式",rgb(0xb8c9d1));
-      c.text(36,282,18,"Wi-Fi と LTE",rgb(0xf2f5f6));
-      c.text(36,348,17,"データ使用量",rgb(0xb8c9d1));
-      c.text(36,390,18,"今月 2.4 GB",rgb(0xf2f5f6));
-    });
     Preview landscape(low);
     rotate::draw(landscape,false,DisplayOrientation::Auto,DisplayOrientation::Landscape0,true,{},0,"");
     ok=landscape.save(output+(low?"/landscape-orientation-rgb565.png":"/landscape-orientation-rgb888.png"))&&ok;

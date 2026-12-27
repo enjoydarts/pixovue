@@ -111,6 +111,16 @@ inline void drawControl(Canvas& c, bool portrait, int index, std::string_view la
   c.text(box.x + box.w - 22, box.y + 38, 23, value, settings_style::accent, true);
 }
 
+// Center the text between dividers. The landscape settings rows use a
+// different line pitch, so keep their existing typography and offsets.
+inline void portraitStat(Canvas& c,int baseline,std::string_view label,std::string_view value,
+                         Color color=settings_style::accent) {
+  c.text(36,baseline,26,label,home::ink);
+  const auto fitted=uitext::fitText(value,435,26,20,0);
+  c.text(764,baseline,fitted.size,fitted.value,color,true);
+  c.alphaRect(36,baseline+17,728,1,home::muted,55);
+}
+
 inline void drawCommunication(Canvas& c, const Config& draft, const CommunicationView& view,
                               bool portrait = false) {
   const char* mode = draft.mode == LinkMode::WifiOnly ? "Wi-Fi 専用" :
@@ -136,8 +146,8 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   const char* ppp = view.dialLocked ? "LTE 発呼未承認" : view.supported ? view.status : "利用不可";
   const auto stat = [&](int index, std::string_view label, std::string_view value,
                         Color color = settings_style::accent) {
-    settings_style::row(c,portrait?610+index*62:182+index*68,label,value,
-                        portrait?36:674,portrait?764:1200,color);
+    if(portrait)portraitStat(c,610+index*59,label,value,color);
+    else settings_style::row(c,182+index*68,label,value,674,1200,color);
   };
   stat(0,"選択回線",link);
   stat(1,"PPP",ppp,view.dialLocked?warning:settings_style::accent);
@@ -147,10 +157,10 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   stat(5,"最終成功",view.lastSuccess);
   stat(6,"今月の推定通信量",usage,view.usage==UsageState::Normal?settings_style::accent:warning);
   if (portrait) {
-    home::label(c,36,1028,728,"カスタム APN と認証情報は USB で設定",21);
-    home::label(c,36,1057,728,"LTE 停止時は LTE 経由の防災受信も停止",21,home::ink);
-    home::label(c,36,1086,728,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",21);
-    home::label(c,36,1115,728,"端末の PPP 集計。契約上の通信量は会員画面で確認",21);
+    home::label(c,36,1015,728,"カスタム APN と認証情報は USB で設定",21);
+    home::label(c,36,1047,728,"LTE 停止時は LTE 経由の防災受信も停止",21,home::ink);
+    home::label(c,36,1079,728,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",21);
+    home::label(c,36,1111,728,"端末の PPP 集計。契約上の通信量は会員画面で確認",21);
   } else {
     c.text(76,570,19,"カスタム APN と認証情報は USB で設定",home::muted);
     c.text(76,608,19,"LTE 停止時は LTE 経由の防災受信も停止",home::ink);
@@ -180,8 +190,8 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
   std::snprintf(elapsed, sizeof elapsed, "%u 秒", unsigned(view.elapsedSeconds));
   std::snprintf(age, sizeof age, "%u 秒", unsigned(view.ageSeconds));
   const auto stat = [&](int index, std::string_view label, std::string_view value) {
-    settings_style::row(c,portrait?460+index*68:182+index*68,label,value,
-                        portrait?36:674,portrait?764:1200);
+    if(portrait)portraitStat(c,460+index*68,label,value);
+    else settings_style::row(c,182+index*68,label,value,674,1200);
   };
   stat(0,"状態",state);
   stat(1,"情報源","内蔵端末の GNSS");
