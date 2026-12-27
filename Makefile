@@ -42,6 +42,7 @@ test-pixovue: test-cellular
 	$(CXX) -std=c++17 -Wall -Wextra -Werror tests/traffic_restrictions_test.cpp -o build/host/traffic-restrictions
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/quality_test.cpp -o build/host/quality
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/antialias_test.cpp -o build/host/antialias
+	$(PYTHON) tests/test_smooth_font_generator.py
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Ifirmware/pixovue tests/smooth_font_test.cpp -o build/host/smooth-font
 	build/host/smooth-font
 	build/host/quality
