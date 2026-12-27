@@ -175,21 +175,38 @@ class SmoothFont {
     }
   }
 
-  static void drawGlyph(PixelWriter& dst, int x, int baselineY, const smooth_data::Glyph& g, Rgb color) {
-    const int left = x + g.left, top = baselineY + g.top;
+  // Each code denotes one horizontal run. Rare codes use the first byte
+  // as a page selector. No atlas-wide buffer or previous glyph is needed.
+  template <typename F>
+  static bool forEachRun(const smooth_data::Glyph& g, F&& emit) {
+    using namespace smooth_data;
     size_t cursor = g.offset;
-    for (uint16_t row = 0; row < g.height; ++row) {
-      int col = 0;
-      while (col < g.width && cursor + 1 < g.offset + g.length) {
-        const uint8_t run = smooth_data::pixels[cursor++];
-        const uint8_t alpha = smooth_data::pixels[cursor++];
-        const int end = col + run;
-        if (alpha)
-          for (; col < end; ++col) blend(dst, left + col, top + row, color, alpha);
-        else
-          col = end;
+    if (cursor > sizeof(pixels) || g.length > sizeof(pixels) - cursor) return false;
+    const size_t end = cursor + g.length;
+    for (int row = 0; row < g.height; ++row) {
+      for (int col = 0; col < g.width;) {
+        if (cursor == end) return false;
+        unsigned index = pixels[cursor++];
+        if (index >= directCount) {
+          if (cursor == end) return false;
+          index = ((index - directCount) << 8) | pixels[cursor++];
+        }
+        if (index >= sizeof(runs) / sizeof(runs[0])) return false;
+        const Run run = runs[index];
+        if (!run.length || col + run.length > g.width) return false;
+        emit(row, col, run);
+        col += run.length;
       }
     }
+    return cursor == end;
+  }
+
+  static void drawGlyph(PixelWriter& dst, int x, int baselineY, const smooth_data::Glyph& g, Rgb color) {
+    const int left = x + g.left, top = baselineY + g.top;
+    forEachRun(g, [&](int row, int col, smooth_data::Run run) {
+      if (run.alpha)
+        for (int i = 0; i < run.length; ++i) blend(dst, left + col + i, top + row, color, run.alpha);
+    });
   }
 
   struct Sample {
@@ -205,17 +222,10 @@ class SmoothFont {
                               float scale, Rgb color, std::vector<uint8_t>& scratch,
                               std::vector<Sample>& samples) {
     scratch.resize(size_t(g.width) * g.height);
-    size_t cursor = g.offset;
-    for (uint16_t row = 0; row < g.height; ++row) {
-      size_t col = 0;
-      while (col < g.width && cursor + 1 < g.offset + g.length) {
-        const uint8_t run = smooth_data::pixels[cursor++];
-        const uint8_t alpha = smooth_data::pixels[cursor++];
-        const size_t end = std::min<size_t>(g.width, col + run);
-        std::fill(scratch.begin() + row * g.width + col, scratch.begin() + row * g.width + end, alpha);
-        col = end;
-      }
-    }
+    const bool decoded = forEachRun(g, [&](int row, int col, smooth_data::Run run) {
+      std::fill_n(scratch.data() + size_t(row) * g.width + col, run.length, run.alpha);
+    });
+    if (!decoded) return;
     const int width = int(std::lround(g.width * scale));
     const int height = int(std::lround(g.height * scale));
     const int left = x + int(std::lround(g.left * scale));
