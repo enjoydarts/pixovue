@@ -122,7 +122,8 @@ struct Scale {
 };
 
 inline bool dashedIndoorGap(size_t previous,size_t current) {
-  return current-previous==2;
+  // Distinguish sparse readings (up to one hour apart) from a long outage.
+  return current>previous+1 && current-previous<=4;
 }
 
 struct IndoorHistory {

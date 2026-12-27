@@ -124,6 +124,19 @@ inline void forecastRanges(Canvas& c,const Data& data,int x,int days) {
   }
 }
 
+// Only mark real observations. Short gaps get two dashes per quarter-hour.
+inline bool indoorSegment(Canvas& c,Point a,Point b,size_t previous,size_t current) {
+  if(current==previous+1){
+    c.line(a,b,home::normal,4);
+    return true;
+  }
+  if(!dashedIndoorGap(previous,current))return false;
+  const int steps=4*int(current-previous);
+  const auto at=[&](int k){return Point{a.x+(b.x-a.x)*k/steps,a.y+(b.y-a.y)*k/steps};};
+  for(int k=0;k<steps;k+=2)c.line(at(k),at(k+1),home::muted,2);
+  return true;
+}
+
 inline void indoorChart(Canvas& c,const Data& data) {
   using namespace home;
   divider(c);
@@ -150,18 +163,8 @@ inline void indoorChart(Canvas& c,const Data& data) {
     const auto value=data.indoorSeries[i];
     if(!std::isfinite(value))continue;
     const Point p{x+int(i)*(end-x)/int(data.indoorSeries.size()-1),scale.project(value,bottom,top)};
-    if(previous<slots) {
-      if(i==previous+1)c.line(previousPoint,p,normal,4);
-      else if(dashedIndoorGap(previous,i)) {
-        for(int k=0;k<8;k+=2) {
-          const auto at=[&](int step){return Point{previousPoint.x+(p.x-previousPoint.x)*step/8,
-                                                  previousPoint.y+(p.y-previousPoint.y)*step/8};};
-          c.line(at(k),at(k+1),muted,2);
-        }
-      } else {
-        c.text((p.x+previousPoint.x)/2,604,21,"未観測",chartCaption,false,true);
-      }
-    }
+    if(previous<slots&&!indoorSegment(c,previousPoint,p,previous,i))
+      c.text((p.x+previousPoint.x)/2,604,21,"未観測",chartCaption,false,true);
     c.circle(p,3,normal);
     previous=i;
     previousPoint=p;

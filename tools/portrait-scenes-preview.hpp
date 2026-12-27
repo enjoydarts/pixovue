@@ -93,12 +93,18 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     "利用者からは、車いすに座ったままでも案内が読めるように、設置位置を低くしてほしいとの声が寄せられた。"
     "担当者は利用者の意見をもとに、文字の大きさや案内板の高さを調整する。試験は来月も続く。";
   save("news-long",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
+  landscape("news-long",[&](Canvas& c){renderHome(c,SceneId::News,article);});
   article.newsOffset=article.summary.size()-1;
   save("news-long-last",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
+  landscape("news-long-last",[&](Canvas& c){renderHome(c,SceneId::News,article);});
   auto room=classic;
   room.indoorSeries.fill(NAN);room.indoorSeries.back()=room.indoorTemperature;
   room.indoorSeriesCount=room.indoorSeries.size();
   save("indoor-collecting",[&](Canvas& c){portrait::classic(c,SceneId::Indoor,room);});
+  landscape("indoor-collecting",[&](Canvas& c){renderHome(c,SceneId::Indoor,room);});
+  for(size_t i=3;i<room.indoorSeries.size();i+=4)room.indoorSeries[i]=classic.indoorSeries[i];
+  save("indoor-hourly",[&](Canvas& c){portrait::classic(c,SceneId::Indoor,room);});
+  landscape("indoor-hourly",[&](Canvas& c){renderHome(c,SceneId::Indoor,room);});
   save("traffic-detail",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,classic,true);});
   auto earth=std::make_unique<scenedata::Earth>();
   auto air=std::make_unique<scenedata::AirQuality>();
@@ -237,10 +243,18 @@ void portraitScenePreviews(Save save,Landscape landscape) {
       {v2::Page::Home,"cost"},{v2::Page::CostHistory,"cost-history-detail"},
       {v2::Page::CostProviders,"cost-providers-detail"},{v2::Page::CostEvaluation,"cost-evaluation-detail"}}})
     save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;ui.costBudgetUsd=200;portrait::cost(c,classic,cost.get(),ui);});
+  const auto landscapeCost=[&](Canvas& c){
+    home::background(c,home::Tone::Blue,true);
+    v2::Ui ui;ui.costBudgetUsd=200;
+    v2::cost(c,classic,cost.get(),ui);
+  };
+  landscape("cost",landscapeCost);
   for(auto& row:cost->days){row.complete=false;row.observed=true;}
   save("cost-observed",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  landscape("cost-observed",landscapeCost);
   cost->dayCount=0;
   save("cost-collecting",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  landscape("cost-collecting",landscapeCost);
   auto own=std::make_unique<home_services::MyInfraV2>();
   own->meta=meta;own->checkedAt=classic.nowEpoch-84;
   own->serviceCount=3;

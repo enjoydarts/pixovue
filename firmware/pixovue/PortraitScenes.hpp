@@ -343,16 +343,11 @@ inline void indoor(Canvas& c,const Data& d) {
     Point previous{};
     for(size_t i=0;i<count;++i)if(std::isfinite(d.indoorSeries[i])){
       const Point current{left+int(i)*span/std::max(1,int(count)-1),scale.project(d.indoorSeries[i],bottom,top)};
-      if(prior<count&&i-prior==1)c.line(previous,current,normal,4);
-      else if(prior<count&&classic::dashedIndoorGap(prior,i)){
-        for(int step=0;step<6;step+=2)
-          c.line({previous.x+(current.x-previous.x)*step/6,previous.y+(current.y-previous.y)*step/6},
-                 {previous.x+(current.x-previous.x)*(step+1)/6,previous.y+(current.y-previous.y)*(step+1)/6},normal,2);
-      }
+      if(prior<count)classic::indoorSegment(c,previous,current,prior,i);
       c.circle(current,4,normal);
       prior=i;previous=current;
     }
-    label(c,edge,1050,width,history.missing?"欠測あり　・　点線は観測間隔の空き":"Vistink 観測値",23);
+    label(c,edge,1050,width,history.dashed?"破線は未観測区間":history.missing?"欠測あり":"Vistink 観測値",23);
   };
   if(history.count>=2)draw();
   else if(history.count==1)label(c,edge,826,width,"履歴を蓄積中",30);

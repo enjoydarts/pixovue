@@ -10,14 +10,15 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   std::vector<std::string> textRuns;
   bool clockCaptured=false,clockOnly=false;
   int latestBaseline=0;
-  unsigned circles=0;
+  unsigned circles=0,indoorDashes=0;
   int width()const override{return 800;}
   int height()const override{return 1280;}
   void fill(Color)override{}
   void rect(int x,int y,int w,int h,Color)override{
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
-  void line(Point a,Point b,Color,int)override{
+  void line(Point a,Point b,Color,int thickness)override{
+    if(a.y>=689&&a.y<=985&&a.x>=114&&b.x>a.x&&b.x-a.x<16&&thickness==2)++indoorDashes;
     assert(inBounds(a)&&inBounds(b));
   }
   void circle(Point p,int r,Color)override{
@@ -76,6 +77,20 @@ int main() {
     BoundsCanvas c;
     portrait::classic(c,SceneId::Markets,valid);
     assert(c.contains("123456789.12")&&c.contains("JPY"));
+  }
+  {
+    auto room=fixtureData();
+    room.indoorSeries.fill(NAN);
+    room.indoorSeriesCount=24;
+    for(int i=3;i<24;i+=4)room.indoorSeries[i]=20.f+i*.1f;
+    BoundsCanvas hourly;
+    assert(portrait::classic(hourly,SceneId::Indoor,room)&&hourly.indoorDashes==40);
+    assert(hourly.contains("破線は未観測区間"));
+    room.indoorSeries.fill(NAN);
+    room.indoorSeries[23]=22.4f;
+    BoundsCanvas collecting;
+    assert(portrait::classic(collecting,SceneId::Indoor,room));
+    assert(collecting.contains("履歴を蓄積中")&&!collecting.indoorDashes);
   }
   const auto field=middle(portrait::primaryTap);
   assert(portrait::homeRegionAt(SceneId::Earth,field.x,field.y)==0);
