@@ -162,6 +162,39 @@ int main() {
   assert(detailTimer.scene()==SceneId::Clock);
   detailTimer.tick(180001,600,true,false);
   assert(detailTimer.scene()==SceneId::Weather);
+  // A news article stays on screen for each complete page dwell, then rotates.
+  bool newsAvailable[kSceneCount]{};
+  newsAvailable[static_cast<unsigned>(SceneId::Clock)]=true;
+  newsAvailable[static_cast<unsigned>(SceneId::News)]=true;
+  Controller newsPages;
+  unsigned pageTurns=0, checks=0;
+  const auto continueNews=[&] { ++checks; if(pageTurns<2){++pageTurns;return true;} return false; };
+  const auto tickNews=[&](uint32_t at, bool hold=false) {
+    newsPages.tick(at,600,true,false,newsAvailable,-1,nullptr,hold,continueNews);
+  };
+  tickNews(0);
+  tickNews(60000);
+  assert(newsPages.scene()==SceneId::News && checks==0);
+  tickNews(94999); assert(checks==0);
+  tickNews(95000); assert(newsPages.scene()==SceneId::News && checks==1 && pageTurns==1);
+  tickNews(129999); assert(checks==1);
+  tickNews(130000); assert(newsPages.scene()==SceneId::News && checks==2 && pageTurns==2);
+  newsPages.togglePause(130001);
+  tickNews(230000); assert(newsPages.scene()==SceneId::News && checks==2);
+  newsPages.togglePause(230001);
+  tickNews(265000); assert(checks==2);
+  tickNews(265001); assert(newsPages.scene()==SceneId::Clock && checks==3);
+  // Manual scene navigation remains immediate even with pages remaining.
+  newsPages.next(265002,newsAvailable);
+  assert(newsPages.scene()==SceneId::News);
+  newsPages.previous(265003,newsAvailable);
+  assert(newsPages.scene()==SceneId::Clock && checks==3);
+  newsPages.next(265004,newsAvailable);
+  assert(newsPages.scene()==SceneId::News);
+  tickNews(500000,true);
+  assert(newsPages.scene()==SceneId::News && checks==3);
+  newsPages.next(500001,newsAvailable);
+  assert(newsPages.scene()==SceneId::Clock && checks==3);
   Controller paged;
   bool pageAvailable[kSceneCount]{};
   assert(!s.rotation[12].enabled&&s.rotation[12].id==SceneId::InternetHealth);

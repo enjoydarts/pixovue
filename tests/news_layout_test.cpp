@@ -45,7 +45,9 @@ int main() {
       const auto rotated=paginate(title,article,offset,!portrait);
       assert(rotated.offsets[rotated.current]<=offset &&
              (rotated.current+1==rotated.offsets.size() || offset<rotated.offsets[rotated.current+1]));
-      for(size_t i=n*page.capacity;i<page.body.size()&&i<(n+1)*page.capacity;++i)displayed+=page.body[i];
+      assert(int(page.body.size())<=page.capacity);
+      for(const auto& line:page.body)displayed+=line;
+      if(n+1<page.offsets.size())assert(displayed.substr(displayed.size()-3)=="。");
       if(n+1==page.offsets.size())break;
       assert(turn(page,portrait,next.x+1,next.y+1,offset));
       page=paginate(title,article,offset,portrait);
@@ -61,6 +63,29 @@ int main() {
     std::string onePage;
     for(int i=0;i<page.capacity;++i)onePage+="一行\n";
     assert(paginate(title,onePage,0,portrait).offsets.size()==1);
+  }
+  std::string longTitle,full;
+  for(int i=0;i<192;++i)longTitle+="報";
+  for(int i=0;i<4094;++i)full+="文";
+  full+="末尾";
+  for(bool portrait:{true,false}){
+    size_t offset=0;
+    auto page=paginate(longTitle,full,0,portrait);
+    std::string titleRead,bodyRead;
+    for(const auto& line:page.headline)titleRead+=line;
+    assert(titleRead==longTitle && page.offsets.size()>1);
+    for(;;){
+      assert(offset==bodyRead.size());
+      for(size_t i=0;i<page.body.size();++i){
+        assert(page.first+int(i)*page.step+12<pageButton(portrait,true).y);
+        bodyRead+=page.body[i];
+      }
+      if(!advance(page,offset))break;
+      page=paginate(longTitle,full,offset,portrait);
+    }
+    assert(bodyRead==full && page.current+1==page.offsets.size());
+    const auto shortPage=paginate(title,"短い記事も最後まで。",0,portrait);
+    assert(!advance(shortPage,offset) && shortPage.offsets.size()==1);
   }
   std::cout << "news layout: ok\n";
 }

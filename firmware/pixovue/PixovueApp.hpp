@@ -1703,7 +1703,7 @@ class App {
           // Publish a continuous six-hour history even if the provider sends
           // only the latest observation. A permission reset clears shared_.indoor.
           home::mergeIndoorHistory(shared_.indoor,value,time(nullptr));
-        } else shared_.*field = value;
+        } else shared_.*field = std::move(value);
         ++shared_.revision;
       }
       giveMutex(lock_);
@@ -4122,8 +4122,8 @@ class App {
       strlcpy(newsSeen_[newsSeenCount_++], selected->id, sizeof newsSeen_[0]);
     } else lastNewsId_[0] = 0;
   }
-  bool turnNewsPage(bool portrait,int x,int y) {
-    if(!news_layout::pageButton(portrait,false).contains(x,y)&&
+  bool turnNewsPage(bool portrait,int x,int y,bool automatic=false) {
+    if(!automatic&&!news_layout::pageButton(portrait,false).contains(x,y)&&
        !news_layout::pageButton(portrait,true).contains(x,y))return false;
     takeMutex(lock_,portMAX_DELAY);
     const auto* item=currentNews(time(nullptr));
@@ -4135,7 +4135,9 @@ class App {
     takeMutex(lock_,portMAX_DELAY);
     const auto* current=currentNews(time(nullptr));
     const bool changed=current&&summary==current->summary&&title==current->title&&
-                       news_layout::turn(page,portrait,x,y,newsOffset_);
+                       offset==newsOffset_&&
+                       (automatic?news_layout::advance(page,newsOffset_):
+                                  news_layout::turn(page,portrait,x,y,newsOffset_));
     giveMutex(lock_);
     return changed;
   }
@@ -4501,6 +4503,7 @@ class App {
       if (!currentNews(now)) selectNewsLocked(now);
       if (const auto* item = currentNews(now)) {
         d.newsOffset = newsOffset_;
+        d.newsExcerpt = item->excerpt;
         d.headline = item->title;
         d.summary = item->summary;
         d.publisher = std::string(item->publisher) + "　取込 " + clockText(item->ingestedAt);
@@ -5646,6 +5649,7 @@ class App {
         break;
       case SceneId::News:
         numeric(d.newsOffset);
+        byte(d.newsExcerpt);
         str(d.headline);
         str(d.summary);
         str(d.publisher);
@@ -5992,9 +5996,17 @@ class App {
     const SmartRotationInput smartInput = smartRotationInput(epoch,now);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 11);
     const bool galleryDetailVisible=controller_.scene()==SceneId::Gallery&&galleryDetailOpen_;
+    const bool readingNews=controller_.scene()==SceneId::News&&
+        (touchDown_||settingsOpen_||diagnosticOpen_||disasterDetail_||eewDetail_||otaInstallScreen_.load()||
+         wifiUi_.page!=miruba::WifiSettings::Page::Closed);
     { PX_TIME(Controller);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
-                     settings_.smartRotation.enabled ? &smartInput : nullptr, homeDetail_.active||galleryDetailVisible); }
+                     settings_.smartRotation.enabled ? &smartInput : nullptr,
+                     homeDetail_.active||galleryDetailVisible||readingNews,[this]{
+                       if(!turnNewsPage(portraitDisplay(),0,0,true))return false;
+                       dirty_=true;
+                       return true;
+                     }); }
     if (otaBootVerificationPending_ && !otaBootVerified_) {
       if (otaBootStableTicks_ < UINT16_MAX) ++otaBootStableTicks_;
       if (static_cast<int32_t>(now - otaBootVerifyAt_) >= 0 && otaBootStableTicks_ >= 30) {

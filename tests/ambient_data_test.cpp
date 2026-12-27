@@ -66,14 +66,26 @@ int main() {
   News news;
   const char* newsJson = R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"日本語 headline","summary":"要約です","publisher":"配信元","publishedAt":"2026-12-20T09:30:00.000Z"}]}})";
   assert(read(newsJson, news));
-  assert(news.itemCount == 1 && std::strcmp(news.items[0].title, "日本語 headline") == 0);
+  assert(news.itemCount == 1 && news.items[0].title == "日本語 headline");
   std::string longSummary;
   for (int i = 0; i < 400; ++i) longSummary += "文";
   longSummary += "末尾";
   const auto longNews = changed(newsJson, "要約です", longSummary);
   assert(read(longNews.c_str(), news));
-  assert(std::strcmp(news.items[0].summary, longSummary.c_str()) == 0);
+  assert(news.items[0].summary == longSummary);
 
+  std::string maximumSummary;
+  for (int i=0; i<4096; ++i) maximumSummary += "😀";
+  std::string maximumTitle;
+  for (int i=0; i<192; ++i) maximumTitle += "😀";
+  auto maximumNews=changed(changed(newsJson,"要約です",maximumSummary),"日本語 headline",maximumTitle);
+  maximumNews=changed(maximumNews,"\"publisher\":", "\"excerpt\":true,\"publisher\":");
+  assert(read(maximumNews.c_str(),news));
+  assert(news.items[0].summary==maximumSummary && news.items[0].title==maximumTitle && news.items[0].excerpt);
+  assert(!read(changed(maximumNews, maximumSummary, maximumSummary+"x").c_str(),news));
+  assert(!read(changed(maximumNews, maximumTitle, maximumTitle+"x").c_str(),news));
+  assert(!read(changed(maximumNews, "\"excerpt\":true", "\"excerpt\":1").c_str(),news));
+  assert(read(newsJson,news) && !news.items[0].excerpt);
   assert(news.items[0].publishedAt == NOW - 1800 && news.items[0].ingestedAt == NOW - 1800);
   assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"newly-ingested","title":"遅れて届いた記事","summary":"要約","publisher":"配信元","publishedAt":"2026-12-17T09:00:00Z","ingestedAt":"2026-12-20T09:55:00Z"}]}})", news));
   assert(news.itemCount == 1 && news.items[0].publishedAt == NOW - 3 * 86400 - 3600 &&
@@ -85,7 +97,7 @@ int main() {
          std::strcmp(news.items[1].id, "second") == 0);
   assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"bad-ingest","title":"invalid","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:30:00Z","ingestedAt":"invalid"}]}})", news));
   assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"same","title":"first","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:30:00Z"},{"id":"same","title":"duplicate","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:31:00Z"}]}})", news));
-  assert(news.itemCount == 1 && std::strcmp(news.items[0].title, "first") == 0);
+  assert(news.itemCount == 1 && news.items[0].title == "first");
   assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"old","summary":"x","publisher":"p","publishedAt":"2026-12-19T09:59:59Z"}]}})", news));
   assert(!read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"\uD800","summary":"x","publisher":"p","publishedAt":"2026-12-20T09:30:00Z"}]}})", news));
 

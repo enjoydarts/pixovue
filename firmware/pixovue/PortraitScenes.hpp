@@ -17,8 +17,10 @@ using home::normal;
 using home::Tone;
 
 inline constexpr int edge=36, right=764, width=right-edge;
-inline constexpr Rect primaryTap{edge,184,width,596};
-inline constexpr Rect homeTiles{edge,822,width,276};
+// Leave the attribution strip clear. The metric band and its hit boxes move together.
+inline constexpr Rect primaryTap{edge,165,width,662};
+inline constexpr Rect homeTiles{edge,877,width,238};
+inline constexpr int pairedMetricsTop=839;
 // Leave room for two lines of attribution above the single-line alert strip.
 inline constexpr int footerRule=1156, footerFirst=1184, footerLeading=26;
 inline constexpr Rect detailsTabs{edge,1076,width,62};
@@ -33,6 +35,10 @@ inline void label(Canvas& c,int x,int baseline,int w,std::string_view value,
                   int preferred=28,Color color=muted,bool alignRight=false) {
   const auto fitted=uitext::fitText(value,w,preferred,std::min(preferred,std::max(18,preferred-6)),0);
   c.text(x,baseline,fitted.size,fitted.value,color,alignRight);
+}
+inline void centered(Canvas& c,int baseline,std::string_view text,int size=28,Color color=muted) {
+  const auto fit=uitext::fitText(text,width,size,std::min(size,22),0);
+  c.text(edge+width/2,baseline,fit.size,fit.value,color,false,true);
 }
 inline void line(Canvas& c,int baseline) {
   c.rect(edge,baseline,width,1,rgb(0x3a5363));
@@ -68,7 +74,8 @@ inline void value(Canvas& c,int x,int baseline,int w,std::string_view amount,std
   int size=preferred;
   while(size>20&&measure(amount,size)+suffix>w)--size;
   const int advance=measure(amount,size);
-  const int left=center?x+(w-advance-suffix)/2:x;
+  // A full-width reading includes the unit in its optical group.
+  const int left=(center||(x==edge&&w==width))?x+(w-advance-suffix)/2:x;
   label(c,left,baseline,w-suffix,amount,size,color);
   if(!unit.empty())label(c,left+advance+14,baseline+unitSize/9,suffix-14,unit,unitSize,muted);
 }
@@ -77,16 +84,20 @@ inline void value(Canvas& c,int x,int baseline,int w,std::string_view amount,std
 inline void column(Canvas& c,Rect area,std::string_view title,std::string_view amount,
                    std::string_view context={},Color color=ink) {
   const bool tight=area.h<140;
-  const int x=area.x+ (area.x==edge?0:9);
-  const int w=area.x+area.w-x-(area.x+area.w==right?0:8);
+  const int mid=area.x+area.w/2;
+  const int w=area.w-4;
   if(area.x==edge)c.alphaRect(edge,area.y-5,width,2,muted,48);
   else c.alphaRect(area.x-7,area.y+18,2,area.h-31,muted,42);
-  const int heading=tight?32:area.h/4+4;
-  const int valueY=context.empty()?area.h*3/4:area.h*3/5;
-  const auto fitted=uitext::fitText(amount,w,tight?32:context.empty()?46:39,tight?19:22,0);
-  label(c,x,area.y+heading,w,title,tight?22:27,muted);
-  c.text(x,area.y+valueY,fitted.size,fitted.value,color);
-  if(!context.empty())label(c,x,area.y+area.h-(tight?12:18),w,context,tight?19:22,muted);
+  const auto draw=[&](int y,std::string_view text,int preferred,int minimum,Color tone){
+    const auto fit=uitext::fitText(text,w,preferred,minimum,0);
+    c.text(mid,area.y+y,fit.size,fit.value,tone,false,true);
+  };
+  const bool note=!context.empty();
+  const bool roomy=area.h>=220;
+  // Content is centred within its column even when one column has no note.
+  draw(tight?32:area.h*(note?23:30)/100+5,title,tight?22:roomy?29:27,18,muted);
+  draw(area.h*(note?58:73)/100,amount,tight?32:note?(roomy?44:39):(roomy?52:46),tight?19:22,color);
+  if(note)draw(area.h-(tight?12:roomy?25:18),context,tight?19:roomy?23:22,17,muted);
 }
 inline Rect tile(int index,int columns,int y=homeTiles.y,int height=120) {
   constexpr int gap=14;
@@ -95,8 +106,8 @@ inline Rect tile(int index,int columns,int y=homeTiles.y,int height=120) {
   return {edge+start,y,end-start,height};
 }
 inline Rect detailTile(int index,int count) {
-  if(count<=3)return tile(index,count,homeTiles.y,208);
-  return tile(index%2,2,homeTiles.y+index/2*146,130);
+  if(count<=3)return tile(index,count,homeTiles.y,homeTiles.h);
+  return tile(index%2,2,pairedMetricsTop+index/2*150,137);
 }
 inline int homeRegionAt(SceneId scene,int x,int y) {
   if(!home::hasDetail(scene)||scene==SceneId::SpaceWeather||home::usesServiceLayout(scene))return -1;
@@ -140,18 +151,34 @@ inline bool nightSky(const Data& d) {
 inline void drawClockTime(Canvas& c,const Data& d,bool night=false) {
   value(c,clockTimeRect.x,316,clockTimeRect.w,d.time,{},220,night?rgb(0xb48066):ink,true);
 }
+// Centre the complete pair, including the icon or gauge, using the actual
+// digit width. A missing illustration must not leave an empty right column.
+inline int pairedReading(Canvas& c,int y,std::string_view amount,std::string_view unit,
+                         int size,int radius,Color tone=ink) {
+  const int gap=radius?48:0;
+  const int available=width-gap-2*radius;
+  const int suffix=amount=="--"?0:14+measure(unit,34);
+  while(size>96&&measure(amount,size)+suffix>available)--size;
+  const int w=std::min(available,measure(amount,size)+suffix);
+  const int x=edge+(available-w)/2;
+  value(c,x,y,w,amount,unit,size,tone);
+  return x+w+gap+radius;
+}
+inline void temperatureReading(Canvas& c,int y,std::string_view amount,int size,int radius,int code,bool night) {
+  const bool icon=weatherVisual(code).kind!=WeatherKind::Unknown;
+  const int x=pairedReading(c,y,amount,"°C",size,icon?radius+9:0);
+  if(icon)skyIcon(c,{x,y-size*37/100},radius,code,night,rgb(0x20374a));
+}
 inline void currentWeatherPanel(Canvas& c,const Data& d,int y,int height,bool prominent=false) {
   const bool valid=currentWeather(d);
   const bool location=!d.weatherLocation.expired;
-  const int baseline=y+(prominent?180:218);
-  label(c,edge,y+39,width,location&&!d.condition.empty()?d.condition:"現在の天気",34,ink);
-  value(c,edge,baseline,428,valid?number(d.temperature):"--","°C",prominent?142:196);
-  if(location&&weatherVisual(d.weatherCode).kind!=WeatherKind::Unknown)
-    skyIcon(c,{615,y+(prominent?109:137)},prominent?67:88,d.weatherCode,nightSky(d),rgb(0x21394c));
+  centered(c,y+36,location&&!d.condition.empty()?d.condition:"現在の天気",34,ink);
+  temperatureReading(c,y+(prominent?188:224),valid?number(d.temperature):"--",
+                     prominent?148:196,prominent?66:87,location?d.weatherCode:-1,nightSky(d));
   if(!prominent) {
     const auto feels=location&&std::isfinite(d.weatherFeelsLike)?number(d.weatherFeelsLike)+"°":"--";
     const auto humidity=location&&d.weatherHumidityValid&&std::isfinite(d.weatherHumidity)?number(d.weatherHumidity)+"%":"--";
-    label(c,edge,y+height-16,width,"体感 "+feels+"　　湿度 "+humidity,29,info);
+    centered(c,y+height-12,"体感 "+feels+"　　湿度 "+humidity,29,info);
   }
 }
 inline void clock(Canvas& c,const Data& d,bool night) {
@@ -169,22 +196,22 @@ inline void clock(Canvas& c,const Data& d,bool night) {
   if(night) {
     const bool valid=currentWeather(d);
     const auto condition=(d.weatherLocation.expired?std::string{}:d.condition);
-    label(c,edge,496,width,condition.empty()?"現在の天気":condition,31,secondary);
-    value(c,edge,606,width,valid?number(d.temperature):"--","°C",72,tone);
+    centered(c,506,condition.empty()?"現在の天気":condition,31,secondary);
+    value(c,edge,631,width,valid?number(d.temperature):"--","°C",101,tone);
   } else currentWeatherPanel(c,d,443,202,true);
-  c.alphaRect(edge,677,width,2,secondary,48);
-  label(c,edge,737,width,"今後4時間",36,tone);
+  c.alphaRect(edge,703,width,2,secondary,48);
+  centered(c,773,"今後4時間",36,tone);
   const auto hours=classic::hourWindow(d);
   const int64_t start=classic::nextHour(d.nowEpoch);
   for(int i=0;i<4;++i) {
     const auto area=tile(i,4,754,308);
     const int center=area.x+area.w/2;
     const auto* row=hours[i];
-    if(i)c.alphaRect(area.x-7,793,2,245,secondary,42);
-    c.text(center,812,26,classic::hourLabel(d.nowEpoch,start+i*classic::hourSeconds),secondary,false,true);
-    if(row&&row->weatherCode>=0&&!night)skyIcon(c,{center,885},35,row->weatherCode,classic::isNight(*row),rgb(0x20374a));
-    c.text(center,night?947:980,50,row&&std::isfinite(row->temp)?number(row->temp)+"°":"--",tone,false,true);
-    c.text(center,1028,20,row&&classic::validRain(row->rainPct)?"降水 "+number(row->rainPct)+"%":"降水未取得",
+    if(i)c.alphaRect(area.x-7,812,2,286,secondary,42);
+    c.text(center,856,28,classic::hourLabel(d.nowEpoch,start+i*classic::hourSeconds),secondary,false,true);
+    if(row&&row->weatherCode>=0&&!night)skyIcon(c,{center,932},35,row->weatherCode,classic::isNight(*row),rgb(0x20374a));
+    c.text(center,night?970:1033,54,row&&std::isfinite(row->temp)?number(row->temp)+"°":"--",tone,false,true);
+    c.text(center,1090,22,row&&classic::validRain(row->rainPct)?"降水 "+number(row->rainPct)+"%":"降水未取得",
            secondary,false,true);
   }
   if(!night&&(d.weatherFetchedAt>0||d.weatherValid))footer(c,weatherFooter(d));
@@ -192,9 +219,9 @@ inline void clock(Canvas& c,const Data& d,bool night) {
 inline void weather(Canvas& c,const Data& d) {
   title(c,"天気",locationContext(d.location,d.weatherLocation),false,
         d.weatherLocation.warning||d.weatherStale?caution:muted);
-  currentWeatherPanel(c,d,176,292);
-  label(c,edge,528,width,"時間別の気温と降水確率",32,ink);
-  label(c,right,528,168,"棒 0-100%",22,info,true);
+  currentWeatherPanel(c,d,178,306);
+  label(c,edge,552,width,"時間別の気温と降水確率",32,ink);
+  label(c,right,552,168,"棒 0-100%",22,info,true);
   const auto hours=classic::hourWindow(d);
   classic::Scale scale;
   size_t last=0;
@@ -204,7 +231,7 @@ inline void weather(Canvas& c,const Data& d) {
   }
   scale.pad(4);
   if(last) {
-    constexpr int left=edge+64,top=564,bottom=779,span=right-left-10;
+    constexpr int left=edge+64,top=590,bottom=810,span=right-left-10;
     for(int i=0;i<=3;++i){
       const int y=top+(bottom-top)*i/3;
       c.rect(left,y,span,1,rgb(0x3a5363));
@@ -228,19 +255,19 @@ inline void weather(Canvas& c,const Data& d) {
       }
       previous=h&&std::isfinite(h->temp);
       if((i%3==0&&i+1<int(last))||i+1==int(last))
-        c.text(x,818,21,classic::hourLabel(d.nowEpoch,classic::nextHour(d.nowEpoch)+i*classic::hourSeconds),muted,false,true);
+        c.text(x,bottom+39,21,classic::hourLabel(d.nowEpoch,classic::nextHour(d.nowEpoch)+i*classic::hourSeconds),muted,false,true);
     }
   }else label(c,edge,693,width,d.nowEpoch?"時間別予報未取得":"時計未同期",30);
   const auto peak=classic::rainPeak(hours);
   const auto wind=!d.weatherLocation.expired&&std::isfinite(d.weatherWindSpeed);
   const auto pressure=!d.weatherLocation.expired&&std::isfinite(d.weatherPressure);
-  column(c,tile(0,3,880,164),"最大降水確率",peak.count?number(peak.value)+"%":"未取得",
+  column(c,tile(0,3,896,222),"最大降水確率",peak.count?number(peak.value)+"%":"未取得",
        peak.value>0?classic::rainInterval(d.nowEpoch,classic::nextHour(d.nowEpoch)+peak.index*classic::hourSeconds):"表示期間内",info);
   constexpr const char* directions[]={"北","北東","東","南東","南","南西","西","北西"};
   const auto direction=wind&&d.weatherWindDirection>=0&&d.weatherWindDirection<=360?
     std::string(directions[((d.weatherWindDirection+22)/45)%8])+"の風":"風向未取得";
-  column(c,tile(1,3,880,164),"風速",wind?number(d.weatherWindSpeed,1)+" m/s":"未取得",direction);
-  column(c,tile(2,3,880,164),"海面気圧",pressure?number(d.weatherPressure)+" hPa":"未取得","モデル値");
+  column(c,tile(1,3,896,222),"風速",wind?number(d.weatherWindSpeed,1)+" m/s":"未取得",direction);
+  column(c,tile(2,3,896,222),"海面気圧",pressure?number(d.weatherPressure)+" hPa":"未取得","モデル値");
   footer(c,weatherFooter(d));
 }
 inline void forecast(Canvas& c,const Data& d) {
@@ -249,38 +276,38 @@ inline void forecast(Canvas& c,const Data& d) {
   const int count=d.weatherForecastDays==7?7:5;
   const auto& today=d.forecast.front();
   const bool valid=today.valid&&!d.weatherLocation.expired;
-  label(c,edge,207,width,"今日の最高気温",30,muted);
-  value(c,edge,379,455,valid?number(today.high):"--","°C",192);
-  if(valid&&today.weatherCode>=0)skyIcon(c,{621,283},66,today.weatherCode,false,rgb(0x20374a));
-  label(c,edge,457,162,"日付",23);
-  label(c,264,457,350,"最低　〜　最高",23);
-  label(c,right,457,150,"降水確率",23,info,true);
+  centered(c,214,"今日の最高気温",30);
+  temperatureReading(c,404,valid?number(today.high):"--",192,79,valid?today.weatherCode:-1,false);
+  label(c,edge,480,162,"日付",23);
+  label(c,264,480,350,"最低　〜　最高",23);
+  label(c,right,480,150,"降水確率",23,info,true);
   classic::Scale scale;
   for(int i=0;i<count;++i)if(d.forecast[i].valid&&!d.weatherLocation.expired){
     scale.add(d.forecast[i].low);
     scale.add(d.forecast[i].high);
   }
   scale.pad(4);
-  const int step=count==7?80:112;
+  const int step=count==7?90:126;
   for(int i=0;i<count;++i){
-    const int y=478+step*i;
+    const int y=505+step*i;
+    const int middle=y+step/2;
     const auto& day=d.forecast[i];
     line(c,y);
-    label(c,edge,y+50,156,i==0?"今日":classic::forecastDate(d.nowEpoch,i),27,ink);
+    label(c,edge,middle+12,156,i==0?"今日":classic::forecastDate(d.nowEpoch,i),27,ink);
     if(!day.valid||d.weatherLocation.expired){
-      label(c,264,y+50,312,"予報未取得",24,muted);
+      label(c,264,middle+12,312,"予報未取得",24,muted);
       continue;
     }
-    if(day.weatherCode>=0)skyIcon(c,{180,y+38},23,day.weatherCode,false,rgb(0x20374a));
-    label(c,304,y+50,97,std::isfinite(day.low)?number(day.low)+"°":"--",28,info,true);
-    label(c,618,y+50,88,std::isfinite(day.high)?number(day.high)+"°":"--",28,classic::chartWarm,true);
+    if(day.weatherCode>=0)skyIcon(c,{180,middle-2},23,day.weatherCode,false,rgb(0x20374a));
+    label(c,304,middle+12,97,std::isfinite(day.low)?number(day.low)+"°":"--",28,info,true);
+    label(c,618,middle+12,88,std::isfinite(day.high)?number(day.high)+"°":"--",28,classic::chartWarm,true);
     if(scale.valid()&&std::isfinite(day.low)&&std::isfinite(day.high)&&day.low<=day.high) {
       const int lo=scale.project(day.low,322,528),hi=scale.project(day.high,322,528);
-      c.rect(322,y+38,206,4,rgb(0x3a5363));
-      if(lo==hi)c.circle({lo,y+40},5,classic::chartWarm);
-      else c.line({lo,y+40},{hi,y+40},mix(info,classic::chartWarm,.65f),8);
+      c.rect(322,middle-2,206,4,rgb(0x3a5363));
+      if(lo==hi)c.circle({lo,middle},5,classic::chartWarm);
+      else c.line({lo,middle},{hi,middle},mix(info,classic::chartWarm,.65f),8);
     }
-    label(c,right,y+50,115,classic::validRain(day.precipitationPct)?number(day.precipitationPct)+"%":"--",26,info,true);
+    label(c,right,middle+12,115,classic::validRain(day.precipitationPct)?number(day.precipitationPct)+"%":"--",26,info,true);
   }
   footer(c,weatherFooter(d,std::to_string(count)+"日間予報"));
 }
@@ -291,49 +318,50 @@ inline void markets(Canvas& c,const Data& d) {
   const auto separator=d.marketName.find(" / ");
   // Base and quote currencies are present in configured FX names.
   const auto unit=separator!=std::string::npos&&d.marketName.size()==separator+6?std::string_view(d.marketName).substr(separator+3):std::string_view{};
-  value(c,edge,341,width,d.marketValid?number(d.marketValue,2):"--",unit,168);
-  label(c,edge,415,width,pct?(d.marketAbsoluteChangeValid?number(d.change,2,true)+"　":"")+number(d.marketChangePct,2,true)+"%":"前日比未取得",38,move);
+  value(c,edge,377,width,d.marketValid?number(d.marketValue,2):"--",unit,168);
+  centered(c,461,pct?(d.marketAbsoluteChangeValid?number(d.change,2,true)+"　":"")+number(d.marketChangePct,2,true)+"%":"前日比未取得",38,move);
   const auto count=std::min(d.seriesCount,d.series.size());
   const bool complete=count>=2&&std::all_of(d.series.begin(),d.series.begin()+count,[](float v){return std::isfinite(v);});
   const auto range=std::minmax_element(d.series.begin(),d.series.begin()+count);
-  label(c,edge,514,width,count?"直近 "+std::to_string(count)+" 営業日":"価格推移",33,ink);
-  for(int y:{557,630,703,776})line(c,y);
+  label(c,edge,566,width,count?"直近 "+std::to_string(count)+" 営業日":"価格推移",33,ink);
+  for(int y:{610,694,778,862})line(c,y);
   const auto known=std::count_if(d.series.begin(),d.series.begin()+count,[](float v){return std::isfinite(v);});
-  if(count>=2&&known>0)graph(c,d.series,count,edge+8,559,width-16,215,move);
-  else label(c,edge+16,687,width-32,"系列データなし",31);
-  column(c,tile(0,3,860,177),"前日終値",d.marketValid&&d.marketAbsoluteChangeValid?number(d.marketValue-d.change,2):"--");
-  column(c,tile(1,3,860,177),"期間高値",complete?number(*range.second,2):"--");
-  column(c,tile(2,3,860,177),"期間安値",complete?number(*range.first,2):"--");
+  if(count>=2&&known>0)graph(c,d.series,count,edge+8,612,width-16,248,move);
+  else centered(c,751,"系列データなし",31);
+  column(c,tile(0,3,945,225),"前日終値",d.marketValid&&d.marketAbsoluteChangeValid?number(d.marketValue-d.change,2):"--");
+  column(c,tile(1,3,945,225),"期間高値",complete?number(*range.second,2):"--");
+  column(c,tile(2,3,945,225),"期間安値",complete?number(*range.first,2):"--");
 }
 inline void indoor(Canvas& c,const Data& d) {
   title(c,"室内環境",d.indoorObserved,false,d.indoorStale?caution:muted);
   const bool temperature=d.indoorValid&&std::isfinite(d.indoorTemperature);
   const bool humidity=d.humidityValid&&std::isfinite(d.humidity)&&d.humidity>=0&&d.humidity<=100;
   const bool compare=temperature&&!d.indoorStale&&std::isfinite(d.indoorOutdoorDelta);
-  label(c,edge,207,424,d.indoorStale?"室温　旧データ":"室温",30);
-  value(c,edge,404,458,temperature?number(d.indoorTemperature,1):"--","°C",183,d.indoorStale?muted:ink);
-  constexpr Point center{630,317};
+  centered(c,212,d.indoorStale?"室温　旧データ":"室温",31);
+  const int gaugeX=pairedReading(c,418,temperature?number(d.indoorTemperature,1):"--","°C",
+                                 183,101,d.indoorStale?muted:ink);
+  const Point center{gaugeX,349};
   for(int i=1;i<=60;++i){
     const double a=(140+i*260.0/60)*.01745329252;
     const auto polar=[&](int r){return Point{center.x+int(r*std::cos(a)),center.y+int(r*std::sin(a))};};
     c.line(polar(97),polar(89),humidity&&i*100.0/60<=d.humidity?normal:rgb(0x44635f),4);
   }
-  c.text(center.x,314,23,"相対湿度",muted,false,true);
-  c.text(center.x,370,43,humidity?number(d.humidity)+"%":"--",ink,false,true);
+  c.text(center.x,center.y-3,23,"相対湿度",muted,false,true);
+  c.text(center.x,center.y+53,43,humidity?number(d.humidity)+"%":"--",ink,false,true);
   auto description=temperature?home::comparisonMessage(d.indoorComparison):std::string("室温未取得");
   if(compare) {
     const auto difference=std::round(d.indoorOutdoorDelta*10)/10;
     description="外気 "+number(d.temperature)+"°　"+
       (difference==0?"同じ温度":"室内が "+number(std::abs(difference),1)+"° "+(difference>0?"高い":"低い"));
   }
-  label(c,edge,498,width,description,34,ink);
-  line(c,572);
-  label(c,edge,654,width,"直近6時間の室温",32,ink);
+  centered(c,513,description,34,ink);
+  line(c,589);
+  label(c,edge,662,width,"直近6時間の室温",32,ink);
   const auto history=classic::indoorHistory(d);
   const size_t count=std::min(d.indoorSeriesCount,d.indoorSeries.size());
   const auto draw=[&]{
     const classic::Scale scale{history.low,history.high};
-    const int left=edge+78,top=689,bottom=985,span=right-left-10;
+    const int left=edge+78,top=708,bottom=1011,span=right-left-10;
     for(int i=0;i<=3;++i){
       const int y=top+i*(bottom-top)/3;
       c.rect(left,y,span,1,rgb(0x3a5363));
@@ -347,11 +375,17 @@ inline void indoor(Canvas& c,const Data& d) {
       c.circle(current,4,normal);
       prior=i;previous=current;
     }
-    label(c,edge,1050,width,history.dashed?"破線は未観測区間":history.missing?"欠測あり":"Vistink 観測値",23);
+    c.text(left,1055,22,"6時間前",muted);
+    c.text(left+span/2,1055,22,"3時間前",muted,false,true);
+    c.text(left+span,1055,22,"現在",muted,true);
+    centered(c,1110,history.dashed?"破線は未観測区間":history.missing?"欠測あり":"Vistink 観測値",23);
   };
   if(history.count>=2)draw();
-  else if(history.count==1)label(c,edge,826,width,"履歴を蓄積中",30);
-  else label(c,edge,826,width,"室温の時系列未取得",30);
+  else if(history.count==1){
+    centered(c,836,"履歴を蓄積中",36,ink);
+    centered(c,900,"次の観測値から推移を表示します",25);
+  }
+  else centered(c,843,"室温の時系列未取得",30);
   footer(c,compare?"Vistink　・　外気は Open-Meteo モデル値、温度差は推定":"Vistink");
 }
 inline void astronomy(Canvas& c,const Data& d) {
@@ -359,10 +393,10 @@ inline void astronomy(Canvas& c,const Data& d) {
   char* end=nullptr;
   const auto age=std::strtod(d.moonAge.c_str(),&end);
   const bool valid=d.astroValid&&end!=d.moonAge.c_str()&&!*end&&age>=0&&age<29.531;
-  label(c,edge,192,width,"月齢",30);
-  value(c,edge,350,width,valid?d.moonAge:"--","日",170);
-  constexpr int radius=205;
-  constexpr Point center{400,594};
+  centered(c,222,"月齢",30);
+  value(c,edge,391,width,valid?d.moonAge:"--","日",170);
+  constexpr int radius=218;
+  constexpr Point center{400,676};
   c.circle(center,radius,rgb(0x38475f));
   if(valid){
     const double phase=age/29.53059,terminator=std::cos(phase*6.283185307179586);
@@ -371,8 +405,8 @@ inline void astronomy(Canvas& c,const Data& d) {
       if(half>limb)c.rect(center.x+(phase<=.5?limb:-half),center.y+y,half-limb+1,1,rgb(0xe4d9b2));
     }
   }else c.text(center.x,center.y+20,62,"--",muted,false,true);
-  column(c,tile(0,2,866,165),"日の出",d.astroValid?d.sunrise:"--");
-  column(c,tile(1,2,866,165),"日の入り",d.astroValid?d.sunset:"--");
+  column(c,tile(0,2,955,232),"日の出",d.astroValid?d.sunrise:"--");
+  column(c,tile(1,2,955,232),"日の入り",d.astroValid?d.sunset:"--");
 }
 inline void traffic(Canvas& c,const Data& d,bool detail) {
   const bool expired=d.trafficLocation.expired;
@@ -381,21 +415,27 @@ inline void traffic(Canvas& c,const Data& d,bool detail) {
   const auto text=expired?std::string("位置の再取得待ち"):trafficLocationText(d,d.traffic.empty()?d.trafficWait:d.traffic);
   const auto* road=expired||d.trafficRoads.empty()?nullptr:&d.trafficRoads.front();
   if(road&&!detail){
-    label(c,edge,230,width,road->name,38,ink);
+    centered(c,258,road->name,44,ink);
     if(road->delayValid){
-      label(c,edge,296,width,"遅延",29);
-      value(c,edge,461,width,std::to_string(road->delayMinutes),"分",175,caution);
+      centered(c,337,"遅延",29);
+      value(c,edge,523,width,std::to_string(road->delayMinutes),"分",175,caution);
     }
   }
   const char* captions[]={"渋滞","事故","規制","通行止め"};
   const unsigned counts[]={d.trafficCongestion,d.trafficAccident,d.trafficRestrictions,d.trafficClosures};
   for(int i=0;i<4;++i){
     const bool valid=!expired&&(i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid);
-    column(c,tile(i,4,detail?216:824,detail?118:190),captions[i],valid?std::to_string(counts[i])+"件":"--",{},
+    column(c,tile(i,4,detail?216:877,detail?118:238),captions[i],valid?std::to_string(counts[i])+"件":"--",{},
          valid&&counts[i]?caution:ink);
   }
   if(!detail){
-    paragraph(c,edge,road&&road->delayValid?538:328,32,width,road&&road->delayValid?5:9,text.empty()?"交通情報を取得できません":text,ink);
+    const bool delay=road&&road->delayValid;
+    const int top=delay?555:road?297:175;
+    const auto rows=uitext::wrapPixels(text.empty()?"交通情報を取得できません":text,width-24,34,
+                                       (homeTiles.y-30-top)/50);
+    const int first=(top+homeTiles.y-int(rows.size())*50)/2+30;
+    for(size_t i=0;i<rows.size();++i)
+      c.text(400,first+int(i)*50,34,rows[i],ink,false,true);
   }else{
     const auto n=expired?0:std::min<size_t>(5,d.trafficRoads.size());
     for(size_t i=0;i<n;++i){
@@ -421,7 +461,7 @@ inline void traffic(Canvas& c,const Data& d,bool detail) {
 inline void news(Canvas& c,const Data& d) {
   title(c,"ニュース",d.publisher.empty()?"Sifto":d.publisher);
   news_layout::draw(c,d,true);
-  footer(c,"Sifto");
+  footer(c,d.newsExcerpt?"Sifto　・　配信元の抜粋":"Sifto");
 }
 inline bool classic(Canvas& c,SceneId scene,const Data& d,bool detail=false,bool notification=false) {
   (void)notification;
@@ -505,19 +545,19 @@ inline void earth(Canvas& c,const scenedata::Earth& d,const scenerender::EarthUi
   if(ui.view==1){
     const auto& sat=d.satellite;
     title(c,"衛星画像","ひまわり / 赤外輝度画像");
-    constexpr Rect frame{144,307,512,512};
+    constexpr Rect frame{144,316,512,512};
     const bool shown=image&&bytes&&scenerender::satelliteMetadataValid(sat,now)&&
       c.mapPng(frame.x,frame.y,frame.w,frame.h,image,bytes);
     const auto state=scenerender::satelliteImageState(sat,now,image&&bytes,shown);
-    label(c,edge,233,width,sat.japanRegion?"日本周辺":"アジア・西太平洋",42,ink);
-    label(c,edge,282,width,scenerender::satelliteImageLabel(state),29,shown?info:caution);
+    centered(c,223,sat.japanRegion?"日本周辺":"アジア・西太平洋",42,ink);
+    centered(c,280,scenerender::satelliteImageLabel(state),29,shown?info:caution);
     if(!shown){
-      c.circle({400,563},221,rgb(0x254352));
-      c.circle({400,563},212,rgb(0x122d39));
-      c.text(400,586,52,"--",muted,false,true);
+      c.circle({400,572},221,rgb(0x254352));
+      c.circle({400,572},212,rgb(0x122d39));
+      c.text(400,595,52,"--",muted,false,true);
     }
-    column(c,tile(0,2,883,149),"観測時刻",shown?timeText(sat.observedAt):"--");
-    column(c,tile(1,2,883,149),"取得時刻",sat.fetchedAt?timeText(sat.fetchedAt):"--");
+    column(c,tile(0,2,889,229),"観測時刻",shown?timeText(sat.observedAt):"--");
+    column(c,tile(1,2,889,229),"取得時刻",sat.fetchedAt?timeText(sat.fetchedAt):"--");
     footer(c,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT");
     return;
   }
@@ -527,14 +567,14 @@ inline void earth(Canvas& c,const scenedata::Earth& d,const scenerender::EarthUi
   if(ui.view==2){
     title(c,"昼夜境界","太陽位置から算出");
     const auto sun=solar::subsolar(now);
-    const Rect map{edge,350,width,width/2};
+    const Rect map{14,388,772,386};
     scenerender::world(c,p,map,dark,true);
     scenerender::solarOverlay(c,map,now);
-    label(c,edge,237,width,"太陽直下点",30);
-    value(c,edge,315,width,sun.valid?number(sun.latitude,1)+"°, "+number(sun.longitude,1)+"°":"--",{},74);
-    column(c,tile(0,2,796,156),"計算時刻",timeText(now));
-    column(c,tile(1,2,796,156),"世界時",timeText(now,true));
-    label(c,edge,1012,width,"明部は昼、暗部は夜",30,ink);
+    centered(c,237,"太陽直下点",30);
+    value(c,edge,329,width,sun.valid?number(sun.latitude,1)+"°, "+number(sun.longitude,1)+"°":"--",{},74);
+    column(c,tile(0,2,845,199),"計算時刻",timeText(now));
+    column(c,tile(1,2,845,199),"世界時",timeText(now,true));
+    centered(c,1093,"明部は昼、暗部は夜",30,ink);
     footer(c,"Natural Earth / Equal Earth / 太陽中心による昼夜境界の概算");
     return;
   }
@@ -564,12 +604,13 @@ inline void earth(Canvas& c,const scenedata::Earth& d,const scenerender::EarthUi
       for(size_t i=0;i<lines.size();++i)c.text(edge,654+int(i)*33,26,lines[i],ink);
     }else{
       const auto lines=uitext::wrapPixels(item.title,width,48,2);
-      for(size_t i=0;i<lines.size();++i)c.text(edge,633+int(i)*60,48,lines[i],ink);
-      const int caption=lines.size()<2?714:763;
-      label(c,edge,caption,264,category,33,mix(scenerender::eventColor(scenerender::eventCategory(item.category)),ink,.32f));
-      label(c,right,caption,width-278,timeText(item.observedAt),25,muted,true);
+      const int firstLine=lines.size()<2?680:646;
+      for(size_t i=0;i<lines.size();++i)c.text(400,firstLine+int(i)*62,48,lines[i],ink,false,true);
+      const int caption=firstLine+int(lines.size())*62+20;
+      centered(c,caption,category+"　・　"+timeText(item.observedAt),28,
+               mix(scenerender::eventColor(scenerender::eventCategory(item.category)),ink,.42f));
     }
-  } else label(c,edge,638,width,visible?"該当する自然現象なし":"自然現象データ未取得",33);
+  } else centered(c,686,visible?"該当する自然現象なし":"自然現象データ未取得",33);
   if(detail){
     tabs(c,p,earthCategories,scenerender::earthCategories,ui.category);
     for(int i=first;i<limit;++i){
@@ -617,12 +658,12 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
   const float currentValue=airMetric(current,metric);
   const Color severity=current.aqiValid?airHomeColor(std::round(current.aqiUs)):muted;
   constexpr const char* names[]={"米国 AQI","PM2.5","PM10","オゾン","NO2","SO2","CO"};
-  label(c,edge,detail?226:192,width,names[metric],31,muted);
-  value(c,edge,350,width,known?pixovue::number(currentValue,metric?1:0):"--",metric?"ug/m3":"",detail?122:177,metric?ink:severity);
-  label(c,edge,401,width,current.aqiValid?aqiLabel(std::round(current.aqiUs)):airMissingReason(d,now,place.expired),32,severity);
-  label(c,edge,447,width,current.time?"モデル値 "+timeText(current.time):"モデル時刻未確認",24);
-  label(c,edge+14,518,430,std::string(names[metric])+" の推移",27,ink);
-  label(c,right-12,518,276,"実線 モデル値 / 点線 予報",20,muted,true);
+  centered(c,detail?226:206,names[metric],31,muted);
+  value(c,edge,detail?350:385,width,known?pixovue::number(currentValue,metric?1:0):"--",metric?"ug/m3":"",detail?122:177,metric?ink:severity);
+  centered(c,detail?401:446,current.aqiValid?aqiLabel(std::round(current.aqiUs)):airMissingReason(d,now,place.expired),32,severity);
+  centered(c,detail?447:490,current.time?"モデル値 "+timeText(current.time):"モデル時刻未確認",24);
+  label(c,edge+14,detail?518:558,430,std::string(names[metric])+" の推移",27,ink);
+  label(c,right-12,detail?518:558,276,"実線 モデル値 / 点線 予報",20,muted,true);
   std::array<ChartPoint,scenedata::kAirHours> samples{};
   const bool available=airDataFresh(d,now)&&!place.expired;
   float maximum=metric?20.f:50.f;
@@ -632,7 +673,7 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
     samples[i]={h.time,airMetric(h,metric),airMetricValid(h,metric),h.time>now};
     if(samples[i].valid)maximum=std::max(maximum,samples[i].value);
   }
-  chart(c,p,{edge+4,530,width-8,245},samples.data(),count,now,0,std::ceil(maximum/20)*20,info,false,home::hourSeconds,true);
+  chart(c,p,{edge+4,detail?530:574,width-8,detail?245:259},samples.data(),count,now,0,std::ceil(maximum/20)*20,info,false,home::hourSeconds,true);
   const float reading[]={current.aqiUs,current.pm25,current.pm10,current.ozone,current.nitrogenDioxide,
                          current.sulphurDioxide,current.carbonMonoxide};
   const bool valid[]={current.aqiValid,current.pm25Valid,current.pm10Valid,current.ozoneValid,current.nitrogenDioxideValid,
@@ -679,25 +720,19 @@ inline void spaceHome(Canvas& c,const Palette& p,const spacehome::Model& model,i
   const auto& primary=model.primary;
   const auto& row=model.rows[std::min<size_t>(model.selectedRow,std::size(model.rows)-1)];
   const Color color=spacehome::stateColor(primary.state,primary.level);
-  title(c,"宇宙天気","観測・公式速報");
-  label(c,edge,203,327,row.label,28,color);
-  value(c,edge,324,334,primary.value,primary.unit,146,color);
-  // Separate the current reading from its explanation so the trend gets
-  // a real plotting area and every observation has room for its timestamp.
-  const int summaryX=edge+358,summaryWidth=width-378;
-  const auto lines=uitext::wrapPixels(primary.summary,summaryWidth,27,2);
-  for(size_t i=0;i<lines.size();++i)
-    c.text(summaryX,lines.size()==1?253:224+int(i)*37,27,lines[i],ink);
-  label(c,summaryX,310,summaryWidth,std::string(primary.source)+"　"+scenerender::timeText(primary.observedAt),21);
+  title(c,"宇宙天気",std::string("観測・公式速報　・　")+row.label);
+  value(c,edge,273,width,primary.value,primary.unit,155,color);
+  centered(c,326,primary.summary,27,ink);
+  centered(c,363,std::string(primary.source)+"　"+scenerender::timeText(primary.observedAt),21);
   const bool xray=primary.family==spacehome::Family::Flare||primary.family==spacehome::Family::Radio;
   const bool proton=primary.family==spacehome::Family::Radiation;
-  label(c,edge,392,width,xray?"X線 過去24時間":proton?"陽子フラックス 過去24時間":
+  label(c,edge,406,width,xray?"X線 過去24時間":proton?"陽子フラックス 過去24時間":
         primary.family==spacehome::Family::Geomagnetic?"Kp 過去48時間":"観測履歴",23,info);
   const auto window=(xray||proton)?24*3600:48*3600;
   const auto oldest=now-window;
   const bool logarithmic=xray||proton;
   const float minimum=xray?-8.f:proton?-2.f:0.f,maximum=xray?-3.f:proton?5.f:9.f;
-  constexpr int top=408,bottom=505,left=edge+4,span=width-8;
+  constexpr int top=422,bottom=505,left=edge+4,span=width-8;
   bool drawn=false;
   Point previous{};
   int64_t previousAt=0;
@@ -834,9 +869,9 @@ inline void space(Canvas& c,const scenedata::SpaceWeather& d,const scenerender::
     if(d.auroraValid&&scenerender::within(now,d.auroraAt,43200))
       for(size_t i=0;i<std::min<size_t>(size_t(d.auroraRows)*d.auroraColumns,scenedata::kAuroraCells);++i)
         if(d.aurora[i]<=100)maximum=std::max(maximum,int(d.aurora[i]));
-    label(c,edge,237,width,"OVATION 格子の最大予測確率",30);
+    centered(c,237,"OVATION 格子の最大予測確率",30);
     value(c,edge,360,width,maximum>=0?std::to_string(maximum):"--","%",104,info);
-    label(c,edge,417,width,"モデル時刻　"+scenerender::observedText(now,d.auroraAt,5400),25);
+    centered(c,417,"モデル時刻　"+scenerender::observedText(now,d.auroraAt,5400),25);
     for(int i=0;i<2;++i){
       const int x=215+370*i;
       c.text(x,497,30,i==0?"北極":"南極",ink,false,true);
@@ -852,9 +887,9 @@ inline void space(Canvas& c,const scenedata::SpaceWeather& d,const scenerender::
   }else if(ui.observation==Observation::Radiation){
     const bool known=d.protonValid&&d.protonObservedAt>0&&d.protonObservedAt<=now;
     const bool fresh=known&&d.meta.available&&!d.meta.stale&&now-d.protonObservedAt<=1200;
-    label(c,edge,243,width,"陽子フラックス　>=10 MeV",30);
+    centered(c,243,"陽子フラックス　>=10 MeV",30);
     value(c,edge,365,width,known?number(d.protonPfu,1):"--","PFU",115,fresh?ink:muted);
-    label(c,edge,418,width,"観測 "+scenerender::observedText(now,d.protonObservedAt,1200),25);
+    centered(c,418,"観測 "+scenerender::observedText(now,d.protonObservedAt,1200),25);
     std::array<scenerender::ChartPoint,scenedata::kProtonSeries> series{};
     size_t count=0;
     for(size_t i=0;i<d.protonHistoryCount&&i<std::size(d.protonHistory);++i){
@@ -873,9 +908,9 @@ inline void space(Canvas& c,const scenedata::SpaceWeather& d,const scenerender::
   }else if(ui.observation==Observation::Solar){
     const bool xray=d.xrayValid&&scenerender::within(now,d.xrayAt,300);
     const bool wind=d.solarWindValid&&scenerender::within(now,d.solarWindAt,3600);
-    label(c,edge,243,width,"GOES X線 / 0.1-0.8 nm",32);
+    centered(c,243,"GOES X線 / 0.1-0.8 nm",32);
     value(c,edge,365,width,xray?d.xrayClass:"--",{},115,xray?caution:muted);
-    label(c,edge,417,width,(xray?"長波長X線の相当クラス　":"現況未確認　")+
+    centered(c,417,(xray?"長波長X線の相当クラス　":"現況未確認　")+
       scenerender::observedText(now,d.xrayAt,300),24);
     label(c,edge,485,width,"X線強度 W/m2　過去24時間",31,info);
     scenerender::spaceXrayChart(c,p,d,{edge,500,width,275},now);
@@ -888,9 +923,9 @@ inline void space(Canvas& c,const scenedata::SpaceWeather& d,const scenerender::
     const bool kp=d.kp.valid&&(observed||d.kp.kind==scenedata::KpKind::Estimated)&&
       scenerender::within(now,d.kp.time,age);
     const bool field=scenerender::within(now,d.magneticAt,3600);
-    label(c,edge,243,width,"地磁気活動",32);
+    centered(c,243,"地磁気活動",32);
     value(c,edge,365,width,kp?number(d.kp.value,1):"--","Kp",115,kp&&d.kp.value>=5?caution:ink);
-    label(c,edge,417,width,std::string(kp?scenerender::kpKind(d.kp.kind):"現況未確認")+"　"+
+    centered(c,417,std::string(kp?scenerender::kpKind(d.kp.kind):"現況未確認")+"　"+
       scenerender::observedText(now,d.kp.time,age),24);
     label(c,edge,485,width,"Kp　過去48時間・予報",31,info);
     scenerender::spaceKpChart(c,p,d,{edge,500,width,275},now);
@@ -1011,14 +1046,14 @@ inline void railway(Canvas& c,const dailydata::Railway& d,const daily_render::Ra
     const int selected=count?std::clamp(ui.selected,0,count-1):-1;
     const auto* e=eventAt(selected);
     title(c,name,e?"鉄道運行情報":"鉄道運行  /  報告なし / 状態未確認");
-    daily_render::trainIllustration(c,{400,350});
+    daily_render::trainIllustration(c,{400,372});
     const auto route=uitext::fitText(routeName(selected),width,68,34,0);
-    c.text(400,610,route.size,route.value,ink,false,true);
+    c.text(400,633,route.size,route.value,ink,false,true);
     const auto state=e?(e->kind==dailydata::RailKind::Suspended?"運転見合わせ":railKind(e->kind)):"運行状態未確認";
-    c.text(400,685,54,state,e?railColor(e->kind):muted,false,true);
+    c.text(400,712,54,state,e?railColor(e->kind):muted,false,true);
     const auto section=uitext::fitText(e?(e->section[0]?e->section:e->summary):"未掲載路線の運行状態は未確認",width,28,21,0);
-    c.text(400,739,section.size,section.value,ink,false,true);
-    c.text(400,782,23,e&&e->issuedAtValid?timeText(e->issuedAt)+" 発表":"発表時刻未確認",muted,false,true);
+    c.text(400,772,section.size,section.value,ink,false,true);
+    c.text(400,815,23,e&&e->issuedAtValid?timeText(e->issuedAt)+" 発表":"発表時刻未確認",muted,false,true);
     for(int i=0;i<3;++i){
       const int index=daily_render::railHomeRouteAt(d,ui,i);
       if(index<0)continue;
@@ -1114,10 +1149,10 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
     if(!matching||!d.comparisonCount)label(c,edge,562,width,"この品目の比較を取得中・未取得",30);
     paging(c,p,ui.page,(d.comparisonCount+11)/12);
   }else{
-    const int y=detail?315:193;
-    label(c,edge,y,width,fuelLabel(ui.product),32,ink);
-    value(c,edge,y+(detail?124:162),width,fuelValue(current),unit,detail?115:174);
-    if(!detail)label(c,edge,410,width,"調査 "+daily_render::dateText(d.prefectureMeta.periodEnd)+
+    const int y=detail?315:209;
+    centered(c,y,fuelLabel(ui.product),32,ink);
+    value(c,edge,y+(detail?124:173),width,fuelValue(current),unit,detail?115:174);
+    if(!detail)centered(c,441,"調査 "+daily_render::dateText(d.prefectureMeta.periodEnd)+
       "　公表 "+daily_render::dateText(d.prefectureMeta.issuedAt),25);
     constexpr int windows[]={13,26,52};
     const int window=windows[std::clamp(ui.period,0,2)];
@@ -1130,9 +1165,9 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
     const bool comparable=current&&national&&current->valueValid&&national->valueValid&&
       !std::strcmp(current->unit,national->unit)&&d.prefectureMeta.periodEndValid&&d.nationalMeta.periodEndValid&&
       d.prefectureMeta.periodEnd==d.nationalMeta.periodEnd;
-    const int chartY=detail?572:474;
+    const int chartY=detail?572:512;
     label(c,edge,chartY,width,"週次価格推移",32,ink);
-    daily_render::priceChart(c,p,{edge,chartY+18,width,detail?282:271},samples.data(),count,8,unit);
+    daily_render::priceChart(c,p,{edge,chartY+18,width,detail?282:264},samples.data(),count,8,unit);
     if(detail){
       column(c,tile(0,2,889,130),"全国平均",fuelValue(national)+
         (national&&national->unit[0]?" "+std::string(national->unit):""),daily_render::dateText(d.nationalMeta.periodEnd));
@@ -1213,14 +1248,14 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
         cpi?daily_render::cpiTabLabel(values[i]):values[i].itemLabel,index==i);
     }
     const int heading=detail?(count>3?395:330):199;
-    label(c,edge,heading,width,chosen?chosen->itemLabel:cpi?"CPI未取得":"価格系列未取得",35,ink);
-    value(c,edge,heading+(detail?117:151),width,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
+    centered(c,heading,chosen?chosen->itemLabel:cpi?"CPI未取得":"価格系列未取得",35,ink);
+    value(c,edge,heading+(detail?117:169),width,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
       yoy?chosen->yearOverYearValid:chosen->valueValid):"--",chosen?(yoy?"%":chosen->unit):"",detail?115:163);
     if(chosen){
       const auto status=daily_render::statusText(daily_render::effectiveStatus(chosen->meta,now));
-      label(c,edge,detail?646:408,width,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
+      centered(c,detail?646:421,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
         "　"+status,24);
-      if(cpi&&!detail)label(c,edge,451,width,"前年比　"+
+      if(cpi&&!detail)centered(c,470,"前年比　"+
         (chosen->yearOverYearValid?number(chosen->yearOverYearPct,1,true)+"%":"未確認"),30,info);
       const auto freq=chosen->frequency;
       const bool daily=freq==dailydata::Frequency::Daily,weekly=freq==dailydata::Frequency::Weekly;
@@ -1242,9 +1277,9 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
       size_t used=0;
       if(matching)for(int i=detail?std::max(0,n-windows[period]):0;i<n&&used<points.size();++i)
         points[used++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,yoy?raw[i].yearOverYearValid:raw[i].valueValid};
-      const int chartY=detail?702:514;
+      const int chartY=detail?702:548;
       label(c,edge,chartY,width,cpi?"指数の推移":"価格の推移",29,ink);
-      daily_render::priceChart(c,p,{edge,chartY+16,width,detail?294:239},points.data(),used,
+      daily_render::priceChart(c,p,{edge,chartY+16,width,detail?294:265},points.data(),used,
         daily?1:weekly?8:32,yoy?"%":chosen->unit);
       if(detail&&chosen->surveyMethod[0])label(c,edge,1030,width,chosen->surveyMethod,22);
     }
@@ -1279,20 +1314,20 @@ inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& d,const daily_
   constexpr const char* names[]={"体感温度","紫外線 UV","暑さ指数 WBGT","相対湿度"};
   home::background(c,Tone::Sky,dark);
   title(c,"外出環境",locationContext(d.location[0]?d.location:"地点未確認",place),detail,place.warning?caution:muted);
-  label(c,edge,detail?230:193,width,names[metric],30);
+  centered(c,detail?230:210,names[metric],30);
   const auto apparent=content.current&&current.apparentTemperatureValid?outdoorTemperature(current.apparentTemperatureC):"--";
   const auto humidity=content.humidity?pixovue::number(current.humidityPct):"--";
   const auto uv=amount(current.uvIndex,content.current&&current.uvIndexValid);
   const auto heat=amount(content.wbgt.value,wbgt);
-  value(c,edge,352,width,isUv?uv:isHeat?heat:isHumidity?humidity:apparent,
+  value(c,edge,detail?352:384,width,isUv?uv:isHeat?heat:isHumidity?humidity:apparent,
         isUv?"":isHumidity?"%":"°C",detail?118:174,isHeat&&wbgt?wbgtColor(content.wbgt.value):ink);
   const auto stamp=isHeat&&wbgt?timeText(content.wbgt.time)+(content.wbgt.forecast?" 予報":" 観測"):
     content.current?"モデル値 "+timeText(current.time):outdoorMissingReason(d,now,place.expired);
-  label(c,edge,402,width,stamp,26,muted);
+  centered(c,detail?402:449,stamp,26,muted);
   const bool alert=!place.expired&&outdoorAlertActive(d.alert,now,wbgtEnabled);
-  if(alert)label(c,edge,445,width,std::string(d.alert.level)+"　"+d.alert.area+
+  if(alert)centered(c,detail?445:494,std::string(d.alert.level)+"　"+d.alert.area+
     (d.alert.validUntilValid?"　期限 "+timeText(d.alert.validUntil):""),23,caution);
-  label(c,edge,497,width,detail&&isHeat?"暑さ指数の予報":std::string(names[metric])+"の推移",30,info);
+  label(c,edge,detail?497:557,width,detail&&isHeat?"暑さ指数の予報":std::string(names[metric])+"の推移",30,info);
   std::array<scenerender::ChartPoint,24> samples{};
   size_t used=0;
   float lo=0,hi=isUv?10.f:isHumidity?100.f:40.f;
@@ -1315,7 +1350,7 @@ inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& d,const daily_
     samples[used++]={h.time,reading,present,h.time>now};
     if(present&&!isHumidity){lo=std::min(lo,reading);hi=std::max(hi,reading);}
   }
-  scenerender::chart(c,p,{edge,512,width,266},samples.data(),used,now,lo,hi,info,false,home::hourSeconds,true);
+  scenerender::chart(c,p,{edge,detail?512:576,width,detail?266:259},samples.data(),used,now,lo,hi,info,false,home::hourSeconds,true);
   const auto wind=amount(current.windKmh/3.6,content.current&&current.windValid)+" m/s";
   const auto gust=amount(current.windGustKmh/3.6,content.current&&current.windGustValid)+" m/s";
   if(detail){
@@ -1344,8 +1379,11 @@ namespace pixovue::portrait {
 inline constexpr Rect serviceClose{edge,24,128,66};
 inline constexpr Rect altitudeLink{right-255,1007,255,56};
 inline constexpr Rect journeyMap{144,293,512,512};
-inline Rect personalRow(int i,bool ambient){
-  return {edge,ambient?432+i*68:218+i*90,width,ambient?62:83};
+inline Rect personalRow(int i,bool ambient,int count=5){
+  if(!ambient)return {edge,218+i*90,width,83};
+  const int stride=std::min(113,385/std::max(1,count));
+  const int top=460+(385-count*stride)/2;
+  return {edge,top+i*stride,width,stride-7};
 }
 inline void fact(Canvas& c,int y,std::string_view caption,std::string_view measure,
                  std::string_view note={},Color color=ink) {
@@ -1372,7 +1410,7 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
   home::background(c,Tone::Green,dark);
   if(ui.page==Page::JourneyLogger){
     title(c,"移動の詳細　ロガー",logger?v2::charging(logger):unavailable,true);
-    label(c,edge,248,width,"ロガーの電池",31);
+    centered(c,248,"ロガーの電池",31);
     value(c,edge,387,width,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%",133);
     fact(c,452,"最終測位",fixText);
     fact(c,542,"測位精度",logger?v2::quantity(logger->accuracyM," m",1):"未確認");
@@ -1412,9 +1450,9 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
   if(detail){
     label(c,edge,242,width,position.known&&!d.journey.empty()?home::locationTitle(d.journey,position):observed,32,ink);
   }else{
-    value(c,edge,314,width,valid?number(d.journeyDistanceKm,1):"--","km",179);
+    value(c,edge,337,width,valid?number(d.journeyDistanceKm,1):"--","km",179);
   }
-  const auto map=detail?journeyMap:Rect{178,348,444,444};
+  const auto map=detail?journeyMap:Rect{172,374,456,456};
   panel(c,map,rgb(0x172f3a));
   const auto rendered=v2::route(c,d,{map.x,map.y,map.w,map.h});
   if(!rendered.map&&!rendered.points)c.text(400,map.y+map.h/2+15,32,
@@ -1433,7 +1471,7 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
          number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認",extras?"提供元の集計":unavailable);
     column(c,detailTile(2,3),"ロガーの電池",logger?v2::quantity(logger->batteryPct,"%",0):"未確認",
          logger?v2::charging(logger):unavailable);
-    label(c,edge,1098,width,fixText+"　・　"+observed,24);
+    centered(c,1134,fixText+"　・　"+observed,24);
   }
   auto credit=d.journey.empty()?std::string("GeoLogKit　・　当日0時（JST）から集計"):"GeoLogKit　・　"+std::string(v2::geoLocality);
   if(rendered.map)credit+="\n"+std::string(v2::geoCredit);
@@ -1467,11 +1505,11 @@ inline void journeyAltitude(Canvas& c,const v2::ElevationProfile* profile,v2::Ui
     end=sample.at;highest=std::max(highest,double(reading));prior=true;
   }
   const bool valid=std::isfinite(highest);
-  label(c,edge,236,width,valid?"有効点の最高高度":!ui.elevationEnabled?"標高データを設定で有効化":
+  centered(c,236,valid?"有効点の最高高度":!ui.elevationEnabled?"標高データを設定で有効化":
     profile&&profile->consent==home_services::Consent::NotGranted?"標高データの同意なし":"選択基準の標高データ未取得",29);
   value(c,edge,366,width,valid?number(highest,std::trunc(highest)==highest?0:1):"--","m",117);
-  label(c,edge,442,width,basis,32,info);
-  v2::plot(c,points.data(),count,{{117,483,621,241}},start==end?start-30:start,start==end?end+30:end,
+  centered(c,442,basis,32,info);
+  v2::plot(c,points.data(),count,{{117,511,621,269}},start==end?start-30:start,start==end?end+30:end,
     normal,[](int64_t t){return v2::localTime(t);},true);
   column(c,detailTile(0,3),"高度の基準",basis,allowed?"タップして切替":"基準別のデータ未取得");
   column(c,detailTile(1,3),"欠測区間",valid?std::to_string(gaps)+" 区間":"未確認","空白は補間しません");
@@ -1531,10 +1569,10 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
   }else {
     const bool detail=ui.page==Page::CostHistory;
     title(c,detail?"Sifto 支出推移":"Sifto 利用コスト",subtitle,detail);
-    label(c,edge,detail?230:194,width,"本日の推定費用",30);
-    value(c,edge,368,width,valid?v2::usd(d.todayUsd):"--","USD",detail?146:184);
-    label(c,edge,432,width,"前日同時刻比　"+v2::signedPercent(previous),30,info);
-    v2::costTrend(c,d,source,day,{110,561,625,176},507,true,29);
+    centered(c,detail?242:220,"本日の推定費用",30);
+    value(c,edge,404,width,valid?v2::usd(d.todayUsd):"--","USD",detail?146:184);
+    centered(c,474,"前日同時刻比　"+v2::signedPercent(previous),30,info);
+    v2::costTrend(c,d,source,day,{110,601,625,196},552,true,29);
     if(detail){
       const auto projection=source&&source->monthProjection.complete&&source->monthProjection.basisValid&&
         std::string_view(source->monthProjection.basis)=="confirmed_plus_7d_average"?source->monthProjection.usd:Optional<double>{};
@@ -1550,7 +1588,8 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
            budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+number(d.monthUsd*100/ui.costBudgetUsd)+"%":"プロバイダー別費用");
       column(c,detailTile(1,3),"本日の処理記事",quantity(today," 件"),today.valid?"完了記事":
            valid?std::to_string(d.todayCalls)+" 回のAPI呼び出し":"未取得");
-      column(c,detailTile(2,3),"評価通過率",evaluation?quantity(source->evaluationDetail.acceptedPct,"%",1):"未確認");
+      column(c,detailTile(2,3),"評価通過率",evaluation?quantity(source->evaluationDetail.acceptedPct,"%",1):"未確認",
+           evaluation?quantity(source->evaluationDetail.accepted)+" / "+quantity(source->evaluationDetail.evaluated," 件"):"評価集計未取得");
     }
   }
   footer(c,source?"Sifto　・　利用記録による推定　・　"+v2::coverage(source->coverage)+"　・　請求は請求明細を参照":
@@ -1582,14 +1621,16 @@ inline void myInfra(Canvas& c,const v2::MyInfraV2* data,int64_t now,v2::Ui ui={}
   }else{
     title(c,ambient?"自分のサービス":ui.page==Page::MyInfraAttention?"要確認のサービス":
       ui.page==Page::MyInfraNormal?"正常のサービス":"未確認のサービス",summary,!ambient);
+    const bool multiple=ambient&&view.size>home::serviceLayout::homeRows;
+    const auto summaryColumn=[&](int i){return multiple?tile(i,3,853,130):detailTile(i,3);};
     if(ambient){
-      label(c,edge,192,width,"要確認のサービス　・　監視対象 "+std::to_string(total)+" 件",28);
-      value(c,edge,341,width,known?std::to_string(view.attention):"--","件",159,view.attention?caution:ink);
-      label(c,edge,397,width,known?view.attention?"遅延・機能低下・障害":view.unknown?
+      centered(c,211,"要確認のサービス　・　監視対象 "+std::to_string(total)+" 件",28);
+      value(c,edge,371,width,known?std::to_string(view.attention):"--","件",159,view.attention?caution:ink);
+      centered(c,433,known?view.attention?"遅延・機能低下・障害":view.unknown?
         "確認済み範囲で0件・未確認あり":"全対象が正常":total?"全件未確認":"監視対象未確認",27);
-      column(c,detailTile(0,3),"正常",data?v2::infraCount(view.normal):"未確認","監視対象のうち",normal);
-      column(c,detailTile(1,3),"要確認",known?v2::infraCount(view.attention):"未確認","遅延・機能低下・障害",caution);
-      column(c,detailTile(2,3),"未確認",data?v2::infraCount(view.unknown):"未確認","期限切れ・未報告を含む");
+      column(c,summaryColumn(0),"正常",data?v2::infraCount(view.normal):"未確認","監視対象のうち",normal);
+      column(c,summaryColumn(1),"要確認",known?v2::infraCount(view.attention):"未確認","遅延・機能低下・障害",caution);
+      column(c,summaryColumn(2),"未確認",data?v2::infraCount(view.unknown):"未確認","期限切れ・未報告を含む");
     }
     const int first=v2::infraStart(ui,view),n=v2::infraPageSize(ui.page);
     if(!view.size)label(c,edge,ambient?560:401,width,view.fresh?"該当サービスなし":"一覧未取得",31);
@@ -1597,12 +1638,14 @@ inline void myInfra(Canvas& c,const v2::MyInfraV2* data,int64_t now,v2::Ui ui={}
       const int index=view.indices[first+i];
       const auto& item=data->services[index];
       const auto state=view.states[index];
-      const auto r=personalRow(i,ambient);
-      panel(c,r,p.panel);
-      c.circle({edge+17,r.y+25},6,v2::infraColor(state));
-      label(c,edge+33,r.y+33,430,item.name,27,ink);
-      label(c,right-12,r.y+33,252,v2::infraLabel(state,item),26,v2::infraColor(state),true);
-      label(c,edge+33,r.y+(ambient?57:66),width-45,v2::entryReason(item,state,now,view.fresh),20);
+      const auto r=personalRow(i,ambient,std::min(n,int(view.size)-first));
+      const int offset=ambient?(r.h-62)/2:0;
+      if(ambient)line(c,r.y);
+      else panel(c,r,p.panel);
+      c.circle({edge+17,r.y+offset+25},6,v2::infraColor(state));
+      label(c,edge+33,r.y+offset+33,430,item.name,27,ink);
+      label(c,right-12,r.y+offset+33,252,v2::infraLabel(state,item),26,v2::infraColor(state),true);
+      label(c,edge+33,r.y+offset+(ambient?57:66),width-45,v2::entryReason(item,state,now,view.fresh),20);
     }
     if(first>0)controls::button(c,p,pageBack,"前へ",false);
     if(first+n<view.size)controls::button(c,p,pageNext,"次へ",false);
@@ -1630,15 +1673,19 @@ inline v2::Hit serviceTap(SceneId scene,v2::Ui ui,int x,int y,const v2::MyInfraV
     if(column>0)return {TapAction::Open,Page::CostEvaluation};
   }else if(scene==SceneId::MyInfra&&(v2::infraList(ui.page)||ui.page==Page::Home)){
     const auto view=v2::infraRows(infra,now,ui.page);
+    if(ui.page==Page::Home&&view.size>home::serviceLayout::homeRows){
+      column=-1;
+      for(int i=0;i<3;++i)if(tile(i,3,853,130).contains(x,y))column=i;
+    }
     const int first=v2::infraStart(ui,view),n=v2::infraPageSize(ui.page);
     if(first>0&&pageBack.contains(x,y))return {TapAction::PageBack,ui.page,static_cast<uint8_t>(first-n)};
     if(first+n<view.size&&pageNext.contains(x,y))return {TapAction::PageForward,ui.page,static_cast<uint8_t>(first+n)};
-    for(int i=0;i<n&&first+i<view.size;++i)if(personalRow(i,ui.page==Page::Home).contains(x,y))
+    for(int i=0;i<n&&first+i<view.size;++i)if(personalRow(i,ui.page==Page::Home,std::min(n,int(view.size)-first)).contains(x,y))
       return {TapAction::Open,Page::MyInfraService,view.indices[first+i]};
     if(ui.page==Page::Home){
       if(column==0)return {TapAction::Open,Page::MyInfraNormal};
       if(column==2)return {TapAction::Open,Page::MyInfraUnknown};
-      if(column==1||Rect{edge,184,width,237}.contains(x,y))return {TapAction::Open,Page::MyInfraAttention};
+      if(column==1||Rect{edge,174,width,276}.contains(x,y))return {TapAction::Open,Page::MyInfraAttention};
     }
   }
   return {};
@@ -1829,13 +1876,13 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
   if(view==infra::View::World){
     title(c,"世界の通信障害",infraStatus(d.worldQuality,d.worldLastSuccess,stale),false,stale?caution:muted);
     const auto active=std::count_if(d.events,d.events+d.eventCount,[](const infra::Event& e){return !e.endedAt[0];});
-    value(c,edge,288,width,d.worldLastSuccess[0]?std::to_string(active):"--","件",159,active?caution:ink);
-    label(c,edge,331,width,"進行中の公表",27);
-    drawInfraWorldMap(c,d,{edge,359,width,436});
+    value(c,edge,311,width,d.worldLastSuccess[0]?std::to_string(active):"--","件",159,active?caution:ink);
+    centered(c,370,"進行中の公表",27);
+    drawInfraWorldMap(c,d,{edge,405,width,436});
     for(int i=0;i<3&&size_t(i)<d.eventCount;++i){
       const auto& e=d.events[i];
-      label(c,edge,860+i*68,width,e.title,28,ink);
-      label(c,edge,890+i*68,width,std::string(infra::worldEventState(e))+"　"+infra::timestamp(e.updatedAt),22,info);
+      label(c,edge,901+i*78,width,e.title,28,ink);
+      label(c,edge,934+i*78,width,std::string(infra::worldEventState(e))+"　"+infra::timestamp(e.updatedAt),22,info);
     }
     footer(c,"Natural Earth / Cloudflare Radar / AWS");
     return true;
@@ -1851,13 +1898,13 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
     const auto* brand=infra::logos::find(selected->id);
     if((logo&&logoBytes)||brand)infraServiceLogo(c,*selected,312,257,176,logo,logoBytes);
     else{
-      infra::serviceRing(c,{400,345},tone);
-      c.text(400,386,108,"!",tone,false,true);
+      infra::serviceRing(c,{400,372},tone);
+      c.text(400,413,108,"!",tone,false,true);
     }
     const auto name=uitext::fitText(selected->name[0]?selected->name:selected->id,width,87,38,0);
-    c.text(400,610,name.size,name.value,ink,false,true);
+    c.text(400,657,name.size,name.value,ink,false,true);
     const auto state=uitext::fitText(infra::severityLabel(selected->severity),width,58,30,0);
-    c.text(400,727,state.size,state.value,tone,false,true);
+    c.text(400,762,state.size,state.value,tone,false,true);
     const auto* impact=selected->observationScope[0]?selected->observationScope:selected->scope;
     column(c,detailTile(0,3),"影響範囲",impact[0]?impact:"未確認","公式発表");
     column(c,detailTile(1,3),"最終確認",infra::timestamp(selected->observationAt[0]?selected->observationAt:selected->lastSuccess),"JST");
@@ -1866,11 +1913,11 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
     title(c,"サービス稼働",stale?"更新停止":known?"最終確認 "+infra::timestamp(d.lastSuccess)+" JST":"状態未確認",
           false,stale?caution:muted);
     const auto tone=!known?muted:counts.major?home::issue:incidents?caution:normal;
-    infra::serviceRing(c,{400,345},tone);
-    c.text(400,310,28,"監視対象",muted,false,true);
-    c.text(400,411,88,d.serviceCount?std::to_string(d.serviceCount):"--",ink,false,true);
-    value(c,edge,698,width,known?std::to_string(incidents):"--",known?"件":"",185,tone,true);
-    c.text(400,770,32,stale?"最新のサービス状況を確認できません":
+    infra::serviceRing(c,{400,372},tone);
+    c.text(400,337,28,"監視対象",muted,false,true);
+    c.text(400,438,88,d.serviceCount?std::to_string(d.serviceCount):"--",ink,false,true);
+    value(c,edge,722,width,known?std::to_string(incidents):"--",known?"件":"",185,tone,true);
+    c.text(400,799,32,stale?"最新のサービス状況を確認できません":
       known?"障害・性能低下を公表中":"サービスデータを取得できません",ink,false,true);
     const char* names[]={"重大障害","一部障害","性能低下"};
     const size_t values[]={counts.major,counts.partial,counts.degraded};
@@ -1918,7 +1965,7 @@ inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,con
       controls::button(c,p,controls::rowButton(internetTabs,i,4,10),i==0?(ipv6?"IPv6":"IPv4"):labels[i-1],
                        i==0||size_t(i-1)==rootIndex);
     value(c,edge,357,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",88);
-    label(c,edge,393,width,status+"　"+time,24,stale?caution:info);
+    centered(c,393,status+"　"+time,24,stale?caution:info);
     worldMap(c,d,country,ipv6,now,internetMap.x,internetMap.y,internetMap.w,internetMap.h);
     label(c,edge,893,width,"観測 "+std::to_string(recentReportingCountries(d,ipv6,now))+" / "+std::to_string(d.count)+
       "　・　選択した国の RTT 中央値",23,info);
@@ -1929,9 +1976,9 @@ inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,con
         size_t(i)==rootIndex?info:ink);
     }
   }else{
-    value(c,edge,292,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",161);
-    label(c,edge,338,width,status+"　・　往復時間の中央値",28,stale?caution:info);
-    worldMap(c,d,country,ipv6,now,edge,353,width,437);
+    value(c,edge,303,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",161);
+    centered(c,359,status+"　・　往復時間の中央値",28,stale?caution:info);
+    worldMap(c,d,country,ipv6,now,edge,384,width,437);
     column(c,detailTile(0,4),"パケット損失",probe&&probe->sent?lossText(probe):"未取得");
     column(c,detailTile(1,4),"プローブ",probe?std::to_string(probe->reporting)+" / "+
       std::to_string(probe->expected):"未取得");

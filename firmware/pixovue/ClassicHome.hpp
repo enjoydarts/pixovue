@@ -245,7 +245,7 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
     case SceneId::News:
       header(c,d.publisher.empty()?"Sifto":d.publisher,"ニュース");
       news_layout::draw(c,d,false);
-      footer(c,"Sifto",notificationVisible);
+      footer(c,d.newsExcerpt?"Sifto　・　配信元の抜粋":"Sifto",notificationVisible);
       break;
     case SceneId::Journey: {
       header(c,"今日の移動",d.journey);

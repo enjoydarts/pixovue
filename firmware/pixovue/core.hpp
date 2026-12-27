@@ -519,9 +519,13 @@ class Controller {
     reset(lastNow_);
     return true;
   }
+  // Request another page only at the normal rotation deadline. The application
+  // knows the current screen width and the position in the selected article.
+  template<class ContinueNews = bool(*)()>
   void tick(uint32_t now, uint16_t minute, bool trustedTime, bool chimeCapable,
             const bool* available = nullptr, int64_t epochMinute = -1,
-            const SmartRotationInput* smartInput = nullptr, bool holdScene = false) {
+            const SmartRotationInput* smartInput = nullptr, bool holdScene = false,
+            ContinueNews continueNews = []{return false;}) {
     lastNow_ = now;
     chimeDue_ = false;
     const bool wasTrusted = trusted_;
@@ -577,6 +581,10 @@ class Controller {
     const bool paged=scene_==SceneId::Infra&&infraPages_>1;
     const uint32_t interval=paged?std::max<uint32_t>(6000u,dwell/infraPages_):dwell;
     if(now-started_<interval)return;
+    if(scene_==SceneId::News&&continueNews()){
+      started_=now;
+      return;
+    }
     if(paged&&infraPage_+1<infraPages_){
       ++infraPage_;
       started_=now;

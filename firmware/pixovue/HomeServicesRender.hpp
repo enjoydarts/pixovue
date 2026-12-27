@@ -638,6 +638,15 @@ inline void costTrend(Canvas& c,const Data& d,const CostV2* source,int64_t day,
     if(count==0&&!today){label(c,x,heading,w,"日別推定費用　未取得",font,muted);return;}
     auto point=std::find_if(points.begin(),points.end(),[](const auto& p){return p.valid;});
     const std::string name=count?dayLabel(point->time,true)+(estimates?"　最終観測額":"　推定費用"):"本日の API 呼び出し";
+    if(c.height()>c.width()){
+      c.text(x+w/2,heading,font,name,ink,false,true);
+      const auto reading=count?usd(point->value)+" USD":std::to_string(d.todayCalls)+" 回";
+      const auto fit=uitext::fitText(reading,w,68,28,0);
+      c.text(x+w/2,area.y+area.h/2,fit.size,fit.value,info,false,true);
+      c.text(x+w/2,area.y+area.h-8,25,count&&estimates?"日末未確定　・　履歴を蓄積中":
+             source?"日別履歴を蓄積中":"日別の集計は未提供",muted,false,true);
+      return;
+    }
     label(c,x,heading,w,name,font,ink);
     label(c,x,area.y+area.h/2,w,count?usd(point->value)+" USD":std::to_string(d.todayCalls)+" 回",43,info);
     label(c,x,area.y+area.h-8,w,count&&estimates?"日末未確定　・　履歴を蓄積中":

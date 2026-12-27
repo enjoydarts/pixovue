@@ -131,6 +131,7 @@ struct Data {
   int minuteOfDay = 0, weatherCode = -1;
   bool daylightKnown = false, daylight = false;
   Theme theme = Theme::Auto;
+  bool newsExcerpt = false;
   size_t newsOffset = 0;  // Byte position of the first visible line across rotations.
   std::string marketName = "USD / JPY", marketObserved, marketStatus, headline, summary, publisher, journey,
               traffic, trafficAttribution, trafficWait, sunrise, sunset, moonAge, indoorObserved, journeyObserved,

@@ -37,8 +37,10 @@ struct Indoor {
 struct News {
   Meta meta{};
   struct Item {
-    char id[96]{}, title[193]{}, summary[2049]{}, publisher[97]{};
+    char id[96]{}, publisher[97]{};
+    std::string title, summary;
     int64_t publishedAt = 0, ingestedAt = 0;
+    bool excerpt = false;
   };
   Item items[10]{};
   size_t itemCount = 0;
@@ -212,6 +214,21 @@ inline bool decodeIndoor(JsonObjectConst root, int64_t now, Indoor& out) {
   out = candidate; return true;
 }
 
+// Preserve complete UTF-8 text, rejecting values outside the wire contract.
+inline bool newsText(JsonVariantConst v, std::string& out, size_t maxScalars) {
+  if (!v.is<const char*>()) return false;
+  const JsonString value = v.as<JsonString>();
+  const char* text = value.c_str();
+  const size_t bytes = value.size();
+  if (!text || !bytes || bytes > maxScalars*4 || !utf8(text, bytes)) return false;
+  size_t scalars = 0;
+  for (size_t i = 0; i < bytes; ++i)
+    if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80) ++scalars;
+  if (scalars > maxScalars) return false;
+  out.assign(text, bytes);
+  return true;
+}
+
 inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
   std::unique_ptr<News> candidate(new (std::nothrow) News{});
   if (!candidate) return false;
@@ -229,9 +246,12 @@ inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
     const char* published = item["publishedAt"] | static_cast<const char*>(nullptr);
     const JsonVariantConst ingestedValue = itemObject["ingestedAt"];
     if (!copyText(item["id"], selected.id, sizeof(selected.id)) ||
-        !copyText(item["title"], selected.title, sizeof(selected.title)) ||
-        !copyText(item["summary"], selected.summary, sizeof(selected.summary)) ||
+        !newsText(item["title"], selected.title, 192) ||
+        !newsText(item["summary"], selected.summary, 4096) ||
         !copyText(item["publisher"], selected.publisher, sizeof(selected.publisher))) continue;
+    const auto excerpt = itemObject["excerpt"];
+    if (!excerpt.isUnbound() && !excerpt.is<bool>()) continue;
+    selected.excerpt = excerpt | false;
     if (publishedPresent && (!published || !isoEpoch(published, selected.publishedAt))) continue;
     if (!ingestedValue.isUnbound()) {
       const char* ingested = item["ingestedAt"] | static_cast<const char*>(nullptr);
@@ -243,10 +263,10 @@ inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
     if (selected.ingestedAt > now || now - selected.ingestedAt > 86400) continue;
     bool duplicate = false;
     for (size_t i = 0; i < candidate->itemCount; ++i) if (!std::strcmp(candidate->items[i].id, selected.id)) duplicate = true;
-    if (!duplicate) candidate->items[candidate->itemCount++] = selected;
+    if (!duplicate) candidate->items[candidate->itemCount++] = std::move(selected);
   }
   if (!candidate->itemCount) return false;
-  out = *candidate; return true;
+  out = std::move(*candidate); return true;
 }
 
 inline bool decodeJourney(JsonObjectConst root, int64_t now, Journey& out) {
