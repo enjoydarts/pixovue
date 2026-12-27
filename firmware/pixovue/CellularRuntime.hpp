@@ -26,6 +26,8 @@ struct Diagnostics {
   Usb::Result result{};
   uint64_t bytes=0;
   uint32_t duration=0, elapsed=0, drops=0, testAt=0;
+  uint32_t gnssPolls=0, gnssCme516=0, gnssRejects=0, gnssHdopHundredths=0;
+  unsigned gnssSatellites=0;
   uint32_t diagId=0,diagMs=0;
   Usb::Operation diagOp{};
   Usb::Result diagResult{};
@@ -42,6 +44,13 @@ struct Transition {
 
 inline constexpr bool reviewedProfile() {
 #if PIXOVUE_EC21J_DIAL_APPROVED && PIXOVUE_EC21J_PROFILE_FINGERPRINT
+  return true;
+#else
+  return false;
+#endif
+}
+inline constexpr bool manualTrial() {
+#if PIXOVUE_EC21J_TEST_ONLY
   return true;
 #else
   return false;
@@ -294,6 +303,9 @@ class Runtime {
       stopped_=true;manual_=false;
     } else if (act==Action::Resume) stopped_=false;
     else if (act==Action::Test && !manual_ && !m.pppStarted && !needStart_ && reviewedProfile() &&
+             (!manualTrial() || (options_.config.mode==LinkMode::WifiOnly && !options_.config.roamingAllowed &&
+                                 options_.config.preset==ApnPreset::ExciteFit && online() && !m.dials &&
+                                 installed_.link.route==Route::Wifi && !switching)) &&
              options_.config.configured() && !options_.config.ltePaused && !stopped_ &&
              input_.usage!=UsageTier::Stopped && options_.targets[0].host[0]) {
       manual_=true;status_.test=TestStage::Pending;status_.testAt=now;
@@ -361,7 +373,8 @@ class Runtime {
       credentials.usernameSet=auth.usernameSet;credentials.passwordSet=auth.passwordSet;
       // Preserve method-only PAP/CHAP even when the provider specifies neither string.
       credentials.auth=auth.method==AuthMethod::Pap?Usb::Auth::Pap:Usb::Auth::Chap;
-      credentials.allowDial=reviewedProfile() && !pause_ && !stopped_ && !options_.config.ltePaused;
+      credentials.allowDial=reviewedProfile() && (!manualTrial() || (manual_ && !m.dials)) &&
+                            !pause_ && !stopped_ && !options_.config.ltePaused;
       credentials.allowRoaming=options_.config.roamingAllowed;
       submit(Op::Start,usb_.requestStart(++requestId_,credentials));
       wipe(&credentials,sizeof(credentials));wipe(&auth,sizeof(auth));
@@ -385,11 +398,18 @@ class Runtime {
     auto* sta=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip{};
     if (!sta || WiFi.status()!=WL_CONNECTED || esp_netif_get_ip_info(sta,&ip)!=ESP_OK) ip={};
+    // A trial never moves ordinary traffic to PPP, even if Wi-Fi fails mid-probe.
+    if (manualTrial() && manual_ && (!ip.ip.addr || ip.ip.addr!=lastWifiIp_ || !online() ||
+        options_.config.mode!=LinkMode::WifiOnly || options_.config.roamingAllowed || configuring_)) {
+      manual_=false;stopped_=true;
+      status_.test=TestStage::Failed;
+      status_.testReason=(!ip.ip.addr || ip.ip.addr!=lastWifiIp_)?Reason::WifiLost:Reason::SettingsRequired;
+    }
     if (ip.ip.addr!=lastWifiIp_) {lastWifiIp_=ip.ip.addr;++input_.wifiSession;}
     input_.wifiHasIp=lastWifiIp_!=0;
     input_.manualWifi=manualWifi.load();
     input_.wifiConfigured=options_.hasWifi;
-    input_.mode=options_.config.mode;
+    input_.mode=manualTrial()?LinkMode::WifiOnly:options_.config.mode;
     input_.lteConfigured=reviewedProfile() && options_.config.configured() && options_.targets[0].host[0];
     input_.configurationGeneration=options_.lteRevision;
     const bool diagnostic=diagnostic_!=Action::None || outstanding_==Usb::Operation::Enumerate ||
@@ -431,6 +451,9 @@ class Runtime {
     if (!needStop_ && !modem.pppStarted) configuring_=false;
     status_.link=next;status_.paused=stopped_||options_.config.ltePaused;
     status_.fix=gnss_.fix;status_.state=gnss_.state;status_.elapsed=gnss_.elapsed(now)/1000;
+    status_.gnssPolls=gnss_.locationPolls();status_.gnssCme516=gnss_.cme516Count();
+    status_.gnssRejects=gnss_.parserRejects();status_.gnssSatellites=gnss_.attemptSatellites();
+    status_.gnssHdopHundredths=gnss_.attemptHdopHundredths();
     status_.drops=dropped_.load()+modem.txQueueDrops;
     Transition row{now,epoch.load(),modem.generation,status_.duration,status_.drops,
       uxTaskGetStackHighWaterMark(nullptr),heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -474,7 +497,7 @@ class Runtime {
   // Never touch the USB controller or issue a cellular request on this path.
   bool fallbackWifi() {
     portENTER_CRITICAL(&mux_);
-    const bool allowed=!reviewedProfile() || desired_.config.mode!=LinkMode::LteOnly;
+    const bool allowed=manualTrial() || !reviewedProfile() || desired_.config.mode!=LinkMode::LteOnly;
     portEXIT_CRITICAL(&mux_);
     auto* sta=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip{};

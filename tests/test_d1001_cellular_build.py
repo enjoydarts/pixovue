@@ -39,3 +39,15 @@ class ProfileTests(unittest.TestCase):
             os.environ["PIXOVUE_CELLULAR"] = invalid
             with self.assertRaises(RuntimeError):
                 cellular_profile()
+
+    @patch.dict(os.environ, {"PIXOVUE_CELLULAR": "1", "PIXOVUE_EC21J_TEST_ONLY": "1"}, clear=True)
+    def test_manual_trial_requires_a_reviewed_profile(self):
+        with self.assertRaises(RuntimeError):
+            cellular_profile()
+        os.environ.update(PIXOVUE_EC21J_DIAL_APPROVED="1", PIXOVUE_EC21J_PROFILE_FINGERPRINT="b" * 16)
+        self.assertEqual(cellular_profile(), (True, "1", "b" * 16))
+        with self.assertRaises(RuntimeError):
+            cellular_profile(fixture=True)
+        os.environ["PIXOVUE_EC21J_TEST_ONLY"] = "true"
+        with self.assertRaises(RuntimeError):
+            cellular_profile()

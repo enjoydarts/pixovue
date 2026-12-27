@@ -709,6 +709,9 @@ struct State {
 
   Result start(const Usb::Credentials& credentials) {
     if (!credentials.allowDial) return Result::NotApproved;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (live.dials != 0 || credentials.allowRoaming) return Result::NotApproved;
+#endif
 #if !PIXOVUE_EC21J_DIAL_APPROVED
     return Result::NotApproved;
 #endif

@@ -194,8 +194,8 @@ void fallbackWifi() {
   assert(io.runtime.fallbackWifi() && wifiOnly());
   assert(requests(Op::Start)==0);
   io.config(cellularConfig(LinkMode::LteOnly));
-  assert(io.runtime.fallbackWifi() == !reviewedProfile());
-  assert(wifiOnly() == !reviewedProfile());
+  assert(io.runtime.fallbackWifi() == (manualTrial() || !reviewedProfile()));
+  assert(wifiOnly() == (manualTrial() || !reviewedProfile()));
 }
 
 void lteColdClock() {
@@ -247,6 +247,41 @@ void manualTestOnWifi() {
   io.tick(3);
   assert(io.runtime.view().test == TestStage::Passed && socketActive && !switching);
   assert(requests(Op::Stop) == 1 && wifiOnly() && binding().epoch == original);
+}
+
+void trialNeverAutomaticallyDialsSavedMode() {
+  for (const auto mode : {LinkMode::Automatic, LinkMode::LteOnly}) {
+    Harness io;
+    io.config(cellularConfig(mode), true);
+    io.tick(0);
+    io.tick(60000);
+    assert(requests(Op::Start) == 0);
+    assert(binding().link.route == Route::None);
+  }
+}
+
+void trialRejectsTestWithoutReadyWifi() {
+  Harness io;
+  io.config(cellularConfig(LinkMode::WifiOnly), true);
+  io.tick(0);
+  assert(binding().link.route == Route::None);
+  assert(io.runtime.request(Action::Test));
+  io.tick(1);
+  assert(io.runtime.view().test == TestStage::Failed);
+  assert(requests(Op::Start) == 0);
+}
+
+void trialRejectsTestAfterPriorDial() {
+  Harness io;
+  io.config(cellularConfig(LinkMode::WifiOnly), true);
+  setWifi(0x0100100a);
+  io.tick(0);
+  assert(binding().link.route == Route::Wifi);
+  fake.modem.dials = 1;
+  assert(io.runtime.request(Action::Test));
+  io.tick(1);
+  assert(io.runtime.view().test == TestStage::Failed);
+  assert(requests(Op::Start) == 0);
 }
 
 void manualFailureIsRetained() {
@@ -425,7 +460,7 @@ void switchExcludesTransfers() {
   assert(fake.pending && fake.pending->op == Op::Stop);
 }
 
-enum class Approval { Either, Unapproved, Approved };
+enum class Approval { Either, Unapproved, Approved, TestOnly };
 struct Case { const char* name; void (*run)(); Approval approval; };
 constexpr Case cases[] = {
   {"wifi-clock", wifiClock, Approval::Either},
@@ -437,6 +472,10 @@ constexpr Case cases[] = {
   {"diagnostic-with-active-ppp", diagnosticWithActivePpp, Approval::Approved},
   {"manual-test-and-pause", manualTestAndPause, Approval::Approved},
   {"manual-on-wifi", manualTestOnWifi, Approval::Approved},
+  {"trial-manual-on-wifi", manualTestOnWifi, Approval::TestOnly},
+  {"trial-no-automatic-dial", trialNeverAutomaticallyDialsSavedMode, Approval::TestOnly},
+  {"trial-requires-ready-wifi", trialRejectsTestWithoutReadyWifi, Approval::TestOnly},
+  {"trial-refuses-prior-dial", trialRejectsTestAfterPriorDial, Approval::TestOnly},
   {"lte-cold-clock", lteColdClock, Approval::Approved},
   {"manual-failure-retained", manualFailureIsRetained, Approval::Approved},
   {"pause-while-dial-queued", pauseWhileDialQueued, Approval::Approved},
@@ -447,8 +486,12 @@ constexpr Case cases[] = {
 };
 
 bool enabled(const Case& test) {
+#if PIXOVUE_EC21J_TEST_ONLY
+  return test.approval == Approval::Either || test.approval == Approval::TestOnly;
+#else
   return test.approval == Approval::Either ||
       test.approval == (reviewedProfile() ? Approval::Approved : Approval::Unapproved);
+#endif
 }
 
 }  // namespace

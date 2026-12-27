@@ -205,6 +205,35 @@ void capabilityErrors() {
   assert(laterFailure.state == State::NoFix && !laterFailure.active());
 }
 
+void attemptDiagnostics() {
+  Session session;
+  session.start(0);
+  assert(session.locationPolls()==0 && session.cme516Count()==0 && session.parserRejects()==0);
+  complete(session, 0, Command::Capabilities, 1, true, 0, "+QGPS: (1-4)");
+  complete(session, 0, Command::State, 2, true, 0, "+QGPS: 1");
+  constexpr std::string_view malformed = "+QGPSLOC: 120000,0,0,1,0,3,0,0,0,290224,00";
+  complete(session, 0, Command::Location, 3, true, 0, malformed);
+  assert(session.locationPolls()==1 && session.parserRejects()==1);
+  complete(session, Session::interval, Command::Location, 4, false, 516);
+  assert(session.locationPolls()==2 && session.cme516Count()==1 && session.parserRejects()==1);
+  complete(session, 2 * Session::interval, Command::Location, 5, true, 0, fixLine);
+  assert(session.state==State::Fixed);
+  assert(session.locationPolls()==3 && session.cme516Count()==1 && session.parserRejects()==1);
+  assert(session.attemptSatellites()==8 && session.attemptHdopHundredths()==80);
+
+  session.start(3 * Session::interval);
+  assert(session.locationPolls()==0 && session.cme516Count()==0 && session.parserRejects()==0);
+  assert(session.attemptSatellites()==0 && session.attemptHdopHundredths()==0);
+  complete(session, 3 * Session::interval, Command::Capabilities, 6, true, 0, "+QGPS: (1-4)");
+  complete(session, 3 * Session::interval, Command::State, 7, true, 0, "+QGPS: 1");
+  complete(session, 3 * Session::interval, Command::Location, 8, true, 0, fixLine);
+  assert(session.state==State::Locating && session.parserRejects()==1);
+  assert(session.attemptSatellites()==0 && session.attemptHdopHundredths()==0);
+  session.clear(3 * Session::interval + 1);
+  assert(session.locationPolls()==0 && session.cme516Count()==0 && session.parserRejects()==0);
+  assert(session.attemptSatellites()==0 && session.attemptHdopHundredths()==0);
+}
+
 } // namespace
 
 int main() {
@@ -214,4 +243,5 @@ int main() {
   cancellationAndBackoff();
   timeoutDoesNotStopPpp();
   capabilityErrors();
+  attemptDiagnostics();
 }

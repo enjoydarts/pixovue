@@ -115,16 +115,25 @@ class Session {
   static constexpr uint32_t interval=5000, timeout=180000;
   LocalFix fix{};
   State state=State::Idle;
+  uint32_t locationPolls() const { return locationPolls_; }
+  uint32_t cme516Count() const { return cme516Count_; }
+  uint32_t parserRejects() const { return parserRejects_; }
+  unsigned attemptSatellites() const { return attemptSatellites_; }
+  uint32_t attemptHdopHundredths() const { return attemptHdopHundredths_; }
   bool active() const { return step_!=Command::None; }
   bool owned() const { return owned_; }
   uint32_t elapsed(uint32_t now) const { return active()?now-start_:duration_; }
   bool due(uint32_t now) const { return !active() && (!scheduled_ || int32_t(now-next_)>=0); }
   void start(uint32_t now) {
     if (active()) return;
-    endTries_=0; start_=next_=now; state=State::Locating; step_=Command::Capabilities; stopping_=false;
+    endTries_=0; locationPolls_=cme516Count_=parserRejects_=0;
+    attemptSatellites_=attemptHdopHundredths_=0;
+    start_=next_=now; state=State::Locating; step_=Command::Capabilities; stopping_=false;
   }
   void clear(uint32_t now) {
     fix={}; scheduled_=false; misses_=0; state=State::Idle;
+    locationPolls_=cme516Count_=parserRejects_=0;
+    attemptSatellites_=attemptHdopHundredths_=0;
     stopping_=true;
     if (!inflight_) finish(now);
   }
@@ -141,7 +150,10 @@ class Session {
     if (int32_t(now-next_)<0) return Command::None;
     return step_;
   }
-  void sent(uint32_t id) { id_=id; inflight_=true; }
+  void sent(uint32_t id) {
+    id_=id; inflight_=true;
+    if (step_==Command::Location) ++locationPolls_;
+  }
   void complete(uint32_t now,uint32_t id,bool ok,int cme,std::string_view response,int64_t utc) {
     if (!inflight_ || id!=id_) return;
     inflight_=false;
@@ -159,6 +171,7 @@ class Session {
       state=(step_==Command::Capabilities && cme==4) ? State::Unsupported : State::NoFix;
       finish(now); return;
     }
+    if (step_==Command::Location && !ok && cme==516) ++cme516Count_;
     next_=now;
     switch (step_) {
       case Command::Capabilities:
@@ -176,8 +189,14 @@ class Session {
       case Command::Location: {
         LocalFix candidate{};
         if (ok && parse(response,utc,now,candidate) && candidate.utc>fix.utc) {
-          fix=candidate; state=State::Fixed; finish(now);
-        } else next_=now+interval;
+          fix=candidate; state=State::Fixed;
+          attemptSatellites_=candidate.satellites;
+          attemptHdopHundredths_=static_cast<uint32_t>(candidate.hdop*100.0+0.5);
+          finish(now);
+        } else {
+          if (ok) ++parserRejects_;
+          next_=now+interval;
+        }
         break;
       }
       default: break;
@@ -193,7 +212,8 @@ class Session {
     next_=now+(kGnssIntervalSeconds*1000u<<misses_);
   }
   uint32_t start_=0,next_=0,id_=0,duration_=0;
-  unsigned misses_=0,endTries_=0;
+  uint32_t locationPolls_=0,cme516Count_=0,parserRejects_=0,attemptHdopHundredths_=0;
+  unsigned misses_=0,endTries_=0,attemptSatellites_=0;
   Command step_=Command::None;
   bool owned_=false,inflight_=false,stopping_=false,scheduled_=false;
 };
