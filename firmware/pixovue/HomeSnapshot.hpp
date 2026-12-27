@@ -116,6 +116,7 @@ inline void mergeIndoorHistory(ambient::Indoor& cache, const ambient::Indoor& in
 
 inline void populateIndoor(Data& d, const ambient::Indoor& indoor, int64_t now,
                            int64_t locationAt, bool sameSite, bool authorized, bool requested=true) {
+  d.nowEpoch = now;
   const auto& m = indoor.meta;
   if (!m.available || m.observedAt <= 0 || now < m.observedAt || now-m.observedAt > 3600) return;
   d.indoorStale = m.stale || now > m.expiresAt || now-m.observedAt >= 900;
@@ -131,6 +132,7 @@ inline void populateIndoor(Data& d, const ambient::Indoor& indoor, int64_t now,
       d.indoorOutdoorDelta = d.indoorTemperature - d.temperature;
   }
   d.indoorSeries.fill(NAN);
+  d.indoorTimes.fill(0);
   d.indoorSeriesCount = 0;
   // Match the UTC quarter-hours used by the provider and mergeIndoorHistory.
   // A rolling boundary could collapse two adjacent samples into a single dot.
@@ -143,12 +145,13 @@ inline void populateIndoor(Data& d, const ambient::Indoor& indoor, int64_t now,
     if (point.at < latest[bucket]) continue;
     latest[bucket] = point.at;
     d.indoorSeries[bucket] = point.temperatureC;
+    d.indoorTimes[bucket] = point.at;
     d.indoorSeriesCount = d.indoorSeries.size();
   }
   // The current reading is an observation even when the provider has no history.
   if (indoor.temperatureValid && m.observedAt >= start && m.observedAt <= now) {
     const auto bucket = std::min(d.indoorSeries.size()-1,static_cast<size_t>((m.observedAt-start)/900));
-    if (m.observedAt >= latest[bucket]) d.indoorSeries[bucket] = indoor.temperatureC;
+    if (m.observedAt >= latest[bucket]) { d.indoorSeries[bucket] = indoor.temperatureC; d.indoorTimes[bucket] = m.observedAt; }
     d.indoorSeriesCount = d.indoorSeries.size();
   }
 }

@@ -10,7 +10,8 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   std::vector<std::string> textRuns;
   bool clockCaptured=false,clockOnly=false;
   int latestBaseline=0;
-  unsigned circles=0,indoorDashes=0;
+  unsigned circles=0,indoorDashes=0,indoorSolid=0;
+  std::vector<int> timePoints;
   int width()const override{return 800;}
   int height()const override{return 1280;}
   void fill(Color)override{}
@@ -18,17 +19,23 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
   void line(Point a,Point b,Color,int thickness)override{
-    if(a.y>=689&&a.y<=985&&a.x>=114&&b.x>a.x&&b.x-a.x<16&&thickness==2)++indoorDashes;
+    if(a.y>=848&&a.y<=1083&&a.x>=116&&b.x>a.x){
+      if(thickness==2)++indoorDashes;
+      if(thickness==4)++indoorSolid;
+    }
     assert(inBounds(a)&&inBounds(b));
   }
   void circle(Point p,int r,Color)override{
+    if(p.y>=848&&p.y<=1083&&r==4)timePoints.push_back(p.x);
     assert(inBounds({p.x-r,p.y-r})&&inBounds({p.x+r,p.y+r}));++circles;
   }
   void text(int x,int y,int px,std::string_view value,Color,bool right=false,bool center=false)override{
     assert(inBounds({x,y}));
     latestBaseline=std::max(latestBaseline,y);
     const auto font=px>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
-    const auto metric=aa::SmoothFont::measureScaled(value,px,font);
+    auto metric=aa::SmoothFont::measureScaled(value,px,font);
+    if(!metric.complete&&font==aa::SmoothFont::kClockSize)
+      metric=aa::SmoothFont::measureScaled(value,px,aa::SmoothFont::kUiSize);
     if(!metric.complete)return;
     const int left=right?x-metric.advance:center?x-metric.advance/2:x;
     assert(left>=0&&left+metric.advance<=width());
@@ -84,8 +91,18 @@ int main() {
     room.indoorSeriesCount=24;
     for(int i=3;i<24;i+=4)room.indoorSeries[i]=20.f+i*.1f;
     BoundsCanvas hourly;
-    assert(portrait::classic(hourly,SceneId::Indoor,room)&&hourly.indoorDashes==40);
-    assert(hourly.contains("破線は未観測区間"));
+    assert(portrait::classic(hourly,SceneId::Indoor,room)&&hourly.indoorDashes==20&&hourly.indoorSolid==0);
+    assert(hourly.contains("破線は観測間隔が長い区間"));
+    room.indoorSeries.fill(NAN);
+    for(int i=0;i<4;++i)room.indoorSeries[i]=18.f+i;
+    room.indoorTimes[0]=room.nowEpoch-6*3600;
+    room.indoorTimes[1]=room.nowEpoch-6*3600+900;
+    room.indoorTimes[2]=room.nowEpoch-6*3600+2700;
+    room.indoorTimes[3]=room.nowEpoch;
+    BoundsCanvas gaps;
+    assert(portrait::classic(gaps,SceneId::Indoor,room));
+    assert(gaps.indoorSolid==1&&gaps.indoorDashes==4&&gaps.contains("欠測あり"));
+    assert((gaps.timePoints==std::vector<int>{116,142,195,752}));
     room.indoorSeries.fill(NAN);
     room.indoorSeries[23]=22.4f;
     BoundsCanvas collecting;
@@ -95,7 +112,7 @@ int main() {
   const auto field=middle(portrait::primaryTap);
   assert(portrait::homeRegionAt(SceneId::Earth,field.x,field.y)==0);
   assert(portrait::homeRegionAt(SceneId::Clock,field.x,field.y)==-1);
-  for(const auto scene:{SceneId::OutdoorConditions,SceneId::Transit,SceneId::Earth,SceneId::CostOfLiving,
+  for(const auto scene:{SceneId::OutdoorConditions,SceneId::Earth,SceneId::CostOfLiving,
       SceneId::AirQuality,SceneId::FuelPrices,SceneId::InternetHealth}){
     const int n=home::detailColumns(scene);
     for(int i=0;i<n;++i){
@@ -124,6 +141,22 @@ int main() {
     const auto second=portrait::earthRow(1);
     assert(!portrait::touchEarth(earth,ui,second.x,second.y+second.h));
     assert(portrait::touchEarth(earth,ui,second.x,second.y)&&ui.selected==1);
+  }
+  {
+    dailydata::Railway lines{};
+    lines.nationwideCount=2;
+    std::string full;
+    for(int i=0;i<32;++i)full+="線";
+    for(int i=0;i<2;++i){
+      auto& item=lines.nationwide[i];
+      std::strcpy(item.routeName,full.c_str());
+      item.kind=dailydata::RailKind::Suspended;
+    }
+    BoundsCanvas c;
+    portrait::railway(c,lines,{},data.nowEpoch,true,false);
+    std::string drawn;
+    for(const auto& run:c.textRuns)if(run.find("線")==0)drawn+=run;
+    assert(drawn==full+full&&c.contains("運転見合わせ"));
   }
   {
     dailydata::Railway rail;
@@ -210,20 +243,35 @@ int main() {
     }
   }
   assert(portrait::spaceRows.y+portrait::spaceRows.h+12<=portrait::spaceAux.y);
-  assert(portrait::spaceAux.y+portrait::spaceAux.h+12<=portrait::spaceHistory.y);
+  assert(portrait::spaceAux.x+portrait::spaceAux.w+12<=portrait::spaceHistory.x);
   assert(portrait::detailsTabs.y+portrait::detailsTabs.h+14<=portrait::footerRule);
   assert(portrait::pageBack.y+portrait::pageBack.h+14<=portrait::detailsTabs.y);
   assert(portrait::railRow(4).y+portrait::railRow(4).h+12<=portrait::pageBack.y);
   assert(portrait::infraServiceCard(11).y+portrait::infraServiceCard(11).h+12<=portrait::pageNext.y);
+  assert(portrait::homeRegionAt(SceneId::Transit,100,300)==0);
+  assert(portrait::homeRegionAt(SceneId::Transit,100,670)==-1);
+  using Target=spacehome::DetailTarget;
+  const Target aux[]={Target::Wind,Target::Magnetic,Target::Radiation};
   for(int i=0;i<3;++i){
-    const auto tile=portrait::tile(i,3,portrait::spaceAux.y,portrait::spaceAux.h);
-    const auto pt=middle(tile);
-    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,pt.x,pt.y)!=spacehome::DetailTarget::None);
-    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,tile.x+tile.w,pt.y)==spacehome::DetailTarget::None);
+    const auto& a=portrait::spaceAux;
+    const auto pt=middle(controls::Rect{a.x+i*a.w/3,a.y,a.w/3,a.h});
+    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,pt.x,pt.y)==aux[i]);
+    const auto rail=portrait::railNext(i);
+    assert(portrait::homeRegionAt(SceneId::Transit,rail.x,rail.y)==i+1);
+    assert(portrait::homeRegionAt(SceneId::Transit,rail.x+rail.w,rail.y)==-1);
+    const auto cost=middle(portrait::costMetric(i));
+    const auto target=portrait::serviceTap(SceneId::Cost,{},cost.x,cost.y,nullptr,0);
+    assert(target.page==(i?v2::Page::CostEvaluation:v2::Page::CostProviders));
   }
-  constexpr int rowHeight=portrait::spaceRows.h/5;
-  const auto kp=middle(controls::Rect{portrait::spaceRows.x,portrait::spaceRows.y+rowHeight,portrait::spaceRows.w,rowHeight});
-  assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,kp.x,kp.y)==spacehome::DetailTarget::Geomagnetic);
+  for(int selected=0;selected<5;++selected){
+    const auto family=static_cast<spacehome::Family>(selected);
+    assert(portrait::spaceDetailAt(family,true,true,400,570)==spacehome::detailTarget(family));
+    for(int row=0;row<4;++row){
+      const auto expected=static_cast<spacehome::Family>(row+(row>=selected));
+      const int y=portrait::spaceRows.y+row*portrait::spaceRows.h/4;
+      assert(portrait::spaceDetailAt(family,true,true,55,y)==spacehome::detailTarget(expected));
+    }
+  }
   const auto history=middle(portrait::spaceHistory);
   assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,history.x,history.y)==spacehome::DetailTarget::AlertsHistory);
 

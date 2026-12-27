@@ -114,6 +114,19 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
   }else if(name=="settings-ota-install")c.action(portrait_settings::kOtaStop,"cancel");
   else if(name=="settings-1")c.action(display_orientation_controls::entryRect(true),"orientation");
   else if(name=="space-weather-interrupt")c.action(spacealert::render::portraitClose,"close");
+  else if(name=="transit"){
+    trace(portrait::railPrimary,"selected-line");
+    for(int i=0;i<3;++i)trace(portrait::railNext(i),"other-line");
+  }else if(name=="cost"||name=="cost-collecting"||name=="cost-observed"){
+    trace(portrait::costPrimary,"cost-history");
+    for(int i=0;i<3;++i)trace(portrait::costMetric(i),i?"evaluation":"providers");
+  }else if(name=="space-weather"){
+    trace(portrait::spacePrimary,"primary");
+    const auto rows=portrait::spaceRows,aux=portrait::spaceAux;
+    for(int i=0;i<4;++i)c.action({rows.x,rows.y+i*rows.h/4,rows.w,rows.h/4},"indicator");
+    for(int i=0;i<3;++i)c.action({aux.x+i*aux.w/3,aux.y,aux.w/3,aux.h},"auxiliary");
+    trace(portrait::spaceHistory,"bulletin-history");
+  }
   else if(name=="news-long")trace(news_layout::pageButton(true,true),"next");
   else if(name=="news-long-last")trace(news_layout::pageButton(true,false),"previous");
   else if(name=="clock-banner"||name=="weather-banner-long"||name=="forecast-banner-disconnected")c.action({0,disaster_render::bannerTop(true),800,1280-disaster_render::bannerTop(true)},"alert");
