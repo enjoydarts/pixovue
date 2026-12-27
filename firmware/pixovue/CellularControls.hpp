@@ -67,6 +67,8 @@ void printStatus(Runtime& runtime, Port& port) {
 #if PIXOVUE_EC21J_TEST_ONLY
   port.printf(" switch_phase=%u switch_api=%lu switch_ntp=%lu",unsigned(view.switchPhase),
     static_cast<unsigned long>(runtime.switchApi()),static_cast<unsigned long>(runtime.switchNtp()));
+  port.printf(" switch_wait_ms=%lu switch_owners=%u",
+    static_cast<unsigned long>(view.switchDrainMs),unsigned(view.switchBlockers));
   port.printf(" gsv_state=%u nmea_valid=%lu gsv_valid=%lu gsv_view_peak=%u gsv_snr_peak=%u",
     unsigned(modem.gsvState),static_cast<unsigned long>(modem.nmeaValid),
     static_cast<unsigned long>(modem.gsvValid),unsigned(modem.gsvViewPeak),unsigned(modem.gsvSnrPeak));

@@ -291,6 +291,8 @@ inline std::string_view operatorName(std::string_view reply) {
   if (name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,-_&+") !=
       std::string_view::npos) return {};
   if (asciiEqualIgnoreCase(name, "NTT DOCOMO") || asciiEqualIgnoreCase(name, "NTT DOCOMO, INC.") ||
+      asciiEqualIgnoreCase(name, "JP DOCOMO") || asciiEqualIgnoreCase(name, "DOCOMO JP") ||
+      asciiEqualIgnoreCase(name, "NTTDOCOMO") || asciiEqualIgnoreCase(name, "NTT DOCOMO, INC") ||
       asciiEqualIgnoreCase(name, "DOCOMO")) return "docomo";
   if (asciiEqualIgnoreCase(name, "RAKUTEN MOBILE") || asciiEqualIgnoreCase(name, "RAKUTEN")) return "Rakuten";
   if (asciiEqualIgnoreCase(name, "SOFTBANK CORP.") || asciiEqualIgnoreCase(name, "SOFTBANK")) return "SoftBank";

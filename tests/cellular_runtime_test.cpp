@@ -318,6 +318,53 @@ void lteStopReleasesHandoverHold() {
   assert(fake.pending && fake.pending->op==Op::Stop);
 }
 
+void handoverWaitsForRouteDrainBeforeUsbDeadline() {
+  {
+    Harness io;
+    armHandover(io);
+    io.transfers=1;
+    socketActive=true;
+    setWifi(0);
+    io.tick(20002);
+    io.tick(25002);
+    io.tick(40002);
+    io.tick(45002);
+    const auto blocked=io.runtime.view();
+    assert(io.runtime.holdWifi() && blocked.test==TestStage::Pending);
+    assert(requests(Op::Start)==0 && !fake.pending);
+
+    io.transfers=0;
+    socketActive=false;
+    io.tick(45003);
+    assert(fake.pending && fake.pending->op==Op::Start && fake.pending->allowDial);
+    const uint32_t dispatchAt=45003;
+    io.tick(dispatchAt+19999);
+    assert(fake.pending && fake.pending->op==Op::Start);
+    assert(io.runtime.view().test==TestStage::Pending && io.runtime.holdWifi());
+    fake.modem.generation=1;
+    fake.modem.dials=1;
+    fake.modem.pppStarted=fake.modem.pppOnline=fake.modem.powered=fake.modem.atReady=true;
+    usbComplete(Result::Ok);
+    io.tick(dispatchAt+20000);
+    assert(io.runtime.view().test!=TestStage::Failed);
+    assert(binding().link.route==Route::Lte && binding().link.state==LinkState::Probing);
+  }
+  {
+    Harness io;
+    armHandover(io);
+    io.transfers=1;
+    socketActive=true;
+    setWifi(0);
+    io.tick(20002);
+    io.tick(45002);
+    assert(io.runtime.holdWifi() && requests(Op::Start)==0);
+    io.tick(200001);
+    const auto status=io.runtime.view();
+    assert(!io.runtime.holdWifi() && status.paused && status.test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+}
+
 void unapproved() {
   assert(!reviewedProfile());
   Harness io;
@@ -672,6 +719,7 @@ constexpr Case cases[] = {
   {"trial-handover-rejects-unsafe-gates", handoverRejectsUnsafeGates, Approval::TestOnly},
   {"trial-handover-timeout-and-byte-cap", handoverTimesOutAndStopsAtByteCap, Approval::TestOnly},
   {"trial-handover-stop-releases-hold", lteStopReleasesHandoverHold, Approval::TestOnly},
+  {"trial-handover-waits-for-route-drain", handoverWaitsForRouteDrainBeforeUsbDeadline, Approval::TestOnly},
   {"unapproved", unapproved, Approval::Unapproved},
   {"diagnostic-defers-dial", diagnosticDefersDial, Approval::Approved},
   {"diagnostic-with-active-ppp", diagnosticWithActivePpp, Approval::Approved},

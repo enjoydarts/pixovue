@@ -74,6 +74,8 @@ int main() {
   assert(!inService(registration("+CEREG: 0,2")));
   assert(!inService(registration("+CEREG: 5")));
 
+  assert(operatorName("+COPS: 0,0,\"JP DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"NTTDoCoMo\",7") == "docomo");
   assert(operatorName("+COPS: 0,0,\"NTT DOCOMO\",7") == "docomo");
   assert(operatorName("+COPS: 1,1,\"DoCoMo\"") == "docomo");
   assert(operatorName("+COPS: 4,0,\"SoftBank Corp.\",7") == "SoftBank");

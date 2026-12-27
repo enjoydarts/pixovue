@@ -49,6 +49,7 @@ struct LinkInputs {
   bool automaticLte = true;
   bool probeEnabled = true;
   uint32_t configurationGeneration = 0;
+  bool deferLteStart = false;  // Previous route still owns network resources.
 };
 
 struct LinkActions {
@@ -646,7 +647,7 @@ inline LinkActions LinkPolicy::update(uint32_t now, const LinkInputs& input) {
   const bool waitingForWifi = wifiAllowed && !wasLte &&
       (wifiCandidate || (!wifiRouteFailed_ && (startupGrace || recoveryGrace)));
   if (lteAllowed && !lteRequested_ && !actions.stopLte && !lteBlocked_ && !otaActive_ && !usableWifi &&
-      !waitingForWifi && (!lteRetryScheduled_ || detail::deadlineReached(now, snapshot_.nextLteAttempt))) {
+      !input.deferLteStart && !waitingForWifi && (!lteRetryScheduled_ || detail::deadlineReached(now, snapshot_.nextLteAttempt))) {
     if (++lteSession_ == 0) ++lteSession_;
     lteRequested_ = true;
     lteStage_ = LteStage::Usb;

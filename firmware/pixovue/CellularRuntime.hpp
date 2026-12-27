@@ -33,7 +33,8 @@ struct Diagnostics {
   Usb::Result diagResult{};
   bool paused=false, storageError=false;
 #if PIXOVUE_EC21J_TEST_ONLY
-  uint8_t switchPhase=0;
+  uint8_t switchPhase=0, switchBlockers=0;
+  uint32_t switchDrainMs=0;
 #endif
 };
 struct Transition {
@@ -150,6 +151,7 @@ class Runtime {
     }
     switchRx_=m.receivedBytes;switchTx_=m.sentBytes;
     switchApi_=switchNtp_=0;
+    status_.switchBlockers=0;status_.switchDrainMs=0;
     status_.testAt=now;status_.test=TestStage::Pending;status_.switchPhase=Disconnect;
     status_.testReason=Reason::None;status_.dialResult=Usb::Result::None;
     holdWifi_=true;
@@ -524,6 +526,20 @@ class Runtime {
     input_.manualLte=manual_;
     input_.ltePaused=stopped_ || options_.config.ltePaused || configuring_;
     policy_.setOtaActive(ota_->load() || diagnostic || needStop_);
+    // selectRoute closes admission before it waits for the prior owners.
+    // The modem cannot start during that wait. Do not charge those seconds to
+    // USB enumeration, or turn a slow socket shutdown into a failed dial.
+    const bool draining=switching.load() ||
+        (installed_.link.route==Route::Wifi && !input_.wifiHasIp);
+    const uint8_t owners=(transfers_->load()?1u:0u) | (socketActive.load()?2u:0u) |
+                         (ota_->load()?4u:0u);
+    input_.deferLteStart=draining && owners;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (status_.switchPhase==Disconnect && input_.deferLteStart) {
+      status_.switchBlockers|=owners;
+      status_.switchDrainMs=now-status_.testAt;
+    }
+#endif
     auto actions=policy_.update(now,input_);
     const auto next=policy_.snapshot();
 #if PIXOVUE_EC21J_TEST_ONLY
