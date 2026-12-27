@@ -65,13 +65,22 @@ pyserial の入った Python が必要。Apple Silicon Mac で Homebrew の espt
 | IF 候補 | 用途 | 初回診断での扱い | 実測 class/subclass/protocol・bulk IN/OUT・MPS |
 | --- | --- | --- | --- |
 | 0 | DM | 記述子のみ | 未実施 |
-| 1 | NMEA | 記述子のみ | 未実施 |
+| 1 | NMEA 候補 | 通常は記述子のみ。限定診断版は受信のみ | 未実施 |
 | 2 | AT | 候補一致時に AT・ATI・CGMR を照合 | 未実施 |
 | 3 | Modem | 記述子のみ。発呼承認後に同じモデルと FW を再照合 | 未実施 |
 
 ## 3　個別試験と復旧
 
-v2.15.3 以降の `MODEM STATUS` には直近の測位の照会回数 `gnss_poll`、未測位応答の回数 `gnss_cme516`、有効な新しい位置として採用できなかった応答の回数 `gnss_reject` を表示する。測位成功時のみ `gnss_sat` が使用衛星数、`gnss_hdop100` が HDOP の 100 倍。未測位時の衛星数は不明。
+v2.15.3 以降の `MODEM STATUS` には直近の測位の照会回数 `gnss_poll`、未測位応答の回数 `gnss_cme516`、有効な新しい位置として採用できなかった応答の回数 `gnss_reject` を表示する。測位成功時のみ `gnss_sat` が使用衛星数、`gnss_hdop100` が HDOP の 100 倍。未測位時は測位に使った衛星数と HDOP は不明。
+
+v2.15.4 以降の限定診断版（`PIXOVUE_EC21J_TEST_ONLY=1`）は、承認済みの構成に一致し、端末が自ら単独測位を開始できた場合に限り、USB IF1 の受信を試みる。モデムの NMEA 出力設定は変更しない。`MODEM STATUS` の集計値を使い、座標や受信文は記録しない。
+
+| 項目 | 読み方 |
+| --- | --- |
+| `gsv_state` | 0 未開始、1 受信を開始できた、2 対象外、3 USB 失敗。1 はデータ到着や測位成功を保証しない |
+| `nmea_valid` / `gsv_valid` | チェックサムの合う受信文と、そのうち解析できた GSV 文の数。GSV が 0 の場合は衛星数不明 |
+| `gsv_view_peak` | 1 つの GSV ヘッダーが報告した可視衛星数の最大値。測位に使った数は測位成功時の `gnss_sat` で確認 |
+| `gsv_snr_peak` | 受信した信号強度欄の最大値。0 は有効な正の値を観測できなかった場合も含む |
 
 USB シリアル 115200 bps で、改行付きのコマンドを 1 つずつ送る。受理の `OK CELLULAR QUEUED` と処理成功は別。次の段階へ進む前に `MODEM STATUS` と `LINK LOG` を読む。
 

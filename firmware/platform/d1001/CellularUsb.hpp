@@ -36,6 +36,11 @@ class CellularUsb {
     int32_t usbError = 0;
     uint32_t generation = 0, elapsedMs = 0, dials = 0, txQueueDrops = 0;
     uint64_t receivedBytes = 0, sentBytes = 0, profileFingerprint = 0;
+#if PIXOVUE_EC21J_TEST_ONLY
+    // IF1 is RX-only. No NMEA text or satellite identifiers in a snapshot.
+    uint32_t nmeaValid = 0, gsvValid = 0;
+    uint8_t gsvState = 0, gsvViewPeak = 0, gsvSnrPeak = 0;
+#endif
     int16_t signal = -1, registration = -1;
     cellular_usb::Sim sim = cellular_usb::Sim::Unknown;
     bool powered = false, enumerated = false, atReady = false, profileApproved = false;

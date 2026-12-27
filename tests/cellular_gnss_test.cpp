@@ -1,13 +1,17 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
+#include <string>
 
 #include "../firmware/pixovue/CellularGnss.hpp"
+#include "../firmware/pixovue/CellularGsv.hpp"
 #include "../firmware/pixovue/CellularPolicy.hpp"
 
 using namespace pixovue::cellular;
 using namespace pixovue::cellular::gnss;
+using pixovue::cellular_usb::GsvMonitor;
 
 namespace {
 
@@ -59,6 +63,57 @@ void complete(Session& session, uint32_t now, Command command, uint32_t id,
   session.sent(id);
   assert(session.poll(now) == Command::None);
   session.complete(now, id, ok, cme, response, fixUtc);
+}
+
+std::string nmea(std::string_view body) {
+  uint8_t sum=0;
+  for (unsigned char c:body) sum^=c;
+  char suffix[4]{};
+  std::snprintf(suffix,sizeof suffix,"*%02X",unsigned(sum));
+  return "$"+std::string(body)+suffix+"\r\n";
+}
+
+void stream(GsvMonitor& monitor,std::string_view bytes) {
+  for (unsigned char c:bytes) monitor.feed(c);
+}
+
+void gsvMonitor() {
+  GsvMonitor monitor;
+  const auto gps=nmea("GPGSV,2,1,08,01,40,083,41,02,17,308,35,03,10,150,,04,23,273,48");
+  stream(monitor,std::string_view(gps).substr(0,7));
+  assert(monitor.sentences==0 && monitor.gsv==0);  // Fragmented packet.
+  stream(monitor,std::string_view(gps).substr(7));
+  assert(monitor.sentences==1 && monitor.gsv==1 && monitor.peakView==8 && monitor.peakSnr==48);
+
+  stream(monitor,nmea("GLGSV,1,1,05,65,30,200,,66,20,100,,67,10,150,,68,15,280,,1"));
+  assert(monitor.sentences==2 && monitor.gsv==2 && monitor.peakView==8 && monitor.peakSnr==48);
+  stream(monitor,nmea("GNGSV,1,1,12,01,10,100,14"));
+  stream(monitor,nmea("GAGSV,1,1,03,01,10,100,00"));
+  assert(monitor.sentences==4 && monitor.gsv==4 && monitor.peakView==12 && monitor.peakSnr==48);
+
+  stream(monitor,nmea("GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,"));
+  stream(monitor,nmea("ABXYZ,opaque,fields"));  // Unknown but checksum-valid NMEA type.
+  assert(monitor.sentences==6 && monitor.gsv==4);
+
+  auto badChecksum=nmea("GPGSV,1,1,01,01,10,100,22");
+  badChecksum[badChecksum.find('*')+1]='0';
+  stream(monitor,badChecksum);
+  stream(monitor,nmea("GPGSV,not-a-number,1,01,01,10,100,22"));
+  stream(monitor,nmea("GPGSV,999999999999999999,1,01,01,10,100,22"));
+  stream(monitor,"$\r\n$GPGSV,1,1,01,01,10,100,22\r\n");
+  assert(monitor.sentences==6 && monitor.gsv==4);
+
+  std::string tooLong="$GPGSV,"+std::string(140,'1')+"*00\r\n";
+  stream(monitor,tooLong);
+  stream(monitor,nmea("GPGSV,1,1,01,01,10,100,22"));
+  assert(monitor.sentences==7 && monitor.gsv==5 && monitor.peakSnr==48);
+
+  GsvMonitor missingSnr;
+  stream(missingSnr,nmea("GNGSV,1,1,01,01,10,100,"));
+  assert(missingSnr.sentences==1 && missingSnr.gsv==1 && missingSnr.peakView==1 && missingSnr.peakSnr==0);
+  GsvMonitor emptyView;
+  stream(emptyView,"$GPGSV,1,1,00*79\r\n");
+  assert(emptyView.sentences==1 && emptyView.gsv==1 && emptyView.peakView==0 && emptyView.peakSnr==0);
 }
 
 void staleFixAcrossWrap() {
@@ -244,4 +299,5 @@ int main() {
   timeoutDoesNotStopPpp();
   capabilityErrors();
   attemptDiagnostics();
+  gsvMonitor();
 }

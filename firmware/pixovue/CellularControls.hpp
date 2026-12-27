@@ -61,6 +61,11 @@ void printStatus(Runtime& runtime, Port& port) {
     unsigned(view.state),static_cast<unsigned long>(view.elapsed),
     static_cast<unsigned long>(view.gnssPolls),static_cast<unsigned long>(view.gnssCme516),
     static_cast<unsigned long>(view.gnssRejects));
+#if PIXOVUE_EC21J_TEST_ONLY
+  port.printf(" gsv_state=%u nmea_valid=%lu gsv_valid=%lu gsv_view_peak=%u gsv_snr_peak=%u",
+    unsigned(modem.gsvState),static_cast<unsigned long>(modem.nmeaValid),
+    static_cast<unsigned long>(modem.gsvValid),unsigned(modem.gsvViewPeak),unsigned(modem.gsvSnrPeak));
+#endif
   if (view.state==gnss::State::Fixed)
     port.printf(" gnss_sat=%u gnss_hdop100=%lu",view.gnssSatellites,
       static_cast<unsigned long>(view.gnssHdopHundredths));

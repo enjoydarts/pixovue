@@ -12,6 +12,8 @@ PPP requires `PIXOVUE_EC21J_DIAL_APPROVED=1`, a nonzero `PIXOVUE_EC21J_PROFILE_F
 
 ## Host-side serial diagnostics
 
+In the manual trial build only, a successful standalone GNSS start on the reviewed profile can open IF1 for input (bulk IN 0x82, 512-byte packets). The adapter never sends commands to IF1 or changes NMEA output settings. It keeps reception counters and single-sentence maxima. An empty stream, or valid NMEA with no usable GSV, leaves visibility unknown. A GSV satellite count does not indicate that a position was computed. Other builds do not claim IF1. [Quectel GNSS Application Note](https://forums.quectel.com/uploads/short-url/zjzsqfCXEVzM5utCpHYw5sQ3OVG.pdf#page=7)
+
 The optional Python client requires pyserial and `lsof` on a POSIX host. Use the D1001 console's explicit USB device path. Close other applications using the console, including the watchdog monitor, before running it. The client checks both macOS tty aliases when present and refuses access when it cannot establish exclusivity. It does not invoke reset or program DTR or RTS. USB and operating-system drivers still control their own open and close behavior.
 
 ```sh

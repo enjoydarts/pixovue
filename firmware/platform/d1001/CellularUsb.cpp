@@ -18,6 +18,9 @@
 #include "lwip/priv/tcpip_priv.h"
 #include "netif/ppp/ppp.h"
 #include "usb/usb_host.h"
+#if PIXOVUE_EC21J_TEST_ONLY
+#include "CellularGsv.hpp"
+#endif
 
 extern "C" esp_err_t bsp_pixovue_lte_set_level(uint32_t mask, uint8_t level);
 
@@ -125,6 +128,12 @@ struct State {
   usb_host_client_handle_t client = nullptr;
   usb_device_handle_t device = nullptr;
   Port at{}, modem{};
+#if PIXOVUE_EC21J_TEST_ONLY
+  // Kept separate from AT and PPP. There is deliberately no TX transfer on IF1.
+  Transfer nmea{};
+  cellular_usb::GsvMonitor sky{};
+  bool nmeaClaimed = false, nmeaStopping = false, nmeaFlushed = false;
+#endif
   Reply reply{};
   Port* active = nullptr;
   uint32_t activeCancellation = 0;
@@ -362,6 +371,71 @@ struct State {
     while (void* data = xRingbufferReceive(packets, &length, 0)) vRingbufferReturnItem(packets, data);
   }
 
+#if PIXOVUE_EC21J_TEST_ONLY
+  // Only the USB worker owns the transfer. Wait for the cancellation callback
+  // before freeing its buffer. Do not block the other ports or GNSS polling.
+  bool stopSky() {
+    nmeaStopping = true;
+    if (nmea.state.pending()) {
+      if (!nmeaFlushed) {
+        const auto endpoint = nmea.handle->bEndpointAddress;
+        usb_host_endpoint_halt(device, endpoint);
+        nmeaFlushed = usb_host_endpoint_flush(device, endpoint) == ESP_OK;
+      }
+      return false;
+    }
+    if (nmea.handle) {
+      wipe(nmea.handle->data_buffer, nmea.handle->data_buffer_size);
+      if (usb_host_transfer_free(nmea.handle) != ESP_OK) return false;
+      nmea = {};
+    }
+    if (nmeaClaimed && usb_host_interface_release(client, device, 1) != ESP_OK) return false;
+    nmeaClaimed = nmeaStopping = nmeaFlushed = false;
+    sky = {};
+    return true;
+  }
+
+  void beginSky() {
+    const auto* port = live.descriptor.find(1);
+    if (!live.profileApproved || live.pppStarted || pppStopping || !port ||
+        port->deviceClass != 0xff || port->bulkInputs != 1 ||
+        port->in.packetSize != 512 || port->in.address != 0x82) {
+      live.gsvState = 2;
+      return;
+    }
+    live.gsvState = 3;
+    if (!stopSky() || usb_host_interface_claim(client, device, 1, 0) != ESP_OK) return;
+    nmeaClaimed = true;
+    if (!allocate(nmea, port->in.address) || !submit(nmea, port->in.packetSize)) {
+      stopSky();
+      return;
+    }
+    live.gsvState = 1;
+  }
+
+  void receiveSky() {
+    if (!nmeaClaimed) return;
+    if (nmeaStopping || live.gsvState != 1) {
+      stopSky();
+      return;
+    }
+    if (!nmea.state.ready()) return;
+    auto* packet = nmea.handle;
+    if (packet->status == USB_TRANSFER_STATUS_COMPLETED &&
+        packet->actual_num_bytes >= 0 && packet->actual_num_bytes <= 512) {
+      for (int i = 0; i < packet->actual_num_bytes; ++i) sky.feed(packet->data_buffer[i]);
+      wipe(packet->data_buffer, packet->actual_num_bytes);
+      live.nmeaValid = sky.sentences;
+      live.gsvValid = sky.gsv;
+      live.gsvViewPeak = sky.peakView;
+      live.gsvSnrPeak = sky.peakSnr;
+      if (submit(nmea, 512)) return;
+    }
+    live.gsvState = 3;
+    stopSky();
+  }
+#endif
+
   void closeDevice() {
     if (!device) return;
     if (!haltIssued) {
@@ -370,11 +444,17 @@ struct State {
       discardPackets();
       haltIssued = true;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    const bool skyClosed = stopSky();
+#endif
     if (at.rx.state.pending() || at.tx.state.pending() || modem.rx.state.pending() || modem.tx.state.pending()) {
       flush(at);
       flush(modem);
       return;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (!skyClosed) return;
+#endif
     if (!release(modem) || !release(at)) return;
     if (usb_host_device_close(client, device) != ESP_OK) return;
     device = nullptr;
@@ -503,6 +583,9 @@ struct State {
     if (!device) { openDevice(); return; }
     receive(at);
     receive(modem);
+#if PIXOVUE_EC21J_TEST_ONLY
+    receiveSky();
+#endif
     transmitPackets();
     const bool online = live.pppStarted && !pppStopping && gotIp && !modem.fault;
     if (online != live.pppOnline || millisNow() - countersAt >= 1000) {
@@ -710,7 +793,7 @@ struct State {
   Result start(const Usb::Credentials& credentials) {
     if (!credentials.allowDial) return Result::NotApproved;
 #if PIXOVUE_EC21J_TEST_ONLY
-    if (live.dials != 0 || credentials.allowRoaming) return Result::NotApproved;
+    if (nmeaClaimed || live.dials != 0 || credentials.allowRoaming) return Result::NotApproved;
 #endif
 #if !PIXOVUE_EC21J_DIAL_APPROVED
     return Result::NotApproved;
@@ -782,6 +865,13 @@ struct State {
   Result runAt(Usb::AtCommand action, Usb::Completion& output) {
     auto result = probe();
     if (result != Result::Ok) return result;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (action == Usb::AtCommand::GpsCapabilities) {
+      live.nmeaValid = live.gsvValid = 0;
+      live.gsvState = live.gsvViewPeak = live.gsvSnrPeak = 0;
+    }
+    if (action == Usb::AtCommand::GpsStop) stopSky();
+#endif
     switch (action) {
       case Usb::AtCommand::GpsCapabilities: result = command(at, "AT+QGPS=?", "+QGPS:"); break;
       case Usb::AtCommand::GpsState: result = command(at, "AT+QGPS?", "+QGPS:"); break;
@@ -790,6 +880,9 @@ struct State {
       case Usb::AtCommand::GpsStop: result = command(at, "AT+QGPSEND"); break;
       default: return Result::AtError;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (action == Usb::AtCommand::GpsStart && result == Result::Ok) beginSky();
+#endif
     output.cmeError = static_cast<int16_t>(reply.cmeError);
     if (result == Result::Ok) copy(output.response, reply.body);
     wipe(reply.body, sizeof(reply.body));
