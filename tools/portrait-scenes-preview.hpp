@@ -1,0 +1,237 @@
+#pragma once
+
+#include "PortraitScenes.hpp"
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+
+namespace portrait_preview {
+using namespace pixovue;
+inline std::string read(const std::string& path) {
+  std::ifstream file(path,std::ios::binary);
+  if(!file)throw std::runtime_error("Cannot open portrait fixture "+path);
+  return std::string(std::istreambuf_iterator<char>(file),{});
+}
+inline void check(bool ok,const std::string& path) {
+  if(!ok)throw std::runtime_error("Invalid portrait fixture "+path);
+}
+template<class Value,class Decode>
+void load(const std::string& path,Value& value,Decode decode) {
+  const auto bytes=read(path);
+  check(decode(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),value),path);
+}
+template<class Value,class Decode>
+void readJson(const std::string& path,Value& value,Decode decode,int64_t now) {
+  JsonDocument document;
+  check(!deserializeJson(document,read(path)),path);
+  check(decode(document.as<JsonObjectConst>(),now,value),path);
+}
+inline Data classicData() {
+  auto d=fixtureData();
+  d.location="合成市";
+  d.weatherForecastDays=7;
+  d.forecast[5]={"金","晴れ",12,2,true,1,"2026-12-25",0};
+  d.forecast[6]={"土","雨",11,6,true,61,"2026-12-26",70};
+  for(size_t i=0;i<d.weatherHours.size();++i){
+    const int temp[]={14,15,14,13,12,11,10,9,9,8,8,7};
+    const int rain[]={10,10,20,30,50,65,80,55,30,20,10,10};
+    d.weatherHours[i]={std::to_string(i),float(temp[i]),float(rain[i]),true,i<4?2:63,
+      pixovue::classic::nextHour(d.nowEpoch)+int64_t(i)*3600,true,i<4};
+  }
+  d.indoorOutdoorDelta=8.4;
+  d.journeyDistanceValid=true;
+  d.journeyDistanceKm=32.8;
+  d.journey="合成市";
+  d.journeyObserved="13:40 取得";
+  d.journeyRouteStatus="available";
+  d.costValid=true;
+  d.todayUsd=3.82;
+  d.monthUsd=104.27;
+  d.todayCalls=81;
+  d.monthCalls=2443;
+  d.costObserved="13:40 取得";
+  d.costDate="2026-12-20";
+  d.costMonth="2026-12";
+  d.traffic="合成自動車道 上り　合成ICから合成JCTにかけて、事故による車線規制。";
+  d.trafficOverviewValid=true;
+  d.trafficRestrictionCountValid=true;
+  d.trafficCongestion=3;
+  d.trafficAccident=1;
+  d.trafficRestrictions=2;
+  d.trafficRoads={{"合成自動車道 上り",2,1,1,0,true,true,8,2.4},
+    {"合成環状道路 外回り",1,0,1,0,true,true,5,1.2}};
+  d.trafficArea=d.location;
+  d.trafficLocation=d.weatherLocation;
+  d.trafficObserved="13:41 取得";
+  d.trafficAttribution="試験用の合成交通情報";
+  return d;
+}
+} // namespace portrait_preview
+
+// Included by infra-preview.cpp after syntheticSatellitePng is defined.
+template<class Save,class Landscape>
+void portraitScenePreviews(Save save,Landscape landscape) {
+  using namespace pixovue;
+  using namespace portrait_preview;
+  constexpr int64_t now=1798005600,healthNow=1797919800,alertsNow=1798200000;
+  const std::string root="build/ui-audit/fixtures/";
+  auto classic=classicData();
+  constexpr std::pair<SceneId,const char*> classicScenes[]={{SceneId::Clock,"clock"},{SceneId::Night,"night"},
+    {SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},{SceneId::Markets,"markets"},
+    {SceneId::Indoor,"indoor"},{SceneId::News,"news"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"}};
+  for(const auto& scene:classicScenes)save(scene.second,[&](Canvas& c){portrait::classic(c,scene.first,classic);});
+  save("traffic-detail",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,classic,true);});
+  auto earth=std::make_unique<scenedata::Earth>();
+  auto air=std::make_unique<scenedata::AirQuality>();
+  auto space=std::make_unique<scenedata::SpaceWeather>();
+  readJson(root+"new-scene-fixtures/earth.json",*earth,scenedata::decodeEarth,now);
+  readJson(root+"new-scene-fixtures/air_quality.json",*air,scenedata::decodeAirQuality,now);
+  readJson(root+"new-scene-fixtures/space_weather.json",*space,scenedata::decodeSpaceWeather,now);
+  const auto image=syntheticSatellitePng();
+  save("earth",[&](Canvas& c){portrait::earth(c,*earth,{},now,true,false);});
+  save("earth-detail",[&](Canvas& c){portrait::earth(c,*earth,{},now,true,true);});
+  auto& satellite=earth->satellite;
+  satellite.available=true;
+  satellite.observedAt=now-1800;
+  satellite.fetchedAt=now;
+  satellite.expiresAt=now+3600;
+  satellite.japanRegion=true;
+  std::strcpy(satellite.assetId,"synthetic-image");
+  std::strcpy(satellite.attribution,"開発用合成画像 / TEST PATTERN");
+  save("satellite",[&](Canvas& c){portrait::earth(c,*earth,{1},now,true,false,image.data(),image.size());});
+  save("satellite-awaiting",[&](Canvas& c){portrait::earth(c,*earth,{1},now,true,false);});
+  save("satellite-expired",[&](Canvas& c){portrait::earth(c,*earth,{1},now+3601,true,false,image.data(),image.size());});
+  save("day-night",[&](Canvas& c){portrait::earth(c,*earth,{2},now,true,false);});
+  save("air-quality",[&](Canvas& c){portrait::air(c,*air,{},now,true,false);});
+  for(int i=0;i<3;++i)
+    save("air-quality-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::air(c,*air,{i},now,true,true);});
+  save("air-quality-unavailable",[&](Canvas& c){portrait::air(c,{}, {},now,true,false);});
+  auto alerts=std::make_unique<spacealert::Snapshot>();
+  load("tests/fixtures/space-weather/alerts.json",*alerts,[&](auto b,auto n,auto& d){
+    return spacealert::decodeSpaceAlerts(b,n,alertsNow,d);});
+  spacehome::Focus focus{};
+  const auto model=spacehome::select(*space,nullptr,spacealert::Coverage::Unknown,now,0,focus);
+  save("space-weather",[&](Canvas& c){portrait::space(c,*space,{},model,now,true,false,nullptr,spacealert::Coverage::Unknown);});
+  constexpr const char* tabs[]={"space-weather-detail","space-weather-aurora-detail","space-weather-alert-detail",
+    "space-weather-history-detail","space-weather-nict-detail"};
+  auto combined=std::make_unique<scenedata::SpaceWeather>(*space);
+  combined->nict=alerts->nict;
+  for(int i=0;i<5;++i)
+    save(tabs[i],[&](Canvas& c){portrait::space(c,*combined,{i},model,i>=2?alertsNow:now,true,true,alerts.get(),alerts->coverage);});
+  for(int i=1;i<=3;++i)
+    save("space-detail-observation-"+std::to_string(i),[&](Canvas& c){portrait::space(c,*space,
+      {0,scenerender::SpaceObservation(i)},model,now,true,true,alerts.get(),alerts->coverage);});
+
+  auto rail=std::make_unique<dailydata::Railway>();
+  auto fuel=std::make_unique<dailydata::FuelPrices>();
+  auto living=std::make_unique<dailydata::CostOfLiving>();
+  auto outdoor=std::make_unique<dailydata::OutdoorConditions>();
+  auto daily=[&](const std::string& file,auto& data){
+    load(root+"daily-life-fixtures/"+file+".json",data,[&](auto b,auto n,auto& d){return dailydata::decode(b,n,now,d);});
+  };
+  daily("transit",*rail);daily("fuel_prices",*fuel);daily("cost_of_living",*living);daily("outdoor_conditions",*outdoor);
+  save("transit",[&](Canvas& c){portrait::railway(c,*rail,{},now,true,false);});
+  for(int i=0;i<4;++i)
+    save("transit-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::railway(c,*rail,{i},now,true,true);});
+  save("fuel-prices",[&](Canvas& c){portrait::fuelPrices(c,*fuel,{},now,true,false);});
+  for(int i=0;i<2;++i)
+    save("fuel-prices-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::fuelPrices(c,*fuel,{i},now,true,true);});
+  save("cost-of-living",[&](Canvas& c){portrait::costOfLiving(c,*living,{},now,true,false);});
+  for(int i=0;i<3;++i)
+    save("cost-of-living-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::costOfLiving(c,*living,{i},now,true,true);});
+  save("outdoor-conditions",[&](Canvas& c){portrait::outdoor(c,*outdoor,{},now,true,false);});
+  for(int i=0;i<4;++i)
+    save("outdoor-conditions-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::outdoor(c,*outdoor,{i},now,true,true);});
+
+  auto infrastructure=std::make_unique<infra::Snapshot>();
+  auto incident=std::make_unique<infra::Detail>();
+  load(root+"readme-fixture/summary.json",*infrastructure,infra::decodeSummary);
+  load(root+"readme-fixture/regions.json",*infrastructure,infra::decodeRegions);
+  load(root+"readme-fixture/world.json",*infrastructure,infra::decodeWorld);
+  load(root+"readme-fixture/detail.json",*incident,infra::decodeDetail);
+  save("infra",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::Services);});
+  save("infra-incident",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::Services,false,1);});
+  save("infra-world",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::World);});
+  save("infra-services-detail",[&](Canvas& c){portrait::renderInfraServices(c,*infrastructure);});
+  save("infra-world-detail",[&](Canvas& c){portrait::renderInfraWorld(c,*infrastructure);});
+  save("infra-aws-detail",[&](Canvas& c){portrait::renderInfraAws(c,*infrastructure);});
+  save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,*incident);});
+  save("infra-loading-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c);});
+
+  auto health=std::make_unique<internet_health::WorldSnapshot>();
+  auto healthDetail=std::make_unique<internet_health::WorldDetail>();
+  load("tests/fixtures/internet-health/world-synthetic.json",*health,internet_health::decodeWorldSummary);
+  load("tests/fixtures/internet-health/world-detail-synthetic.json",*healthDetail,[&](auto b,auto n,auto& d){
+    return internet_health::decodeWorldDetail(b,n,healthNow,d);});
+  save("internet-health",[&](Canvas& c){portrait::internetHealth(c,*health,healthDetail.get(),"JP",false,0,true,healthNow,false);});
+  save("internet-health-detail",[&](Canvas& c){portrait::internetHealth(c,*health,healthDetail.get(),"JP",true,2,true,healthNow,true);});
+
+  ambient::Meta meta;
+  meta.observedAt=classic.nowEpoch-60;meta.fetchedAt=classic.nowEpoch-12;meta.expiresAt=classic.nowEpoch+300;
+  auto journey=std::make_unique<home_services::JourneyV2>();
+  journey->base.meta=meta;journey->extrasValid=true;journey->locationConsent=home_services::Consent::Granted;
+  auto& extra=journey->extras;
+  extra.movingSeconds={5070,true};extra.stoppedSeconds={1850,true};
+  extra.averageSpeedMps={6.4,true};extra.maxSpeedMps={11.3,true};
+  extra.validPoints={86,true};extra.acceptedSegments={83,true};extra.loggerValid=true;
+  extra.logger.batteryPct={81.2,true};extra.logger.accuracyM={8,true};extra.logger.rsrpDbm={-88,true};
+  extra.logger.rsrqDb={-9,true};extra.logger.snrDb={15,true};
+  extra.logger.locationSourceValid=true;std::strcpy(extra.logger.locationSource,"gnss");
+  for(int i=0;i<7;++i){
+    auto& entry=extra.days[i];const auto date=std::string("2026-12-")+std::to_string(14+i);
+    std::strcpy(entry.date,date.c_str());
+    entry.distanceKm={i==6?32.8:17.0+i*6,true};
+    entry.status=i==6?home_services::Freshness::Partial:home_services::Freshness::Fresh;
+  }
+  extra.dayCount=7;
+  for(const auto& page:std::array<std::pair<v2::Page,const char*>,4>{{
+      {v2::Page::Home,"journey"},{v2::Page::JourneyMap,"journey-map-detail"},
+      {v2::Page::JourneyHistory,"journey-history-detail"},{v2::Page::JourneyLogger,"journey-logger-detail"}}})
+    save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;portrait::journey(c,classic,journey.get(),ui);});
+  auto altitude=std::make_unique<home_services::ElevationProfile>();
+  altitude->meta=meta;altitude->consent=home_services::Consent::Granted;altitude->status=home_services::Freshness::Fresh;
+  altitude->count=48;
+  altitude->ascentM={280,true};altitude->descentM={173,true};
+  for(size_t i=0;i<altitude->count;++i)
+    altitude->samples[i]={classic.nowEpoch-3600+int64_t(i)*75,float(110+3*i+36*std::sin(i*.18)),0,
+      true,i!=17,false,false,home_services::AltitudeReference::Ellipsoid};
+  save("journey-altitude-detail",[&](Canvas& c){v2::Ui ui;ui.nowEpoch=classic.nowEpoch;ui.elevationEnabled=true;
+    portrait::journeyAltitude(c,altitude.get(),ui);});
+  auto cost=std::make_unique<home_services::CostV2>();
+  cost->base.meta=meta;cost->articles.todaySummarized={47,true};cost->articles.monthSummarized={1290,true};
+  cost->coverage=home_services::CostV2::Coverage::Complete;
+  cost->sameCutoffYesterday.complete=true;cost->sameCutoffYesterday.usd={3.75,true};
+  cost->comparison.yesterdayPct={1.87,true};cost->providerCount=2;
+  auto& evaluate=cost->evaluationDetail;evaluate.accepted={40,true};evaluate.evaluated={47,true};
+  evaluate.acceptedPct={85.1,true};evaluate.factsTokensPerArticle={412,true};
+  for(int i=0;i<2;++i){
+    auto& item=cost->providers[i];std::strcpy(item.provider,i?"API B":"API A");
+    item.usd={i?1.28:2.54,true};
+    item.calls={unsigned(i?29:52),true};
+  }
+  cost->dayCount=14;
+  for(int i=0;i<14;++i){
+    auto& item=cost->days[i];std::strcpy(item.date,(std::string("2026-12-")+(i<4?"0":"")+std::to_string(6+i)).c_str());
+    item.usd={2.1+.12*i+.6*std::sin(i*1.2),true};item.complete=true;
+  }
+  for(const auto& page:std::array<std::pair<v2::Page,const char*>,4>{{
+      {v2::Page::Home,"cost"},{v2::Page::CostHistory,"cost-history-detail"},
+      {v2::Page::CostProviders,"cost-providers-detail"},{v2::Page::CostEvaluation,"cost-evaluation-detail"}}})
+    save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;ui.costBudgetUsd=200;portrait::cost(c,classic,cost.get(),ui);});
+  auto own=std::make_unique<home_services::MyInfraV2>();
+  own->meta=meta;own->checkedAt=classic.nowEpoch-84;
+  own->serviceCount=3;
+  constexpr const char* names[]={"合成ニュース配信","合成サイト","合成位置ログ"};
+  for(int i=0;i<3;++i){
+    auto& item=own->services[i];std::strcpy(item.name,names[i]);
+    item.state=i==0?home_services::MyInfraState::Degraded:i==1?home_services::MyInfraState::Ok:home_services::MyInfraState::Unknown;
+    item.checkedAtValid=true;std::strcpy(item.checkedAt,"2026-12-20T04:39:00Z");
+    item.expiresAtValid=true;std::strcpy(item.expiresAt,"2026-12-20T04:56:00Z");
+    if(i==0){std::strcpy(item.reasonCode,"processing_delayed");item.reasonCodeValid=true;item.lagSeconds={540,true};}
+  }
+  landscape("my-infra",[&](Canvas& c){home::background(c,home::Tone::Blue,true);
+      v2::myInfra(c,own.get(),classic.nowEpoch);});
+  save("my-infra",[&](Canvas& c){portrait::myInfra(c,own.get(),classic.nowEpoch);});
+  save("my-infra-list-detail",[&](Canvas& c){portrait::myInfra(c,own.get(),classic.nowEpoch,{v2::Page::MyInfraAttention});});
+  save("my-infra-service-detail",[&](Canvas& c){portrait::myInfra(c,own.get(),classic.nowEpoch,{v2::Page::MyInfraService});});
+}

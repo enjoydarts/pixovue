@@ -1,0 +1,184 @@
+#pragma once
+
+#include <filesystem>
+#include "PortraitDisaster.hpp"
+#include "PortraitScenes.hpp"
+#include "portrait-settings-preview.hpp"
+#include "portrait-scenes-preview.hpp"
+
+template<class Save>
+void portraitAlertPreviews(Save save) {
+  namespace pd=disaster_render::portrait;
+  auto stamp=[](const char*){return std::string("12/20 13:41");};
+  save("clock-banner",[](Canvas& c){
+    portrait::classic(c,SceneId::Clock,portrait_preview::classicData(),false,true);
+    pd::banner(c,rgb(0xb64c40),"大雨警報　訓練用の監視地域","速報 受信中");
+  });
+  save("space-weather-interrupt",[](Canvas& c){
+    home::background(c,home::Tone::Blue,true);
+    spacealert::Event event{};
+    std::strcpy(event.summaryJa,"磁気嵐の可能性（合成データ）");
+    spacealert::render::interrupt(c,event);
+  });
+  ambient::WeatherAlerts alerts{};
+  alerts.meta.available=true;alerts.meta.fetchedAt=1797741660;
+  alerts.fixed=true;alerts.count=alerts.total=4;
+  std::strcpy(alerts.areaName,"訓練用の監視地域");
+  const char* names[]={"大雨警報","洪水警報","強風注意報","雷注意報"};
+  for(size_t i=0;i<alerts.count;++i){
+    auto& a=alerts.alerts[i];std::strcpy(a.name,names[i]);a.severity=i<2?2:1;a.issuedAt=alerts.meta.fetchedAt-600;
+  }
+  disaster_map::Viewport view;view.bounds={33,135,39,146};
+  const disaster_map::GeoPoint local{35.7,139.7};
+  save("weather-alert",[&](Canvas& c){pd::warnings(c,alerts,true,0,fixtureTimestamp);});
+  save("weather-map",[&](Canvas& c){pd::weatherArea(c,alerts,true,alerts.areaName,view,&local,0,2);});
+  disaster_render::EewNotice notice{};
+  notice.target=eew::Target::In;notice.activeCount=2;
+  std::strcpy(notice.hypocenter,"訓練用の震央（架空）");
+  save("earthquake-warning",[&](Canvas& c){pd::eewDetail(c,notice,true,true,"12/20 13:41",false);});
+  notice.canceled=true;
+  save("earthquake-cancel",[&](Canvas& c){pd::eewDetail(c,notice,false,false,"12/20 13:45",true);});
+  const auto data=std::make_unique<history::Detail>();
+  auto& e=data->event;
+  std::strcpy(e.hypocenter,"合成震央（訓練）");
+  std::strcpy(e.intensity,"4");std::strcpy(e.localIntensity,"3");
+  e.latitude=35.7;e.longitude=141.4;e.coordinates=true;e.magnitude=5.2f;e.depth=40;
+  const std::vector<disaster_map::MapPoint> points={{{35.6,140.5},4,1,disaster_map::intensityColor(4)},
+    {{36.4,139.7},3,1,disaster_map::intensityColor(3)},{{35.2,139.2},2,1,disaster_map::intensityColor(2)}};
+  data->count=3;
+  for(int i=0;i<3;++i){
+    std::strcpy(data->observations[i].name,i?"合成観測点B":"合成観測点A");
+    std::strcpy(data->observations[i].intensity,i?"3":"4");
+  }
+  save("quake",[&](Canvas& c){pd::quake(c,e,data.get(),view,points,&local,0,false,true,false,true,stamp(""));});
+  history::Page list{};list.meta.available=true;list.count=7;
+  for(size_t i=0;i<list.count;++i)list.entries[i]=e;
+  save("quake-history",[&](Canvas& c){pd::historyList(c,&list,stamp,0,false,true,7,false,1,false,false);});
+  ambient::Tsunami selected{};selected.active=true;
+  std::strcpy(selected.kind,"津波警報");std::strcpy(selected.name,"訓練用の沿岸");
+  std::strcpy(selected.arrival,"14:10（合成）");std::strcpy(selected.wave,"3 m（合成）");
+  unsigned counts[4]={0,2,1,0};
+  const std::vector<disaster_map::Coast> coasts={{210,2},{220,1},{250,1}};
+  save("tsunami-warning",[&](Canvas& c){pd::tsunami(c,&selected,counts,coasts,view,&local,true,true,true,
+    stamp,disaster_render::BulletinCoverage::Complete);});
+  save("tsunami-areas",[&](Canvas& c){pd::tsunamiAreas(c,&selected,1,0,disaster_render::BulletinCoverage::Complete);});
+  history::TsunamiPage history{};history.meta.available=true;history.count=6;
+  for(size_t i=0;i<history.count;++i){
+    auto& row=history.entries[i];std::strcpy(row.kind,"津波警報");std::strcpy(row.area,selected.name);
+    std::strcpy(row.type,"VTSE41");std::strcpy(row.wave,selected.wave);row.areas=3;row.canceled=i==0;
+  }
+  save("tsunami-history",[&](Canvas& c){pd::tsunamiHistory(c,&history,stamp,0,false,false);});
+  ambient::TyphoonStorm storm{};std::strcpy(storm.number,"訓練");std::strcpy(storm.name,"合成台風");storm.count=4;
+  for(size_t i=0;i<storm.count;++i){
+    auto& point=storm.points[i];point.coordinates=true;
+    point.latitude=29.5+i*2.5;point.longitude=131+i*2.3;point.radius=i*110;
+    point.stormRadius=i==0?90:-1;point.warningRadius=i==0?160:-1;
+    std::strcpy(point.label,i?"予報":"実況");std::strcpy(point.center,"海上（合成）");
+  }
+  save("typhoon-map",[&](Canvas& c){pd::typhoon(c,&storm,stamp,true);});
+  save("typhoon",[&](Canvas& c){pd::typhoon(c,&storm,stamp,false);});
+}
+
+// Trace touch bounds from the same definitions used by the firmware.
+// Only register controls present in these synthetic states.
+inline void tracePortraitControls(Preview& c,const std::string& name) {
+  namespace wifi=miruba::portrait_wifi;
+  namespace pd=disaster_render::portrait;
+  auto trace=[&](const auto& r,const char* id){c.action({r.x,r.y,r.w,r.h},id);};
+  if(name=="settings-wifi-keyboard" || name=="settings-wifi-symbols"){
+    const bool symbols=name=="settings-wifi-symbols";
+    for(unsigned row=0;row<3;++row){
+      const unsigned columns=!symbols && row==2 ? 9 : 10;
+      for(unsigned col=0;col<columns;++col)c.action(wifi::key(row,col,columns),"key");
+    }
+    for(unsigned col=0;col<(symbols?2u:8u);++col)c.action(wifi::key(3,col),"key");
+    c.action(wifi::key(symbols?3:4,2,10,6),"space");
+    c.action(wifi::key(3,8,10,2),"delete");
+    c.action(wifi::key(4,0,10,2),"symbols");
+    c.action(wifi::key(4,8,10,2),"connect");
+    c.action(wifi::kBack,"back");
+    c.action(wifi::kSaved,"saved");
+  }else if(name=="settings-wifi-list" || name=="settings-wifi-no-networks"){
+    c.action(wifi::kScan,"scan");
+    c.action(wifi::kBack,"back");
+    if(name=="settings-wifi-list")
+      for(unsigned i:{0u,1u,3u,4u})c.action(wifi::listRow(i),"network");
+  }else if(name=="settings-ota-install")c.action(portrait_settings::kOtaStop,"cancel");
+  else if(name=="settings-1")c.action(display_orientation_controls::entryRect(true),"orientation");
+  else if(name=="space-weather-interrupt")c.action(spacealert::render::portraitClose,"close");
+  else if(name=="clock-banner")c.action({0,pd::bannerTop,800,1280-pd::bannerTop},"alert");
+  else if(name=="earthquake-warning" || name=="earthquake-cancel"){
+    for(const auto& b:{pd::mute,pd::closeEew,pd::nextEew})trace(b.box,"eew");
+  }else if(name=="quake" || name=="quake-history" || name.rfind("tsunami-",0)==0 ||
+           name.rfind("typhoon",0)==0 || name=="weather-map" || name=="weather-alert"){
+    for(int i=0;i<4;++i)trace(pd::nav(i).box,"tab");
+    trace(pd::close.box,"close");
+    if(name=="quake" || name=="tsunami-warning")trace(pd::seismic,"map");
+    if(name=="quake"){
+      for(int i=0;i<4;++i)trace(pd::quakeView(i).box,"view");
+      trace(pd::observations.box,"observations");
+    }else if(name=="tsunami-warning"){
+      for(const auto& b:pd::tsunamiControls)trace(b.box,"tsunami");
+    }else if(name=="tsunami-areas" || name=="tsunami-history"){
+      trace(pd::backMap.box,"back");
+      if(name=="tsunami-history")trace(pd::nextCoasts.box,"next");
+      else trace(pd::coast(0).box,"coast");
+    }else if(name=="quake-history"){
+      for(int i=0;i<3;++i)trace(pd::period(i).box,"period");
+      for(int i=0;i<5;++i)trace(pd::event(i).box,"event");
+      for(const auto& b:{pd::latest,pd::newHistory,pd::localFilter,pd::intensityFilter,pd::more})
+        trace(b.box,"history");
+    }else trace(pd::toggle.box,"map-toggle");
+  }
+}
+
+inline bool rotationPreviews(const std::string& output) {
+  namespace rotate=display_orientation_controls;
+  bool ok=true;
+  for(bool low:{false,true}){
+    const std::string dir=output+(low?"/rgb565":"/rgb888");
+    std::filesystem::create_directories(dir);
+    auto save=[&](const std::string& name,auto draw){
+      Preview c(low,true);
+      draw(c);
+      if(name.rfind("diagnostic-",0)!=0 && name!="settings-ota-install"){
+        StatusOverlayState status;
+        status.settingsHeader=name.rfind("settings-",0)==0;
+        status.detail=name.find("-detail")!=std::string::npos;
+        if(status.detail){
+          disaster_render::portrait::drawBack(c);
+          c.action(disaster_render::portrait::detailBack,"return");
+        }
+        status.home=!status.settingsHeader&&!status.detail;
+        status.showTime=name!="clock"&&name!="clock-banner"&&name!="night";
+        status.dim=name=="night";status.time="13:41";status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
+        drawStatusOverlay(c,status,c.width(),c.height());
+      }
+      if(name.rfind("settings-orientation-",0)==0){
+        for(int i=0;i<5;++i)c.action(rotate::choiceRect(true,i),"choice"+std::to_string(i));
+        c.action(rotate::shortcutRect(true),"lock");
+        for(int i=0;i<3;++i)c.action(rotate::footerRect(true,i),"action"+std::to_string(i));
+      }
+      tracePortraitControls(c,name);
+      ok=c.save(dir+"/"+name+".png")&&ok;
+    };
+    portraitSettingsPreviews(save,low);
+    portraitAlertPreviews(save);
+    portraitScenePreviews(save,[&](const std::string& name,auto draw){
+      Preview c(low);draw(c);
+      StatusOverlayState status;status.home=true;status.showTime=true;status.time="13:41";
+      status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
+      drawStatusOverlay(c,status,c.width(),c.height());
+      ok=c.save(output+"/landscape-"+name+(low?"-rgb565.png":"-rgb888.png"))&&ok;
+    });
+    for(int i=0;i<3;++i)save("diagnostic-"+std::to_string(i+1),[&](Canvas& c){
+      DiagnosticInfo info;info.colorBits=low?16:24;info.framebufferBytes=800*1280*(low?2:3);
+      renderDiagnostic(c,i,c.width(),c.height(),info);
+    });
+    ok=galleryScreenshots(dir,true,low)&&ok;
+    Preview landscape(low);
+    rotate::draw(landscape,false,DisplayOrientation::Auto,DisplayOrientation::Landscape0,true,{},0,"");
+    ok=landscape.save(output+(low?"/landscape-orientation-rgb565.png":"/landscape-orientation-rgb888.png"))&&ok;
+  }
+  return ok;
+}

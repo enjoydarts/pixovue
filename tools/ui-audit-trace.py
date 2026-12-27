@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import struct
 from pathlib import Path
 
 
@@ -20,13 +21,16 @@ def inspect(root):
     for file in sorted(root.rglob("*.png.csv")):
         with file.open(newline="", encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
+        with file.with_suffix("").open("rb") as image:
+            image.seek(16)  # IHDR dimensions, in network byte order
+            screen_width, screen_height = struct.unpack(">II", image.read(8))
         text = [row for row in rows if row["kind"] == "text" and int(row["width"]) > 0]
         path = str(file.relative_to(root))
         touches = [row for row in rows if row["kind"] == "touch"]
         for index, row in enumerate(touches):
             base = (path, row["id"], row["text"])
             x, y, width, height = bounds(row)
-            if min(x, y) < 0 or min(width, height) <= 0 or x + width > 1280 or y + height > 800:
+            if min(x, y) < 0 or min(width, height) <= 0 or x + width > screen_width or y + height > screen_height:
                 reports.append((*base, "touch-outside", "", "", ""))
             for other in touches[index + 1:]:
                 w, h = intersection(row, other)

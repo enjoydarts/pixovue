@@ -2,6 +2,8 @@
 
 These 1280 × 800 screenshots come from the current firmware renderers. The preview uses the bundled fonts and icons with synthetic artwork, observations, events, timestamps and device status. A physical D1001 is needed to measure touch latency, panel appearance and transfer performance.
 
+For D1001 rotation, see the [implementation and validation report](d1001-rotation.md), [portrait and landscape screen inventory](d1001-rotation-screens.md) and [hardware handoff](d1001-rotation-hardware.md).
+
 ## Screenshot gallery
 
 ### Gallery and settings
