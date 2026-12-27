@@ -65,11 +65,11 @@ inline std::string timestamp(const char* at){
   const time_t jst=static_cast<time_t>(value+9*3600);struct tm t{};gmtime_r(&jst,&t);
   char result[32]{};strftime(result,sizeof(result),"%m/%d %H:%M",&t);return result;
 }
-inline std::string elapsed(const Event& e){
+inline std::string elapsed(const Event& e,int64_t asOf=0){
   if(!e.endedAt[0]&&(!strcmp(e.phase,"resolved")||!strcmp(e.phase,"completed")))return "終了時刻未公表";
   int64_t start=0,end=0;if(e.startedAt[0]&&!ambient::isoEpoch(e.startedAt,start))return "時刻未確認";
   if(!start)return "発生時刻未確認";
-  if(!e.endedAt[0]||!ambient::isoEpoch(e.endedAt,end))end=time(nullptr);
+  if(!e.endedAt[0]||!ambient::isoEpoch(e.endedAt,end))end=asOf?asOf:time(nullptr);
   if(end<start)return "時刻未確認";
   const auto minutes=(end-start)/60;
   if(minutes>=1440)return std::to_string(minutes/1440)+"日 "+std::to_string((minutes%1440)/60)+"時間";

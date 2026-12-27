@@ -9,7 +9,10 @@
 template<class Save>
 void portraitAlertPreviews(Save save) {
   namespace pd=disaster_render::portrait;
-  auto stamp=[](const char*){return std::string("12/20 13:41");};
+  auto stamp=[](const char* value){
+    int64_t epoch=0;
+    return ambient::isoEpoch(value,epoch)?fixtureTimestamp(epoch).substr(5):std::string("12/20 13:41");
+  };
   save("clock-banner",[](Canvas& c){
     portrait::classic(c,SceneId::Clock,portrait_preview::classicData(),false,true);
     disaster_render::drawBanner(c,rgb(0xb64c40),"大雨警報　訓練用の監視地域",disaster_render::Reception::Receiving);
@@ -58,12 +61,24 @@ void portraitAlertPreviews(Save save) {
     {{36.4,139.7},3,1,disaster_map::intensityColor(3)},{{35.2,139.2},2,1,disaster_map::intensityColor(2)}};
   data->count=3;
   for(int i=0;i<3;++i){
-    std::strcpy(data->observations[i].name,i?"合成観測点B":"合成観測点A");
+    std::strcpy(data->observations[i].name,i==0?"合成観測点A":i==1?"合成観測点B":"合成観測点C");
     std::strcpy(data->observations[i].intensity,i?"3":"4");
   }
   save("quake",[&](Canvas& c){pd::quake(c,e,data.get(),view,points,&local,0,false,true,false,true,stamp(""));});
-  history::Page list{};list.meta.available=true;list.count=7;
-  for(size_t i=0;i<list.count;++i)list.entries[i]=e;
+  history::Page list{};list.meta.available=true;
+  const char* reports[]={"2026-12-20T04:41:00Z","2026-12-20T00:03:00Z","2026-12-19T20:32:00Z",
+                         "2026-12-19T08:12:00Z","2026-12-18T23:09:00Z","2026-12-18T14:21:00Z","2026-12-17T05:17:00Z"};
+  list.count=std::size(reports);
+  for(size_t i=0;i<list.count;++i){
+    auto& entry=list.entries[i];
+    entry=e;
+    std::strcpy(entry.occurred,reports[i]);
+    if(i)std::strcpy(entry.hypocenter,i%2?"合成震央B（訓練）":"合成震央C（訓練）");
+    entry.magnitude-=float(i)*0.3f;
+    if(i>1)std::strcpy(entry.intensity,"2");
+    if(i>1)std::strcpy(entry.localIntensity,i==2?"":"1");
+    entry.canceled=i==4;
+  }
   save("quake-history",[&](Canvas& c){pd::historyList(c,&list,stamp,0,false,true,7,false,1,false,false);});
   ambient::Tsunami selected{};selected.active=true;
   std::strcpy(selected.kind,"津波警報");std::strcpy(selected.name,"訓練用の沿岸");
@@ -76,11 +91,15 @@ void portraitAlertPreviews(Save save) {
   history::TsunamiPage history{};history.meta.available=true;history.count=6;
   for(size_t i=0;i<history.count;++i){
     auto& row=history.entries[i];std::strcpy(row.kind,"津波警報");std::strcpy(row.area,selected.name);
+    std::strcpy(row.reported,reports[i]);
     std::strcpy(row.type,"VTSE41");std::strcpy(row.wave,selected.wave);row.areas=3;row.canceled=i==0;
   }
   save("tsunami-history",[&](Canvas& c){pd::tsunamiHistory(c,&history,stamp,0,false,false);});
   ambient::TyphoonStorm storm{};std::strcpy(storm.number,"訓練");std::strcpy(storm.name,"合成台風");storm.count=4;
+  std::strcpy(storm.reportedAt,reports[0]);
+  const char* times[]={"2026-12-20T03:00:00Z","2026-12-20T09:00:00Z","2026-12-20T15:00:00Z","2026-12-21T03:00:00Z"};
   for(size_t i=0;i<storm.count;++i){
+    std::strcpy(storm.points[i].at,times[i]);
     auto& point=storm.points[i];point.coordinates=true;
     point.latitude=29.5+i*2.5;point.longitude=131+i*2.3;point.radius=i*110;
     point.stormRadius=i==0?90:-1;point.warningRadius=i==0?160:-1;

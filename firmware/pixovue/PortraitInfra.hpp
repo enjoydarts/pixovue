@@ -140,7 +140,7 @@ inline void renderInfraDetailPending(Canvas& c,bool failed=false) {
   controls::button(c,p,infraReturnLink,"一覧に戻る",false);
   label(c,edge,405,width,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",35);
 }
-inline void renderInfraDetail(Canvas& c,const infra::Detail& detail) {
+inline void renderInfraDetail(Canvas& c,const infra::Detail& detail,int64_t asOf=0) {
   const auto p=controls::palette(true);
   const auto& event=detail.event;
   home::background(c,Tone::Blue,true);
@@ -152,7 +152,7 @@ inline void renderInfraDetail(Canvas& c,const infra::Detail& detail) {
   const auto published=event.providerTimeLabel[0]?event.providerTimeLabel:event.publishedDate;
   label(c,edge,403,width,std::string(event.providerTimeLabel[0]?"公式発表　":published[0]?"掲載日　":"発生　")+
     (published[0]?std::string(published):infra::timestamp(event.startedAt)),26);
-  label(c,edge,442,width,"継続時間　"+infra::elapsed(event),26);
+  label(c,edge,442,width,"継続時間　"+infra::elapsed(event,asOf),26);
   std::string scope,services;
   for(size_t i=0;i<event.regionCount;++i){
     if(i)scope+=" / ";
@@ -282,7 +282,7 @@ inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,con
   title(c,"通信実測",std::string(location)+"　・　"+(ipv6?"IPv6":"IPv4")+"　・　"+labels[rootIndex],detailView);
   if(detailView){
     for(int i=0;i<4;++i)
-      controls::button(c,p,controls::rowButton(internetTabs,i,4,10),i==0?(ipv6?"IPv6":"IPv4"):labels[i-1],
+      tabButton(c,p,controls::rowButton(internetTabs,i,4,10),i==0?(ipv6?"IPv6":"IPv4"):labels[i-1],
                        i==0||size_t(i-1)==rootIndex);
     value(c,edge,357,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",88);
     centered(c,393,status+"　"+time,24,stale?caution:info);

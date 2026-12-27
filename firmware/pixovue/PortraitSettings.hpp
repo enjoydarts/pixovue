@@ -60,6 +60,11 @@ class Layout {
     }
   }
 
+  void choice(Rect box, Point action, std::string_view label, bool selected) {
+    button(box,action,label,{},selected?settings_style::selected:surface);
+    if(canvas_&&selected)home::portraitSelection(*canvas_,box,accent);
+  }
+
   void adjust(Rect box, Point minus, Point plus, std::string_view label, std::string_view value) {
     button({box.x,box.y,box.w-156,box.h},noTouch,label,value);
     button({box.x+box.w-146,box.y,68,box.h},minus,"−");
@@ -314,8 +319,8 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       break;
     }
     case 8: {
-      ui.button({36,152,354,64},center(smart_controls::mode[0].box),"固定順",{},smart.enabled?surface:settings_style::selected);
-      ui.button({410,152,354,64},center(smart_controls::mode[1].box),"Smart 有効",{},smart.enabled?settings_style::selected:surface);
+      ui.choice({36,152,354,64},center(smart_controls::mode[0].box),"固定順",!smart.enabled);
+      ui.choice({410,152,354,64},center(smart_controls::mode[1].box),"Smart 有効",smart.enabled);
       const char* labels[]={"夜間の優先抑制","切替理由を表示","降水予報","通信障害","大気質","宇宙天気",
           "自然現象新着","連続優先上限","待ち判定","プロファイル"};
       const bool enabled[]={smart.quietAtNight,smart.showReason,smart.precipitation,smart.infraAnomaly,

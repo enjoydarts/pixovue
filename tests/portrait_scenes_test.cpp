@@ -12,10 +12,12 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   int latestBaseline=0;
   unsigned circles=0,indoorDashes=0,indoorSolid=0;
   std::vector<int> timePoints;
+  std::vector<Point> selectionMarks;
   int width()const override{return 800;}
   int height()const override{return 1280;}
   void fill(Color)override{}
   void rect(int x,int y,int w,int h,Color)override{
+    if(w==40&&h==4)selectionMarks.push_back({x+w/2,y});
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
   void line(Point a,Point b,Color,int thickness)override{
@@ -60,6 +62,14 @@ Point middle(controls::Rect r){return {r.x+r.w/2,r.y+r.h/2};}
 }
 
 int main() {
+  for(int selected=0;selected<4;++selected){
+    BoundsCanvas c;
+    portrait::tabs(c,controls::palette(false),portrait::detailsTabs,
+                   {"全国","滞在地域","お気に入り","取得範囲"},selected);
+    assert(c.selectionMarks.size()==1);
+    const auto mark=c.selectionMarks.front();
+    assert(controls::rowButtonAt(portrait::detailsTabs,mark.x,mark.y,4,10)==selected);
+  }
   auto data=fixtureData();
   data.weatherForecastDays=7;
   for(const auto scene:{SceneId::Clock,SceneId::Night,SceneId::Weather,SceneId::Forecast,SceneId::Markets,

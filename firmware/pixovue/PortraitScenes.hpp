@@ -193,10 +193,14 @@ inline int homeRegionAt(SceneId scene,int x,int y) {
   }
   return -1;
 }
+inline void tabButton(Canvas& c,const Palette& p,Rect box,const char* label,bool active) {
+  controls::button(c,p,box,label,active);
+  if(active)home::portraitSelection(c,box,rgb(0x10252b));
+}
 template<size_t N>
 inline void tabs(Canvas& c,const Palette& p,Rect row,const char* const (&labels)[N],int active) {
   for(size_t i=0;i<N;++i)
-    controls::button(c,p,controls::rowButton(row,int(i),int(N),10),labels[i],int(i)==active);
+    tabButton(c,p,controls::rowButton(row,int(i),int(N),10),labels[i],int(i)==active);
 }
 inline void paging(Canvas& c,const Palette& p,int current,int count,Rect back=pageBack,Rect next=pageNext) {
   if(count<=1)return;

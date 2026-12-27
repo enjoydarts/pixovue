@@ -209,7 +209,10 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   save("infra-services-detail",[&](Canvas& c){portrait::renderInfraServices(c,*infrastructure);});
   save("infra-world-detail",[&](Canvas& c){portrait::renderInfraWorld(c,*infrastructure);});
   save("infra-aws-detail",[&](Canvas& c){portrait::renderInfraAws(c,*infrastructure);});
-  save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,*incident);});
+  int64_t asOf=0;
+  if(!ambient::isoEpoch(incident->event.updatedAt,asOf))
+    throw std::runtime_error("Missing event fixture timestamp");
+  save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,*incident,asOf);});
   save("infra-loading-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c);});
 
   save("infra-failure-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c,true);});

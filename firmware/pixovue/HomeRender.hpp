@@ -15,6 +15,11 @@ inline void surface(Canvas& c,int x,int y,int w,int h,Color fill,int radius=8) {
   c.rect(x,y+r,w,h-2*r,fill);
   for(int cx:{x+r,x+w-r-1})for(int cy:{y+r,y+h-r-1})c.circle({cx,cy},r,fill);
 }
+// Keep the active portrait tab distinguishable when the accent hue is hard to see.
+template<class Box>
+inline void portraitSelection(Canvas& c,const Box& box,Color color) {
+  c.rect(box.x+box.w/2-20,box.y+box.h-8,40,4,color);
+}
 inline void sectionTitle(Canvas& c,std::string_view title) {
   c.rect(32,52,5,35,normal);
   label(c,56,86,820,title,38,ink);

@@ -321,7 +321,7 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
     if(!d.cardCount)label(c,edge,420,width,"生活物価データ未取得",33);
   }else {
     if(detail)for(int i=0;i<count;++i){
-      controls::button(c,p,livingSeriesCard(i,count),
+      tabButton(c,p,livingSeriesCard(i,count),
         cpi?daily_render::cpiTabLabel(values[i]):values[i].itemLabel,index==i);
     }
     const int heading=detail?(count>3?395:330):242;
@@ -349,7 +349,7 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
         if(cpi)tabs(c,p,livingMetrics,{"指数","前年比"},ui.cpiMetric);
         for(int i=0;i<options;++i){
           const auto name=std::to_string(windows[i])+(daily?"日":weekly?"週":"か月");
-          controls::button(c,p,controls::rowButton(livingPeriods,i,options,10),name.c_str(),period==i);
+          tabButton(c,p,controls::rowButton(livingPeriods,i,options,10),name.c_str(),period==i);
         }
       }
       const bool matching=cpi?d.cpiSelectedSeriesValid&&!strcmp(d.cpiSelectedSeriesId,chosen->seriesId):

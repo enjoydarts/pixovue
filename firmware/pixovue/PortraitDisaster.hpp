@@ -25,6 +25,10 @@ struct Control {
   void draw(Canvas& c,std::string_view text,Color color=home::ink,int size=24) const {
     actionButton(c,box.x,box.y,box.w,box.h,text,color,rgb(0x263b4c),size);
   }
+  void tab(Canvas& c,std::string_view text,bool selected,Color inactive) const {
+    draw(c,text,selected?normal:inactive);
+    if(selected)home::portraitSelection(c,box,normal);
+  }
 };
 inline constexpr Control nav(int i){return {{36+i*147,navTop,140,68},{80+i*216,745}};}
 inline constexpr Control close{{624,navTop,140,68},{1100,745}};
@@ -84,9 +88,9 @@ inline void drawBack(Canvas& c) {
 inline void heading(Canvas& c,std::string_view title,int tab){
   c.fill(background);
   label(c,48,86,444,title,39,ink);
-  rule(c,122);
+  rule(c,107);
   constexpr const char* names[]={"気象警報","台風情報","地震情報","津波情報"};
-  for(int i=0;i<4;++i)nav(i).draw(c,names[i],i==tab?normal:muted);
+  for(int i=0;i<4;++i)nav(i).tab(c,names[i],i==tab,muted);
   close.draw(c,"閉じる");
 }
 inline void eewDetail(Canvas& c,const EewNotice& e,bool connected,bool major,const std::string& stamp,bool gap){
@@ -146,8 +150,8 @@ inline void quake(Canvas& c,const history::Entry& e,const history::Detail* detai
     const disaster_map::GeoPoint* local,unsigned offset,bool lastKnown,bool fixed,bool canceled,
     bool major,const std::string& stamp) {
   heading(c,"地震情報　震度地図",2);
-  label(c,36,151,610,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",39,ink);
-  intensityBadge(c,711,159,e.intensity,39);
+  label(c,36,170,610,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",39,ink);
+  intensityBadge(c,711,163,e.intensity,39);
   label(c,36,209,620,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+
     std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),29,muted);
   label(c,36,264,728,stamp,26,muted);
@@ -204,7 +208,7 @@ inline void typhoon(Canvas& c,const ambient::TyphoonStorm* storm,Stamp stamp,boo
     c.text(36,195,34,clear?"発生中の台風なし（確認範囲）":"台風情報未取得",muted);
     return;
   }
-  label(c,36,148,728,std::string(storm->number)+"　"+storm->name+"　"+storm->classification,32,ink);
+  label(c,36,161,728,std::string(storm->number)+"　"+storm->name+"　"+storm->classification,32,ink);
   label(c,36,207,728,std::string(storm->size)+"　"+storm->strength+"　"+stamp(storm->reportedAt),24,muted);
   if(showMap){
     std::vector<disaster_map::GeoPoint> points;
@@ -249,7 +253,7 @@ inline void historyList(Canvas& c,const history::Page* page,Stamp stamp,unsigned
     c.text(742,233,24,"地図を見る",normal,true);
   }
   const int spans[]={1,7,30};const char* labels[]={"24時間","7日間","30日間"};
-  for(int i=0;i<3;++i)period(i).draw(c,labels[i],days==spans[i]?normal:ink);
+  for(int i=0;i<3;++i)period(i).tab(c,labels[i],days==spans[i],ink);
   localFilter.draw(c,local?"当地":"全国");
   intensityFilter.draw(c,std::string("震度")+disaster_map::intensityLabel(minimum)+"以上",ink,21);
   if(!page||!page->meta.available){
