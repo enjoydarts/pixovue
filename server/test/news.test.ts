@@ -91,6 +91,7 @@ test("accepts full Unicode limits, rejects incomplete and oversized individual a
     {...base,id:"too-long",summary:summary+"😀",summary_complete:true},
     {...base,id:"long-title",title:base.title+"😀",summary:"text",summary_complete:true},
     {...base,id:"incomplete",summary:"text",summary_complete:false},
+    {...base,id:"control",summary:"text\u0000hidden",summary_complete:true},
   ]},{}));
   assert.deepEqual(result?.payload?.items.map(item=>item.id),["valid"]);
   assert.equal(result?.payload?.items[0]?.summary,summary);
@@ -102,6 +103,8 @@ test("legacy 512-character summaries end at a sentence and indicate excerpt", as
   assert.equal([...truncated].length,512);
   const result=await fetchNews(env,NOW,mockFetch({items:[
     {...base,id:"cut",summary:truncated},
+    {...base,id:"line-break",summary:"前文。\n\n"+"続".repeat(507)},
+    {...base,id:"decimal",summary:"前文。気温は21.3度".padEnd(512,"続")},
     {...base,id:"terminal",summary:"終".repeat(511)+"。"},
     {...base,id:"no-stop",summary:"続".repeat(512)},
     {...base,id:"new-full",summary:truncated,summary_complete:true},
@@ -110,6 +113,8 @@ test("legacy 512-character summaries end at a sentence and indicate excerpt", as
   assert.equal(byId.cut?.summary,"前文。"); assert.equal(byId.cut?.excerpt,true);
   assert.equal(byId.terminal?.summary,"終".repeat(511)+"。"); assert.equal(byId.terminal?.excerpt,true);
   assert.equal(byId['new-full']?.summary,truncated); assert.equal(byId['new-full']?.excerpt,undefined);
+  assert.equal(byId['line-break']?.summary,"前文。");
+  assert.equal(byId.decimal?.summary,"前文。");
   assert.equal(byId['no-stop'],undefined);
 });
 

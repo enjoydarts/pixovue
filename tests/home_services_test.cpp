@@ -5,6 +5,7 @@
 
 #include "HomeServices.hpp"
 #include "HomeServicesData.hpp"
+#include "NewsRender.hpp"
 
 using namespace pixovue::home_services;
 
@@ -20,7 +21,27 @@ int main() {
   JsonDocument fixtures;
   assert(!deserializeJson(fixtures, fixtureInput));
   const JsonArrayConst items = fixtures.as<JsonArrayConst>();
-  assert(items.size() == 5);
+  assert(items.size() == 6);
+  const auto feed = json(items[5]);
+  pixovue::ambient::News news{};
+  assert(pixovue::ambient::decode(reinterpret_cast<const uint8_t*>(feed.data()), feed.size(), now, news));
+  assert(news.itemCount == 1 && !news.items[0].excerpt);
+  std::string original;
+  for (int i = 0; i < 100; ++i) original += "駅前の案内板を更新。";
+  original += "試験は来月も続く。";
+  for (bool portrait : {true, false}) {
+    std::string displayed;
+    size_t offset = 0;
+    for (;;) {
+      const auto& story = news.items[0];
+      const auto page = pixovue::news_layout::paginate(story.title, story.summary, offset, portrait);
+      assert(offset == displayed.size() && !page.body.empty());
+      for (const auto& line : page.body) displayed += line;
+      if (!pixovue::news_layout::advance(page, offset)) break;
+    }
+    assert(displayed == original);
+  }
+
   std::string journey = json(items[0]), cost = json(items[1]), infra = json(items[2]), elevation = json(items[3]), unavailable = json(items[4]);
 
   JourneyV2 journeyOut{};

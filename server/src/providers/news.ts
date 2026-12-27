@@ -62,13 +62,16 @@ function nonempty(value: unknown, max = 512): string | null {
 // Keep complete content intact; never silently truncate an oversized article.
 function boundedText(value: unknown, characters: number, bytes: number): string | null {
   if (typeof value !== "string" || !value.trim() || !value.isWellFormed()) return null;
+  // Keep the accepted controls in sync with the firmware UTF-8 decoder.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) return null;
   if ([...value].length > characters || new TextEncoder().encode(value).byteLength > bytes) return null;
   return value;
 }
 
 function legacyExcerpt(value: string): string | null {
   // Include closing quotation marks after a sentence terminator.
-  const matches = [...value.matchAll(/[。！？!?．.](?:[」』”’）)]*)/gu)];
+  // A period inside a URL or a decimal does not end a sentence.
+  const matches = [...value.matchAll(/(?:[。！？!?．]|\.(?=[\s」』”’）)]|$))[」』”’）)]*/gu)];
   const last = matches.at(-1);
   return last && last.index !== undefined ? value.slice(0, last.index + last[0].length) : null;
 }
