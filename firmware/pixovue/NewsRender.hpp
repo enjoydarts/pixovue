@@ -140,16 +140,19 @@ inline void draw(Canvas& c,const Data& d,bool portrait) {
   c.alphaRect(edge,y-12,width,2,home::muted,48);
   for(size_t i=0;i<page.body.size();++i)
     c.text(edge,page.first+int(i)*page.step,page.size,page.body[i],home::ink);
-  if(page.offsets.size()<2)return;
+  if(page.offsets.size()<2&&d.newsParts<=1)return;
   const auto button=[&](bool forward) {
     const auto b=pageButton(portrait,forward);
     home::surface(c,b.x,b.y,b.w,b.h,rgb(0x263e51),9);
     c.text(b.x+b.w/2,b.y+42,27,forward?"次へ":"前へ",home::ink,false,true);
   };
-  if(page.current)button(false);
-  if(page.current+1<page.offsets.size())button(true);
+  if(page.current||d.newsPart)button(false);
+  if(page.current+1<page.offsets.size()||d.newsPart+1<d.newsParts)button(true);
   const auto box=pageButton(portrait,false);
-  c.text(edge+width/2,box.y+41,25,std::to_string(page.current+1)+" / "+
-         std::to_string(page.offsets.size()),home::muted,false,true);
+  std::string counter=std::to_string(page.current+1)+" / "+std::to_string(std::max<size_t>(1,page.offsets.size()));
+  if(d.newsParts>1)
+    counter=std::to_string(d.newsPart+1)+"/"+std::to_string(d.newsParts)+" 部　"+counter+" 頁";
+  const auto fit=uitext::fitText(d.newsNotice.empty()?counter:d.newsNotice,width-400,25,18,0);
+  c.text(edge+width/2,box.y+41,fit.size,fit.value,home::muted,false,true);
 }
 } // namespace pixovue::news_layout

@@ -615,9 +615,27 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   const weatherVersion2 = url.pathname === weatherV2Path;
   if ((legacyWeather || weatherVersion2) && url.search) return json({ error: 'bad_query' }, 400);
   const match = /^\/v1\/pixovue\/scenes\/(indoor|news|astronomy|weather|earth|air_quality|space_weather)$/.exec(url.pathname);
-  if ((!match && !legacyWeather && !weatherVersion2) || url.search) return json({ error: 'not_found' }, 404);
+  if (!match && !legacyWeather && !weatherVersion2) return json({ error: 'not_found' }, 404);
+  const newsRoute = match?.[1] === 'news';
+  let newsPaged = false;
+  let newsContinuation: { id:string; part:number; revision:string } | undefined;
+  if (url.search) {
+    if (!newsRoute) return json({ error: 'not_found' }, 404);
+    const keys = [...url.searchParams.keys()];
+    if (keys.some(key => !['paged','id','part','revision'].includes(key))) return json({error:'not_found'},404);
+    if (new Set(keys).size !== keys.length || url.searchParams.get('paged') !== '1') return json({ error:'bad_query' },400);
+    const id = url.searchParams.get('id'), part = url.searchParams.get('part'), revision = url.searchParams.get('revision');
+    if (id !== null || part !== null || revision !== null) {
+      if (id === null || part === null || revision === null || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
+          !/^(0|[1-9][0-9]*)$/.test(part) || !Number.isSafeInteger(Number(part)) || !/^[0-9a-f]{64}$/.test(revision))
+        return json({error:'bad_query'},400);
+      newsContinuation = {id,part:Number(part),revision};
+    }
+    newsPaged = true;
+  }
   const scene = legacyWeather || weatherVersion2 ? 'weather' : match![1] as Scene;
   if (!scenes.includes(scene)) return json({ error: 'not_found' }, 404);
+  if (env.MODE === 'fixture' && newsContinuation) return json({error:'not_found'},404);
   if (env.MODE === 'fixture') return weatherVersion2 ? json(fixture('weather_v2', now)) : scene==='earth'||scene==='air_quality'||scene==='space_weather'
     ? await cachedSceneResponse(request,fixture(scene,now)) : sceneResponse(fixture(scene, now), legacyWeather);
   if ((scene === 'indoor' && !env.VISTINK_AMBIENT_READ_TOKEN) ||
@@ -628,6 +646,14 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if(scene==='earth'&&env.PIXOVUE_EARTH_ENABLED!=='true'&&env.PIXOVUE_SATELLITE_ENABLED!=='true')return sceneResponse(unavailable(sources[scene],now),legacyWeather);
   if(scene==='air_quality'&&(env.PIXOVUE_AIR_QUALITY_ENABLED!=='true'||env.AIR_QUALITY_NONCOMMERCIAL_CONFIRMED!=='true'))return sceneResponse(unavailable(sources[scene],now),legacyWeather);
   if(scene==='space_weather'&&env.PIXOVUE_SPACE_WEATHER_ENABLED!=='true')return sceneResponse(unavailable(sources[scene],now),legacyWeather);
+  if (scene === 'news' && newsContinuation) {
+    try {
+      const data = await fetchNews(env, now, fetcher, {continuation:newsContinuation});
+      return data ? sceneResponse(data, false) : json({error:'temporarily_unavailable'},502);
+    } catch (error) {
+      return error instanceof SourceError && error.status === 404 ? json({error:'not_found'},404) : json({error:'temporarily_unavailable'},503);
+    }
+  }
   if (!env.DB) return json({ error: 'cache_not_configured' }, 503);
   if (scene === 'weather') {
     try {
@@ -668,7 +694,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   const loader = async (previous?:Envelope<unknown>) => {
     switch (scene) {
       case 'indoor': return fetchIndoor(env, now, fetcher);
-      case 'news': return fetchNews(env, now, fetcher);
+      case 'news': return fetchNews(env, now, fetcher, {legacy:!newsPaged});
       case 'astronomy': return fetchAstronomy(env, now, fetcher);
       case 'earth': return fetchEarth(env,now,fetcher,previous);
       case 'space_weather': return fetchSpaceWeather(env.DB!,now,fetcher);
@@ -677,7 +703,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   try {
     const cacheKey = scene === 'indoor'
       ? `${scene}:${await hashToken(JSON.stringify([env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com', env.VISTINK_AMBIENT_READ_TOKEN]))}`
-      : scene === 'news' ? `news:full-v2:${await hashToken(JSON.stringify([newsOrigin(env), env.SIFTO_NEWS_READ_TOKEN?.trim()]))}`
+      : scene === 'news' ? `news:${newsPaged ? "paged-v1" : "legacy-v2"}:${await hashToken(JSON.stringify([newsOrigin(env), env.SIFTO_NEWS_READ_TOKEN?.trim()]))}`
       : scene === 'astronomy' && env.PIXOVUE_LOCATION_SOURCE === 'geologkit' ? `${scene}:geologkit` : scene;
     let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='space_weather'){

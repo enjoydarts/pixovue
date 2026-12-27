@@ -75,7 +75,7 @@ int main() {
   assert(news.items[0].summary == longSummary);
 
   std::string maximumSummary;
-  for (int i=0; i<4096; ++i) maximumSummary += "😀";
+  for (int i=0; i<2048; ++i) maximumSummary += "😀";
   std::string maximumTitle;
   for (int i=0; i<192; ++i) maximumTitle += "😀";
   auto maximumNews=changed(changed(newsJson,"要約です",maximumSummary),"日本語 headline",maximumTitle);
@@ -85,7 +85,29 @@ int main() {
   assert(!read(changed(maximumNews, maximumSummary, maximumSummary+"x").c_str(),news));
   assert(!read(changed(maximumNews, maximumTitle, maximumTitle+"x").c_str(),news));
   assert(!read(changed(maximumNews, "\"excerpt\":true", "\"excerpt\":1").c_str(),news));
-  assert(read(newsJson,news) && !news.items[0].excerpt);
+  const std::string uuid="01234567-89ab-cdef-0123-456789abcdef";
+  const std::string revision(64,'a');
+  auto chunk=changed(changed(newsJson,"n1",uuid),"要約です",maximumSummary);
+  chunk=changed(chunk,"\"publisher\":", "\"part\":0,\"parts\":3,\"revision\":\""+revision+"\",\"publisher\":");
+  assert(read(chunk.c_str(),news) && news.items[0].part==0 && news.items[0].parts==3 &&
+         std::string(news.items[0].revision)==revision && news.items[0].summary==maximumSummary);
+  auto middle=changed(chunk,"\"part\":0","\"part\":1");
+  assert(read(middle.c_str(),news) && news.items[0].part==1);
+  auto last=changed(changed(chunk,"\"part\":0","\"part\":2"),maximumSummary,"先頭  \\n末尾");
+  assert(read(last.c_str(),news) && news.items[0].part==2 && news.items[0].summary=="先頭  \n末尾");
+  assert(!read(changed(chunk,maximumSummary,"short").c_str(),news));
+  assert(!read(changed(last,"\"part\":2","\"part\":3").c_str(),news));
+  assert(!read(changed(last,"\"parts\":3","\"parts\":0").c_str(),news));
+  assert(!read(changed(last,"\"part\":2,", "").c_str(),news));
+  assert(!read(changed(last,"\"part\":2","\"part\":-1").c_str(),news));
+  assert(!read(changed(last,"\"part\":2","\"part\":1.5").c_str(),news));
+  assert(!read(changed(last,uuid,"01234567-89AB-cdef-0123-456789abcdef").c_str(),news));
+  assert(!read(changed(last,revision,std::string(64,'A')).c_str(),news));
+  assert(!read(changed(last,uuid,uuid+"\\u0000suffix").c_str(),news));
+  assert(!read(changed(last,revision,revision+"\\u0000suffix").c_str(),news));
+  assert(!read(changed(last,"\"publisher\":","\"excerpt\":true,\"publisher\":").c_str(),news));
+  assert(read(changed(last,"\"publisher\":","\"excerpt\":false,\"publisher\":").c_str(),news));
+  assert(read(newsJson,news) && !news.items[0].excerpt && news.items[0].part==0 && news.items[0].parts==1 && !news.items[0].revision[0]);
   assert(news.items[0].publishedAt == NOW - 1800 && news.items[0].ingestedAt == NOW - 1800);
   assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"newly-ingested","title":"遅れて届いた記事","summary":"要約","publisher":"配信元","publishedAt":"2026-12-17T09:00:00Z","ingestedAt":"2026-12-20T09:55:00Z"}]}})", news));
   assert(news.itemCount == 1 && news.items[0].publishedAt == NOW - 3 * 86400 - 3600 &&

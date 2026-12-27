@@ -28,7 +28,7 @@ test("reads the latest summarized Sifto items with server-only owner bearer auth
   assert.equal(url.pathname, "/api/integrations/pixovue/news");
   assert.equal(url.search, "");
   assert.equal((seen.init?.headers as Record<string, string>).Authorization, `Bearer ${env.SIFTO_NEWS_READ_TOKEN}`);
-  assert.equal((seen.init?.headers as Record<string, string>)["X-Pixovue-Summary"], "full");
+  assert.equal((seen.init?.headers as Record<string, string>)["X-Pixovue-Summary"], "paged");
   assert.equal(JSON.stringify(result).includes(env.SIFTO_NEWS_READ_TOKEN!), false);
 });
 
@@ -83,15 +83,14 @@ test("preserves the full Sifto summary and bounds escaped responses", async () =
 });
 
 
-test("accepts full Unicode limits, rejects incomplete and oversized individual articles", async () => {
+test("enforces Unicode wire limits on titles and each part", async () => {
   const base = { title:"😀".repeat(192), publisher:"P", published_at:"2026-12-20T09:00:00Z" };
-  const summary="😀".repeat(4096);
+  const summary="😀".repeat(2048);
   const result = await fetchNews(env,NOW,mockFetch({items:[
-    {...base,id:"valid",summary,summary_complete:true},
-    {...base,id:"too-long",summary:summary+"😀",summary_complete:true},
-    {...base,id:"long-title",title:base.title+"😀",summary:"text",summary_complete:true},
-    {...base,id:"incomplete",summary:"text",summary_complete:false},
-    {...base,id:"control",summary:"text\u0000hidden",summary_complete:true},
+    {...base,id:"valid",summary},
+    {...base,id:"too-long",summary:summary+"😀"},
+    {...base,id:"long-title",title:base.title+"😀",summary:"text"},
+    {...base,id:"control",summary:"text\u0000hidden"},
   ]},{}));
   assert.deepEqual(result?.payload?.items.map(item=>item.id),["valid"]);
   assert.equal(result?.payload?.items[0]?.summary,summary);
@@ -107,21 +106,22 @@ test("legacy 512-character summaries end at a sentence and indicate excerpt", as
     {...base,id:"decimal",summary:"前文。気温は21.3度".padEnd(512,"続")},
     {...base,id:"terminal",summary:"終".repeat(511)+"。"},
     {...base,id:"no-stop",summary:"続".repeat(512)},
-    {...base,id:"new-full",summary:truncated,summary_complete:true},
+    {...base,id:"12345678-1234-1234-1234-000000000001",summary:truncated,
+      summary_part:0,summary_parts:1,summary_revision:'a'.repeat(64)},
   ]},{}));
   const byId=Object.fromEntries(result!.payload!.items.map(item=>[item.id,item]));
   assert.equal(byId.cut?.summary,"前文。"); assert.equal(byId.cut?.excerpt,true);
   assert.equal(byId.terminal?.summary,"終".repeat(511)+"。"); assert.equal(byId.terminal?.excerpt,true);
-  assert.equal(byId['new-full']?.summary,truncated); assert.equal(byId['new-full']?.excerpt,undefined);
+  assert.equal(byId['12345678-1234-1234-1234-000000000001']?.summary,truncated); assert.equal(byId['12345678-1234-1234-1234-000000000001']?.excerpt,undefined);
   assert.equal(byId['line-break']?.summary,"前文。");
   assert.equal(byId.decimal?.summary,"前文。");
   assert.equal(byId['no-stop'],undefined);
 });
 
 test("accepts ten maximally Go-escaped summaries and trims whole oldest items", async () => {
-  const item = { title:"T", publisher:"P", published_at:"2026-12-20T09:00:00Z", summary:"<".repeat(4096), summary_complete:true };
-  const body=JSON.stringify({items:Array.from({length:10},(_,i)=>({...item,id:String(i)}))}).replaceAll('<','\\u003c');
-  assert.ok(new TextEncoder().encode(body).length>200_000);
+  const item = { title:"T", publisher:"P", published_at:"2026-12-20T09:00:00Z", summary:"\u2028".repeat(2048), summary_complete:true };
+  const body=JSON.stringify({items:Array.from({length:10},(_,i)=>({...item,id:String(i)}))}).replaceAll('\u2028','\\u2028');
+  assert.ok(new TextEncoder().encode(body).length>120_000);
   const fetcher=(async()=>new Response(body)) as typeof fetch;
   const result=await fetchNews(env,NOW,fetcher);
   assert.ok(result?.payload && result.payload.items.length>0 && result.payload.items.length<10);

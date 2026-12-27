@@ -41,6 +41,8 @@ struct News {
     std::string title, summary;
     int64_t publishedAt = 0, ingestedAt = 0;
     bool excerpt = false;
+    uint32_t part = 0, parts = 1;
+    char revision[65]{};
   };
   Item items[10]{};
   size_t itemCount = 0;
@@ -229,6 +231,22 @@ inline bool newsText(JsonVariantConst v, std::string& out, size_t maxScalars) {
   return true;
 }
 
+inline bool newsUuid(const char* id) {
+  if (std::strlen(id) != 36) return false;
+  for (size_t i=0; i<36; ++i) {
+    const char c=id[i];
+    if (i==8 || i==13 || i==18 || i==23) { if (c!='-') return false; }
+    else if (!((c>='0' && c<='9') || (c>='a' && c<='f'))) return false;
+  }
+  return true;
+}
+inline bool newsRevision(const char* revision) {
+  if (!revision || std::strlen(revision)!=64) return false;
+  for (size_t i=0; i<64; ++i)
+    if (!((revision[i]>='0' && revision[i]<='9') || (revision[i]>='a' && revision[i]<='f'))) return false;
+  return true;
+}
+
 inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
   std::unique_ptr<News> candidate(new (std::nothrow) News{});
   if (!candidate) return false;
@@ -247,11 +265,28 @@ inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
     const JsonVariantConst ingestedValue = itemObject["ingestedAt"];
     if (!copyText(item["id"], selected.id, sizeof(selected.id)) ||
         !newsText(item["title"], selected.title, 192) ||
-        !newsText(item["summary"], selected.summary, 4096) ||
+        !newsText(item["summary"], selected.summary, 2048) ||
         !copyText(item["publisher"], selected.publisher, sizeof(selected.publisher))) continue;
     const auto excerpt = itemObject["excerpt"];
     if (!excerpt.isUnbound() && !excerpt.is<bool>()) continue;
     selected.excerpt = excerpt | false;
+    const auto part=itemObject["part"], parts=itemObject["parts"], revision=itemObject["revision"];
+    const bool hasPart=!part.isUnbound(), hasParts=!parts.isUnbound(), hasRevision=!revision.isUnbound();
+    if (hasPart || hasParts || hasRevision) {
+      if (!hasPart || !hasParts || !hasRevision || !part.is<uint32_t>() || !parts.is<uint32_t>() ||
+          !revision.is<const char*>() || selected.excerpt || !newsUuid(selected.id) ||
+          item["id"].as<JsonString>().size()!=36 || revision.as<JsonString>().size()!=64) continue;
+      selected.part=part.as<uint32_t>();
+      selected.parts=parts.as<uint32_t>();
+      const char* rev=revision.as<const char*>();
+      if (!selected.parts || selected.part>=selected.parts || !newsRevision(rev)) continue;
+      std::memcpy(selected.revision,rev,65);
+      if (selected.part+1<selected.parts) {
+        size_t scalars=0;
+        for (unsigned char c : selected.summary) if ((c & 0xc0)!=0x80) ++scalars;
+        if (scalars!=2048) continue;
+      }
+    }
     if (publishedPresent && (!published || !isoEpoch(published, selected.publishedAt))) continue;
     if (!ingestedValue.isUnbound()) {
       const char* ingested = item["ingestedAt"] | static_cast<const char*>(nullptr);

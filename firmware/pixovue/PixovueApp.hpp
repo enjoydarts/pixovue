@@ -19,6 +19,7 @@
 
 #include "D1001Progress.hpp"
 #include "AmbientData.hpp"
+#include "NewsReader.hpp"
 #include "AmbientEndpoint.hpp"
 #include "HomeApi.hpp"
 #include "HomeSnapshot.hpp"
@@ -499,7 +500,8 @@ class App {
   std::atomic<bool> chimeEnabled_{false};
   std::atomic<uint32_t> customWarningSamples_{0}, customWarningPlays_{0};
   QueueHandle_t chimeQueue_ = nullptr;
-  char lastNewsId_[96]{};
+  news_reader::Reader newsReader_{};
+  uint32_t newsWaitAt_=0;
   size_t newsOffset_=0;
   char newsSeen_[10][96]{};
   unsigned newsSeenCount_ = 0;
@@ -1693,6 +1695,11 @@ class App {
     if (!storage) return false;
     auto& value = *new (storage) T{};
     const bool decoded = ambient::decode(body, length, time(nullptr), value);
+    if constexpr(std::is_same_v<T,ambient::News>) {
+      for(size_t i=0;i<value.itemCount;++i)if(value.items[i].part){
+        value.~T();heap_caps_free(storage);return false;
+      }
+    }
     if (decoded) {
       takeMutex(lock_, portMAX_DELAY);
       if (ambientGeneration_.load() == generation && (ambientEnabledMask_.load() & bit) &&
@@ -2383,6 +2390,40 @@ class App {
     }
   }
 #endif
+  bool pollNewsPart(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t generation,
+                    uint32_t& notBefore) {
+    constexpr uint32_t bit=1u<<static_cast<unsigned>(SceneId::News);
+    if(!(ambientEnabledMask_.load()&bit)||!cellular::can(cellular::RequestClass::News))return false;
+    news_reader::Request request;
+    const uint32_t permission=homePermissionGeneration_.load();
+    takeMutex(lock_,portMAX_DELAY);
+    const bool pending=newsReader_.request(request);
+    giveMutex(lock_);
+    if(!pending)return false;
+    auto result=fetchApiGated(endpoint.transportConfig(),request.path,HTTP_METHOD_GET,body,32768,20000,
+        miruba::transport::ContentMode::Json,nullptr,false,nullptr,{},generation,bit,permission);
+    if(result.status==429)notBefore=millis()+std::max<uint32_t>(30000,result.retryAfter*1000u);
+    std::unique_ptr<ambient::News> reply;
+    if(result.status==200&&result.error==miruba::FetchError::None){
+      reply.reset(new(std::nothrow) ambient::News{});
+      if(reply&&(!ambient::decode(body,result.length,time(nullptr),*reply)||reply->itemCount!=1))reply.reset();
+    }
+    takeMutex(lock_,portMAX_DELAY);
+    if(generation==ambientGeneration_.load()&&permission==homePermissionGeneration_.load()&&
+       (ambientEnabledMask_.load()&bit)){
+      if(result.status==401||result.status==403){
+        ambientAuthBlocked_=true;
+        clearHomeSourcesLocked();
+        newsReader_.clear();
+        ++shared_.revision;
+      }else if(!ambientAuthBlocked_&&newsReader_.receive(request,reply?&reply->items[0]:nullptr,
+                    result.status==404||result.status==410)){
+        ++shared_.revision;
+      }
+    }
+    giveMutex(lock_);
+    return true;
+  }
   void ambientNetwork() {
     PX_DIAG(wdt::attach(resetdiag::TaskId::ambient));
     auto* body = static_cast<uint8_t*>(heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -2401,7 +2442,7 @@ class App {
                                   1u << static_cast<unsigned>(SceneId::OutdoorConditions),
                                   1u << static_cast<unsigned>(SceneId::MyInfra),
                                   1u << static_cast<unsigned>(SceneId::Journey)};
-    constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", "/v1/pixovue/scenes/news",
+    constexpr const char* paths[] = {"/v1/pixovue/scenes/indoor", news_reader::feedPath,
                                     "/v1/pixovue/scenes/journey", "/v1/pixovue/scenes/astronomy", "/v1/pixovue/scenes/cost",
                                     "/v1/pixovue/scenes/weather", "/v1/pixovue/traffic/nearby",
                                     "/v1/pixovue/scenes/earth", "/v1/pixovue/scenes/air_quality",
@@ -2517,7 +2558,8 @@ class App {
           spaceAlertRecovering,notBefore,generation,spaceAlertConfig,spaceAlertTag);
       if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ && !night_ && cellular::light() &&
           static_cast<int32_t>(now - notBefore) >= 0) {
-        for (unsigned i = 0; i < count; ++i) {
+        acquired=pollNewsPart(endpoint,body,generation,notBefore);
+        for (unsigned i = 0; !acquired && i < count; ++i) {
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           const auto permission = homePermissionGeneration_.load();
@@ -3400,7 +3442,7 @@ class App {
     clearHomeSourcesLocked();
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
-    lastNewsId_[0] = 0;
+    newsReader_.clear();
     newsOffset_=0;
     newsSeenCount_ = 0;
     shared_.astronomy = ambient::Astronomy{};
@@ -4092,11 +4134,8 @@ class App {
     return item.id[0] && notExpired(item.ingestedAt, now, 86400);
   }
   const ambient::News::Item* currentNews(time_t now) const {
-    for (unsigned i = 0; i < shared_.news.itemCount; ++i) {
-      const auto& item = shared_.news.items[i];
-      if (newsItemValid(item, now) && !strcmp(item.id, lastNewsId_)) return &item;
-    }
-    return nullptr;
+    const auto& selected=newsReader_.current();
+    return newsItemValid(selected,now)?&selected:nullptr;
   }
   void selectNewsLocked(time_t now) {
     newsOffset_=0;
@@ -4118,9 +4157,9 @@ class App {
       if (!selected) selected = first;
     }
     if (selected) {
-      strlcpy(lastNewsId_, selected->id, sizeof lastNewsId_);
+      newsReader_.open(*selected);
       strlcpy(newsSeen_[newsSeenCount_++], selected->id, sizeof newsSeen_[0]);
-    } else lastNewsId_[0] = 0;
+    } else newsReader_.clear();
   }
   bool turnNewsPage(bool portrait,int x,int y,bool automatic=false) {
     if(!automatic&&!news_layout::pageButton(portrait,false).contains(x,y)&&
@@ -4134,10 +4173,17 @@ class App {
     const auto page=news_layout::paginate(title,summary,offset,portrait);
     takeMutex(lock_,portMAX_DELAY);
     const auto* current=currentNews(time(nullptr));
-    const bool changed=current&&summary==current->summary&&title==current->title&&
-                       offset==newsOffset_&&
-                       (automatic?news_layout::advance(page,newsOffset_):
-                                  news_layout::turn(page,portrait,x,y,newsOffset_));
+    bool changed=false;
+    if(current&&summary==current->summary&&title==current->title&&offset==newsOffset_){
+      changed=automatic?news_layout::advance(page,newsOffset_):
+                        news_layout::turn(page,portrait,x,y,newsOffset_);
+      if(changed)newsReader_.cancelWait();
+      else {
+        const bool forward=automatic||news_layout::pageButton(portrait,true).contains(x,y);
+        changed=newsReader_.seek(forward,automatic,newsOffset_);
+        if(changed&&newsReader_.waiting())newsWaitAt_=millis();
+      }
+    }
     giveMutex(lock_);
     return changed;
   }
@@ -4188,7 +4234,8 @@ class App {
     available_[4] = indoor.meta.available && notExpired(indoor.meta.observedAt, now, 3600) &&
                     (indoor.temperatureValid || indoor.humidityValid);
     const auto& news = shared_.news;
-    if (news.meta.available && notExpired(news.meta.fetchedAt, now, 3600))
+    available_[5]=!ambientAuthBlocked_&&currentNews(now)!=nullptr;
+    if (!ambientAuthBlocked_&&news.meta.available && notExpired(news.meta.fetchedAt, now, 3600))
       for (unsigned i = 0; i < news.itemCount; ++i)
         available_[5] |= newsItemValid(news.items[i], now);
     const auto& journey = shared_.journey;
@@ -4504,6 +4551,9 @@ class App {
       if (const auto* item = currentNews(now)) {
         d.newsOffset = newsOffset_;
         d.newsExcerpt = item->excerpt;
+        d.newsPart=item->part;
+        d.newsParts=item->parts;
+        d.newsNotice=newsReader_.notice();
         d.headline = item->title;
         d.summary = item->summary;
         d.publisher = std::string(item->publisher) + "　取込 " + clockText(item->ingestedAt);
@@ -5643,13 +5693,19 @@ class App {
         byte(static_cast<uint8_t>(d.indoorComparison));
         numeric(d.temperature);
         byte(d.indoorStale);
-        for (size_t i = 0; i < d.indoorSeriesCount; ++i) numeric(d.indoorSeries[i]);
+        for (size_t i = 0; i < d.indoorSeriesCount; ++i) {
+          numeric(d.indoorSeries[i]);
+          if(portraitDisplay())numeric(d.indoorTimes[i]);
+        }
         byte(d.indoorValid);
         byte(d.humidityValid);
         break;
       case SceneId::News:
         numeric(d.newsOffset);
         byte(d.newsExcerpt);
+        numeric(d.newsPart);
+        numeric(d.newsParts);
+        str(d.newsNotice);
         str(d.headline);
         str(d.summary);
         str(d.publisher);
@@ -5996,8 +6052,18 @@ class App {
     const SmartRotationInput smartInput = smartRotationInput(epoch,now);
     resetDiagnostics_.setStage(static_cast<uint32_t>(controller_.scene()), 11);
     const bool galleryDetailVisible=controller_.scene()==SceneId::Gallery&&galleryDetailOpen_;
+    bool pendingNews=false;
+    if(controller_.scene()==SceneId::News){
+      takeMutex(lock_,portMAX_DELAY);
+      const bool resumed=newsReader_.resume(newsOffset_);
+      const bool timedOut=newsReader_.waiting()&&now-newsWaitAt_>=30000u;
+      if(timedOut)newsReader_.timeout();
+      pendingNews=newsReader_.waiting();
+      giveMutex(lock_);
+      if(resumed||timedOut){controller_.restartSceneTimer(now);dirty_=true;}
+    }
     const bool readingNews=controller_.scene()==SceneId::News&&
-        (touchDown_||settingsOpen_||diagnosticOpen_||disasterDetail_||eewDetail_||otaInstallScreen_.load()||
+        (pendingNews||touchDown_||settingsOpen_||diagnosticOpen_||disasterDetail_||eewDetail_||otaInstallScreen_.load()||
          wifiUi_.page!=miruba::WifiSettings::Page::Closed);
     { PX_TIME(Controller);
     controller_.tick(now, minute, trusted_, !chimeFailed_, available_, epoch / 60,
@@ -6647,6 +6713,11 @@ class App {
       giveMutex(lock_);
     }
     if (scene != lastScene_ && scene == SceneId::Markets) changeMarket();
+    if(scene!=lastScene_&&lastScene_==SceneId::News){
+      takeMutex(lock_,portMAX_DELAY);
+      newsReader_.clear();
+      giveMutex(lock_);
+    }
     if (scene != lastScene_ && scene == SceneId::News) changeNews(epoch);
     uint32_t revision, monitorRevision,spaceViewRevision;
     takeMutex(lock_, portMAX_DELAY);

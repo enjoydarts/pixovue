@@ -6,6 +6,7 @@
 #include "HomeServices.hpp"
 #include "HomeServicesData.hpp"
 #include "NewsRender.hpp"
+#include "NewsReader.hpp"
 
 using namespace pixovue::home_services;
 
@@ -22,24 +23,69 @@ int main() {
   assert(!deserializeJson(fixtures, fixtureInput));
   const JsonArrayConst items = fixtures.as<JsonArrayConst>();
   assert(items.size() == 6);
-  const auto feed = json(items[5]);
-  pixovue::ambient::News news{};
-  assert(pixovue::ambient::decode(reinterpret_cast<const uint8_t*>(feed.data()), feed.size(), now, news));
-  assert(news.itemCount == 1 && !news.items[0].excerpt);
+  const auto feed=items[5].as<JsonArrayConst>();
+  assert(feed.size()==3);
+  auto part=[&](size_t index){
+    const auto bytes=json(feed[index]);
+    pixovue::ambient::News parsed{};
+    assert(bytes.size()<=30000&&pixovue::ambient::decode(
+        reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),now,parsed));
+    assert(parsed.itemCount==1&&!parsed.items[0].excerpt);
+    return std::move(parsed.items[0]);
+  };
   std::string original;
-  for (int i = 0; i < 100; ++i) original += "駅前の案内板を更新。";
-  original += "試験は来月も続く。";
-  for (bool portrait : {true, false}) {
+  for(int i=0;i<510;++i)original+="駅前の案内板を更新。";
+  original+="試験は来月も続く。";
+  for(bool portrait:{true,false}){
     std::string displayed;
-    size_t offset = 0;
-    for (;;) {
-      const auto& story = news.items[0];
-      const auto page = pixovue::news_layout::paginate(story.title, story.summary, offset, portrait);
-      assert(offset == displayed.size() && !page.body.empty());
-      for (const auto& line : page.body) displayed += line;
-      if (!pixovue::news_layout::advance(page, offset)) break;
+    size_t offset=0;
+    pixovue::news_reader::Reader reader;
+    pixovue::news_reader::Request request;
+    reader.open(part(0));
+    for(;;){
+      const auto& story=reader.current();
+      const auto page=pixovue::news_layout::paginate(story.title,story.summary,offset,portrait);
+      assert(!page.body.empty());
+      for(const auto& line:page.body)displayed+=line;
+      if(pixovue::news_layout::advance(page,offset))continue;
+      const auto next=story.part+1;
+      if(next==story.parts){
+        assert(!reader.seek(true,true,offset)&&!reader.request(request));
+        break;
+      }
+      assert(reader.request(request));
+      assert(std::string(request.path).find("&part="+std::to_string(next)+"&revision=")!=std::string::npos);
+      auto response=part(next);
+      if(portrait){
+        assert(!reader.receive(request,&response,false)); // prefetched
+        assert(reader.seek(true,true,offset));
+      }else{
+        assert(reader.seek(true,true,offset)&&reader.waiting());
+        assert(reader.receive(request,&response,false)&&reader.resume(offset));
+      }
+      assert(offset==0&&!reader.waiting());
     }
-    assert(displayed == original);
+    assert(displayed==original);
+    assert(reader.seek(false,false,offset)&&!reader.waiting());
+    assert(reader.current().part==1&&offset==reader.current().summary.size()-1);
+    assert(reader.seek(false,false,offset)&&reader.waiting()&&reader.request(request));
+    auto old=part(0);
+    old.revision[0]='b';
+    assert(reader.receive(request,&old,false)&&!reader.resume(offset)&&reader.current().part==1);
+    assert(reader.seek(false,false,offset)&&reader.request(request));
+    auto first=part(0);
+    assert(reader.receive(request,&first,false)&&reader.resume(offset)&&reader.current().part==0);
+    reader.open(part(0));
+    assert(reader.request(request));
+    reader.clear();
+    auto late=part(1);
+    assert(!reader.receive(request,&late,false)&&!reader.resume(offset));
+    reader.open(part(0));
+    assert(reader.seek(true,true,offset)&&reader.request(request));
+    reader.timeout();
+    assert(!reader.waiting()&&!reader.seek(true,true,offset));
+    assert(reader.seek(true,false,offset)&&reader.request(request));
+    assert(reader.receive(request,nullptr,true)&&!reader.waiting()&&!reader.seek(true,false,offset));
   }
 
   std::string journey = json(items[0]), cost = json(items[1]), infra = json(items[2]), elevation = json(items[3]), unavailable = json(items[4]);

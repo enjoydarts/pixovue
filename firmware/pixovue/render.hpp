@@ -132,6 +132,8 @@ struct Data {
   bool daylightKnown = false, daylight = false;
   Theme theme = Theme::Auto;
   bool newsExcerpt = false;
+  uint32_t newsPart=0,newsParts=1;
+  std::string newsNotice;
   size_t newsOffset = 0;  // Byte position of the first visible line across rotations.
   std::string marketName = "USD / JPY", marketObserved, marketStatus, headline, summary, publisher, journey,
               traffic, trafficAttribution, trafficWait, sunrise, sunset, moonAge, indoorObserved, journeyObserved,
@@ -147,6 +149,7 @@ struct Data {
   std::array<float, 20> series{};
   size_t seriesCount = 0;
   std::array<float, 24> indoorSeries{};
+  std::array<int64_t, 24> indoorTimes{};
   size_t indoorSeriesCount = 0;
   std::vector<Point> journeyPath;
   std::shared_ptr<const uint8_t> journeyMap;
@@ -508,6 +511,8 @@ inline Data fixtureData() {
   d.indoorSeriesCount = d.indoorSeries.size();
   d.indoorSeries = {20.f, 19.9f, 19.8f, 19.9f, 20.2f, 20.2f, 20.5f, 20.6f, 20.7f, 20.6f, 20.8f, 20.9f,
                     21.f, 21.2f, 21.2f, 21.5f, 21.5f, 21.6f, 21.8f, 22.f, 22.2f, 22.1f, 22.3f, 22.4f};
+  for(size_t i=0;i<d.indoorTimes.size();++i)
+    d.indoorTimes[i]=d.nowEpoch-60-int64_t(d.indoorTimes.size()-1-i)*900;
   d.indoorObserved = "13:40 観測";
   d.humidityValid = true;
   d.indoorTemperature = 22.4f;

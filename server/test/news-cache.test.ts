@@ -22,4 +22,16 @@ test('news full cache separates token and origin and never uses the legacy cache
   assert.equal((await read({...env,SIFTO_NEWS_READ_TOKEN:'pxn_'+'y'.repeat(43)})).payload.items[0]?.id,'2');
   assert.equal((await read({...env,SIFTO_API_ORIGIN:'https://other.example'} as typeof env)).payload.items[0]?.id,'3');
   assert.equal(count,3);
+  const paged = new Request('https://pixovue.test/v1/pixovue/scenes/news?paged=1',{headers:{Authorization:`Bearer ${device}`}});
+  const pagedBody = await (await handle(paged,env,now,api)).json() as {payload:{items:{id:string}[]}};
+  assert.equal(pagedBody.payload.items[0]?.id,'4');
+  assert.equal(count,4);
+  const id='12345678-1234-1234-1234-123456789abc', revision='a'.repeat(64);
+  const continuation = new Request(`https://pixovue.test/v1/pixovue/scenes/news?paged=1&id=${id}&part=1&revision=${revision}`,{headers:{Authorization:`Bearer ${device}`}});
+  let calls=0;
+  const missing = (async()=>{calls++;return new Response(null,{status:404})}) as typeof fetch;
+  assert.equal((await handle(continuation,env,now,missing)).status,404);
+  assert.equal((await handle(continuation,env,now,missing)).status,404);
+  assert.equal(calls,2);
+  assert.equal((await handle(new Request('https://pixovue.test/v1/pixovue/scenes/news?paged=1&part=1',{headers:{Authorization:`Bearer ${device}`}}),env,now,api)).status,400);
 });

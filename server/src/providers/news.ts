@@ -1,7 +1,7 @@
 import { makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
 
 export type NewsPayload = {
-  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string | null; ingestedAt: string; excerpt?: true }[];
+  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string | null; ingestedAt: string; excerpt?: true; part?: number; parts?: number; revision?: string }[];
 };
 
 /** Dedicated owner-scoped news reader token issued by Sifto. */
@@ -17,15 +17,17 @@ type RawItem = {
   summary?: unknown;
   published_at?: unknown;
   ingested_at?: unknown;
-  summary_complete?: unknown;
+  summary_part?: unknown;
+  summary_parts?: unknown;
+  summary_revision?: unknown;
 };
 
 const DEFAULT_ORIGIN = "https://api.sifto.net";
 const MAX_ITEMS = 10;
-// Up to ten 4096-character summaries, Go-escaped at up to six bytes per code point,
+// Up to ten 2048-character chunks, Go-escaped at up to six bytes per code point,
 // plus titles and metadata. The downstream envelope has a separate, smaller limit.
 const MAX_UPSTREAM_BYTES = 300_000;
-const MAX_SUMMARY_BYTES = 16_384;
+const MAX_SUMMARY_BYTES = 8_192;
 const MAX_RESPONSE_BYTES = 30_000;
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -80,27 +82,50 @@ export async function fetchNews(
   env: NewsEnv,
   now: Date,
   fetcher: typeof fetch = fetch,
+  options: { legacy?: boolean; continuation?: { id: string; part: number; revision: string } } = {},
 ): Promise<Envelope<NewsPayload> | null> {
   const token = env.SIFTO_NEWS_READ_TOKEN?.trim();
   const origin = newsOrigin(env);
   if (!token || !/^pxn_[A-Za-z0-9_-]{43}$/.test(token) || !origin || !Number.isFinite(now.getTime())) return null;
   const url = new URL("/api/integrations/pixovue/news", origin);
+  const continuation = options.continuation;
+  if (continuation) {
+    if (options.legacy || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(continuation.id) ||
+        !Number.isSafeInteger(continuation.part) || continuation.part < 0 || !/^[0-9a-f]{64}$/.test(continuation.revision)) return null;
+    url.searchParams.set("id", continuation.id); url.searchParams.set("part", String(continuation.part));
+    url.searchParams.set("revision", continuation.revision);
+  }
   try {
     const raw = object(await requestJson(url.href, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "X-Pixovue-Summary": "full" },
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(options.legacy ? {} : { "X-Pixovue-Summary": "paged" }) },
     }, fetcher, MAX_UPSTREAM_BYTES, 8_000));
-    if (!raw || !Array.isArray(raw.items) || raw.items.length > MAX_ITEMS) return null;
+    if (!raw || !Array.isArray(raw.items) || raw.items.length > MAX_ITEMS || (continuation && raw.items.length !== 1)) return null;
     const items: NewsPayload["items"] = [];
     let latest = -Infinity;
     for (const value of raw.items) {
       const item = object(value) as RawItem | null;
       const id = nonempty(item?.id, 95), title = boundedText(item?.title, 192, 768);
       const publisher = nonempty(item?.publisher, 96);
-      let summary = boundedText(item?.summary, 4096, MAX_SUMMARY_BYTES);
+      const hasPage = item?.summary_part !== undefined || item?.summary_parts !== undefined || item?.summary_revision !== undefined;
+      let page: {part:number;parts:number;revision:string} | undefined;
+      if (hasPage) {
+        const part = item?.summary_part, parts = item?.summary_parts, revision = item?.summary_revision;
+        if (options.legacy || !Number.isSafeInteger(part) || !Number.isSafeInteger(parts) || (parts as number) > 0xffffffff ||
+            (part as number) < 0 || (parts as number) < 1 || (part as number) >= (parts as number) ||
+            typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision) ||
+            !id || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) continue;
+        page = {part:part as number, parts:parts as number, revision};
+        if (continuation ? id !== continuation.id || page.part !== continuation.part || page.revision !== continuation.revision : page.part !== 0) continue;
+      } else if (continuation) continue;
+      const rawSummary = item?.summary;
+      let summary = typeof rawSummary === "string" && rawSummary.length && rawSummary.isWellFormed() &&
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(rawSummary) &&
+        new TextEncoder().encode(rawSummary).byteLength <= MAX_SUMMARY_BYTES ? rawSummary : null;
+      const chars = summary ? [...summary].length : 0;
+      if (chars > 2048 || (page && page.part < page.parts - 1 && chars !== 2048)) continue;
       let excerpt = false;
-      if (item?.summary_complete !== undefined && item.summary_complete !== true) continue;
-      if (summary && item?.summary_complete === undefined && [...summary].length === 512) {
+      if (summary && !page && chars === 512) {
         summary = legacyExcerpt(summary);
         excerpt = true;
       }
@@ -119,7 +144,7 @@ export async function fetchNews(
       const canonicalPublished = Number.isFinite(parsedPublished) && parsedPublished <= now.getTime()
         ? new Date(parsedPublished).toISOString() : null;
       const candidate = { id, title, summary, publisher, publishedAt: canonicalPublished, ingestedAt: canonicalIngested,
-        ...(excerpt ? { excerpt: true as const } : {}) };
+        ...(excerpt ? { excerpt: true as const } : {}), ...(page ?? {}) };
       const single = makeEnvelope("sifto", new Date(ingestedAt).toISOString(), now, 900, { items: [candidate] });
       if (new TextEncoder().encode(JSON.stringify(single)).byteLength > MAX_RESPONSE_BYTES) continue;
       latest = Math.max(latest, ingestedAt);
