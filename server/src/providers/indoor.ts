@@ -51,18 +51,23 @@ export async function fetchIndoor(env: IndoorEnv, now: Date, fetcher: typeof fet
     const humidityPct = numberOrNull(data.humidityPct, 0, 100) ?? null;
     if (observed === null || (temperatureC === null && humidityPct === null)) return null;
     const history: NonNullable<IndoorPayload['history']> = [];
-    if (Array.isArray(data.history) && data.history.length <= 24) {
+    if (Array.isArray(data.history)) {
       let previous = 0;
       for (const sample of data.history) {
         const row = object(sample);
         const at = timestamp(row?.at, now, HISTORY_WINDOW);
         const temp = numberOrNull(row?.temperatureC, -45, 80);
         if (at === null || at <= previous || at > observed || temp === undefined) continue;
-        history.push({ at: isoSeconds(new Date(at)), temperatureC: temp });
+        const point = { at: isoSeconds(new Date(at)), temperatureC: temp };
+        const last = history[history.length - 1];
+        // Keep the most recent observation in each 15-minute interval.
+        if (last && Math.floor(Date.parse(last.at) / 900_000) === Math.floor(at / 900_000)) history[history.length - 1] = point;
+        else history.push(point);
         previous = at;
       }
     }
-    const payload: IndoorPayload = { temperatureC, humidityPct, ...(history.length ? { history } : {}) };
+    const recentHistory = history.slice(-24);
+    const payload: IndoorPayload = { temperatureC, humidityPct, ...(recentHistory.length ? { history: recentHistory } : {}) };
     return makeEnvelope('vistink', isoSeconds(new Date(observed)), now, 300, payload,
       temperatureC === null || humidityPct === null ? 'partial' : 'ok');
   } catch (error) {

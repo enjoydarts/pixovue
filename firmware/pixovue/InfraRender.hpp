@@ -274,6 +274,28 @@ inline const Service* incidentAt(const Snapshot& snapshot,size_t index) {
   }
   return nullptr;
 }
+inline void serviceRing(Canvas& c,Point center,Color color) {
+  for(int i=0;i<90;++i){
+    const float a=i*.06981317f;
+    c.line({center.x+int(150*std::cos(a)),center.y+int(150*std::sin(a))},
+           {center.x+int(164*std::cos(a)),center.y+int(164*std::sin(a))},color,5);
+  }
+}
+struct IncidentCounts {
+  size_t major=0,partial=0,degraded=0;
+  size_t total()const{return major+partial+degraded;}
+};
+inline IncidentCounts incidentCounts(const Snapshot& s,bool known) {
+  IncidentCounts counts;
+  if(known)for(size_t i=0;i<s.serviceCount;++i){
+    const auto& service=s.services[i];
+    if(!currentServiceIncident(service))continue;
+    if(!strcmp(service.severity,"major_outage"))++counts.major;
+    else if(!strcmp(service.severity,"partial_outage"))++counts.partial;
+    else ++counts.degraded;
+  }
+  return counts;
+}
 inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVisible=false,size_t page=0,bool stale=false,const uint8_t* logo=nullptr,size_t logoBytes=0){
   using namespace pixovue::home;
   pixovue::home::background(c,Tone::Blue);
@@ -301,13 +323,7 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
   const bool known=!stale&&serviceSnapshotCurrent(s);
   const size_t incidents=known?incidentCount(s):0;
   const auto* incident=page&&page<=incidents?incidentAt(s,page-1):nullptr;
-  const auto ring=[&](Color color){
-    for(int i=0;i<90;++i){
-      const float a=i*.06981317f;
-      c.line({960+int(150*std::cos(a)),292+int(150*std::sin(a))},
-             {960+int(164*std::cos(a)),292+int(164*std::sin(a))},color,5);
-    }
-  };
+  const auto ring=[&](Color color){serviceRing(c,{960,292},color);};
   if(incident){
     const auto tone=!strcmp(incident->severity,"major_outage")?issue:caution;
     header(c,"サービス稼働","進行中の障害　"+std::to_string(page)+" / "+std::to_string(incidents));
@@ -332,13 +348,8 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     footer(c,"サービス提供元の公式発表",notificationVisible);
     return true;
   }
-  size_t major=0,partial=0;
-  if(known)for(size_t i=0;i<s.serviceCount;++i){
-    const auto& service=s.services[i];
-    if(!currentServiceIncident(service))continue;
-    major+=!strcmp(service.severity,"major_outage");
-    partial+=!strcmp(service.severity,"partial_outage");
-  }
+  const auto summary=incidentCounts(s,known);
+  const auto major=summary.major,partial=summary.partial;
   header(c,"サービス稼働",stale?"更新停止":known?"最終確認 "+timestamp(s.lastSuccess)+" JST":"状態未確認");
   const auto tone=!known?muted:major?issue:incidents?caution:normal;
   metric(c,known?std::to_string(incidents):"--",known?"件":"",64,365,600,198,tone);
@@ -349,7 +360,7 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
   c.text(960,358,88,s.serviceCount?std::to_string(s.serviceCount):"--",ink,false,true);
   divider(c);
   const char* kinds[]={"重大障害","一部障害","性能低下"};
-  const size_t counts[]={major,partial,incidents-major-partial};
+  const size_t counts[]={major,partial,summary.degraded};
   for(int i=0;i<3;++i)column(c,i,3,kinds[i],known?std::to_string(counts[i])+"件":"未確認",{},
                             counts[i]?(i?caution:issue):ink);
   footer(c,"サービス提供元の公開情報 / 状態が未公表の場合があります",notificationVisible);

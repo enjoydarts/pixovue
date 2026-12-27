@@ -64,3 +64,20 @@ test('preserves each valid indoor field when the other is absent', async () => {
   assert.equal(humidity?.status, 'partial');
   assert.deepEqual(humidity?.payload, { temperatureC: null, humidityPct: 0 });
 });
+
+
+test("aggregates dense indoor history without discarding histories over 24 records", async () => {
+  const now = new Date("2026-12-20T10:00:00Z");
+  const rows = Array.from({length: 72}, (_, i) => ({
+    at: new Date(now.getTime() - (71-i)*5*60_000).toISOString(),
+    temperatureC: 10 + i/10,
+  }));
+  const result = await fetchIndoor({VISTINK_AMBIENT_READ_TOKEN: "reader"}, now, async () => Response.json({
+    observedAt: now.toISOString(), temperatureC: 17.1, humidityPct: 50, history: rows,
+  }));
+  const history = result?.payload?.history;
+  assert.equal(history?.length, 24);
+  assert.equal(history?.at(-1)?.at, "2026-12-20T10:00:00Z");
+  assert.equal(history?.at(-1)?.temperatureC, 17.1);
+  assert.ok(history?.every((row, i) => !i || Math.floor(Date.parse(row.at)/900_000) > Math.floor(Date.parse(history[i-1].at)/900_000)));
+});

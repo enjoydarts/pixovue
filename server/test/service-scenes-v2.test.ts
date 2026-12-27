@@ -8,6 +8,8 @@ import { cachedJourneyMap } from '../src/map-cache.ts';
 import { planJourneyMapAtLocation } from '../src/providers/journey-map.ts';
 import { fetchJourneyElevation } from '../src/providers/journey.ts';
 import { normalizeMyInfra, type MyInfraConfig } from '../src/providers/my-infra.ts';
+import { withSiftoCostHistory, pruneSiftoCostHistory } from '../src/sifto-cost-history.ts';
+import { fetchSiftoCostRollup } from '../src/providers/sifto-cost.ts';
 
 const NOW = new Date('2026-12-26T10:00:00Z');
 const deviceToken = 'a'.repeat(43);
@@ -20,14 +22,14 @@ function request(scene: string, version = 2, authorized = true) {
 
 function scopedDb(): D1Database {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0002_geologkit_oauth.sql', '0003_journey_maps.sql', '0017_scene_scoped_cache.sql']) {
+  for (const file of ['0002_geologkit_oauth.sql', '0003_journey_maps.sql', '0017_scene_scoped_cache.sql', '0023_sifto_cost_observations.sql']) {
     db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   }
   return { prepare(sql: string) {
     return { bind(...args: (SQLInputValue | ArrayBuffer)[]) {
       const stmt = db.prepare(sql);
       const values = args.map(x => x instanceof ArrayBuffer ? new Uint8Array(x) : x);
-      return { async first() { return stmt.get(...values) ?? null; }, async run() {
+      return { async first() { return stmt.get(...values) ?? null; }, async all() { return { results: stmt.all(...values) }; }, async run() {
         return { meta: { changes: Number(stmt.run(...values).changes) } };
       } };
     } };
@@ -220,4 +222,45 @@ test('my services isolates failures and coalesces authorized sources across devi
   assert.equal(calls.length, 3);
   await get({ ...env, PIXOVUE_MY_INFRA_CONSENT_GENERATION: 'second' });
   assert.equal(calls.length, 6);
+});
+
+
+test('cost history keeps latest observations isolated by token and never marks them complete', async () => {
+  const env = { ...online(), SIFTO_COST_READ_TOKEN: 'pxv_' + 'x'.repeat(43) };
+  let usd = 1;
+  const api = (async () => {
+    const date = current.toISOString().slice(0,10);
+    return Response.json({ as_of: current.toISOString(), as_of_jst: date,
+      today: { period_jst:date, estimated_cost_usd:usd, usage_calls:5 },
+      month: { period_jst:date.slice(0,7), estimated_cost_usd:usd, usage_calls:5 } });
+  }) as typeof fetch;
+  let current = new Date('2026-12-25T10:00:00Z');
+  await handle(request('cost'),env,current,api);
+  current = new Date('2026-12-25T11:00:00Z'); usd=2;
+  await handle(request('cost'),env,current,api);
+  current = new Date('2026-12-26T10:00:00Z'); usd=3;
+  const body = await (await handle(request('cost'),env,current,api)).json() as {payload:{days:Array<{date:string;usd:number;complete:boolean}>}};
+  assert.deepEqual(body.payload.days,[{date:'2026-12-25',usd:2,calls:5,complete:false,source:'observation'}]);
+  const other = await (await handle(request('cost'),{...env,SIFTO_COST_READ_TOKEN:'pxv_'+'y'.repeat(43)},current,api)).json() as {payload:{days:unknown[]}};
+  assert.deepEqual(other.payload.days,[]);
+});
+
+
+test('cost history rejects older overwrites, retains authoritative data and expires while disabled', async () => {
+  const db = scopedDb();
+  const read = async (time:string, usd:number) => {
+    const now = new Date(time); const date = time.slice(0,10);
+    const response = {as_of:time, as_of_jst:date, today:{period_jst:date,estimated_cost_usd:usd,usage_calls:1}, month:{period_jst:date.slice(0,7),estimated_cost_usd:usd,usage_calls:1}};
+    return (await fetchSiftoCostRollup({SIFTO_COST_READ_TOKEN:'pxv_'+'x'.repeat(43)},now,(async()=>Response.json(response)) as typeof fetch))!;
+  };
+  await withSiftoCostHistory(db,'scope',await read('2026-12-25T11:00:00Z',2));
+  await withSiftoCostHistory(db,'scope',await read('2026-12-25T10:00:00Z',1));
+  const today = await read('2026-12-26T10:00:00Z',3);
+  const got = await withSiftoCostHistory(db,'scope',today);
+  assert.equal(got.payload?.days[0]?.usd,2);
+  const authoritative = {...today,payload:{...today.payload!,days:[{date:'2026-12-25',usd:9,calls:2,complete:true}]}};
+  assert.equal((await withSiftoCostHistory(db,'scope',authoritative)).payload?.days[0]?.usd,9);
+  await pruneSiftoCostHistory(db,new Date('2027-01-10T10:00:00Z'));
+  const late = await withSiftoCostHistory(db,'scope',await read('2027-01-10T10:00:00Z',4));
+  assert.deepEqual(late.payload?.days,[]);
 });

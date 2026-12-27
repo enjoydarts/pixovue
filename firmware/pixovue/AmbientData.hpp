@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -35,7 +37,7 @@ struct Indoor {
 struct News {
   Meta meta{};
   struct Item {
-    char id[96]{}, title[193]{}, summary[513]{}, publisher[97]{};
+    char id[96]{}, title[193]{}, summary[2049]{}, publisher[97]{};
     int64_t publishedAt = 0, ingestedAt = 0;
   };
   Item items[10]{};
@@ -211,9 +213,10 @@ inline bool decodeIndoor(JsonObjectConst root, int64_t now, Indoor& out) {
 }
 
 inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
-  News candidate{};
-  if (!parseMeta(root, now, candidate.meta, "sifto")) return false;
-  if (!candidate.meta.available) { out = candidate; return true; }
+  std::unique_ptr<News> candidate(new (std::nothrow) News{});
+  if (!candidate) return false;
+  if (!parseMeta(root, now, candidate->meta, "sifto")) return false;
+  if (!candidate->meta.available) { out = *candidate; return true; }
   if (!object(root["payload"])) return false;
   JsonArrayConst items = root["payload"]["items"].as<JsonArrayConst>();
   if (items.isNull() || items.size() > 10) return false;
@@ -239,11 +242,11 @@ inline bool decodeNews(JsonObjectConst root, int64_t now, News& out) {
     }
     if (selected.ingestedAt > now || now - selected.ingestedAt > 86400) continue;
     bool duplicate = false;
-    for (size_t i = 0; i < candidate.itemCount; ++i) if (!std::strcmp(candidate.items[i].id, selected.id)) duplicate = true;
-    if (!duplicate) candidate.items[candidate.itemCount++] = selected;
+    for (size_t i = 0; i < candidate->itemCount; ++i) if (!std::strcmp(candidate->items[i].id, selected.id)) duplicate = true;
+    if (!duplicate) candidate->items[candidate->itemCount++] = selected;
   }
-  if (!candidate.itemCount) return false;
-  out = candidate; return true;
+  if (!candidate->itemCount) return false;
+  out = *candidate; return true;
 }
 
 inline bool decodeJourney(JsonObjectConst root, int64_t now, Journey& out) {

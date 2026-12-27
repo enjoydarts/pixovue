@@ -110,7 +110,7 @@ export type JourneyElevationV2Payload = {
 };
 export type JourneyElevationV2Envelope = Envelope<JourneyElevationV2Payload>;
 
-export type CostDay = { date: string; usd: number | null; calls: number | null; complete: boolean };
+export type CostDay = { date: string; usd: number | null; calls: number | null; complete: boolean; source?: 'observation' };
 export type CostProvider = { provider: string; usd: number | null; calls: number | null; articles: number | null };
 export type CostCriticalAlert = { id: string; state: 'active' | 'resolved' | 'unknown'; startedAt: string | null; endedAt: string | null; reason: string | null };
 export type CostV2Envelope = Envelope<CostV2Payload>;

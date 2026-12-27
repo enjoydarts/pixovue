@@ -48,6 +48,34 @@ int main() {
   assert(!d.hours[0].valid && d.hours[1].valid && d.hours[1].temp==0 && std::isnan(d.hours[1].rainPct));
   assert(read(now+60).forecast[0].high==15 && read(now+60).hours[0].valid);
   assert(std::abs(d.indoorOutdoorDelta-8.4f)<.001);
+  assert(d.indoorSeriesCount==24 && d.indoorSeries[23]==22.4f);
+  room.historyCount=2;
+  room.history[0]={now-3600,20,true};
+  room.history[1]={now-60,21,true};
+  const auto withHistory=read(now);
+  assert(withHistory.indoorSeries[19]==20 && withHistory.indoorSeries[23]==22.4f);
+  room.history[0]={now-841,20,true};  // 23:44:59
+  room.history[1]={now-839,21,true};  // 23:45:01
+  const auto boundary=read(now);
+  assert(boundary.indoorSeries[22]==20 && boundary.indoorSeries[23]==22.4f);
+  room.historyCount=0;
+  ambient::Indoor cache{};
+  home::mergeIndoorHistory(cache,room,now);
+  assert(cache.historyCount==1 && cache.history[0].at==now-60);
+  auto later=room;
+  later.meta.observedAt=now+900;
+  later.temperatureC=23;
+  home::mergeIndoorHistory(cache,later,now+900);
+  assert(cache.historyCount==2 && cache.history[1].temperatureC==23);
+  home::mergeIndoorHistory(cache,later,now+900);
+  assert(cache.historyCount==2);
+  later.meta.observedAt=now+901;
+  later.temperatureC=24;
+  home::mergeIndoorHistory(cache,later,now+901);
+  assert(cache.historyCount==2 && cache.history[1].temperatureC==24);
+  later.meta.observedAt=now+7*3600;
+  home::mergeIndoorHistory(cache,later,now+7*3600);
+  assert(cache.historyCount==1 && cache.history[0].at==now+7*3600);
   room.temperatureC=12;assert(read(now).indoorOutdoorDelta==-2);
   room.temperatureC=14;assert(read(now).indoorOutdoorDelta==0);
   assert(std::isnan(read(now,false).indoorOutdoorDelta)&&read(now,false).indoorValid);

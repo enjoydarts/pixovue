@@ -83,6 +83,37 @@ inline void populateWeather(Data& d, const miruba::WeatherData& weather, const a
   }
 }
 
+// Merge received observations into a rolling six-hour, 15-minute history.
+// The caller owns the cache and must clear it when the observation source changes.
+inline void mergeIndoorHistory(ambient::Indoor& cache, const ambient::Indoor& incoming, int64_t now) {
+  ambient::Indoor merged = incoming;
+  merged.historyCount = 0;
+  const auto add = [&](const ambient::Indoor::Sample& point) {
+    if (!point.temperatureValid || point.at <= 0 || point.at > now || now-point.at > 6*3600) return;
+    size_t i = 0;
+    const int64_t bucket = point.at / 900;
+    while (i < merged.historyCount && merged.history[i].at / 900 < bucket) ++i;
+    if (i < merged.historyCount && merged.history[i].at / 900 == bucket) {
+      if (point.at >= merged.history[i].at) merged.history[i] = point;
+      return;
+    }
+    if (merged.historyCount == 24) {
+      if (i == 0) return;
+      for (size_t j = 1; j < merged.historyCount; ++j) merged.history[j-1] = merged.history[j];
+      --merged.historyCount;
+      --i;
+    }
+    for (size_t j = merged.historyCount; j > i; --j) merged.history[j] = merged.history[j-1];
+    merged.history[i] = point;
+    ++merged.historyCount;
+  };
+  for (size_t i = 0; i < cache.historyCount; ++i) add(cache.history[i]);
+  for (size_t i = 0; i < incoming.historyCount; ++i) add(incoming.history[i]);
+  if (incoming.meta.available && incoming.temperatureValid)
+    add({incoming.meta.observedAt, incoming.temperatureC, true});
+  cache = merged;
+}
+
 inline void populateIndoor(Data& d, const ambient::Indoor& indoor, int64_t now,
                            int64_t locationAt, bool sameSite, bool authorized, bool requested=true) {
   const auto& m = indoor.meta;
@@ -100,12 +131,24 @@ inline void populateIndoor(Data& d, const ambient::Indoor& indoor, int64_t now,
       d.indoorOutdoorDelta = d.indoorTemperature - d.temperature;
   }
   d.indoorSeries.fill(NAN);
-  const int64_t start = now-6*3600;
+  d.indoorSeriesCount = 0;
+  // Match the UTC quarter-hours used by the provider and mergeIndoorHistory.
+  // A rolling boundary could collapse two adjacent samples into a single dot.
+  const int64_t start = (now/900-int64_t(d.indoorSeries.size())+1)*900;
+  std::array<int64_t, 24> latest{};
   for (size_t i = 0; i < indoor.historyCount; ++i) {
     const auto& point = indoor.history[i];
     if (!point.temperatureValid || point.at < start || point.at > now) continue;
     const auto bucket = std::min(d.indoorSeries.size()-1,static_cast<size_t>((point.at-start)/900));
+    if (point.at < latest[bucket]) continue;
+    latest[bucket] = point.at;
     d.indoorSeries[bucket] = point.temperatureC;
+    d.indoorSeriesCount = d.indoorSeries.size();
+  }
+  // The current reading is an observation even when the provider has no history.
+  if (indoor.temperatureValid && m.observedAt >= start && m.observedAt <= now) {
+    const auto bucket = std::min(d.indoorSeries.size()-1,static_cast<size_t>((m.observedAt-start)/900));
+    if (m.observedAt >= latest[bucket]) d.indoorSeries[bucket] = indoor.temperatureC;
     d.indoorSeriesCount = d.indoorSeries.size();
   }
 }

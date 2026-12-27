@@ -67,6 +67,13 @@ int main() {
   const char* newsJson = R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"n1","title":"日本語 headline","summary":"要約です","publisher":"配信元","publishedAt":"2026-12-20T09:30:00.000Z"}]}})";
   assert(read(newsJson, news));
   assert(news.itemCount == 1 && std::strcmp(news.items[0].title, "日本語 headline") == 0);
+  std::string longSummary;
+  for (int i = 0; i < 400; ++i) longSummary += "文";
+  longSummary += "末尾";
+  const auto longNews = changed(newsJson, "要約です", longSummary);
+  assert(read(longNews.c_str(), news));
+  assert(std::strcmp(news.items[0].summary, longSummary.c_str()) == 0);
+
   assert(news.items[0].publishedAt == NOW - 1800 && news.items[0].ingestedAt == NOW - 1800);
   assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"items":[{"id":"newly-ingested","title":"遅れて届いた記事","summary":"要約","publisher":"配信元","publishedAt":"2026-12-17T09:00:00Z","ingestedAt":"2026-12-20T09:55:00Z"}]}})", news));
   assert(news.itemCount == 1 && news.items[0].publishedAt == NOW - 3 * 86400 - 3600 &&

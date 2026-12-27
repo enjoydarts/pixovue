@@ -66,3 +66,17 @@ test("returns null when credentials or a valid response are missing", async () =
   assert.equal(await fetchNews(env, NOW, mockFetch({ items: "not-an-array" }, {})), null);
   assert.equal(await fetchNews({ ...env, SIFTO_API_ORIGIN: "http://api.sifto.net" }, NOW), null);
 });
+
+
+test("preserves the full Sifto summary and bounds escaped responses", async () => {
+  const summary = "記事😀".repeat(100) + "末尾";
+  const base = { title: "見出し", publisher: "配信元", published_at: "2026-12-20T09:00:00Z" };
+  const result = await fetchNews(env, NOW, mockFetch({ items: [{ ...base, id: "long", summary }] }, {}));
+  assert.equal(result?.payload?.items[0]?.summary, summary);
+  const escaped = "\\".repeat(2048);
+  const bounded = await fetchNews(env, NOW, mockFetch({ items: Array.from({length: 10}, (_, i) => ({ ...base, id: String(i), summary: escaped })) }, {}));
+  assert.ok(bounded?.payload?.items.length);
+  assert.ok(bounded.payload.items.length < 10);
+  assert.ok(new TextEncoder().encode(JSON.stringify(bounded)).byteLength <= 30000);
+  assert.equal(bounded.payload.items[0]?.summary, escaped);
+});

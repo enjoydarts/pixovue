@@ -153,6 +153,12 @@ int main() {
   indoor.humidityValid=true;
   indoor.humidity=53;
   indoor.indoorSeries.fill(NAN);
+  indoor.indoorSeries[23]=22.4f;
+  indoor.indoorSeriesCount=24;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("履歴を蓄積中"));
+  indoor.indoorSeries.fill(NAN);
   indoor.indoorSeries[0]=21;
   indoor.indoorSeries[2]=21.5f;
   indoor.indoorSeries[10]=22;

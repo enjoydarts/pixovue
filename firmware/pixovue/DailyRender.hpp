@@ -335,6 +335,32 @@ inline int railHomeRouteAt(const dailydata::Railway& d,const RailUi& ui,int colu
   int nth=0;for(int i=0;i<count;++i){if(i==main)continue;if(nth++==column)return i;}
   return -1;
 }
+inline void trainIllustration(Canvas& c,Point center) {
+  // Translate the drawing as a unit so both orientations use the same artwork.
+  const auto rounded=[&](int x,int y,int w,int h,int r,Color color) {
+    c.rect(x+r,y,w-2*r,h,color);
+    c.rect(x,y+r,w,h-2*r,color);
+    for(int cx:{x+r,x+w-r})for(int cy:{y+r,y+h-r})c.circle({cx,cy},r,color);
+  };
+  for(int i=0;i<23;++i) {
+    const double a=(150+i*270./22)*.01745329252;
+    c.circle({center.x+int(std::cos(a)*183),center.y+int(std::sin(a)*183)},i%6?4:7,
+             i%6?rgb(0x639886):home::normal);
+  }
+  const auto rail=rgb(0x84afa5);
+  c.line({center.x-84,center.y+105},{center.x-141,center.y+173},rail,6);c.line({center.x+84,center.y+105},{center.x+141,center.y+173},rail,6);
+  c.line({center.x-102,center.y+132},{center.x+102,center.y+132},rail,5);c.line({center.x-123,center.y+157},{center.x+123,center.y+157},rail,5);
+  rounded(center.x-84,center.y+63,168,52,16,rgb(0x739da0));
+  rounded(center.x-121,center.y-124,242,213,46,rgb(0xc1dede));
+  rounded(center.x-108,center.y-111,216,181,34,rgb(0x1b353b));
+  rounded(center.x-32,center.y-99,64,9,4,rgb(0xc3db8d));
+  for(int x:{center.x-96,center.x+7})rounded(x,center.y-74,89,84,12,rgb(0x6e949c));
+  for(int x:{center.x-72,center.x+72}) {
+    c.circle({x,center.y+37},22,rgb(0x565840));
+    c.circle({x,center.y+37},12,rgb(0xffedaf));
+  }
+  c.rect(center.x-118,center.y+61,236,19,rgb(0xb4d878));
+}
 inline void railwayHome(Canvas& c,const dailydata::Railway& d,const RailUi& ui,int64_t now,bool dark,bool notificationVisible=false){
   home::background(c,home::Tone::Green,dark);const bool region=ui.view==1,favorite=ui.view==2;
   const auto* routes=region?d.region.routes:favorite?d.favoriteRoutes:nullptr;
@@ -347,30 +373,7 @@ inline void railwayHome(Canvas& c,const dailydata::Railway& d,const RailUi& ui,i
   home::label(c,64,276,620,name,68,home::ink);home::label(c,64,378,620,e?(e->kind==dailydata::RailKind::Suspended?"運転見合わせ":railKind(e->kind)):"運行状態未確認",54,e?railColor(e->kind):home::muted);
   home::label(c,64,432,620,e?(e->section[0]?e->section:e->summary):"未掲載路線の運行状態は未確認",25);
   home::label(c,64,473,620,e&&e->issuedAtValid?timeText(e->issuedAt)+" 発表":"発表時刻未確認",22);
-  // Front elevation, with a separate pair of lights below the windows.
-  const auto rounded=[&](int x,int y,int w,int h,int r,Color color) {
-    c.rect(x+r,y,w-2*r,h,color);
-    c.rect(x,y+r,w,h-2*r,color);
-    for(int cx:{x+r,x+w-r})for(int cy:{y+r,y+h-r})c.circle({cx,cy},r,color);
-  };
-  for(int i=0;i<23;++i) {
-    const double a=(150+i*270./22)*.01745329252;
-    c.circle({951+int(std::cos(a)*183),292+int(std::sin(a)*183)},i%6?4:7,
-             i%6?rgb(0x639886):home::normal);
-  }
-  const auto rail=rgb(0x84afa5);
-  c.line({867,397},{810,465},rail,6);c.line({1035,397},{1092,465},rail,6);
-  c.line({849,424},{1053,424},rail,5);c.line({828,449},{1074,449},rail,5);
-  rounded(867,355,168,52,16,rgb(0x739da0));
-  rounded(830,168,242,213,46,rgb(0xc1dede));
-  rounded(843,181,216,181,34,rgb(0x1b353b));
-  rounded(919,193,64,9,4,rgb(0xc3db8d));
-  for(int x:{855,958})rounded(x,218,89,84,12,rgb(0x6e949c));
-  for(int x:{879,1023}) {
-    c.circle({x,329},22,rgb(0x565840));
-    c.circle({x,329},12,rgb(0xffedaf));
-  }
-  c.rect(833,353,236,19,rgb(0xb4d878));
+  trainIllustration(c,{951,292});
   if(count>1)home::divider(c);
   for(int col=0;col<3;++col){const int idx=railHomeRouteAt(d,ui,col);if(idx<0)continue;const dailydata::RailEvent* item=nullptr;const char* label="路線名未確認";
     if(region&&idx>=0){const auto&r=d.region.routes[idx];label=r.routeName;if(r.eventValid)item=&r.event;}

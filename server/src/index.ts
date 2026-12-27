@@ -30,6 +30,7 @@ import {historyQuery,listSeismicHistory,seismicHistoryDetail} from './seismic-hi
 import { reserveSocket } from './disaster-auth.ts';
 import { readScene } from './cache.ts';
 import { readScopedScene, pruneScopedScenes } from './scoped-cache.ts';
+import { pruneSiftoCostHistory } from './sifto-cost-history.ts';
 import { readJourneyMap } from './map-cache.ts';
 import { fixture } from './fixture.ts';
 import { requestJson, SourceError, unavailable, makeEnvelope, isoSeconds, type Envelope } from './types.ts';
@@ -726,6 +727,7 @@ export default {
       ambientJobs.push(collectNictWdcArchive(env.DB,Math.floor(now.getTime()/1000),fetch,true)
         .then(result=>console.log('nict_wdc_archive_poll',result)));
     if(dailyTick){
+      ambientJobs.push(pruneSiftoCostHistory(env.DB,now));
       ambientJobs.push(env.DB.prepare('DELETE FROM scene_cache WHERE scene IN (?1,?2) AND expires_at<=?3')
         .bind(NICT_WDC_CACHE_KEY,NICT_DAILY_REPORT_CACHE_KEY,Math.floor(now.getTime()/1000)).run());
       if(env.PIXOVUE_AIR_QUALITY_ENABLED==='true'||env.PIXOVUE_GALLERY_ENABLED==='true'||env.GEOLOGKIT_ENABLED==='true'||

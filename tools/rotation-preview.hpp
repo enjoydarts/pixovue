@@ -114,6 +114,8 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
   }else if(name=="settings-ota-install")c.action(portrait_settings::kOtaStop,"cancel");
   else if(name=="settings-1")c.action(display_orientation_controls::entryRect(true),"orientation");
   else if(name=="space-weather-interrupt")c.action(spacealert::render::portraitClose,"close");
+  else if(name=="news-long")trace(news_layout::pageButton(true,true),"next");
+  else if(name=="news-long-last")trace(news_layout::pageButton(true,false),"previous");
   else if(name=="clock-banner"||name=="weather-banner-long"||name=="forecast-banner-disconnected")c.action({0,disaster_render::bannerTop(true),800,1280-disaster_render::bannerTop(true)},"alert");
   else if(name=="earthquake-warning" || name=="earthquake-cancel"){
     for(const auto& b:{pd::mute,pd::closeEew,pd::nextEew})trace(b.box,"eew");

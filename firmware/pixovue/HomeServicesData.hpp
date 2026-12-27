@@ -35,7 +35,7 @@ struct CostV2 {
   char pricingSource[24]{}; bool pricingSourceValid = false;
   struct Articles { Optional<uint32_t> todayCreated{}, todaySummarized{}, monthCreated{}, monthSummarized{}; } articles{};
   struct Evaluation { Optional<uint32_t> today{}, month{}, acceptedToday{}, acceptedMonth{}; } evaluation{};
-  struct Day { char date[11]{}; Optional<double> usd{}; Optional<uint32_t> calls{}; bool complete = false; } days[14]{}; uint8_t dayCount = 0;
+  struct Day { char date[11]{}; Optional<double> usd{}; Optional<uint32_t> calls{}; bool complete = false, observed = false; } days[14]{}; uint8_t dayCount = 0;
   struct Cutoff { Optional<double> usd{}, calls{}; bool complete = false; } sameCutoffYesterday{}, sameCutoff7d{};
   struct Projection { Optional<double> usd{}; char basis[40]{}; bool basisValid = false, complete = false; } monthProjection{};
   struct Provider { char provider[33]{}; Optional<double> usd{}; Optional<uint32_t> calls{}, articles{}; } providers[8]{}; uint8_t providerCount = 0;
@@ -224,7 +224,13 @@ inline bool decodeCostV2(const uint8_t* bytes, size_t length, int64_t now, CostV
     int64_t stamp;
     if (!dateEpoch(day.date, stamp) || stamp >= todayEpoch || todayEpoch - stamp > 14 * 86400) return false;
     std::memcpy(previousDay, day.date, sizeof(previousDay));
-    day.complete = item["complete"].as<bool>(); ++c.dayCount;
+    day.complete = item["complete"].as<bool>();
+    if (!item["source"].isUnbound()) {
+      const char* source = item["source"] | static_cast<const char*>(nullptr);
+      if (!source || std::strcmp(source, "observation") || day.complete || !day.usd.valid || !day.calls.valid) return false;
+      day.observed = true;
+    }
+    ++c.dayCount;
   }
   auto parseCutoff = [&](JsonVariantConst value, CostV2::Cutoff& cutoff) {
     if (!value.is<JsonObjectConst>()) return false;

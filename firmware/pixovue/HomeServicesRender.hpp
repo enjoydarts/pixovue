@@ -621,11 +621,35 @@ inline std::array<PlotPoint,14> costDays(const CostV2* cost,int64_t today) {
   if(cost&&today>0)for(size_t i=0;i<cost->dayCount;++i) {
     const auto& day=cost->days[i];
     const auto stamp=dayIndex(day.date);
-    if(stamp<today-14||stamp>=today||!day.complete||!day.usd.valid)continue;
+    if(stamp<today-14||stamp>=today||(!day.complete&&!day.observed)||!day.usd.valid)continue;
     points[size_t(stamp-today+14)]={stamp,day.usd.value,true,true};
   }
   return points;
 }
+inline void costTrend(Canvas& c,const Data& d,const CostV2* source,int64_t day,
+                      Rect area,int heading,bool month,int font) {
+  const auto points=costDays(source,day);
+  const auto count=std::count_if(points.begin(),points.end(),[](const auto& p){return p.valid;});
+  const bool estimates=source&&std::any_of(source->days,source->days+source->dayCount,
+                                          [](const auto& row){return row.observed;});
+  const int x=area.x-74,w=area.w+103;
+  if(count<2){
+    const bool today=d.costValid&&std::isfinite(d.todayUsd)&&d.todayUsd>=0;
+    if(count==0&&!today){label(c,x,heading,w,"日別推定費用　未取得",font,muted);return;}
+    auto point=std::find_if(points.begin(),points.end(),[](const auto& p){return p.valid;});
+    const std::string name=count?dayLabel(point->time,true)+(estimates?"　最終観測額":"　推定費用"):"本日の API 呼び出し";
+    label(c,x,heading,w,name,font,ink);
+    label(c,x,area.y+area.h/2,w,count?usd(point->value)+" USD":std::to_string(d.todayCalls)+" 回",43,info);
+    label(c,x,area.y+area.h-8,w,count&&estimates?"日末未確定　・　履歴を蓄積中":
+          source?"日別履歴を蓄積中":"日別の集計は未提供",24,muted);
+    return;
+  }
+  label(c,x,heading,w,estimates?"日別 USD　最終観測額を含む（未確定）":
+        month?"日別推定費用　直近14完了日（USD・JST）":"日別推定費用　直近14完了日（USD）",font,ink);
+  plot(c,points.data(),points.size(),{area},day-14,day-1,info,
+       [month](int64_t date){return dayLabel(date,month);},true);
+}
+
 inline void drawCostAlerts(Canvas& c,const CostV2& data) {
   const size_t count=std::min<size_t>(data.alertCount,std::size(data.criticalAlerts));
   if(!count)return;
@@ -655,7 +679,6 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     d.costObserved.empty()?"集計時刻未確認":d.costObserved;
   const std::string subtitle="本日の推定費用　・　"+asOf;
   const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:dayIndex(d.costDate.c_str());
-  const auto points=costDays(source,day);
   const auto today=source?source->articles.todaySummarized:Optional<uint32_t>{};
   const auto previous=valid&&source&&source->sameCutoffYesterday.complete&&
     source->sameCutoffYesterday.usd.valid&&source->sameCutoffYesterday.usd.value>0?
@@ -673,9 +696,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     number(d.monthUsd*100/ui.costBudgetUsd)+"%":"API推定費用";
   if(ui.page==Page::CostHistory) {
     viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope,true);
-    label(c,edge,176,contentWidth,"日別推定費用　直近14完了日（USD・JST）",29,ink);
-    plot(c,points.data(),points.size(),{{142,222,1046,230}},day-14,day-1,info,
-      [](int64_t date){return dayLabel(date,true);},true);
+    costTrend(c,d,source,day,{142,222,1046,230},176,true,29);
     divider(c);
     column(c,0,3,"前日同時刻比",signedPercent(previous),source?
       amount(source->sameCutoffYesterday.usd):"比較対象未取得");
@@ -724,9 +745,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     } else label(c,edge,462,560,"今日の推定費用は未取得",36,ink);
     if(rightX<right) {
       const int chartX=std::max(654,rightX);
-      label(c,chartX,173,right-chartX,"日別推定費用　直近14完了日（USD）",25,ink);
-      plot(c,points.data(),points.size(),{{chartX+74,217,right-chartX-103,195}},day-14,day-1,info,
-        [](int64_t date){return dayLabel(date);},true);
+      if(right-chartX>=240)costTrend(c,d,source,day,{chartX+74,217,right-chartX-103,195},173,false,25);
     }
     divider(c);
     column(c,0,3,"今月の累計",valid?usd(d.monthUsd)+" USD":"未取得",budgetText);

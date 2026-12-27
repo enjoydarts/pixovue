@@ -21,6 +21,10 @@ type RawItem = {
 
 const DEFAULT_ORIGIN = "https://api.sifto.net";
 const MAX_ITEMS = 10;
+// Sifto returns at most 512 Unicode characters. Four bytes per character
+// preserves even supplementary-plane text without splitting UTF-8.
+const MAX_SUMMARY_BYTES = 2048;
+const MAX_RESPONSE_BYTES = 30_000;
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -70,7 +74,7 @@ export async function fetchNews(
       const item = object(value) as RawItem | null;
       const id = nonempty(item?.id, 95), title = nonempty(item?.title, 192);
       const publisher = nonempty(item?.publisher, 96);
-      const summary = nonempty(item?.summary);
+      const summary = nonempty(item?.summary, MAX_SUMMARY_BYTES);
       const publishedAt = nonempty(item?.published_at);
       const parsedPublished = publishedAt ? Date.parse(publishedAt) : NaN;
       const rawIngested = item?.ingested_at;
@@ -90,7 +94,11 @@ export async function fetchNews(
     }
     if (!items.length) return null;
     items.sort((left, right) => Date.parse(right.ingestedAt) - Date.parse(left.ingestedAt) || right.id.localeCompare(left.id));
-    return makeEnvelope("sifto", new Date(latest).toISOString(), now, 900, { items });
+    // Keep the newest articles when JSON escaping would exceed the device's
+    // 32 KiB receive buffer. Never cut an individual serialized item.
+    const envelope = makeEnvelope("sifto", new Date(latest).toISOString(), now, 900, { items });
+    while (items.length > 1 && new TextEncoder().encode(JSON.stringify(envelope)).byteLength > MAX_RESPONSE_BYTES) items.pop();
+    return envelope;
   } catch (error) {
     if (error instanceof SourceError) throw error;
     // Auth and upstream failures are intentionally not logged or reflected.

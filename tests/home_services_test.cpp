@@ -39,6 +39,14 @@ int main() {
   assert(decodeCostV2(reinterpret_cast<const uint8_t*>(cost.data()), cost.size(), now, costOut));
   assert(costOut.base.todayUsd > 0 && costOut.dayCount == 14 && costOut.providerCount == 3);
   assert(costOut.sameCutoffYesterday.complete && costOut.monthProjection.usd.valid && costOut.comparison.yesterdayPct.valid);
+  JsonDocument observedDoc; assert(!deserializeJson(observedDoc, cost));
+  auto observedDay = observedDoc["payload"]["days"][0];
+  observedDay["complete"] = false; observedDay["source"] = "observation";
+  std::string observedCost = json(observedDoc.as<JsonVariantConst>());
+  assert(decodeCostV2(reinterpret_cast<const uint8_t*>(observedCost.data()), observedCost.size(), now, costOut));
+  assert(costOut.days[0].observed && !costOut.days[0].complete && costOut.days[0].usd.valid);
+  observedDay["complete"] = true; observedCost = json(observedDoc.as<JsonVariantConst>());
+  assert(!decodeCostV2(reinterpret_cast<const uint8_t*>(observedCost.data()), observedCost.size(), now, costOut));
   bad = cost; bad.replace(bad.find("\"coverage\":\"complete\""), 23, "\"coverage\":\"mystery\"");
   assert(!decodeCostV2(reinterpret_cast<const uint8_t*>(bad.data()), bad.size(), now, costOut));
 

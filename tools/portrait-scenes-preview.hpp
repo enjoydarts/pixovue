@@ -80,6 +80,25 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     {SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},{SceneId::Markets,"markets"},
     {SceneId::Indoor,"indoor"},{SceneId::News,"news"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"}};
   for(const auto& scene:classicScenes)save(scene.second,[&](Canvas& c){portrait::classic(c,scene.first,classic);});
+  auto article=classic;
+  article.headline="小さな駅にも運行案内を　電子ペーパーの案内板を試験設置";
+  article.publisher="サンプル通信　取込 13:40";
+  article.summary="合成市の鉄道会社は、駅員が常駐していない三つの駅で、電子ペーパーを使った案内板の試験を始めた。"
+    "改札口とホームのそれぞれに設置し、次の列車が到着する時刻や行き先、遅れの情報を表示する。"
+    "これまで、列車が遅れたときは駅の放送や携帯電話で状況を確かめる必要があった。"
+    "新しい案内板は、運行に変更があると時刻表の表示を切り替え、振り替え輸送の区間や近くのバス停までの道順も知らせる。"
+    "日差しの強いホームでも文字を読み取れるように、紙のように周囲の光を反射する仕組みを採用した。"
+    "夜間は周囲の明るさに合わせて照明の強さが変わる。停電した場合に備えて、最後に受け取った情報と更新時刻を残す機能も加えた。"
+    "試験期間中は、通勤時間帯の混雑や天候による見え方の違いを記録する。"
+    "利用者からは、車いすに座ったままでも案内が読めるように、設置位置を低くしてほしいとの声が寄せられた。"
+    "担当者は利用者の意見をもとに、文字の大きさや案内板の高さを調整する。試験は来月も続く。";
+  save("news-long",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
+  article.newsOffset=article.summary.size()-1;
+  save("news-long-last",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
+  auto room=classic;
+  room.indoorSeries.fill(NAN);room.indoorSeries.back()=room.indoorTemperature;
+  room.indoorSeriesCount=room.indoorSeries.size();
+  save("indoor-collecting",[&](Canvas& c){portrait::classic(c,SceneId::Indoor,room);});
   save("traffic-detail",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,classic,true);});
   auto earth=std::make_unique<scenedata::Earth>();
   auto air=std::make_unique<scenedata::AirQuality>();
@@ -218,6 +237,10 @@ void portraitScenePreviews(Save save,Landscape landscape) {
       {v2::Page::Home,"cost"},{v2::Page::CostHistory,"cost-history-detail"},
       {v2::Page::CostProviders,"cost-providers-detail"},{v2::Page::CostEvaluation,"cost-evaluation-detail"}}})
     save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;ui.costBudgetUsd=200;portrait::cost(c,classic,cost.get(),ui);});
+  for(auto& row:cost->days){row.complete=false;row.observed=true;}
+  save("cost-observed",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  cost->dayCount=0;
+  save("cost-collecting",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
   auto own=std::make_unique<home_services::MyInfraV2>();
   own->meta=meta;own->checkedAt=classic.nowEpoch-84;
   own->serviceCount=3;

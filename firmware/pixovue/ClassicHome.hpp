@@ -1,6 +1,7 @@
 #pragma once
 #include "ClassicHomeCharts.hpp"
 #include "HomePrimary.hpp"
+#include "NewsRender.hpp"
 
 namespace pixovue {
 inline void drawHomeTime(Canvas& c,const Data& d) {
@@ -243,9 +244,7 @@ inline bool renderHome(Canvas& c,SceneId s,const Data& d,bool notificationVisibl
     }
     case SceneId::News:
       header(c,d.publisher.empty()?"Sifto":d.publisher,"ニュース");
-      paragraph(c,64,250,57,1152,3,d.headline.empty()?"記事未取得":d.headline,ink);
-      divider(c);
-      paragraph(c,64,592,31,1152,3,d.summary,muted);
+      news_layout::draw(c,d,false);
       footer(c,"Sifto",notificationVisible);
       break;
     case SceneId::Journey: {

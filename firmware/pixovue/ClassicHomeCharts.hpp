@@ -132,7 +132,8 @@ inline void indoorChart(Canvas& c,const Data& data) {
   label(c,64,607,250,"過去6時間",23);
   label(c,64,647,255,history.count?"最低 "+number(history.minimum,1)+"°C":"履歴なし",25,ink);
   if(!history.count)return;
-  if(history.dashed)label(c,64,692,248,"破線は未観測区間",20,caution);
+  if(history.count==1)label(c,64,692,248,"履歴を蓄積中",20,caution);
+  else if(history.dashed)label(c,64,692,248,"破線は未観測区間",20,caution);
   else if(history.missing)label(c,64,692,248,"欠測あり",20,caution);
   constexpr int x=378, end=1208, top=547, bottom=657;
   const Scale scale{history.low,history.high};

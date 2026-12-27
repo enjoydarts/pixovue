@@ -210,6 +210,22 @@ void costTests(int64_t now) {
   assert(days[2].valid&&days[2].value==0&&!days[3].valid&&days[13].valid);
   assert(costDays(&s,dayIndex("2026-12-25"))[13].time==dayIndex("2026-12-24"));
 
+  auto observed=s;
+  observed.dayCount=0;
+  RecordingCanvas collecting;
+  cost(collecting,data,&observed,{Page::CostHistory});
+  assert(collecting.hasPart("日別履歴を蓄積中")&&!collecting.hasPart("系列データ未取得"));
+  observed.dayCount=1;
+  observed.days[0].complete=false;
+  observed.days[0].observed=true;
+  RecordingCanvas first;
+  cost(first,data,&observed,{Page::CostHistory});
+  assert(first.hasPart("最終観測額")&&first.hasPart("未確定"));
+  observed.dayCount=2;
+  RecordingCanvas trend;
+  cost(trend,data,&observed,{Page::CostHistory});
+  assert(trend.hasPart("最終観測額")&&!trend.lines.empty());
+
   data.todayUsd=.000001;
   RecordingCanvas tiny;
   cost(tiny,data,nullptr);

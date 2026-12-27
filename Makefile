@@ -27,6 +27,8 @@ test-pixovue: test-cellular
 	build/host/chime-delivery
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/core_test.cpp -o build/host/core
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/render_test.cpp -o build/host/render
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/news_layout_test.cpp -o build/host/news-layout
+	build/host/news-layout
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_layout_test.cpp -o build/host/home-layout
 	build/host/home-layout
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/home_freshness_test.cpp -o build/host/home-freshness

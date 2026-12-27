@@ -500,6 +500,7 @@ class App {
   std::atomic<uint32_t> customWarningSamples_{0}, customWarningPlays_{0};
   QueueHandle_t chimeQueue_ = nullptr;
   char lastNewsId_[96]{};
+  size_t newsOffset_=0;
   char newsSeen_[10][96]{};
   unsigned newsSeenCount_ = 0;
   SemaphoreHandle_t lock_ = nullptr;
@@ -1698,7 +1699,11 @@ class App {
           (!permission || permission==homePermissionGeneration_.load())) {
         if constexpr (std::is_same_v<T,ambient::Journey>) { journeyPublished_.reset(); ++serviceRevision_; }
         if constexpr (std::is_same_v<T,ambient::Cost>) { costPublished_.reset(); ++serviceRevision_; }
-        shared_.*field = value;
+        if constexpr (std::is_same_v<T,ambient::Indoor>) {
+          // Publish a continuous six-hour history even if the provider sends
+          // only the latest observation. A permission reset clears shared_.indoor.
+          home::mergeIndoorHistory(shared_.indoor,value,time(nullptr));
+        } else shared_.*field = value;
         ++shared_.revision;
       }
       giveMutex(lock_);
@@ -3396,6 +3401,7 @@ class App {
     shared_.news.~News();
     new (&shared_.news) ambient::News{};
     lastNewsId_[0] = 0;
+    newsOffset_=0;
     newsSeenCount_ = 0;
     shared_.astronomy = ambient::Astronomy{};
     disaster_.~DisasterState(); new (&disaster_) ambient::DisasterState{};
@@ -4093,6 +4099,7 @@ class App {
     return nullptr;
   }
   void selectNewsLocked(time_t now) {
+    newsOffset_=0;
     auto seen = [&](const char* id) {
       for (unsigned i = 0; i < newsSeenCount_; ++i)
         if (!strcmp(id, newsSeen_[i])) return true;
@@ -4114,6 +4121,23 @@ class App {
       strlcpy(lastNewsId_, selected->id, sizeof lastNewsId_);
       strlcpy(newsSeen_[newsSeenCount_++], selected->id, sizeof newsSeen_[0]);
     } else lastNewsId_[0] = 0;
+  }
+  bool turnNewsPage(bool portrait,int x,int y) {
+    if(!news_layout::pageButton(portrait,false).contains(x,y)&&
+       !news_layout::pageButton(portrait,true).contains(x,y))return false;
+    takeMutex(lock_,portMAX_DELAY);
+    const auto* item=currentNews(time(nullptr));
+    const std::string title=item?item->title:"",summary=item?item->summary:"";
+    const auto offset=newsOffset_;
+    giveMutex(lock_);
+    if(summary.empty())return false;
+    const auto page=news_layout::paginate(title,summary,offset,portrait);
+    takeMutex(lock_,portMAX_DELAY);
+    const auto* current=currentNews(time(nullptr));
+    const bool changed=current&&summary==current->summary&&title==current->title&&
+                       news_layout::turn(page,portrait,x,y,newsOffset_);
+    giveMutex(lock_);
+    return changed;
   }
   void changeNews(time_t now) {
     takeMutex(lock_, portMAX_DELAY);
@@ -4476,6 +4500,7 @@ class App {
     if (available_[5] && controller_.scene() == SceneId::News) {
       if (!currentNews(now)) selectNewsLocked(now);
       if (const auto* item = currentNews(now)) {
+        d.newsOffset = newsOffset_;
         d.headline = item->title;
         d.summary = item->summary;
         d.publisher = std::string(item->publisher) + "　取込 " + clockText(item->ingestedAt);
@@ -5620,6 +5645,7 @@ class App {
         byte(d.humidityValid);
         break;
       case SceneId::News:
+        numeric(d.newsOffset);
         str(d.headline);
         str(d.summary);
         str(d.publisher);
@@ -6083,6 +6109,16 @@ class App {
           !settingsOpen_&&!diagnosticOpen_&&!disasterDetail_&&!eewDetail_&&
           wifiUi_.page==miruba::WifiSettings::Page::Closed;
       const Gesture releaseGesture = controller_.touch(downAt_, now, touch.x - downX_, touch.y - downY_);
+      // Consecutive page turns must not become a double-tap clock shortcut.
+      if (touchScene==SceneId::News && shortStationaryTap && releaseGesture==Gesture::TogglePause &&
+          !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
+          wifiUi_.page==miruba::WifiSettings::Page::Closed && !otaInstallScreen_.load() &&
+          turnNewsPage(portrait,touch.x,touch.y)) {
+        clockTapCandidate_=false;
+        controller_.restartSceneTimer(now);
+        dirty_=true;
+        return;
+      }
       if (!shortStationaryTap) {
         clockTapCandidate_ = false;
       } else if (clockShortcutScene && !settingsOpen_ && !diagnosticOpen_ &&

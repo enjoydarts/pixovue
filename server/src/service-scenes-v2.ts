@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { fixture } from './fixture.ts';
+import { withSiftoCostHistory } from './sifto-cost-history.ts';
 import { peekPersonalScene, personalSceneScope, readPersonalScene } from './personal-scene-cache.ts';
 import { fetchGeoLogKitAccess, type GeoLogKitAuthEnv } from './providers/geologkit-auth.ts';
 import { fetchJourneyElevation, fetchJourneyExtras, fetchJourneyRollup, journeyElevationDate,
@@ -72,7 +73,11 @@ export async function serviceSceneResponse(url: URL, env: SceneEnv, now: Date, f
   try {
     if (scene === 'cost') {
       const scope = await personalSceneScope(['sifto-cost-v2', siftoCostOrigin(env), env.SIFTO_COST_READ_TOKEN]);
-      const data = await readPersonalScene(db, 'cost-v2-private', scope, source, now, () => fetchSiftoCostRollup(env, now, fetcher));
+      const data = await readPersonalScene(db, 'cost-v2-private', scope, source, now, async () => {
+        const fetched = await fetchSiftoCostRollup(env, now, fetcher);
+        if (!fetched?.payload) return fetched;
+        try { return await withSiftoCostHistory(db, scope, fetched); } catch { return fetched; }
+      });
       return success(v2 ? data : projectCostV1(data));
     }
     const authority = await journeyAuthority({ ...env, DB: db }, now, fetcher, elevation);
