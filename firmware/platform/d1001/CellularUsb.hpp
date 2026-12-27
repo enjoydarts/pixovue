@@ -17,6 +17,8 @@ class CellularUsb {
     UnknownProfile, NotApproved, BadCredentials, UsbTransfer, AtTimeout, AtError,
     SimNotReady, Registration, Pdp, Auth, Dial, PppTimeout, Ppp
   };
+  // Stable numeric stages for status. No command text or payloads.
+  enum class TransferStep : uint8_t { None, Claim, Allocate, Submit, Receive, Transmit };
   enum class Auth : uint8_t { None, Pap, Chap, PapOrChap };
 
   struct Credentials {
@@ -30,6 +32,8 @@ class CellularUsb {
     cellular_usb::Descriptor descriptor{};
     Operation operation = Operation::None;
     Result result = Result::None;
+    TransferStep usbStep = TransferStep::None;
+    int32_t usbError = 0;
     uint32_t generation = 0, elapsedMs = 0, dials = 0, txQueueDrops = 0;
     uint64_t receivedBytes = 0, sentBytes = 0, profileFingerprint = 0;
     int16_t signal = -1, registration = -1;

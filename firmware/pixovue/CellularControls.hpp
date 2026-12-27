@@ -65,10 +65,11 @@ void printStatus(Runtime& runtime, Port& port) {
     unsigned(modem.powered), unsigned(modem.enumerated), unsigned(modem.atReady), unsigned(modem.pppStarted),
     unsigned(modem.pppOnline), unsigned(modem.sim), int(modem.registration), int(modem.signal),
     static_cast<unsigned long>(modem.dials), static_cast<unsigned long>(view.drops));
-  port.printf("MODEM usb_vid=%04x usb_pid=%04x cfg=%u interfaces=%u complete=%u model=%s firmware=%.*s profile_fingerprint=%016llx approved=%u\n",
+  port.printf("MODEM usb_vid=%04x usb_pid=%04x cfg=%u interfaces=%u complete=%u model=%s firmware=%.*s profile_fingerprint=%016llx approved=%u usb_step=%u usb_error=%d\n",
     unsigned(descriptor.vid), unsigned(descriptor.pid), unsigned(descriptor.configuration), unsigned(descriptor.declaredInterfaces),
     unsigned(descriptor.complete), revision == "unknown" ? "unknown" : "ec21j", static_cast<int>(revision.size()),
-    revision.data(), static_cast<unsigned long long>(observed.profileFingerprint), unsigned(observed.profileApproved));
+    revision.data(), static_cast<unsigned long long>(observed.profileFingerprint), unsigned(observed.profileApproved),
+    unsigned(observed.usbStep), int(observed.usbError));
   for (size_t i = 0; i < std::min<size_t>(descriptor.count, descriptor.interfaces.size()); ++i) {
     const auto& item = descriptor.interfaces[i];
     port.printf("MODEM if=%u alt=%u class=%02x subclass=%02x protocol=%02x ep=%u bulk_in=%02x:%u bulk_out=%02x:%u\n",

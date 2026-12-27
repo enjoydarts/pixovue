@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include "esp32_p4_re_terminal_d1001.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_netif_ppp.h"
@@ -13,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "lwip/priv/tcpip_priv.h"
 #include "netif/ppp/ppp.h"
 #include "usb/usb_host.h"
@@ -204,8 +206,15 @@ struct State {
     publish();
   }
 
+  bool failTransfer(Usb::TransferStep step, int32_t error) {
+    live.usbStep = step;
+    live.usbError = error;
+    return false;
+  }
+
   bool allocate(Transfer& transfer, uint8_t address) {
-    if (usb_host_transfer_alloc(bulkBytes, 0, &transfer.handle) != ESP_OK) return false;
+    const auto error = usb_host_transfer_alloc(bulkBytes, 0, &transfer.handle);
+    if (error != ESP_OK) return failTransfer(Usb::TransferStep::Allocate, error);
     transfer.handle->device_handle = device;
     transfer.handle->bEndpointAddress = address;
     transfer.handle->context = &transfer;
@@ -214,11 +223,12 @@ struct State {
   }
 
   bool submit(Transfer& transfer, size_t length) {
-    if (!transfer.state.submit()) return false;
+    if (!transfer.state.submit()) return failTransfer(Usb::TransferStep::Submit, ESP_ERR_INVALID_STATE);
     transfer.handle->num_bytes = length;
-    if (usb_host_transfer_submit(transfer.handle) == ESP_OK) return true;
+    const auto error = usb_host_transfer_submit(transfer.handle);
+    if (error == ESP_OK) return true;
     transfer.state.rejected();
-    return false;
+    return failTransfer(Usb::TransferStep::Submit, error);
   }
 
   bool claim(Port& port, uint8_t number) {
@@ -232,7 +242,9 @@ struct State {
       }
     }
     const auto* interface = live.descriptor.find(number);
-    if (!interface || usb_host_interface_claim(client, device, number, 0) != ESP_OK) return false;
+    if (!interface) return failTransfer(Usb::TransferStep::Claim, ESP_ERR_NOT_FOUND);
+    const auto error = usb_host_interface_claim(client, device, number, 0);
+    if (error != ESP_OK) return failTransfer(Usb::TransferStep::Claim, error);
     port.claimed = true;
     port.number = number;
     port.in = interface->in.address;
@@ -409,6 +421,7 @@ struct State {
     if (!port.rx.state.ready()) return;
     auto* transfer = port.rx.handle;
     if (transfer->status != USB_TRANSFER_STATUS_COMPLETED) {
+      failTransfer(Usb::TransferStep::Receive, transfer->status);
       port.rx.state.consume();
       port.fault = true;
       return;
@@ -556,7 +569,10 @@ struct State {
       service();
       if (port.tx.state.ready() && port.tx.handle) {
         port.tx.state.consume();
-        if (port.tx.handle->status != USB_TRANSFER_STATUS_COMPLETED) port.fault = true;
+        if (port.tx.handle->status != USB_TRANSFER_STATUS_COMPLETED) {
+          failTransfer(Usb::TransferStep::Transmit, port.tx.handle->status);
+          port.fault = true;
+        }
       }
       if (reply.result != Terminal::None && !port.tx.state.pending()) break;
     }
@@ -822,6 +838,8 @@ struct State {
       const uint32_t began = millisNow();
       activeCancellation = work.cancellation;
       live.operation = work.operation;
+      live.usbStep = Usb::TransferStep::None;
+      live.usbError = 0;
       publish();
       output = {};
       output.id = work.id;
@@ -882,7 +900,10 @@ struct State {
     portEXIT_CRITICAL(&lock);
     if (!needsWorker) return true;
     TaskHandle_t handle = nullptr;
-    const bool started = xTaskCreate(task, "pixovue-cellular", 10240, this, 2, &handle) == pdPASS;
+    // Keep internal DMA-capable RAM available for USB host and network control.
+    // This worker owns no NVS/flash operations. The host event task stays internal.
+    const bool started = xTaskCreatePinnedToCoreWithCaps(task, "pixovue-cellular", 10240, this, 2, &handle,
+        tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
     portENTER_CRITICAL(&lock);
     worker = handle;
     launching = false;
