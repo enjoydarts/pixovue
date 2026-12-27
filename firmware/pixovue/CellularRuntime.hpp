@@ -17,6 +17,8 @@ enum class Action : uint8_t { None, Enumerate, Probe, Sim, Cancel, Once, StopFix
 enum class TestStage : uint8_t { Idle, Pending, Usb, Sim, Ppp, Dns, Clock, Https, Passed, Failed, Cancelled };
 struct Diagnostics {
   LinkSnapshot link{};
+  LinkMode mode=LinkMode::WifiOnly;
+  bool lteConfigured=false;
   LocalFix fix{};
   gnss::State state{};
   TestStage test{}, lastStep{};
@@ -60,6 +62,26 @@ inline constexpr bool manualTrial() {
   return false;
 #endif
 }
+inline bool ltePermitted(const Config& saved, const Diagnostics& view) {
+  return reviewedProfile() && valid(saved) && saved.configured() && !saved.ltePaused &&
+         !view.storageError && view.link.usage != UsageTier::Stopped &&
+         (!saved.monthlyLimitBytes || view.bytes < saved.monthlyLimitBytes) &&
+         (!saved.fitLimit || view.bytes < kFitStopBytes);
+}
+
+// Commissioning changes only the saved selection. The USB owner still checks
+// the live profile, SIM and registration independently on every real dial.
+inline bool canEnableAutomatic(const Config& saved, const Diagnostics& view,
+                               const Usb::Snapshot& live, const Usb::Snapshot& previous) {
+  return !manualTrial() && ltePermitted(saved,view) &&
+         saved.mode==LinkMode::WifiOnly && saved.preset==ApnPreset::ExciteFit && !saved.roamingAllowed &&
+         view.mode==LinkMode::WifiOnly && view.lteConfigured && !view.paused &&
+         view.link.route==Route::Wifi && view.link.state==LinkState::Ready && view.test==TestStage::Idle &&
+         !live.powered && !live.pppStarted && !live.pppOnline && !live.dials &&
+         view.diagOp==Usb::Operation::Sim && view.diagResult==Usb::Result::Ok &&
+         previous.profileApproved && previous.sim==cellular_usb::Sim::Ready && previous.registration==1;
+}
+
 inline const char* routeName(Route r) { return r==Route::Wifi?"wifi":r==Route::Lte?"lte":"offline"; }
 inline const char* resultName(Usb::Result v) {
   constexpr const char* names[]={"none","ok","unavailable","busy","cancelled","power","usb_host","usb_timeout",
@@ -576,6 +598,8 @@ class Runtime {
       :modem.pppStarted?TestStage::Ppp:modem.atReady?TestStage::Sim:TestStage::Usb;
     service(now,modem,routed);
     if (!needStop_ && !modem.pppStarted) configuring_=false;
+    status_.mode=input_.mode;
+    status_.lteConfigured=input_.lteConfigured;
     status_.link=next;status_.paused=stopped_||options_.config.ltePaused;
     status_.fix=gnss_.fix;status_.state=gnss_.state;status_.elapsed=gnss_.elapsed(now)/1000;
     status_.gnssPolls=gnss_.locationPolls();status_.gnssCme516=gnss_.cme516Count();

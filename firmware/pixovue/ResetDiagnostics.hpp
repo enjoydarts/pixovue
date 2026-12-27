@@ -216,6 +216,7 @@ inline bool validMarker(const Marker& marker) {
 class Diagnostics {
  public:
 #if defined(PIXOVUE_D1001_WDT_DIAGNOSTICS)
+  uint32_t bootSequence() const { return bootSequence_; }
   struct NullConsole {
     template <typename... Args> int printf(const char*, Args...) { return 0; }
     void println(const char* = nullptr) {}

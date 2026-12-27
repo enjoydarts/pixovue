@@ -102,13 +102,6 @@ void printStatus(Runtime& runtime, Port& port) {
     static_cast<unsigned long>(view.diagId),unsigned(view.diagOp),resultName(view.diagResult),static_cast<unsigned long>(view.diagMs));
 }
 
-inline bool ltePermitted(const Config& saved, const Diagnostics& view) {
-  return reviewedProfile() && valid(saved) && saved.configured() && !saved.ltePaused &&
-         !view.storageError && view.link.usage != UsageTier::Stopped &&
-         (!saved.monthlyLimitBytes || view.bytes < saved.monthlyLimitBytes) &&
-         (!saved.fitLimit || view.bytes < kFitStopBytes);
-}
-
 #endif
 }  // namespace controls
 
@@ -163,7 +156,7 @@ bool serial(Runtime& runtime, Port& port, const char* line, bool settingsOpen,
         const auto previous=runtime.lastDiagnostic();
         const auto view=runtime.view();
         const auto live=runtime.modem();
-        if (!settingsOpen && controls::ltePermitted(saved,view) &&
+        if (!settingsOpen && ltePermitted(saved,view) &&
             saved.mode==LinkMode::WifiOnly && saved.preset==ApnPreset::ExciteFit && !saved.roamingAllowed &&
             !view.paused && view.test==TestStage::Idle && !live.powered && !live.dials &&
             view.diagOp==Usb::Operation::Sim && view.diagResult==Usb::Result::Ok &&
@@ -177,7 +170,7 @@ bool serial(Runtime& runtime, Port& port, const char* line, bool settingsOpen,
       case Command::Resume: {
         const auto view = runtime.view();
         const auto modem = runtime.modem();
-        if (!controls::ltePermitted(saved, view) || (modem.profileFingerprint && !modem.profileApproved))
+        if (!ltePermitted(saved, view) || (modem.profileFingerprint && !modem.profileApproved))
           response = "ERR LTE GATE";
         else if (command == Command::Resume) action = Action::Resume;
         else if (!view.paused && !modem.pppStarted) action = Action::Test;

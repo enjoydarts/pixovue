@@ -91,6 +91,113 @@ void wifiClock() {
   assert(requests(Op::Start) == 0 && fake.queues.front()->items.empty());
 }
 
+void automaticModeReflectsRuntimePolicy() {
+  Harness io;
+  auto config = cellularConfig(LinkMode::WifiOnly);
+  io.config(config, true);
+  setWifi(0x0100100a);
+  io.tick(0);
+  assert(io.runtime.view().mode == LinkMode::WifiOnly);
+  assert(io.runtime.view().lteConfigured == reviewedProfile());
+
+  config.mode = LinkMode::Automatic;
+  io.config(config, true);
+  io.tick(1);
+  const auto effectiveMode = reviewedProfile() && !manualTrial() ? LinkMode::Automatic : LinkMode::WifiOnly;
+  assert(io.runtime.view().mode == effectiveMode);
+  assert(io.runtime.view().lteConfigured == reviewedProfile());
+  assert(binding().link.route == Route::Wifi && requests(Op::Start) == 0);
+
+  io.runtime.configure(config, true, "http://api.pixovue.com", "https://ambient.local");
+  io.tick(2);
+  assert(!io.runtime.view().lteConfigured);
+}
+
+void automaticActivationRequiresReadyWifiAndHomeSim() {
+  using pixovue::cellular_usb::Sim;
+  const auto saved = cellularConfig(LinkMode::WifiOnly);
+  Diagnostics view{};
+  view.mode = LinkMode::WifiOnly;
+  view.lteConfigured = true;
+  view.link.route = Route::Wifi;
+  view.link.state = LinkState::Ready;
+  view.diagOp = Op::Sim;
+  view.diagResult = Result::Ok;
+  const Usb::Snapshot live{};
+  Usb::Snapshot previous{};
+  previous.profileApproved = true;
+  previous.sim = Sim::Ready;
+  previous.registration = 1;
+  const bool approved = reviewedProfile() && !manualTrial();
+  assert(canEnableAutomatic(saved, view, live, previous) == approved);
+  if (!approved) return;
+
+  const auto rejectsConfig = [&](auto field, auto value) {
+    auto changed = saved;
+    changed.*field = value;
+    assert(!canEnableAutomatic(changed, view, live, previous));
+  };
+  rejectsConfig(&Config::mode, LinkMode::Automatic);
+  rejectsConfig(&Config::preset, ApnPreset::Unset);
+  rejectsConfig(&Config::roamingAllowed, true);
+  rejectsConfig(&Config::ltePaused, true);
+  rejectsConfig(&Config::monthlyLimitBytes, kMaxMonthlyLimitBytes + 1);
+  auto custom = saved;
+  custom.preset = ApnPreset::Custom;
+  std::strcpy(custom.customApn, "vmobile.jp");
+  assert(!canEnableAutomatic(custom, view, live, previous));
+
+  const auto rejectsStatus = [&](auto field, auto value) {
+    auto changed = view;
+    changed.*field = value;
+    assert(!canEnableAutomatic(saved, changed, live, previous));
+  };
+  rejectsStatus(&Diagnostics::mode, LinkMode::Automatic);
+  rejectsStatus(&Diagnostics::lteConfigured, false);
+  rejectsStatus(&Diagnostics::test, TestStage::Pending);
+  rejectsStatus(&Diagnostics::paused, true);
+  rejectsStatus(&Diagnostics::storageError, true);
+  rejectsStatus(&Diagnostics::diagOp, Op::Probe);
+  rejectsStatus(&Diagnostics::diagResult, Result::Cancelled);
+  auto link = view.link;
+  link.route = Route::Lte;
+  rejectsStatus(&Diagnostics::link, link);
+  link = view.link;
+  link.state = LinkState::Probing;
+  rejectsStatus(&Diagnostics::link, link);
+  link = view.link;
+  link.usage = UsageTier::Stopped;
+  rejectsStatus(&Diagnostics::link, link);
+
+  for (const auto field : {&Usb::Snapshot::powered, &Usb::Snapshot::pppStarted, &Usb::Snapshot::pppOnline}) {
+    auto changed = live;
+    changed.*field = true;
+    assert(!canEnableAutomatic(saved, view, changed, previous));
+  }
+  auto usedModem = live;
+  usedModem.dials = 1;
+  assert(!canEnableAutomatic(saved, view, usedModem, previous));
+
+  const auto rejectsDiagnostic = [&](auto field, auto value) {
+    auto changed = previous;
+    changed.*field = value;
+    assert(!canEnableAutomatic(saved, view, live, changed));
+  };
+  rejectsDiagnostic(&Usb::Snapshot::profileApproved, false);
+  rejectsDiagnostic(&Usb::Snapshot::sim, Sim::Pin);
+  rejectsDiagnostic(&Usb::Snapshot::registration, 5);
+
+  auto fit = saved;
+  fit.fitLimit = true;
+  view.bytes = kFitStopBytes;
+  assert(!canEnableAutomatic(fit, view, live, previous));
+  fit.monthlyLimitBytes = 1024;
+  view.bytes = 1024;
+  assert(!canEnableAutomatic(fit, view, live, previous));
+  --view.bytes;
+  assert(canEnableAutomatic(fit, view, live, previous));
+}
+
 void gnssIndependence() {
   Harness io;
   auto config = cellularConfig(LinkMode::WifiOnly);
@@ -711,6 +818,8 @@ enum class Approval { Either, Unapproved, Approved, TestOnly };
 struct Case { const char* name; void (*run)(); Approval approval; };
 constexpr Case cases[] = {
   {"wifi-clock", wifiClock, Approval::Either},
+  {"automatic-mode-reflects-runtime-policy", automaticModeReflectsRuntimePolicy, Approval::Either},
+  {"automatic-activation-requires-ready-wifi-and-home-sim", automaticActivationRequiresReadyWifiAndHomeSim, Approval::Either},
   {"wifi-fallback", fallbackWifi, Approval::Either},
   {"gnss-settings-during-ppp", gnssConfigRetainsSession, Approval::Approved},
   {"gnss-independence", gnssIndependence, Approval::Either},

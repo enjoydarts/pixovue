@@ -781,6 +781,21 @@ class SettingsStore {
   uint8_t lastSaveAttempt() const {return lastSaveAttempt_;}
   size_t lastLegacyBytes() const {return lastLegacyBytes_;}
   size_t lastExtensionBytes() const {return lastExtensionBytes_;}
+  bool readActiveCellular(cellular::Config& output) const {
+    Preferences p;
+    if (!p.begin("pixovue", true)) return false;
+    const uint8_t active = p.getUChar("active", 0);
+    if (active != 1 && active != 2) {
+      p.end();
+      return false;
+    }
+    std::unique_ptr<Settings> stored(new(std::nothrow) Settings);
+    const bool ok = stored && readExtended(p, active, active == 1 ? "a" : "b", *stored) &&
+                    cellular::valid(stored->cellular);
+    p.end();
+    if (ok) output = stored->cellular;
+    return ok;
+  }
   Settings load() {
     Settings s;
     Preferences p;

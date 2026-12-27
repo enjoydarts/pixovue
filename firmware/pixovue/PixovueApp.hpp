@@ -3492,6 +3492,56 @@ class App {
     infraPublished_=model;infraDetailPublished_=detail;infraBaseline_=false;
   }
 #endif
+#if PIXOVUE_CELLULAR
+  void printLinkConfig() {
+    cellular::Config stored;
+    const bool valid=settingsStore_.readActiveCellular(stored);
+    const auto view=links_.view();
+    const auto& cfg=settings_.cellular;
+    platform_.serial().printf("PIXOVUE LINKCONFIG stored=%s selected=%s effective=%s reviewed=%u trial=%u configured=%u preset=%s roaming=%u paused=%u fit=%u limit=%llu gnss=%s\n",
+      valid?kCellularModes[unsigned(stored.mode)]:"unknown",kCellularModes[unsigned(cfg.mode)],
+      kCellularModes[unsigned(view.mode)],unsigned(cellular::reviewedProfile()),unsigned(cellular::manualTrial()),
+      unsigned(view.lteConfigured),kApnPresets[unsigned(cfg.preset)],unsigned(cfg.roamingAllowed),
+      unsigned(view.paused),unsigned(cfg.fitLimit),static_cast<unsigned long long>(cfg.monthlyLimitBytes),
+      kGnssModes[unsigned(cfg.gnssMode)]);
+  }
+#if PIXOVUE_EC21J_SETUP_BOOT && PIXOVUE_EC21J_DIAL_APPROVED && !PIXOVUE_EC21J_TEST_ONLY
+  bool autoSetupUsed_=false;
+  bool saveAutomaticLink() {
+    if (autoSetupUsed_ || resetDiagnostics_.bootSequence()!=PIXOVUE_EC21J_SETUP_BOOT ||
+        settingsOpen_ || otaBusy_.load() || !ota::updateReady() || ota::bootPendingVerification() ||
+        !trusted_.load() || links_.manualWifi.load() || !config_.wifiCount) return false;
+    takeMutex(lock_,portMAX_DELAY);
+    const bool unavailable=eewNotice_.activeCount || !eewConnected_.load() || eewGap_.load() ||
+        seismicGap_ || (liveTsunami_ && liveTsunami_->areaCount);
+    giveMutex(lock_);
+    if (unavailable) return false;
+    cellular::Config stored;
+    const auto& cfg=settings_.cellular;
+    if (!settingsStore_.readActiveCellular(stored) ||
+        stored.mode!=cfg.mode || stored.preset!=cfg.preset || stored.gnssMode!=cfg.gnssMode ||
+        stored.roamingAllowed!=cfg.roamingAllowed || stored.ltePaused!=cfg.ltePaused ||
+        stored.fitLimit!=cfg.fitLimit || stored.monthlyLimitBytes!=cfg.monthlyLimitBytes ||
+        std::strcmp(stored.customApn,cfg.customApn) ||
+        !cellular::canEnableAutomatic(cfg,links_.view(),links_.modem(),links_.lastDiagnostic())) return false;
+
+    // Never replace a settings group with defaults or overwrite an open draft.
+    draft_=settings_;
+    draft_.cellular.mode=cellular::LinkMode::Automatic;
+    if (!settingsStore_.save(draft_)) {
+      draft_.cellular.mode=cfg.mode;
+      return false;
+    }
+    autoSetupUsed_=true;
+    takeMutex(lock_,portMAX_DELAY);
+    settings_.cellular.mode=draft_.cellular.mode;
+    giveMutex(lock_);
+    configureLinks();
+    dirty_=true;
+    return true;
+  }
+#endif
+#endif
   void serviceSerial(uint32_t now) {
     if (serialSize_ && now - serialAt_ > 5000) {
       serialSize_ = 0;
@@ -3530,6 +3580,14 @@ class App {
           cellular::serial(links_,platform_.serial(),serialLine_,settingsOpen_,settingsStore_,draft_.cellular,settings_.cellular,&authChanged)) {
         if (authChanged) configureLinks(true);
         dirty_=true;
+#if PIXOVUE_CELLULAR
+      } else if (!overflow_ && std::string_view(serialLine_,serialSize_)=="LTE CONFIG") {
+        printLinkConfig();
+#if PIXOVUE_EC21J_SETUP_BOOT && PIXOVUE_EC21J_DIAL_APPROVED && !PIXOVUE_EC21J_TEST_ONLY
+      } else if (!overflow_ && std::string_view(serialLine_,serialSize_)=="LTE AUTO CONFIRM") {
+        platform_.serial().println(saveAutomaticLink()?"PIXOVUE OK LTE AUTO":"PIXOVUE ERR LTE AUTO");
+#endif
+#endif
       } else if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
         const esp_app_desc_t* description = esp_app_get_description();
         platform_.serial().printf("PIXOVUE VERSION %s\n", description ? description->version : "unknown");
