@@ -152,6 +152,15 @@ inline bool rotationPreviews(const std::string& output) {
         status.home=!status.settingsHeader&&!status.detail;
         status.showTime=name!="clock"&&name!="clock-banner"&&name!="night";
         status.dim=name=="night";status.time="13:41";status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
+        if(name=="cellular-status-home"||name=="settings-cellular-status"){
+          status.settingsHeader=name=="settings-cellular-status";
+          status.home=!status.settingsHeader;
+          status.lte=true;
+          status.dataWarning=status.settingsHeader;
+          status.cellularSignalVisible=true;
+          status.cellularSignalBars=4;
+          status.cellularCarrier="SoftBank";
+        }
         drawStatusOverlay(c,status,c.width(),c.height());
       }
       if(name.rfind("settings-orientation-",0)==0){
@@ -176,6 +185,21 @@ inline bool rotationPreviews(const std::string& output) {
       renderDiagnostic(c,i,c.width(),c.height(),info);
     });
     ok=galleryScreenshots(dir,true,low)&&ok;
+    save("cellular-status-home",[](Canvas& c){
+      home::background(c,home::Tone::Blue,true);
+      c.text(36,190,34,"13:41",rgb(0xf2f5f6));
+      c.text(36,258,22,"東京",rgb(0xf2f5f6));
+      c.text(36,302,18,"くもり　18°",rgb(0xb8c9d1));
+      c.text(36,390,17,"現在の通信状態",rgb(0xa9bbc4));
+    });
+    save("settings-cellular-status",[](Canvas& c){
+      home::background(c,home::Tone::Blue,true);
+      c.text(36,170,28,"通信",rgb(0xf2f5f6));
+      c.text(36,238,19,"通信方式",rgb(0xb8c9d1));
+      c.text(36,282,18,"Wi-Fi と LTE",rgb(0xf2f5f6));
+      c.text(36,348,17,"データ使用量",rgb(0xb8c9d1));
+      c.text(36,390,18,"今月 2.4 GB",rgb(0xf2f5f6));
+    });
     Preview landscape(low);
     rotate::draw(landscape,false,DisplayOrientation::Auto,DisplayOrientation::Landscape0,true,{},0,"");
     ok=landscape.save(output+(low?"/landscape-orientation-rgb565.png":"/landscape-orientation-rgb888.png"))&&ok;

@@ -49,6 +49,7 @@ struct LinkInputs {
   bool automaticLte = true;
   bool probeEnabled = true;
   uint32_t configurationGeneration = 0;
+  bool deferLteStart = false;  // Previous route still owns network resources.
 };
 
 struct LinkActions {
@@ -579,7 +580,8 @@ inline void LinkPolicy::scheduleProbe(uint32_t now, bool wifiAllowed, const Link
 
 inline LinkActions LinkPolicy::update(uint32_t now, const LinkInputs& input) {
   LinkActions actions;
-  if (!started_) {
+  const bool firstUpdate = !started_;
+  if (firstUpdate) {
     started_ = true;
     bootAt_ = now;
     wifiProbeAt_ = now;
@@ -646,7 +648,7 @@ inline LinkActions LinkPolicy::update(uint32_t now, const LinkInputs& input) {
   const bool waitingForWifi = wifiAllowed && !wasLte &&
       (wifiCandidate || (!wifiRouteFailed_ && (startupGrace || recoveryGrace)));
   if (lteAllowed && !lteRequested_ && !actions.stopLte && !lteBlocked_ && !otaActive_ && !usableWifi &&
-      !waitingForWifi && (!lteRetryScheduled_ || detail::deadlineReached(now, snapshot_.nextLteAttempt))) {
+      !input.deferLteStart && !waitingForWifi && (!lteRetryScheduled_ || detail::deadlineReached(now, snapshot_.nextLteAttempt))) {
     if (++lteSession_ == 0) ++lteSession_;
     lteRequested_ = true;
     lteStage_ = LteStage::Usb;
@@ -662,9 +664,11 @@ inline LinkActions LinkPolicy::update(uint32_t now, const LinkInputs& input) {
       (!wifiReconnectScheduled_ || detail::deadlineReached(now, wifiReconnectAt_))) {
     constexpr std::array<uint32_t, 5> reconnect {{30000, 60000, 120000, 240000, 300000}};
     actions.connectWifi = true;
-    wifiReconnectAt_ = now + reconnect[wifiReconnectFailures_];
+    // Let the station try the next saved network inside the initial Wi-Fi
+    // window. Otherwise even the first retry comes after a paid LTE start.
+    wifiReconnectAt_ = now + (firstUpdate ? startupWifiMs / 2 : reconnect[wifiReconnectFailures_]);
     wifiReconnectScheduled_ = true;
-    if (static_cast<size_t>(wifiReconnectFailures_ + 1) < reconnect.size()) ++wifiReconnectFailures_;
+    if (!firstUpdate && static_cast<size_t>(wifiReconnectFailures_ + 1) < reconnect.size()) ++wifiReconnectFailures_;
   }
 
   if (snapshot_.route == Route::Wifi) snapshot_.reason = wifiReason_;

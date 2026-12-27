@@ -196,6 +196,18 @@ void limitsTimeoutsAndLateEvents() {
   input.wifiConfigured = true;
   const uint32_t boot = std::numeric_limits<uint32_t>::max() - 1000;
   assert(policy.update(boot, input).connectWifi);
+  assert(!policy.update(boot + 9999, input).connectWifi);
+  const auto second = policy.update(boot + 10000, input);
+  assert(second.connectWifi && !second.startLte);
+  LinkPolicy recovered = policy;
+  auto available = input;
+  available.wifiHasIp = true;
+  available.wifiSession = 1;
+  const auto verify = recovered.update(boot + 14200, available);
+  assert(!verify.startLte && verify.probe.route == Route::Wifi);
+  assert(recovered.reportProbe(boot + 15000, verify.probe, ProbeResult::Success, true));
+  const auto ready = recovered.update(boot + 20000, available);
+  assert(!ready.startLte && !ready.connectWifi && recovered.snapshot().route == Route::Wifi);
   assert(!policy.update(boot + 19999, input).startLte);
   auto start = policy.update(boot + 20000, input);
   assert(start.startLte);

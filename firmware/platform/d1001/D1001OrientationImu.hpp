@@ -23,11 +23,13 @@ class OrientationImu {
       latest_ = {};
     }
     portEXIT_CRITICAL(&mutex_);
-    if (!changed) return;
-
     if (task_) {
-      xTaskNotifyGive(task_);
-    } else if (enabled && xTaskCreate(run, "pixovue-imu", 3072, this, tskIDLE_PRIORITY + 1, &task_) != pdPASS) {
+      if (changed) xTaskNotifyGive(task_);
+      return;
+    }
+    if (!enabled || (!changed && nowMs() - lastStartAttempt_ < kRetryMs)) return;
+    lastStartAttempt_ = nowMs();
+    if (xTaskCreate(run, "pixovue-imu", 3072, this, tskIDLE_PRIORITY + 1, &task_) != pdPASS) {
       ESP_LOGW("pixovue-imu", "Unable to start orientation sampling");
     }
   }
@@ -49,6 +51,7 @@ class OrientationImu {
   mutable portMUX_TYPE mutex_ = portMUX_INITIALIZER_UNLOCKED;
   bool enabled_ = false;
   uint32_t generation_ = 0;
+  uint32_t lastStartAttempt_ = 0;
   pixovue::OrientationSample latest_{};
   TaskHandle_t task_ = nullptr;
 

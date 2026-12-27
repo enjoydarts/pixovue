@@ -236,6 +236,32 @@ int main() {
     assert(cellularStore.reset());
     assert(!cellularStore.loadCellularCredentials().passwordValue());
     assert(cellularStore.load().cellular.mode == LinkMode::WifiOnly);
+
+    Config savedCellular;
+    savedCellular.mode = LinkMode::LteOnly;
+    assert(!cellularStore.readActiveCellular(savedCellular));
+    assert(savedCellular.mode == LinkMode::LteOnly);
+    next.cellular.mode = LinkMode::WifiOnly;
+    next.cellular.ltePaused = true;
+    assert(cellularStore.save(next));
+    assert(cellularStore.readActiveCellular(savedCellular));
+    assert(savedCellular.mode == LinkMode::WifiOnly);
+
+    next.cellular.mode = LinkMode::Automatic;
+    assert(cellularStore.save(next));
+    assert(cellularStore.readActiveCellular(savedCellular));
+    assert(savedCellular.mode == LinkMode::Automatic && savedCellular.gnssMode == GnssMode::Periodic);
+    assert(savedCellular.preset == ApnPreset::Custom && std::strcmp(savedCellular.apn(), "example.test-apn") == 0);
+    assert(savedCellular.monthlyLimitBytes == 3'000'000'000);
+    assert(savedCellular.roamingAllowed && savedCellular.fitLimit && savedCellular.ltePaused);
+
+    const bool activeA = Preferences::values.at("pixovue/active")[0] == 1;
+    Preferences::values[activeA ? "pixovue/xa" : "pixovue/xb"] = {0};
+    const auto corruptStore = Preferences::values;
+    assert(!cellularStore.readActiveCellular(savedCellular));
+    assert(savedCellular.mode == LinkMode::Automatic && savedCellular.ltePaused);
+    assert(Preferences::values == corruptStore);
+    assert(cellularStore.reset());
   }
   Settings profiles=defaults;
   profiles.smartRotation.profilesEnabled=true;profiles.smartRotation.profile=SmartProfile::Work;

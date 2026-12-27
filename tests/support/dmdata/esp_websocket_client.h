@@ -48,9 +48,11 @@ inline unsigned ws_send_count = 0;
 inline std::string ws_last_sent;
 inline int ws_send_override = 2147483647;
 inline bool ws_init_fail = false;
+inline int ws_stack = 0;
 inline bool ws_start_fail = false;
 inline esp_websocket_client_handle_t esp_websocket_client_init([[maybe_unused]] esp_websocket_client_config_t* config) {
   if (ws_init_fail) return nullptr;
+  ws_stack = config->task_stack;
   ws_last_client = new Client;
 #if PIXOVUE_CELLULAR
   if (config->if_name) ws_last_client->interface = config->if_name->ifr_name;

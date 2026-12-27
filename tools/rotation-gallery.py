@@ -66,6 +66,8 @@ SETTINGS = (
     "表示順・時間 2 / 2", "設定メニュー", "ギャラリー", "宇宙天気通知", "通信", "位置情報",
 )
 VARIANTS = {
+    "cellular-status-home": "通信状態 ／ Wi-Fi と LTE",
+    "settings-cellular-status": "通信設定 ／ LTE 警告",
     "satellite-awaiting": "衛星画像 ／ 取得中",
     "satellite-expired": "衛星画像 ／ 期限切れ",
     "clock-banner": "時計 ／ 防災速報帯",

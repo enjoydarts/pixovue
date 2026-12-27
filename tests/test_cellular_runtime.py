@@ -27,14 +27,16 @@ class CellularRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pixovue-cellular-runtime-") as tmp:
             work = Path(tmp)
             (work / "CellularRuntimeUnderTest.hpp").write_text(source)
-            for approved in (False, True):
-                with self.subTest(approved=approved):
-                    binary = work / f"cellular-runtime-{int(approved)}"
+            variants = ((False, False), (True, False), (True, True))
+            for approved, test_only in variants:
+                with self.subTest(approved=approved, test_only=test_only):
+                    binary = work / f"cellular-runtime-{int(approved)}-{int(test_only)}"
                     subprocess.run(
                         shlex.split(os.environ.get("CXX", "c++"))
                         + [
                             "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                             "-DPIXOVUE_CELLULAR=1",
+                            f"-DPIXOVUE_EC21J_TEST_ONLY={int(test_only)}",
                             f"-DPIXOVUE_EC21J_DIAL_APPROVED={int(approved)}",
                             f"-DPIXOVUE_EC21J_PROFILE_FINGERPRINT={int(approved)}",
                             f"-I{work}", f"-I{ROOT / 'tests/support/cellular'}",

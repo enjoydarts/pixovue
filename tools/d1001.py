@@ -169,6 +169,9 @@ def cellular_profile(fixture=False):
     approval = os.environ.get("PIXOVUE_EC21J_DIAL_APPROVED", "0")
     if cellular not in ("0", "1") or approval not in ("0", "1"):
         raise RuntimeError("Cellular build switches must be 0 or 1")
+    trial = os.environ.get("PIXOVUE_EC21J_TEST_ONLY", "0")
+    if trial not in ("0", "1") or (trial == "1" and approval != "1"):
+        raise RuntimeError("A manual LTE trial requires a reviewed cellular build")
     fingerprint = os.environ.get("PIXOVUE_EC21J_PROFILE_FINGERPRINT", "")
     if (approval=="1" and (not re.fullmatch(r"[0-9A-Fa-f]{16}", fingerprint) or int(fingerprint,16)==0)) or (approval!="1" and fingerprint):
         raise RuntimeError("A reviewed profile requires its exact 16-digit nonzero hexadecimal fingerprint")
@@ -178,14 +181,31 @@ def cellular_profile(fixture=False):
     return enabled, approval, fingerprint
 
 
+def setup_boot_sequence(enabled, approval, trial):
+    value = os.environ.get("PIXOVUE_EC21J_SETUP_BOOT", "0")
+    if not re.fullmatch(r"[0-9]+", value):
+        raise RuntimeError("PIXOVUE_EC21J_SETUP_BOOT must be a decimal boot sequence from 0 to 2147483647")
+    digits = value.lstrip("0") or "0"
+    if len(digits) > 10 or int(digits) > 2147483647:
+        raise RuntimeError("PIXOVUE_EC21J_SETUP_BOOT must be a decimal boot sequence from 0 to 2147483647")
+    sequence = int(digits)
+    if sequence and (not enabled or approval != "1" or trial != "0"):
+        raise RuntimeError("EC21-J setup requires a reviewed non-trial cellular build")
+    return sequence
+
+
 def build(project, target, fixture=False, rgb565=False):
     release_version = firmware_version()
     project = ROOT / project
     partition_layout = validate_ota_layout(project / "partitions.csv")
     enabled, approval, fingerprint = cellular_profile(fixture)
+    trial = os.environ.get("PIXOVUE_EC21J_TEST_ONLY", "0")
+    setup_boot = setup_boot_sequence(enabled, approval, trial)
     bsp = setup()
     if enabled:
         target += "Cellular" + ("Reviewed" if approval == "1" else "")
+    if trial == "1":
+        target += "Trial"
     output = ROOT / "build" / target
     output.mkdir(parents=True, exist_ok=True)
     lock = relocated_lock(project, output, bsp)
@@ -207,6 +227,7 @@ def build(project, target, fixture=False, rgb565=False):
         raise RuntimeError("Diagnostic upload requires an explicit matching build profile")
     command = ["idf.py", "-C", str(project), "-B", str(output),
                "-D", f"PIXOVUE_GIT_SHA={git_sha}", "-D", f"PIXOVUE_DIAGNOSTIC_UPLOAD={upload}",
+               "-D", f"PIXOVUE_EC21J_TEST_ONLY={trial}", "-D", f"PIXOVUE_EC21J_SETUP_BOOT={setup_boot}",
                "-D", f"PIXOVUE_EC21J_PROFILE_FINGERPRINT={fingerprint}",
                "-D", f"PIXOVUE_CELLULAR={int(enabled)}", "-D", f"PIXOVUE_EC21J_DIAL_APPROVED={approval}",
                "-D", f"PIXOVUE_DEPENDENCIES_LOCK={lock}",
@@ -255,7 +276,8 @@ def build(project, target, fixture=False, rgb565=False):
     for path in sorted(source_files):
         source_identity.update(str(path.relative_to(ROOT)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     flash_args = output / "flasher_args.json"
-    manifest = {"cellular": enabled, "dial_profile_reviewed": approval == "1", "profile_fingerprint": fingerprint,
+    manifest = {"cellular": enabled, "manual_trial": trial == "1", "setup_boot": setup_boot,
+                "dial_profile_reviewed": approval == "1", "profile_fingerprint": fingerprint,
                 "diagnostic_upload": upload, "firmware_version": release_version, "ota_layout": "ab-v1", "flash_layout": json.loads(flash_args.read_text()) if flash_args.exists() else None, "target": target, "fixture": fixture, "color_bits": 16 if rgb565 else 24, "revision": LOCK["board_revision"], "idf": LOCK["idf"],
                 "bsp_commit": LOCK["commit"], "source_commit": subprocess.check_output(
                     ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -283,7 +305,8 @@ def in_docker():
     command = ["docker", "run", "--rm", "-w", "/project", "-e",
                f"D1001_REV={os.environ.get('D1001_REV', 'v1')}",
                "-e", "CCACHE_DIR=/project/.board/d1001-ccache", "-e", "PIXOVUE_DIAGNOSTIC_UPLOAD",
-               "-e", "PIXOVUE_CELLULAR", "-e", "PIXOVUE_EC21J_DIAL_APPROVED", "-e", "PIXOVUE_EC21J_PROFILE_FINGERPRINT"]
+               "-e", "PIXOVUE_CELLULAR", "-e", "PIXOVUE_EC21J_DIAL_APPROVED", "-e", "PIXOVUE_EC21J_PROFILE_FINGERPRINT",
+               "-e", "PIXOVUE_EC21J_TEST_ONLY", "-e", "PIXOVUE_EC21J_SETUP_BOOT"]
     for host, container, mode in mounts:
         command.extend(["-v", f"{ROOT / host}:/project/{container}{mode}"])
     # A linked worktree's .git file points to an absolute path. Keep both

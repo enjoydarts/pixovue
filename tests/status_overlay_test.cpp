@@ -9,18 +9,26 @@
 using namespace pixovue;
 
 struct Mock : Canvas {
+  struct Text {
+    int x, y, px;
+    std::string value;
+    bool right, center;
+  };
   int width = 1280, height = 800, calls = 0;
   std::vector<std::string> texts;
+  std::vector<Text> textPositions;
   std::vector<std::tuple<int, int, int, int>> rects;
+  std::vector<Color> rectColors;
   void check(int x, int y, int w, int h) {
     assert(x >= 0 && y >= 0 && w >= 0 && h >= 0);
     assert(x + w <= width && y + h <= height);
     ++calls;
   }
   void fill(Color) override { ++calls; }
-  void rect(int x, int y, int w, int h, Color) override {
+  void rect(int x, int y, int w, int h, Color color) override {
     check(x, y, w, h);
     rects.emplace_back(x, y, w, h);
+    rectColors.push_back(color);
   }
   void line(Point a, Point b, Color, int) override {
     assert(a.x >= 0 && a.x <= width && a.y >= 0 && a.y <= height);
@@ -28,10 +36,14 @@ struct Mock : Canvas {
     ++calls;
   }
   void circle(Point p, int r, Color) override { check(p.x - r, p.y - r, r * 2, r * 2); }
-  void text(int x, int y, int px, std::string_view value, Color, bool, bool) override {
+  void text(int x, int y, int px, std::string_view value, Color, bool right, bool center) override {
     assert(x >= 0 && x < width && y >= px && y <= height);
     texts.emplace_back(value);
+    textPositions.push_back({x, y, px, std::string(value), right, center});
     ++calls;
+  }
+  bool hasText(std::string_view value) const {
+    return std::find(texts.begin(), texts.end(), value) != texts.end();
   }
 };
 
@@ -79,6 +91,13 @@ int main() {
 
   assert(wifiSignalBars(-50) == 4 && wifiSignalBars(-65) == 3 && wifiSignalBars(-75) == 2);
   assert(wifiSignalBars(-90) == 1 && wifiSignalBars(0) == 0 && wifiSignalBars(-128) == 0);
+  assert(cellularSignalBarsForCsq(-1) == -1 && cellularSignalBarsForCsq(99) == -1);
+  assert(cellularSignalBarsForCsq(0) == 0 && cellularSignalBarsForCsq(6) == 0);
+  assert(cellularSignalBarsForCsq(7) == 1 && cellularSignalBarsForCsq(11) == 1);
+  assert(cellularSignalBarsForCsq(12) == 2 && cellularSignalBarsForCsq(16) == 2);
+  assert(cellularSignalBarsForCsq(17) == 3 && cellularSignalBarsForCsq(21) == 3);
+  assert(cellularSignalBarsForCsq(22) == 4 && cellularSignalBarsForCsq(31) == 4);
+  assert(cellularSignalBarsForCsq(32) == -1);
   Mock canvas;
   const auto rect = statusOverlayRect(1280, 800);
   assert(rect.x == 898 && rect.y == 8 && rect.w == 370 && rect.h == 40);
@@ -145,10 +164,9 @@ int main() {
       drawStatusOverlay(canvas, state, canvas.width, canvas.height);
       const std::string expected = state.cappedOffline ? "受信停止" :
                                    state.limited ? "LTE 制限" : state.dataWarning ? "LTE 警告" : "LTE";
-      assert(canvas.texts.size() == (layout == 0 ? 3 : 4));
       assert(canvas.texts[0] == "12:34");
-      assert(canvas.texts[layout == 0 ? 1 : 3] == "100%");
-      assert(canvas.texts[layout == 0 ? 2 : 1] == expected);
+      assert(canvas.hasText("100%") && canvas.hasText(expected));
+      if (layout == 0) assert(canvas.hasText("WiFi"));
     }
 
     auto offline = capped;
@@ -159,7 +177,90 @@ int main() {
     offline.wifiConnected = false;
     canvas.texts.clear();
     drawStatusOverlay(canvas, offline, canvas.width, canvas.height);
-    assert(canvas.texts[layout == 0 ? 2 : 1] == "受信停止");
+    assert(canvas.hasText("受信停止"));
+
+    auto live = capped;
+    live.home = layout == 1;
+    live.detail = layout == 2;
+    live.cellularSignalVisible = true;
+    live.cellularSignalBars = 2;
+    live.cellularCarrier = "SoftBank";
+    Mock liveCanvas;
+    drawStatusOverlay(liveCanvas, live, liveCanvas.width, liveCanvas.height);
+    assert(liveCanvas.hasText("12:34") && liveCanvas.hasText("100%"));
+    assert(liveCanvas.hasText("SoftBank") && liveCanvas.hasText("受信停止"));
+    if (layout == 0) assert(liveCanvas.hasText("WiFi"));
+    const auto box = statusOverlayRect(liveCanvas.width, liveCanvas.height, live.home);
+    const int cellX = box.x + (layout == 0 ? 265 : 141);
+    const auto bar = std::find_if(liveCanvas.rects.begin(), liveCanvas.rects.end(), [cellX](const auto& r) {
+      return std::get<0>(r) == cellX;
+    });
+    assert(std::distance(bar, liveCanvas.rects.end()) >= 4);
+    const auto first = std::distance(liveCanvas.rects.begin(), bar);
+    auto packedColor = [](Color color) { return (color.r << 16) | (color.g << 8) | color.b; };
+    for (int i = 0; i < 4; ++i) {
+      const auto& [x, y, w, h] = bar[i];
+      assert(x == cellX + i * 5 && w == 3 && h == 4 + i * 3);
+      assert(y + h == std::get<1>(bar[0]) + std::get<3>(bar[0]));
+      assert(packedColor(liveCanvas.rectColors[first + i]) == packedColor(liveCanvas.rectColors[first + (i < 2 ? 0 : 2)]));
+    }
+    assert(packedColor(liveCanvas.rectColors[first]) != packedColor(liveCanvas.rectColors[first + 2]));
+    for (const auto& text : liveCanvas.textPositions) {
+      const int advance = aa::SmoothFont::measureScaled(text.value, text.px, aa::SmoothFont::kUiSize).advance;
+      const int left = text.x - (text.right ? advance : text.center ? advance / 2 : 0);
+      assert(left >= box.x && left + advance <= box.x + box.w);
+      assert(text.y - text.px >= box.y && text.y <= box.y + box.h);
+      if (text.value == "SoftBank") {
+        const int slotEnd = layout == 0 ? box.x + box.w - 14 : box.x + box.w - 114;
+        assert(left == cellX + 22 && left + advance <= slotEnd);
+      }
+      if (text.value == "100%") {
+        const int batteryRight = layout == 0 ? box.x + 123 : box.x + box.w - 78;
+        assert(left > batteryRight);
+        if (layout == 0) assert(left + advance < box.x + 187);
+      }
+    }
+
+    auto active = live;
+    active.cappedOffline = false;
+    active.limited = false;
+    active.dataWarning = false;
+    Mock activeCanvas;
+    drawStatusOverlay(activeCanvas, active, activeCanvas.width, activeCanvas.height);
+    assert(activeCanvas.hasText("SoftBank") && activeCanvas.hasText("LTE"));
+    active.lte = false;
+    Mock idleCanvas;
+    drawStatusOverlay(idleCanvas, active, idleCanvas.width, idleCanvas.height);
+    assert(idleCanvas.hasText("SoftBank") && !idleCanvas.hasText("LTE"));
+
+    auto unknownSignal = live;
+    unknownSignal.cellularSignalBars = -1;
+    unknownSignal.cellularCarrier.clear();
+    assert(unknownSignal != live);
+    Mock unknownCanvas;
+    drawStatusOverlay(unknownCanvas, unknownSignal, unknownCanvas.width, unknownCanvas.height);
+    assert(unknownCanvas.hasText("LTE"));
+    assert(std::any_of(unknownCanvas.rects.begin(), unknownCanvas.rects.end(), [cellX](const auto& r) {
+      return std::get<0>(r) == cellX + 3 && std::get<2>(r) == 12 && std::get<3>(r) == 2;
+    }));
+    unknownSignal.cellularSignalVisible = false;
+    assert(unknownSignal != live);
+    auto hidden = live;
+    hidden.cellularSignalVisible = false;
+    assert(unknownSignal == hidden);
+    Mock hiddenCanvas;
+    drawStatusOverlay(hiddenCanvas, hidden, hiddenCanvas.width, hiddenCanvas.height);
+    assert(!hiddenCanvas.hasText("SoftBank") && hiddenCanvas.hasText("受信停止"));
+
+    auto wifiOnly = full;
+    wifiOnly.home = layout == 1;
+    wifiOnly.detail = layout == 2;
+    Mock wifiCanvas;
+    drawStatusOverlay(wifiCanvas, wifiOnly, wifiCanvas.width, wifiCanvas.height);
+    const int batteryX = layout == 0 ? box.x + 150 : box.x + box.w - (layout == 1 ? 125 : 106);
+    assert(std::any_of(wifiCanvas.rects.begin(), wifiCanvas.rects.end(), [batteryX, layout](const auto& r) {
+      return std::get<0>(r) == batteryX && std::get<2>(r) == (layout == 0 ? 27 : 36);
+    }));
   }
 
   auto wifiAfterWarning = warning;
@@ -186,10 +287,47 @@ int main() {
     portrait.home=!header;
     portrait.settingsHeader=header;
     portrait.lte=true;
-    portrait.dataWarning=true;
+    portrait.dataWarning=header;
+    portrait.cellularSignalVisible=true;
+    portrait.cellularSignalBars=4;
+    portrait.cellularCarrier="SoftBank";
     const auto box=statusOverlayRect(800,1280,portrait.home,header);
     assert(box.x>=0 && box.x+box.w<=800 && box.y>=0 && box.y+box.h<=1280);
     assert(header ? box.y+box.h<116 : box.y>1192);
+    Mock portraitCanvas;
+    portraitCanvas.width=800;
+    portraitCanvas.height=1280;
+    portraitCanvas.rects.clear();
+    portraitCanvas.texts.clear();
+    portraitCanvas.textPositions.clear();
+    drawStatusOverlay(portraitCanvas,portrait,800,1280);
+    assert(portraitCanvas.hasText("SoftBank"));
+    assert(portraitCanvas.hasText(header?"LTE 警告":"LTE"));
+    for(const auto& text:portraitCanvas.textPositions){
+      assert(text.x>=box.x && text.x<=box.x+box.w);
+      assert(text.y>=box.y && text.y<=box.y+box.h);
+    }
+    bool fullBars=false;
+    for(const auto& rect:portraitCanvas.rects){
+      const int x=std::get<0>(rect),y=std::get<1>(rect),w=std::get<2>(rect),h=std::get<3>(rect);
+      assert(x>=box.x && y>=box.y && x+w<=box.x+box.w && y+h<=box.y+box.h);
+      if(w!=3 || h!=4)continue;
+      bool nextThree[3]{};
+      for(const auto& candidate:portraitCanvas.rects){
+        const int barX=std::get<0>(candidate),barW=std::get<2>(candidate),barH=std::get<3>(candidate);
+        if(barW!=3)continue;
+        for(int i=1;i<=3;++i)if(barX==x+i*5&&barH==4+i*3)nextThree[i-1]=true;
+      }
+      fullBars=fullBars||(nextThree[0]&&nextThree[1]&&nextThree[2]);
+    }
+    assert(fullBars);
+  }
+  for(bool header:{true,false}){
+    auto portrait=full;
+    portrait.home=!header;
+    portrait.settingsHeader=header;
+    portrait.lte=true;
+    portrait.dataWarning=true;
     canvas.texts.clear();
     drawStatusOverlay(canvas,portrait,800,1280);
     assert(std::find(canvas.texts.begin(),canvas.texts.end(),"LTE 警告")!=canvas.texts.end());

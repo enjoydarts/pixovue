@@ -137,6 +137,8 @@ class App {
   DisplayOrientation restoreOrientation_ = DisplayOrientation::Auto;
   DisplayOrientation priorOrientation_ = DisplayOrientation::Auto;
   bool orientationSensorAvailable_ = false, previewAuto_ = false;
+  bool samplingOrientation_ = false;
+  uint32_t orientationSampleStart_ = 0;
   bool portraitDisplay() const { return isPortrait(platform_.orientation()); }
 
   void invalidateGesture() {
@@ -165,7 +167,8 @@ class App {
     }
     const auto mode = orientationPreview_.active() ? draft_.displayOrientation : settings_.displayOrientation;
     const bool automatic = mode == DisplayOrientation::Auto;
-    platform_.setOrientationMonitoring(automatic || previewPage);
+    if (samplingOrientation_ && now - orientationSampleStart_ >= 5000) samplingOrientation_ = false;
+    platform_.setOrientationMonitoring(automatic || previewPage || samplingOrientation_);
     const auto sample = platform_.orientationSample();
     if (previewPage && orientationSensorAvailable_ != sample.available) dirty_ = true;
     orientationSensorAvailable_ = sample.available;
@@ -659,6 +662,10 @@ class App {
     PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
 #if PIXOVUE_CELLULAR
     if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (result.status>=200 && result.status<300 && result.error==miruba::FetchError::None && config.token[0])
+      links_.noteApi();
+#endif
     if (result.status>0 && result.error==miruba::FetchError::None) cellular::successEpoch=epoch;
     else if (cellular::reportsLinkFailure(request) && !result.status &&
              (result.error==miruba::FetchError::Network || result.error==miruba::FetchError::Timeout)
@@ -808,6 +815,9 @@ class App {
 
   static void onTime(struct timeval*) {
     if (active_) active_->trusted_ = true;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (active_) active_->links_.noteNtp();
+#endif
   }
   static void task(void* context) {
     static_cast<App*>(context)->network();
@@ -1279,7 +1289,15 @@ class App {
       deviceStatus_.dataWarning=activeLink.usage==cellular::UsageTier::Warning;
       deviceStatus_.limited=activeLink.usage==cellular::UsageTier::EssentialOnly;
       deviceStatus_.cappedOffline=activeLink.route==cellular::Route::None && activeLink.usage==cellular::UsageTier::Stopped;
-      deviceStatus_.wifiConnected=activeLink.route==cellular::Route::Wifi;
+      // Wi-Fi association and the selected IP route can differ during recovery.
+      // Never draw from lastDiagnostic(): it survives modem power-off.
+      const auto modem = links_.modem();
+      deviceStatus_.cellularSignalVisible = modem.powered && modem.atReady &&
+          cellular_usb::inService(modem.registration) &&
+          (modem.pppOnline || modem.signal >= 0 || modem.operatorName[0]);
+      deviceStatus_.cellularSignalBars = deviceStatus_.cellularSignalVisible
+          ? cellularSignalBarsForCsq(modem.signal) : -1;
+      deviceStatus_.cellularCarrier = deviceStatus_.cellularSignalVisible ? modem.operatorName : "";
 #endif
       deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
       deviceWifiAt_ = now;
@@ -1390,6 +1408,9 @@ class App {
     auto& boardScratch = *new (boardStorage) tab5::Board{};
     WiFi.mode(WIFI_STA);
 #if PIXOVUE_CELLULAR
+#if PIXOVUE_EC21J_TEST_ONLY
+    bool stationHeld=false,previousAutoReconnect=false;
+#endif
     const bool linkWorker=links_.begin(trusted_,night_,otaBusy_,otaCancelRequested_,apiRequestsInFlight_);
     if (!linkWorker) status("通信タスクの確保に失敗");
 #endif
@@ -1413,6 +1434,23 @@ class App {
       const auto work = wifiWork_.load();
 #if PIXOVUE_CELLULAR
       links_.manualWifi=work!=WifiWork::Idle;
+#if PIXOVUE_EC21J_TEST_ONLY
+      // Exercise a real station disconnect on this device only. Never erase credentials.
+      if (!stationHeld && links_.holdWifi() && work==WifiWork::Idle) {
+        previousAutoReconnect=WiFi.getAutoReconnect();
+        stationHeld=true;
+        if (!WiFi.setAutoReconnect(false) || !WiFi.disconnect(false,false))
+          links_.request(cellular::Action::Pause);
+      }
+      if (stationHeld && (!links_.holdWifi() || work!=WifiWork::Idle)) {
+        if (work!=WifiWork::Idle) links_.request(cellular::Action::Pause);
+        WiFi.setAutoReconnect(previousAutoReconnect);
+        stationHeld=false;
+        // Retry the last saved entry first after the controlled interruption.
+        if (wifiIndex) --wifiIndex;
+        cellular::wifiJoin=true;
+      }
+#endif
 #endif
       if (work == WifiWork::Scan) {
         scannedCount_ = 0;
@@ -1482,7 +1520,8 @@ class App {
       if (WiFi.status()!=WL_CONNECTED) {
         wifiBars_=0;signalAt=now;
 #if PIXOVUE_CELLULAR
-        const bool tryJoin=cellular::wifiJoin.exchange(false) || (fallback && int32_t(now-reconnectAt)>=0);
+        const bool tryJoin=!links_.holdWifi() &&
+            (cellular::wifiJoin.exchange(false) || (fallback && int32_t(now-reconnectAt)>=0));
 #else
         const bool tryJoin=int32_t(now-reconnectAt)>=0;
 #endif
@@ -3074,7 +3113,12 @@ class App {
     const char* value=reason?reason:(connected?"receiving":"unknown");
     app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:!strcmp(value,"app_pong_timeout")?16:7;
 #if PIXOVUE_CELLULAR
-    if (connected) cellular::recordRecovery(cellular::Recovery::Subscribed,millis());
+    if (connected) {
+      cellular::recordRecovery(cellular::Recovery::Subscribed,millis());
+      // A successful subscription is delivered by the SDK WebSocket task.
+      // Error callbacks may run on the heartbeat task and are not stack samples.
+      PX_DIAG(app.resetDiagnostics_.sampleTaskRuntime(resetdiag::TaskId::ws); wdt::stage(resetdiag::TaskId::ws,42));
+    }
 #endif
     if(connected)app.requestSeismicRecovery();
     else if(strcmp(value,"subscribing")){app.eewGap_=true;app.seismicGap_=true;app.requestSeismicRecovery();}
@@ -3540,6 +3584,56 @@ class App {
     infraPublished_=model;infraDetailPublished_=detail;infraBaseline_=false;
   }
 #endif
+#if PIXOVUE_CELLULAR
+  void printLinkConfig() {
+    cellular::Config stored;
+    const bool valid=settingsStore_.readActiveCellular(stored);
+    const auto view=links_.view();
+    const auto& cfg=settings_.cellular;
+    platform_.serial().printf("PIXOVUE LINKCONFIG stored=%s selected=%s effective=%s reviewed=%u trial=%u configured=%u preset=%s roaming=%u paused=%u fit=%u limit=%llu gnss=%s\n",
+      valid?kCellularModes[unsigned(stored.mode)]:"unknown",kCellularModes[unsigned(cfg.mode)],
+      kCellularModes[unsigned(view.mode)],unsigned(cellular::reviewedProfile()),unsigned(cellular::manualTrial()),
+      unsigned(view.lteConfigured),kApnPresets[unsigned(cfg.preset)],unsigned(cfg.roamingAllowed),
+      unsigned(view.paused),unsigned(cfg.fitLimit),static_cast<unsigned long long>(cfg.monthlyLimitBytes),
+      kGnssModes[unsigned(cfg.gnssMode)]);
+  }
+#if PIXOVUE_EC21J_SETUP_BOOT && PIXOVUE_EC21J_DIAL_APPROVED && !PIXOVUE_EC21J_TEST_ONLY
+  bool autoSetupUsed_=false;
+  bool saveAutomaticLink() {
+    if (autoSetupUsed_ || resetDiagnostics_.bootSequence()!=PIXOVUE_EC21J_SETUP_BOOT ||
+        settingsOpen_ || otaBusy_.load() || !ota::updateReady() || ota::bootPendingVerification() ||
+        !trusted_.load() || links_.manualWifi.load() || !config_.wifiCount) return false;
+    takeMutex(lock_,portMAX_DELAY);
+    const bool unavailable=eewNotice_.activeCount || !eewConnected_.load() || eewGap_.load() ||
+        seismicGap_ || (liveTsunami_ && liveTsunami_->areaCount);
+    giveMutex(lock_);
+    if (unavailable) return false;
+    cellular::Config stored;
+    const auto& cfg=settings_.cellular;
+    if (!settingsStore_.readActiveCellular(stored) ||
+        stored.mode!=cfg.mode || stored.preset!=cfg.preset || stored.gnssMode!=cfg.gnssMode ||
+        stored.roamingAllowed!=cfg.roamingAllowed || stored.ltePaused!=cfg.ltePaused ||
+        stored.fitLimit!=cfg.fitLimit || stored.monthlyLimitBytes!=cfg.monthlyLimitBytes ||
+        std::strcmp(stored.customApn,cfg.customApn) ||
+        !cellular::canEnableAutomatic(cfg,links_.view(),links_.modem(),links_.lastDiagnostic())) return false;
+
+    // Never replace a settings group with defaults or overwrite an open draft.
+    draft_=settings_;
+    draft_.cellular.mode=cellular::LinkMode::Automatic;
+    if (!settingsStore_.save(draft_)) {
+      draft_.cellular.mode=cfg.mode;
+      return false;
+    }
+    autoSetupUsed_=true;
+    takeMutex(lock_,portMAX_DELAY);
+    settings_.cellular.mode=draft_.cellular.mode;
+    giveMutex(lock_);
+    configureLinks();
+    dirty_=true;
+    return true;
+  }
+#endif
+#endif
   void serviceSerial(uint32_t now) {
     if (serialSize_ && now - serialAt_ > 5000) {
       serialSize_ = 0;
@@ -3560,13 +3654,47 @@ class App {
       }
       serialLine_[serialSize_] = 0;
       bool authChanged=false;
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (!overflow_ && !strcmp(serialLine_,"LTE SWITCH CONFIRM")) {
+        takeMutex(lock_,portMAX_DELAY);
+        const bool unavailable=eewNotice_.activeCount || !eewConnected_.load() || eewGap_.load() ||
+            seismicGap_ || (liveTsunami_ && liveTsunami_->areaCount);
+        giveMutex(lock_);
+        if (unavailable) {
+          platform_.serial().println("PIXOVUE ERR LTE GATE");
+          cellular::wipe(serialLine_,sizeof serialLine_);
+          serialSize_=0;
+          continue;
+        }
+      }
+#endif
       if (!overflow_ && std::strlen(serialLine_)==serialSize_ &&
           cellular::serial(links_,platform_.serial(),serialLine_,settingsOpen_,settingsStore_,draft_.cellular,settings_.cellular,&authChanged)) {
         if (authChanged) configureLinks(true);
         dirty_=true;
+#if PIXOVUE_CELLULAR
+      } else if (!overflow_ && std::string_view(serialLine_,serialSize_)=="LTE CONFIG") {
+        printLinkConfig();
+#if PIXOVUE_EC21J_SETUP_BOOT && PIXOVUE_EC21J_DIAL_APPROVED && !PIXOVUE_EC21J_TEST_ONLY
+      } else if (!overflow_ && std::string_view(serialLine_,serialSize_)=="LTE AUTO CONFIRM") {
+        platform_.serial().println(saveAutomaticLink()?"PIXOVUE OK LTE AUTO":"PIXOVUE ERR LTE AUTO");
+#endif
+#endif
       } else if (!overflow_ && !strcmp(serialLine_, "VERSION")) {
         const esp_app_desc_t* description = esp_app_get_description();
         platform_.serial().printf("PIXOVUE VERSION %s\n", description ? description->version : "unknown");
+      } else if (!overflow_ && std::string_view(serialLine_, serialSize_) == "IMUSAMPLE") {
+        // Observe the board without changing the saved mode or rotating a fixed screen.
+        orientationSampleStart_ = now;
+        samplingOrientation_ = true;
+        platform_.serial().println("PIXOVUE IMU window_ms=5000");
+      } else if (!overflow_ && std::string_view(serialLine_, serialSize_) == "ORIENTATIONSTATUS") {
+        const auto sample = platform_.orientationSample();
+        const auto g = sample.available ? sample.gravity : pixovue::GravityVector{};
+        platform_.serial().printf("PIXOVUE ORIENTATION saved=%s effective=%s width=%d height=%d sampling=%u available=%u at_ms=%lu x_mg=%d y_mg=%d z_mg=%d\n",
+            displayOrientationName(settings_.displayOrientation), displayOrientationName(platform_.orientation()),
+            int(platform_.width()), int(platform_.height()), unsigned(samplingOrientation_), unsigned(sample.available),
+            static_cast<unsigned long>(sample.atMs), int(g.x * 1000), int(g.y * 1000), int(g.z * 1000));
       } else if (!overflow_ && !strcmp(serialLine_, "OTASTATUS")) {
         const esp_app_desc_t* description = esp_app_get_description();
         ota::Offer offer{};
@@ -3875,6 +4003,16 @@ class App {
                                   deviceStatus_.wifiConnected ? "connected" : "offline",
                                   deviceStatus_.wifiBars, deviceStatus_.showTime,
                                   battery.percent, battery.millivolts, battery.usbMillivolts, battery.externalPower);
+#if PIXOVUE_CELLULAR && PIXOVUE_EC21J_TEST_ONLY
+        // Report the submitted overlay only. Do not echo an arbitrary modem string.
+        const auto& name = drawnDeviceStatus_.cellularCarrier;
+        const char* carrier = name == "docomo" || name == "au" || name == "SoftBank" || name == "Rakuten"
+            ? name.c_str() : name.empty() ? "none" : "other";
+        const bool visible = deviceStatusDrawn_ && drawnDeviceStatus_.cellularSignalVisible;
+        platform_.serial().printf("PIXOVUE RADIO visible=%d bars=%d carrier=%s lte=%d\n",
+            visible, visible ? drawnDeviceStatus_.cellularSignalBars : -1, visible ? carrier : "none",
+            deviceStatusDrawn_ && drawnDeviceStatus_.lte);
+#endif
       } else if (!overflow_ && !strcmp(serialLine_, "DIAG")) {
         diagnosticOpen_ = true;
         diagnosticPage_ = 0;

@@ -17,7 +17,7 @@ struct Runtime {};
 
 namespace controls {
 enum class Command {
-  None, Status, Enumerate, Probe, Sim, StopModem, Once, StopFix, Test, Pause, Resume, Log, Authentication, Apn
+  None, Status, Enumerate, Probe, Sim, StopModem, Once, StopFix, Test, Handover, Pause, Resume, Log, Authentication, Apn
 };
 
 inline Command parse(std::string_view line) {
@@ -25,6 +25,9 @@ inline Command parse(std::string_view line) {
       {"MODEM STATUS", Command::Status}, {"MODEM ENUMERATE", Command::Enumerate},
       {"MODEM PROBE", Command::Probe}, {"MODEM SIM", Command::Sim}, {"MODEM STOP", Command::StopModem},
       {"GNSS ONCE", Command::Once}, {"GNSS STOP", Command::StopFix}, {"LTE TEST CONFIRM", Command::Test},
+#if PIXOVUE_EC21J_TEST_ONLY
+      {"LTE SWITCH CONFIRM", Command::Handover},
+#endif
       {"LTE STOP", Command::Pause}, {"LTE RESUME", Command::Resume}, {"LINK LOG", Command::Log},
       {"LTEAUTH", Command::Authentication}, {"LTEAPN", Command::Apn},
   };
@@ -56,19 +59,35 @@ void printStatus(Runtime& runtime, Port& port) {
   const auto& observed = modem.enumerated ? modem : diagnostic;
   const auto& descriptor = observed.descriptor;
   const auto revision = safeRevision(observed);
-  port.printf("MODEM test=%s step=%s cause=%u dial_result=%s gnss=%u elapsed_s=%lu\n",
+  port.printf("MODEM test=%s step=%s cause=%u dial_result=%s gnss=%u elapsed_s=%lu gnss_poll=%lu gnss_cme516=%lu gnss_reject=%lu",
     stageName(view.test),stageName(view.lastStep),unsigned(view.testReason),resultName(view.dialResult),
-    unsigned(view.state),static_cast<unsigned long>(view.elapsed));
+    unsigned(view.state),static_cast<unsigned long>(view.elapsed),
+    static_cast<unsigned long>(view.gnssPolls),static_cast<unsigned long>(view.gnssCme516),
+    static_cast<unsigned long>(view.gnssRejects));
+#if PIXOVUE_EC21J_TEST_ONLY
+  port.printf(" switch_phase=%u switch_api=%lu switch_ntp=%lu",unsigned(view.switchPhase),
+    static_cast<unsigned long>(runtime.switchApi()),static_cast<unsigned long>(runtime.switchNtp()));
+  port.printf(" switch_wait_ms=%lu switch_owners=%u",
+    static_cast<unsigned long>(view.switchDrainMs),unsigned(view.switchBlockers));
+  port.printf(" gsv_state=%u nmea_valid=%lu gsv_valid=%lu gsv_view_peak=%u gsv_snr_peak=%u",
+    unsigned(modem.gsvState),static_cast<unsigned long>(modem.nmeaValid),
+    static_cast<unsigned long>(modem.gsvValid),unsigned(modem.gsvViewPeak),unsigned(modem.gsvSnrPeak));
+#endif
+  if (view.state==gnss::State::Fixed)
+    port.printf(" gnss_sat=%u gnss_hdop100=%lu",view.gnssSatellites,
+      static_cast<unsigned long>(view.gnssHdopHundredths));
+  port.printf("\n");
   port.printf("MODEM observation=%s diag_sim=%u diag_reg=%d diag_csq=%d\n",
     modem.enumerated?"live":"last",unsigned(diagnostic.sim),int(diagnostic.registration),int(diagnostic.signal));
   port.printf("MODEM power=%u enumerated=%u at=%u ppp=%u ip=%u sim=%u registration=%d csq=%d dials=%lu drops=%lu\n",
     unsigned(modem.powered), unsigned(modem.enumerated), unsigned(modem.atReady), unsigned(modem.pppStarted),
     unsigned(modem.pppOnline), unsigned(modem.sim), int(modem.registration), int(modem.signal),
     static_cast<unsigned long>(modem.dials), static_cast<unsigned long>(view.drops));
-  port.printf("MODEM usb_vid=%04x usb_pid=%04x cfg=%u interfaces=%u complete=%u model=%s firmware=%.*s profile_fingerprint=%016llx approved=%u\n",
+  port.printf("MODEM usb_vid=%04x usb_pid=%04x cfg=%u interfaces=%u complete=%u model=%s firmware=%.*s profile_fingerprint=%016llx approved=%u usb_step=%u usb_error=%d\n",
     unsigned(descriptor.vid), unsigned(descriptor.pid), unsigned(descriptor.configuration), unsigned(descriptor.declaredInterfaces),
     unsigned(descriptor.complete), revision == "unknown" ? "unknown" : "ec21j", static_cast<int>(revision.size()),
-    revision.data(), static_cast<unsigned long long>(observed.profileFingerprint), unsigned(observed.profileApproved));
+    revision.data(), static_cast<unsigned long long>(observed.profileFingerprint), unsigned(observed.profileApproved),
+    unsigned(observed.usbStep), int(observed.usbError));
   for (size_t i = 0; i < std::min<size_t>(descriptor.count, descriptor.interfaces.size()); ++i) {
     const auto& item = descriptor.interfaces[i];
     port.printf("MODEM if=%u alt=%u class=%02x subclass=%02x protocol=%02x ep=%u bulk_in=%02x:%u bulk_out=%02x:%u\n",
@@ -81,13 +100,6 @@ void printStatus(Runtime& runtime, Port& port) {
     static_cast<unsigned long long>(view.bytes), unsigned(view.paused), unsigned(view.storageError),
     stageName(view.test), unsigned(view.lastOperation), resultName(view.result), static_cast<unsigned long>(view.duration),
     static_cast<unsigned long>(view.diagId),unsigned(view.diagOp),resultName(view.diagResult),static_cast<unsigned long>(view.diagMs));
-}
-
-inline bool ltePermitted(const Config& saved, const Diagnostics& view) {
-  return reviewedProfile() && valid(saved) && saved.configured() && !saved.ltePaused &&
-         !view.storageError && view.link.usage != UsageTier::Stopped &&
-         (!saved.monthlyLimitBytes || view.bytes < saved.monthlyLimitBytes) &&
-         (!saved.fitLimit || view.bytes < kFitStopBytes);
 }
 
 #endif
@@ -139,11 +151,26 @@ bool serial(Runtime& runtime, Port& port, const char* line, bool settingsOpen,
         if (saved.gnssMode != GnssMode::Off) action = Action::Once;
         else response = "ERR GNSS SETTINGS";
         break;
+#if PIXOVUE_EC21J_TEST_ONLY
+      case Command::Handover: {
+        const auto previous=runtime.lastDiagnostic();
+        const auto view=runtime.view();
+        const auto live=runtime.modem();
+        if (!settingsOpen && ltePermitted(saved,view) &&
+            saved.mode==LinkMode::WifiOnly && saved.preset==ApnPreset::ExciteFit && !saved.roamingAllowed &&
+            !view.paused && view.test==TestStage::Idle && !live.powered && !live.dials &&
+            view.diagOp==Usb::Operation::Sim && view.diagResult==Usb::Result::Ok &&
+            previous.profileApproved && previous.sim==cellular_usb::Sim::Ready && previous.registration==1)
+          action=Action::Handover;
+        else response="ERR LTE GATE";
+        break;
+      }
+#endif
       case Command::Test:
       case Command::Resume: {
         const auto view = runtime.view();
         const auto modem = runtime.modem();
-        if (!controls::ltePermitted(saved, view) || (modem.profileFingerprint && !modem.profileApproved))
+        if (!ltePermitted(saved, view) || (modem.profileFingerprint && !modem.profileApproved))
           response = "ERR LTE GATE";
         else if (command == Command::Resume) action = Action::Resume;
         else if (!view.paused && !modem.pppStarted) action = Action::Test;

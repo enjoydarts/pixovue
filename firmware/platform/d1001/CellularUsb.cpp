@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include "esp32_p4_re_terminal_d1001.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_netif_ppp.h"
@@ -13,9 +14,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "lwip/priv/tcpip_priv.h"
 #include "netif/ppp/ppp.h"
 #include "usb/usb_host.h"
+#if PIXOVUE_EC21J_TEST_ONLY
+#include "CellularGsv.hpp"
+#endif
 
 extern "C" esp_err_t bsp_pixovue_lte_set_level(uint32_t mask, uint8_t level);
 
@@ -32,6 +37,9 @@ constexpr uint32_t usbWaitMs = 20000;
 constexpr uint32_t atWaitMs = 2500;
 constexpr uint32_t portQuietMs = 300;
 constexpr uint32_t pppPollMs = 200;
+constexpr uint32_t radioWaitMs = 750;
+constexpr uint32_t radioPollMs = 5000;
+constexpr uint32_t radioStaleMs = 15000;
 // The pinned lwIP allows two six-second LCP termination intervals.
 constexpr uint32_t pppStopMs = 13000;
 
@@ -123,6 +131,12 @@ struct State {
   usb_host_client_handle_t client = nullptr;
   usb_device_handle_t device = nullptr;
   Port at{}, modem{};
+#if PIXOVUE_EC21J_TEST_ONLY
+  // Kept separate from AT and PPP. There is deliberately no TX transfer on IF1.
+  Transfer nmea{};
+  cellular_usb::GsvMonitor sky{};
+  bool nmeaClaimed = false, nmeaStopping = false, nmeaFlushed = false;
+#endif
   Reply reply{};
   Port* active = nullptr;
   uint32_t activeCancellation = 0;
@@ -138,6 +152,10 @@ struct State {
   bool gotIp = false, pppDead = true, pppStopping = false;
   int pppError = PPPERR_NONE;
   Usb::Credentials sessionCredentials{};
+  enum class RadioQuery : uint8_t { Registration, Signal, Operator };
+  RadioQuery radioQuery = RadioQuery::Registration;
+  bool radioPolled = false;
+  uint32_t radioPolledAt = 0, signalAt = 0, operatorAt = 0;
 
   void publish() {
     portENTER_CRITICAL(&lock);
@@ -146,6 +164,28 @@ struct State {
   }
 
   bool cancelled() const { return cancellation.load() != activeCancellation; }
+
+  bool clearRadio() {
+    const bool changed = live.signal >= 0 || live.operatorName[0];
+    live.signal = -1;
+    live.operatorName[0] = 0;
+    radioQuery = RadioQuery::Registration;
+    radioPolled = false;
+    return changed;
+  }
+
+  bool expireRadio(uint32_t now) {
+    bool changed = false;
+    if (live.signal >= 0 && now - signalAt >= radioStaleMs) {
+      live.signal = -1;
+      changed = true;
+    }
+    if (live.operatorName[0] && now - operatorAt >= radioStaleMs) {
+      live.operatorName[0] = 0;
+      changed = true;
+    }
+    return changed;
+  }
 
   static void transferComplete(usb_transfer_t* handle) {
     auto& transfer = *static_cast<Transfer*>(handle->context);
@@ -204,8 +244,15 @@ struct State {
     publish();
   }
 
+  bool failTransfer(Usb::TransferStep step, int32_t error) {
+    live.usbStep = step;
+    live.usbError = error;
+    return false;
+  }
+
   bool allocate(Transfer& transfer, uint8_t address) {
-    if (usb_host_transfer_alloc(bulkBytes, 0, &transfer.handle) != ESP_OK) return false;
+    const auto error = usb_host_transfer_alloc(bulkBytes, 0, &transfer.handle);
+    if (error != ESP_OK) return failTransfer(Usb::TransferStep::Allocate, error);
     transfer.handle->device_handle = device;
     transfer.handle->bEndpointAddress = address;
     transfer.handle->context = &transfer;
@@ -214,11 +261,12 @@ struct State {
   }
 
   bool submit(Transfer& transfer, size_t length) {
-    if (!transfer.state.submit()) return false;
+    if (!transfer.state.submit()) return failTransfer(Usb::TransferStep::Submit, ESP_ERR_INVALID_STATE);
     transfer.handle->num_bytes = length;
-    if (usb_host_transfer_submit(transfer.handle) == ESP_OK) return true;
+    const auto error = usb_host_transfer_submit(transfer.handle);
+    if (error == ESP_OK) return true;
     transfer.state.rejected();
-    return false;
+    return failTransfer(Usb::TransferStep::Submit, error);
   }
 
   bool claim(Port& port, uint8_t number) {
@@ -232,7 +280,9 @@ struct State {
       }
     }
     const auto* interface = live.descriptor.find(number);
-    if (!interface || usb_host_interface_claim(client, device, number, 0) != ESP_OK) return false;
+    if (!interface) return failTransfer(Usb::TransferStep::Claim, ESP_ERR_NOT_FOUND);
+    const auto error = usb_host_interface_claim(client, device, number, 0);
+    if (error != ESP_OK) return failTransfer(Usb::TransferStep::Claim, error);
     port.claimed = true;
     port.number = number;
     port.in = interface->in.address;
@@ -350,6 +400,71 @@ struct State {
     while (void* data = xRingbufferReceive(packets, &length, 0)) vRingbufferReturnItem(packets, data);
   }
 
+#if PIXOVUE_EC21J_TEST_ONLY
+  // Only the USB worker owns the transfer. Wait for the cancellation callback
+  // before freeing its buffer. Do not block the other ports or GNSS polling.
+  bool stopSky() {
+    nmeaStopping = true;
+    if (nmea.state.pending()) {
+      if (!nmeaFlushed) {
+        const auto endpoint = nmea.handle->bEndpointAddress;
+        usb_host_endpoint_halt(device, endpoint);
+        nmeaFlushed = usb_host_endpoint_flush(device, endpoint) == ESP_OK;
+      }
+      return false;
+    }
+    if (nmea.handle) {
+      wipe(nmea.handle->data_buffer, nmea.handle->data_buffer_size);
+      if (usb_host_transfer_free(nmea.handle) != ESP_OK) return false;
+      nmea = {};
+    }
+    if (nmeaClaimed && usb_host_interface_release(client, device, 1) != ESP_OK) return false;
+    nmeaClaimed = nmeaStopping = nmeaFlushed = false;
+    sky = {};
+    return true;
+  }
+
+  void beginSky() {
+    const auto* port = live.descriptor.find(1);
+    if (!live.profileApproved || live.pppStarted || pppStopping || !port ||
+        port->deviceClass != 0xff || port->bulkInputs != 1 ||
+        port->in.packetSize != 512 || port->in.address != 0x82) {
+      live.gsvState = 2;
+      return;
+    }
+    live.gsvState = 3;
+    if (!stopSky() || usb_host_interface_claim(client, device, 1, 0) != ESP_OK) return;
+    nmeaClaimed = true;
+    if (!allocate(nmea, port->in.address) || !submit(nmea, port->in.packetSize)) {
+      stopSky();
+      return;
+    }
+    live.gsvState = 1;
+  }
+
+  void receiveSky() {
+    if (!nmeaClaimed) return;
+    if (nmeaStopping || live.gsvState != 1) {
+      stopSky();
+      return;
+    }
+    if (!nmea.state.ready()) return;
+    auto* packet = nmea.handle;
+    if (packet->status == USB_TRANSFER_STATUS_COMPLETED &&
+        packet->actual_num_bytes >= 0 && packet->actual_num_bytes <= 512) {
+      for (int i = 0; i < packet->actual_num_bytes; ++i) sky.feed(packet->data_buffer[i]);
+      wipe(packet->data_buffer, packet->actual_num_bytes);
+      live.nmeaValid = sky.sentences;
+      live.gsvValid = sky.gsv;
+      live.gsvViewPeak = sky.peakView;
+      live.gsvSnrPeak = sky.peakSnr;
+      if (submit(nmea, 512)) return;
+    }
+    live.gsvState = 3;
+    stopSky();
+  }
+#endif
+
   void closeDevice() {
     if (!device) return;
     if (!haltIssued) {
@@ -358,11 +473,17 @@ struct State {
       discardPackets();
       haltIssued = true;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    const bool skyClosed = stopSky();
+#endif
     if (at.rx.state.pending() || at.tx.state.pending() || modem.rx.state.pending() || modem.tx.state.pending()) {
       flush(at);
       flush(modem);
       return;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (!skyClosed) return;
+#endif
     if (!release(modem) || !release(at)) return;
     if (usb_host_device_close(client, device) != ESP_OK) return;
     device = nullptr;
@@ -373,7 +494,8 @@ struct State {
     live.atReady = live.enumerated = live.profileApproved = false;
     live.profileFingerprint = 0;
     live.sim = cellular_usb::Sim::Unknown;
-    live.signal = live.registration = -1;
+    clearRadio();
+    live.registration = -1;
     live.identification[0] = live.revision[0] = 0;
     ++live.generation;
     publish();
@@ -409,6 +531,7 @@ struct State {
     if (!port.rx.state.ready()) return;
     auto* transfer = port.rx.handle;
     if (transfer->status != USB_TRANSFER_STATUS_COMPLETED) {
+      failTransfer(Usb::TransferStep::Receive, transfer->status);
       port.rx.state.consume();
       port.fault = true;
       return;
@@ -484,18 +607,24 @@ struct State {
     usb_host_client_handle_events(client, ticks);
     if (pppStopping || live.pppStarted) observePpp();
     if (gone || closing) {
+      if (clearRadio()) publish();
       closeDevice();
       return;
     }
     if (!device) { openDevice(); return; }
     receive(at);
     receive(modem);
+#if PIXOVUE_EC21J_TEST_ONLY
+    receiveSky();
+#endif
     transmitPackets();
     const bool online = live.pppStarted && !pppStopping && gotIp && !modem.fault;
-    if (online != live.pppOnline || millisNow() - countersAt >= 1000) {
+    const auto now = millisNow();
+    const bool radioChanged = (live.pppOnline && !online) || at.fault ? clearRadio() : expireRadio(now);
+    if (online != live.pppOnline || radioChanged || now - countersAt >= 1000) {
       live.pppOnline = online;
       live.txQueueDrops = transmitGate.drops();
-      countersAt = millisNow();
+      countersAt = now;
       publish();
     }
   }
@@ -556,7 +685,10 @@ struct State {
       service();
       if (port.tx.state.ready() && port.tx.handle) {
         port.tx.state.consume();
-        if (port.tx.handle->status != USB_TRANSFER_STATUS_COMPLETED) port.fault = true;
+        if (port.tx.handle->status != USB_TRANSFER_STATUS_COMPLETED) {
+          failTransfer(Usb::TransferStep::Transmit, port.tx.handle->status);
+          port.fault = true;
+        }
       }
       if (reply.result != Terminal::None && !port.tx.state.pending()) break;
     }
@@ -618,21 +750,85 @@ struct State {
     return Result::Ok;
   }
 
-  Result sim() {
+  bool radioReply(Result result) const {
+    return result == Result::Ok && reply.result == Terminal::Ok && !cancelled() && !gone && !closing;
+  }
+
+  void recordSignal(Result result) {
+    live.signal = radioReply(result) ? static_cast<int16_t>(cellular_usb::signal(reply.body)) : -1;
+    signalAt = millisNow();
+  }
+
+  void readOperator() {
+    const auto result = command(at, "AT+COPS?", "+COPS:", radioWaitMs);
+    copy(live.operatorName, radioReply(result) ? cellular_usb::operatorName(reply.body) : std::string_view{});
+    operatorAt = millisNow();
+  }
+
+  Result sim(bool diagnostic = false) {
     auto result = probe();
     if (result != Result::Ok) return result;
     result = command(at, "AT+CPIN?", "+CPIN:");
     live.sim = cellular_usb::simStatus(reply.body, reply.cmeError);
+    bool registered = false;
     if (result == Result::Ok || result == Result::AtError) {
       result = command(at, "AT+CEREG?", "+CEREG:");
       live.registration = static_cast<int16_t>(cellular_usb::registration(reply.body));
+      registered = radioReply(result) && cellular_usb::inService(live.registration);
       if (result == Result::Ok || result == Result::AtError) {
         result = command(at, "AT+CSQ", "+CSQ:");
-        live.signal = static_cast<int16_t>(cellular_usb::signal(reply.body));
+        if (registered) {
+          recordSignal(result);
+          if (diagnostic && (result == Result::Ok || result == Result::AtError) &&
+              ec21jIdentity(live.identification, live.revision)) readOperator();
+        }
       }
     }
+    if (!registered || cancelled() || gone || closing) clearRadio();
     publish();
     return result;
+  }
+
+  void pollRadio() {
+    if (!live.pppOnline || !live.atReady || at.fault || gone || closing ||
+        (at.quarantine && (!reached(at.resumeAt) || at.tx.state.pending()))) return;
+    const auto now = millisNow();
+    if (radioPolled && now - radioPolledAt >= radioStaleMs) radioQuery = RadioQuery::Registration;
+    if (radioQuery == RadioQuery::Registration && radioPolled && now - radioPolledAt < radioPollMs) return;
+    // A foreground request can queue at any time. Run only one query before checking it again.
+    portENTER_CRITICAL(&lock);
+    const bool idle = !pending && !completed;
+    const auto pollCancellation = cancellation.load();
+    portEXIT_CRITICAL(&lock);
+    if (!idle) return;
+    const auto workCancellation = activeCancellation;
+    activeCancellation = pollCancellation;
+    const auto query = radioQuery;
+    switch (query) {
+      case RadioQuery::Registration: {
+        const auto result = command(at, "AT+CEREG?", "+CEREG:", radioWaitMs);
+        if (radioReply(result) && cellular_usb::inService(cellular_usb::registration(reply.body)))
+          radioQuery = RadioQuery::Signal;
+        else clearRadio();
+        // Throttle failed registrations too, even though clearRadio resets the cycle.
+        radioPolled = true;
+        radioPolledAt = now;
+        break;
+      }
+      case RadioQuery::Signal: {
+        const auto result = command(at, "AT+CSQ", "+CSQ:", radioWaitMs);
+        recordSignal(result);
+        radioQuery = RadioQuery::Operator;
+        break;
+      }
+      case RadioQuery::Operator:
+        readOperator();
+        radioQuery = RadioQuery::Registration;
+        break;
+    }
+    if (!live.pppOnline || cancelled() || at.fault || gone || closing) clearRadio();
+    activeCancellation = workCancellation;
+    publish();
   }
 
   bool configureAuth(const Usb::Credentials& credentials) {
@@ -659,6 +855,7 @@ struct State {
   }
 
   Result stop(bool radioOff) {
+    if (radioOff && clearRadio()) publish();
     const bool hadDataMode = live.pppStarted || modemMode != ModemMode::Command;
     if (live.pppStarted || pppStopping) {
       beginPppStop();
@@ -693,6 +890,9 @@ struct State {
 
   Result start(const Usb::Credentials& credentials) {
     if (!credentials.allowDial) return Result::NotApproved;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (nmeaClaimed || live.dials != 0 || credentials.allowRoaming) return Result::NotApproved;
+#endif
 #if !PIXOVUE_EC21J_DIAL_APPROVED
     return Result::NotApproved;
 #endif
@@ -763,14 +963,27 @@ struct State {
   Result runAt(Usb::AtCommand action, Usb::Completion& output) {
     auto result = probe();
     if (result != Result::Ok) return result;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (action == Usb::AtCommand::GpsCapabilities) {
+      live.nmeaValid = live.gsvValid = 0;
+      live.gsvState = live.gsvViewPeak = live.gsvSnrPeak = 0;
+    }
+    if (action == Usb::AtCommand::GpsStop) stopSky();
+#endif
     switch (action) {
       case Usb::AtCommand::GpsCapabilities: result = command(at, "AT+QGPS=?", "+QGPS:"); break;
       case Usb::AtCommand::GpsState: result = command(at, "AT+QGPS?", "+QGPS:"); break;
+#if PIXOVUE_EC21J_TEST_ONLY
+      case Usb::AtCommand::GpsStartWithSky:
+#endif
       case Usb::AtCommand::GpsStart: result = command(at, "AT+QGPS=1"); break;
       case Usb::AtCommand::GpsLocation: result = command(at, "AT+QGPSLOC=2", "+QGPSLOC:"); break;
       case Usb::AtCommand::GpsStop: result = command(at, "AT+QGPSEND"); break;
       default: return Result::AtError;
     }
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (action == Usb::AtCommand::GpsStartWithSky && result == Result::Ok) beginSky();
+#endif
     output.cmeError = static_cast<int16_t>(reply.cmeError);
     if (result == Result::Ok) copy(output.response, reply.body);
     wipe(reply.body, sizeof(reply.body));
@@ -817,11 +1030,14 @@ struct State {
       if (!startWork) {
         service(pdMS_TO_TICKS(20));
         if (live.pppStarted && !pppStopping && (pppError || modem.fault)) stop(true);
+        else pollRadio();
         continue;
       }
       const uint32_t began = millisNow();
       activeCancellation = work.cancellation;
       live.operation = work.operation;
+      live.usbStep = Usb::TransferStep::None;
+      live.usbError = 0;
       publish();
       output = {};
       output.id = work.id;
@@ -832,7 +1048,7 @@ struct State {
       if (!cancelled()) switch (work.operation) {
         case Operation::Enumerate: result = enumerate(); break;
         case Operation::Probe: result = probe(); break;
-        case Operation::Sim: result = sim(); break;
+        case Operation::Sim: result = sim(true); break;
         case Operation::Start: result = start(work.credentials); break;
         case Operation::Stop: result = stop(true); break;
         case Operation::At: result = runAt(work.atCommand, output); break;
@@ -882,7 +1098,10 @@ struct State {
     portEXIT_CRITICAL(&lock);
     if (!needsWorker) return true;
     TaskHandle_t handle = nullptr;
-    const bool started = xTaskCreate(task, "pixovue-cellular", 10240, this, 2, &handle) == pdPASS;
+    // Keep internal DMA-capable RAM available for USB host and network control.
+    // This worker owns no NVS/flash operations. The host event task stays internal.
+    const bool started = xTaskCreatePinnedToCoreWithCaps(task, "pixovue-cellular", 10240, this, 2, &handle,
+        tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
     portENTER_CRITICAL(&lock);
     worker = handle;
     launching = false;
