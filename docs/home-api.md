@@ -44,7 +44,15 @@ Measured compact JSON from the mock upstream responses was 2,368 bytes for the v
 
 ## News
 
-`/v1/pixovue/scenes/news` keeps up to ten items. Each summary can contain up to 2,048 UTF-8 bytes, which fits all 512 characters in the Sifto summary. The Worker drops whole items from the oldest end if the JSON response would exceed 30,000 bytes. The device paginates the received summary in both orientations. It does not fetch the original article.
+`/v1/pixovue/scenes/news` returns up to ten Sifto summaries, ordered by intake time. The Worker requests `/api/integrations/pixovue/news` with the owner-scoped news token and `X-Pixovue-Summary: full`. The corresponding Sifto change is being developed separately: for this opt-in request it returns the full stored summary with an item-level `summary_complete` flag. An explicit `false` is rejected; the device does not fetch the original article.
+
+A title is limited to 192 Unicode scalar values and 768 UTF-8 bytes, and a summary to 4,096 scalar values and 16,384 UTF-8 bytes. Oversized or incomplete articles are omitted rather than cut. The upstream response limit is 300,000 bytes, allowing for JSON escaping; the device envelope is limited to 30,000 bytes. If necessary, the Worker removes whole items from the oldest end. The device validates these limits and paginates the received text in both orientations.
+
+An older Sifto may omit `summary_complete` and return a 512-character excerpt. For such an item only, the Worker sets `excerpt: true`; if it does not end at a sentence boundary, the text is shortened to the last sentence boundary. An item without one is omitted. A complete 512-character summary explicitly marked `summary_complete: true` is retained in full. Shorter legacy summaries remain compatible, although the older API cannot attest to their completeness.
+
+The full-summary cache uses a new key scoped to a hash of the Sifto origin and owner token; it does not reuse the previous short-summary cache. Token or origin changes select a different cache. The token remains server-side.
+
+For rollout, first update the device firmware to accept the larger fields and `excerpt`, then deploy the opt-in Sifto endpoint, and finally deploy the Pixovue Worker. The existing Sifto response remains available to old clients; until the new endpoint is deployed the Worker uses the legacy handling above. Verify the stages independently before enabling the full path.
 
 ## V2 個人サービスシーン
 

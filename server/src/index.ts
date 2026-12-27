@@ -1,6 +1,6 @@
 import type { D1Database, ExecutionContext, ForwardableEmailMessage } from '@cloudflare/workers-types';
 import { fetchIndoor, indoorOrigin } from './providers/indoor.ts';
-import { fetchNews } from './providers/news.ts';
+import { fetchNews, newsOrigin } from './providers/news.ts';
 import type { SiftoCostEnv } from './providers/sifto-cost.ts';
 import type { JourneyEnv } from './providers/journey.ts';
 import { authorizedJourneyMap, serviceSceneResponse } from './service-scenes-v2.ts';
@@ -677,6 +677,7 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   try {
     const cacheKey = scene === 'indoor'
       ? `${scene}:${await hashToken(JSON.stringify([env.VISTINK_LOCATION_ORIGIN ?? 'https://api.vistink.com', env.VISTINK_AMBIENT_READ_TOKEN]))}`
+      : scene === 'news' ? `news:full-v2:${await hashToken(JSON.stringify([newsOrigin(env), env.SIFTO_NEWS_READ_TOKEN?.trim()]))}`
       : scene === 'astronomy' && env.PIXOVUE_LOCATION_SOURCE === 'geologkit' ? `${scene}:geologkit` : scene;
     let data = await readScene(env.DB, cacheKey, sources[scene], now, loader);
     if(scene==='space_weather'){

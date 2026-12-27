@@ -1,7 +1,7 @@
 import { makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
 
 export type NewsPayload = {
-  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string | null; ingestedAt: string }[];
+  items: { id: string; title: string; summary: string; publisher: string; publishedAt: string | null; ingestedAt: string; excerpt?: true }[];
 };
 
 /** Dedicated owner-scoped news reader token issued by Sifto. */
@@ -17,17 +17,23 @@ type RawItem = {
   summary?: unknown;
   published_at?: unknown;
   ingested_at?: unknown;
+  summary_complete?: unknown;
 };
 
 const DEFAULT_ORIGIN = "https://api.sifto.net";
 const MAX_ITEMS = 10;
-// Sifto returns at most 512 Unicode characters. Four bytes per character
-// preserves even supplementary-plane text without splitting UTF-8.
-const MAX_SUMMARY_BYTES = 2048;
+// Up to ten 4096-character summaries, Go-escaped at up to six bytes per code point,
+// plus titles and metadata. The downstream envelope has a separate, smaller limit.
+const MAX_UPSTREAM_BYTES = 300_000;
+const MAX_SUMMARY_BYTES = 16_384;
 const MAX_RESPONSE_BYTES = 30_000;
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+export function newsOrigin(env: NewsEnv): string | null {
+  return validOrigin(env.SIFTO_API_ORIGIN ?? DEFAULT_ORIGIN);
 }
 
 function validOrigin(value: string): string | null {
@@ -53,28 +59,48 @@ function nonempty(value: unknown, max = 512): string | null {
   return result;
 }
 
+// Keep complete content intact; never silently truncate an oversized article.
+function boundedText(value: unknown, characters: number, bytes: number): string | null {
+  if (typeof value !== "string" || !value.trim() || !value.isWellFormed()) return null;
+  if ([...value].length > characters || new TextEncoder().encode(value).byteLength > bytes) return null;
+  return value;
+}
+
+function legacyExcerpt(value: string): string | null {
+  // Include closing quotation marks after a sentence terminator.
+  const matches = [...value.matchAll(/[。！？!?．.](?:[」』”’）)]*)/gu)];
+  const last = matches.at(-1);
+  return last && last.index !== undefined ? value.slice(0, last.index + last[0].length) : null;
+}
+
 export async function fetchNews(
   env: NewsEnv,
   now: Date,
   fetcher: typeof fetch = fetch,
 ): Promise<Envelope<NewsPayload> | null> {
   const token = env.SIFTO_NEWS_READ_TOKEN?.trim();
-  const origin = validOrigin(env.SIFTO_API_ORIGIN ?? DEFAULT_ORIGIN);
+  const origin = newsOrigin(env);
   if (!token || !/^pxn_[A-Za-z0-9_-]{43}$/.test(token) || !origin || !Number.isFinite(now.getTime())) return null;
   const url = new URL("/api/integrations/pixovue/news", origin);
   try {
     const raw = object(await requestJson(url.href, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    }, fetcher, 65_536, 8_000));
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "X-Pixovue-Summary": "full" },
+    }, fetcher, MAX_UPSTREAM_BYTES, 8_000));
     if (!raw || !Array.isArray(raw.items) || raw.items.length > MAX_ITEMS) return null;
     const items: NewsPayload["items"] = [];
     let latest = -Infinity;
     for (const value of raw.items) {
       const item = object(value) as RawItem | null;
-      const id = nonempty(item?.id, 95), title = nonempty(item?.title, 192);
+      const id = nonempty(item?.id, 95), title = boundedText(item?.title, 192, 768);
       const publisher = nonempty(item?.publisher, 96);
-      const summary = nonempty(item?.summary, MAX_SUMMARY_BYTES);
+      let summary = boundedText(item?.summary, 4096, MAX_SUMMARY_BYTES);
+      let excerpt = false;
+      if (item?.summary_complete !== undefined && item.summary_complete !== true) continue;
+      if (summary && item?.summary_complete === undefined && [...summary].length === 512) {
+        summary = legacyExcerpt(summary);
+        excerpt = true;
+      }
       const publishedAt = nonempty(item?.published_at);
       const parsedPublished = publishedAt ? Date.parse(publishedAt) : NaN;
       const rawIngested = item?.ingested_at;
@@ -89,16 +115,20 @@ export async function fetchNews(
       const canonicalIngested = new Date(ingestedAt).toISOString();
       const canonicalPublished = Number.isFinite(parsedPublished) && parsedPublished <= now.getTime()
         ? new Date(parsedPublished).toISOString() : null;
+      const candidate = { id, title, summary, publisher, publishedAt: canonicalPublished, ingestedAt: canonicalIngested,
+        ...(excerpt ? { excerpt: true as const } : {}) };
+      const single = makeEnvelope("sifto", new Date(ingestedAt).toISOString(), now, 900, { items: [candidate] });
+      if (new TextEncoder().encode(JSON.stringify(single)).byteLength > MAX_RESPONSE_BYTES) continue;
       latest = Math.max(latest, ingestedAt);
-      items.push({ id, title, summary, publisher, publishedAt: canonicalPublished, ingestedAt: canonicalIngested });
+      items.push(candidate);
     }
     if (!items.length) return null;
     items.sort((left, right) => Date.parse(right.ingestedAt) - Date.parse(left.ingestedAt) || right.id.localeCompare(left.id));
     // Keep the newest articles when JSON escaping would exceed the device's
     // 32 KiB receive buffer. Never cut an individual serialized item.
     const envelope = makeEnvelope("sifto", new Date(latest).toISOString(), now, 900, { items });
-    while (items.length > 1 && new TextEncoder().encode(JSON.stringify(envelope)).byteLength > MAX_RESPONSE_BYTES) items.pop();
-    return envelope;
+    while (items.length && new TextEncoder().encode(JSON.stringify(envelope)).byteLength > MAX_RESPONSE_BYTES) items.pop();
+    return items.length ? envelope : null;
   } catch (error) {
     if (error instanceof SourceError) throw error;
     // Auth and upstream failures are intentionally not logged or reflected.
