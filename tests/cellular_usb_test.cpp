@@ -67,6 +67,30 @@ int main() {
   assert(signal("+CSQ: 0,0") == 0);
   assert(signal("+CSQ: 31,99") == 31);
   assert(signal("+CSQ: 99,99") == -1);
+  assert(signal("+CSQ: 13") == -1);
+  assert(signal("+CSQ: 13,8") == -1);
+  assert(inService(registration("+CEREG: 0,1")));
+  assert(inService(registration("+CEREG: 0,5")));
+  assert(!inService(registration("+CEREG: 0,2")));
+  assert(!inService(registration("+CEREG: 5")));
+
+  assert(operatorName("+COPS: 0,0,\"NTT DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 1,1,\"DoCoMo\"") == "docomo");
+  assert(operatorName("+COPS: 4,0,\"SoftBank Corp.\",7") == "SoftBank");
+  assert(operatorName("+COPS: 0,2,\"44010\",7") == "docomo");
+  assert(operatorName("+COPS: 0,2,\"44011\",7") == "Rakuten");
+  assert(operatorName("+COPS: 0,2,\"44020\",7") == "SoftBank");
+  assert(operatorName("+COPS: 0,2,\"44050\",7") == "au");
+  assert(operatorName("+COPS: 0,0,\"44051\",7") == "au");
+  assert(operatorName("+COPS: 0,1,\" Example, Co. \",7") == "Example, Co.");
+  for (const auto invalid : {"+COPS: 0", "+COPS: 2,0,\"NTT DOCOMO\",7",
+                            "+COPS: 0,2,\"99999\",7", "+COPS: 0,2,\"docomo\",7",
+                            "+COPS: 0,0,\"\",7", "+COPS: 0,0,\"docomo\",2",
+                            "+COPS: (2,\"docomo\",\"docomo\",\"44010\",7)",
+                            "+COPS: 0,0,\"docomo,7", "+COPS: 0,0,\"docomo\",7,0",
+                            "+COPS: 0,0,\"bad\rname\",7",
+                            "+COPS: 0,0,\"0123456789abcdefghijklmnopqrstuvwxyz\",7"})
+    assert(operatorName(invalid).empty());
 
   const OperationFence fence{7, UINT32_MAX};
   assert(!fence.disconnected(7) && fence.disconnected(8));

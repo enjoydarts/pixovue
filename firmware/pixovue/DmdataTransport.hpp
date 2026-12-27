@@ -73,7 +73,13 @@ class DmdataTransport {
     cfg.uri=url_; cfg.subprotocol="dmdata.v2"; cfg.crt_bundle_attach=esp_crt_bundle_attach;
     cfg.disable_auto_reconnect=true; cfg.enable_close_reconnect=false;
     cfg.ping_interval_sec=10; cfg.pingpong_timeout_sec=60;
-    cfg.buffer_size=4096; cfg.task_stack=32768; cfg.network_timeout_ms=8000;
+    cfg.buffer_size=4096;
+#if PIXOVUE_CELLULAR
+    cfg.task_stack=24*1024;
+#else
+    cfg.task_stack=32768;
+#endif
+    cfg.network_timeout_ms=8000;
     client_=esp_websocket_client_init(&cfg);
     if (!client_) { cleanup(); return rejectStart("websocket_init"); }
     esp_websocket_register_events(client_,WEBSOCKET_EVENT_ANY,event,this);
@@ -167,7 +173,21 @@ class DmdataTransport {
     for(unsigned flag:{8u,16u})if(flags&flag){while(pos<end&&in[pos])++pos;if(pos>=end)return false;++pos;}
     if(flags&2){if(pos+2>end|| (lgfx_mz_crc32(0,in,pos)&0xffff)!=(in[pos]|uint32_t(in[pos+1])<<8))return false;pos+=2;}
     const size_t expected=le32(in+size-4);if(!expected||expected>maxXml||pos>=end)return false;
-    size_t n=lgfx_tinfl_decompress_mem_to_mem(out,expected,in+pos,end-pos,0);
+#if PIXOVUE_CELLULAR
+    // The convenience inflater places its entire Huffman workspace on the
+    // WebSocket task stack. Keep that workspace in PSRAM on cellular builds.
+    auto* inflater=static_cast<lgfx_tinfl_decompressor*>(
+        heap_caps_malloc(sizeof(lgfx_tinfl_decompressor),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!inflater)return false;
+    lgfx_tinfl_init(inflater);
+    size_t inputSize=end-pos, n=expected;
+    const auto status=lgfx_tinfl_decompress(inflater,in+pos,&inputSize,out,out,&n,
+                                           TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    heap_caps_free(inflater);
+    if(status!=TINFL_STATUS_DONE||inputSize!=end-pos)return false;
+#else
+    const size_t n=lgfx_tinfl_decompress_mem_to_mem(out,expected,in+pos,end-pos,0);
+#endif
     if(n!=expected||lgfx_mz_crc32(0,out,n)!=le32(in+size-8))return false;
     outSize=n;return true;
   }

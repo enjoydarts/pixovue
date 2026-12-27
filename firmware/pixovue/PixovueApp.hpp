@@ -1212,7 +1212,15 @@ class App {
       deviceStatus_.dataWarning=activeLink.usage==cellular::UsageTier::Warning;
       deviceStatus_.limited=activeLink.usage==cellular::UsageTier::EssentialOnly;
       deviceStatus_.cappedOffline=activeLink.route==cellular::Route::None && activeLink.usage==cellular::UsageTier::Stopped;
-      deviceStatus_.wifiConnected=activeLink.route==cellular::Route::Wifi;
+      // Wi-Fi association and the selected IP route can differ during recovery.
+      // Never draw from lastDiagnostic(): it survives modem power-off.
+      const auto modem = links_.modem();
+      deviceStatus_.cellularSignalVisible = modem.powered && modem.atReady &&
+          cellular_usb::inService(modem.registration) &&
+          (modem.pppOnline || modem.signal >= 0 || modem.operatorName[0]);
+      deviceStatus_.cellularSignalBars = deviceStatus_.cellularSignalVisible
+          ? cellularSignalBarsForCsq(modem.signal) : -1;
+      deviceStatus_.cellularCarrier = deviceStatus_.cellularSignalVisible ? modem.operatorName : "";
 #endif
       deviceStatus_.wifiBars = deviceStatus_.wifiConnected ? wifiBars_.load() : 0;
       deviceWifiAt_ = now;
@@ -3013,7 +3021,12 @@ class App {
     const char* value=reason?reason:(connected?"receiving":"unknown");
     app.eewReasonCode_=!strcmp(value,"receiving")?1:!strcmp(value,"subscribing")?2:!strcmp(value,"disconnected")?3:!strcmp(value,"server_closed")?15:!strcmp(value,"invalid_json")?4:!strcmp(value,"subscription_incomplete")?5:!strcmp(value,"pong_failed")?6:!strcmp(value,"app_pong_timeout")?16:7;
 #if PIXOVUE_CELLULAR
-    if (connected) cellular::recordRecovery(cellular::Recovery::Subscribed,millis());
+    if (connected) {
+      cellular::recordRecovery(cellular::Recovery::Subscribed,millis());
+      // A successful subscription is delivered by the SDK WebSocket task.
+      // Error callbacks may run on the heartbeat task and are not stack samples.
+      PX_DIAG(app.resetDiagnostics_.sampleTaskRuntime(resetdiag::TaskId::ws); wdt::stage(resetdiag::TaskId::ws,42));
+    }
 #endif
     if(connected)app.requestSeismicRecovery();
     else if(strcmp(value,"subscribing")){app.eewGap_=true;app.seismicGap_=true;app.requestSeismicRecovery();}
@@ -3828,6 +3841,16 @@ class App {
                                   deviceStatus_.wifiConnected ? "connected" : "offline",
                                   deviceStatus_.wifiBars, deviceStatus_.showTime,
                                   battery.percent, battery.millivolts, battery.usbMillivolts, battery.externalPower);
+#if PIXOVUE_CELLULAR && PIXOVUE_EC21J_TEST_ONLY
+        // Report the submitted overlay only. Do not echo an arbitrary modem string.
+        const auto& name = drawnDeviceStatus_.cellularCarrier;
+        const char* carrier = name == "docomo" || name == "au" || name == "SoftBank" || name == "Rakuten"
+            ? name.c_str() : name.empty() ? "none" : "other";
+        const bool visible = deviceStatusDrawn_ && drawnDeviceStatus_.cellularSignalVisible;
+        platform_.serial().printf("PIXOVUE RADIO visible=%d bars=%d carrier=%s lte=%d\n",
+            visible, visible ? drawnDeviceStatus_.cellularSignalBars : -1, visible ? carrier : "none",
+            deviceStatusDrawn_ && drawnDeviceStatus_.lte);
+#endif
       } else if (!overflow_ && !strcmp(serialLine_, "DIAG")) {
         diagnosticOpen_ = true;
         diagnosticPage_ = 0;

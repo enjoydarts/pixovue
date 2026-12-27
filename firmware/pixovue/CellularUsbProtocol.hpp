@@ -239,8 +239,64 @@ inline int signal(std::string_view reply) {
   constexpr std::string_view prefix = "+CSQ:";
   if (reply.substr(0, prefix.size()) != prefix) return -1;
   const auto data = reply.substr(prefix.size());
-  const int rssi = unsignedNumber(trim(data.substr(0, data.find(','))));
-  return rssi <= 31 ? rssi : -1;
+  const auto comma = data.find(',');
+  if (comma == std::string_view::npos) return -1;
+  const int rssi = unsignedNumber(trim(data.substr(0, comma)));
+  const int ber = unsignedNumber(trim(data.substr(comma + 1)));
+  return rssi <= 31 && ((ber >= 0 && ber <= 7) || ber == 99) ? rssi : -1;
+}
+
+inline bool inService(int registration) { return registration == 1 || registration == 5; }
+
+inline bool asciiEqualIgnoreCase(std::string_view value, std::string_view upper) {
+  if (value.size() != upper.size()) return false;
+  for (size_t i = 0; i < value.size(); ++i) {
+    const char ch = value[i];
+    if ((ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch) != upper[i]) return false;
+  }
+  return true;
+}
+
+inline std::string_view operatorName(std::string_view reply) {
+  constexpr std::string_view prefix = "+COPS:";
+  if (reply.substr(0, prefix.size()) != prefix) return {};
+  auto fields = trim(reply.substr(prefix.size()));
+  const auto modeEnd = fields.find(',');
+  if (modeEnd == std::string_view::npos) return {};
+  const int mode = unsignedNumber(trim(fields.substr(0, modeEnd)));
+  if (mode != 0 && mode != 1 && mode != 4) return {};
+  fields = trim(fields.substr(modeEnd + 1));
+  const auto formatEnd = fields.find(',');
+  if (formatEnd == std::string_view::npos) return {};
+  const int format = unsignedNumber(trim(fields.substr(0, formatEnd)));
+  if (format < 0 || format > 2) return {};
+  fields = trim(fields.substr(formatEnd + 1));
+  if (fields.empty() || fields.front() != '"') return {};
+  const auto nameEnd = fields.find('"', 1);
+  if (nameEnd == std::string_view::npos) return {};
+  const auto name = trim(fields.substr(1, nameEnd - 1));
+  if (name.empty() || name.size() > 32) return {};
+  fields = trim(fields.substr(nameEnd + 1));
+  if (!fields.empty() && (fields.front() != ',' || unsignedNumber(trim(fields.substr(1))) != 7)) return {};
+
+  // ITU E.212 network codes, Operational Bulletin 1280, page 34 (Japan).
+  if (format == 2 || name.find_first_not_of("0123456789") == std::string_view::npos) {
+    if (name == "44010") return "docomo";
+    if (name == "44011") return "Rakuten";
+    if (name == "44000" || name == "44020" || name == "44021" || name == "44101") return "SoftBank";
+    if (name == "44001" || name == "44050" || name == "44051" || name == "44052" ||
+        name == "44053" || name == "44054") return "au";
+    return {};
+  }
+  if (name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,-_&+") !=
+      std::string_view::npos) return {};
+  if (asciiEqualIgnoreCase(name, "NTT DOCOMO") || asciiEqualIgnoreCase(name, "NTT DOCOMO, INC.") ||
+      asciiEqualIgnoreCase(name, "DOCOMO")) return "docomo";
+  if (asciiEqualIgnoreCase(name, "RAKUTEN MOBILE") || asciiEqualIgnoreCase(name, "RAKUTEN")) return "Rakuten";
+  if (asciiEqualIgnoreCase(name, "SOFTBANK CORP.") || asciiEqualIgnoreCase(name, "SOFTBANK")) return "SoftBank";
+  if (asciiEqualIgnoreCase(name, "KDDI CORPORATION") || asciiEqualIgnoreCase(name, "KDDI") ||
+      asciiEqualIgnoreCase(name, "AU")) return "au";
+  return name;
 }
 
 inline Sim simStatus(std::string_view reply, int cmeError) {

@@ -6,15 +6,19 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#ifndef PIXOVUE_CELLULAR
+#define PIXOVUE_CELLULAR 0
+#endif
 #include "DmdataTransport.hpp"
 
-struct Run { std::vector<std::string> states; int data = 0; };
+struct Run { std::vector<std::string> states; int data = 0; std::string body; };
 static void onState(void* context, bool ok, const char* state) {
   auto& run = *static_cast<Run*>(context);
   run.states.emplace_back(std::string(ok ? "subscribed:" : "state:") + state);
 }
-static void onData(void* context, const char*, const char*, const uint8_t*, size_t) {
+static void onData(void* context, const char*, const char*, const uint8_t* bytes, size_t size) {
   ++static_cast<Run*>(context)->data;
+  static_cast<Run*>(context)->body.assign(reinterpret_cast<const char*>(bytes), size);
 }
 static void send(Client* client, const std::string& payload) {
   esp_websocket_event_data_t event{1, static_cast<int>(payload.size()), 0,
@@ -140,6 +144,29 @@ int main() {
 #if PIXOVUE_CELLULAR
   publishRoute(pixovue::cellular::Route::Wifi, "wlan0");
 #endif
+  const std::string compressed = R"({"type":"data","head":{"type":"VXSE43","test":false},"classification":"eew.warning","format":"xml","encoding":"base64","compression":"gzip","id":"synthetic","body":"H4sIAAAAAAAA/7MJSi3ILyrRtwMAkdBysQkAAAA="})";
+  for (int mode = 0; mode < (PIXOVUE_CELLULAR ? 3 : 2); ++mode) {
+    Run run;
+    miruba::DmdataTransport transport(&run, onData, onState);
+    Client* client = nullptr;
+    connectAndStart(transport, client);
+    assert(ws_stack == (PIXOVUE_CELLULAR ? 24 : 32) * 1024);
+    assert(live_psram_blocks == 1);
+    corrupt_report_crc = mode == 1;
+    fail_psram_size = mode == 2 ? sizeof(lgfx_tinfl_decompressor) : 0;
+    send(client, compressed);
+    corrupt_report_crc = false;
+    fail_psram_size = 0;
+    if (!mode) {
+      assert(!transport.failed() && run.data == 1 && run.body == "<Report/>");
+    } else {
+      assert(transport.failed() && !run.data);
+      assert(!strcmp(transport.firstFailure(), "invalid_gzip"));
+    }
+    assert(live_psram_blocks == 1);
+    ++checks;
+  }
+  assert(live_psram_blocks == 0);
   {
     Run run;
     miruba::DmdataTransport transport(&run, onData, onState);

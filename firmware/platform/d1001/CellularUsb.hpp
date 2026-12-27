@@ -41,7 +41,8 @@ class CellularUsb {
     uint32_t nmeaValid = 0, gsvValid = 0;
     uint8_t gsvState = 0, gsvViewPeak = 0, gsvSnrPeak = 0;
 #endif
-    int16_t signal = -1, registration = -1;
+    int16_t signal = -1, registration = -1;  // Signal is fresh CSQ (0–31), or -1 when unavailable.
+    char operatorName[33]{};  // Display label for the current LTE network, or empty.
     cellular_usb::Sim sim = cellular_usb::Sim::Unknown;
     bool powered = false, enumerated = false, atReady = false, profileApproved = false;
     bool pppStarted = false, pppOnline = false;

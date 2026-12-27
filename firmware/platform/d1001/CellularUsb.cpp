@@ -37,6 +37,9 @@ constexpr uint32_t usbWaitMs = 20000;
 constexpr uint32_t atWaitMs = 2500;
 constexpr uint32_t portQuietMs = 300;
 constexpr uint32_t pppPollMs = 200;
+constexpr uint32_t radioWaitMs = 750;
+constexpr uint32_t radioPollMs = 5000;
+constexpr uint32_t radioStaleMs = 15000;
 // The pinned lwIP allows two six-second LCP termination intervals.
 constexpr uint32_t pppStopMs = 13000;
 
@@ -149,6 +152,10 @@ struct State {
   bool gotIp = false, pppDead = true, pppStopping = false;
   int pppError = PPPERR_NONE;
   Usb::Credentials sessionCredentials{};
+  enum class RadioQuery : uint8_t { Registration, Signal, Operator };
+  RadioQuery radioQuery = RadioQuery::Registration;
+  bool radioPolled = false;
+  uint32_t radioPolledAt = 0, signalAt = 0, operatorAt = 0;
 
   void publish() {
     portENTER_CRITICAL(&lock);
@@ -157,6 +164,28 @@ struct State {
   }
 
   bool cancelled() const { return cancellation.load() != activeCancellation; }
+
+  bool clearRadio() {
+    const bool changed = live.signal >= 0 || live.operatorName[0];
+    live.signal = -1;
+    live.operatorName[0] = 0;
+    radioQuery = RadioQuery::Registration;
+    radioPolled = false;
+    return changed;
+  }
+
+  bool expireRadio(uint32_t now) {
+    bool changed = false;
+    if (live.signal >= 0 && now - signalAt >= radioStaleMs) {
+      live.signal = -1;
+      changed = true;
+    }
+    if (live.operatorName[0] && now - operatorAt >= radioStaleMs) {
+      live.operatorName[0] = 0;
+      changed = true;
+    }
+    return changed;
+  }
 
   static void transferComplete(usb_transfer_t* handle) {
     auto& transfer = *static_cast<Transfer*>(handle->context);
@@ -465,7 +494,8 @@ struct State {
     live.atReady = live.enumerated = live.profileApproved = false;
     live.profileFingerprint = 0;
     live.sim = cellular_usb::Sim::Unknown;
-    live.signal = live.registration = -1;
+    clearRadio();
+    live.registration = -1;
     live.identification[0] = live.revision[0] = 0;
     ++live.generation;
     publish();
@@ -577,6 +607,7 @@ struct State {
     usb_host_client_handle_events(client, ticks);
     if (pppStopping || live.pppStarted) observePpp();
     if (gone || closing) {
+      if (clearRadio()) publish();
       closeDevice();
       return;
     }
@@ -588,10 +619,12 @@ struct State {
 #endif
     transmitPackets();
     const bool online = live.pppStarted && !pppStopping && gotIp && !modem.fault;
-    if (online != live.pppOnline || millisNow() - countersAt >= 1000) {
+    const auto now = millisNow();
+    const bool radioChanged = (live.pppOnline && !online) || at.fault ? clearRadio() : expireRadio(now);
+    if (online != live.pppOnline || radioChanged || now - countersAt >= 1000) {
       live.pppOnline = online;
       live.txQueueDrops = transmitGate.drops();
-      countersAt = millisNow();
+      countersAt = now;
       publish();
     }
   }
@@ -717,21 +750,85 @@ struct State {
     return Result::Ok;
   }
 
-  Result sim() {
+  bool radioReply(Result result) const {
+    return result == Result::Ok && reply.result == Terminal::Ok && !cancelled() && !gone && !closing;
+  }
+
+  void recordSignal(Result result) {
+    live.signal = radioReply(result) ? static_cast<int16_t>(cellular_usb::signal(reply.body)) : -1;
+    signalAt = millisNow();
+  }
+
+  void readOperator() {
+    const auto result = command(at, "AT+COPS?", "+COPS:", radioWaitMs);
+    copy(live.operatorName, radioReply(result) ? cellular_usb::operatorName(reply.body) : std::string_view{});
+    operatorAt = millisNow();
+  }
+
+  Result sim(bool diagnostic = false) {
     auto result = probe();
     if (result != Result::Ok) return result;
     result = command(at, "AT+CPIN?", "+CPIN:");
     live.sim = cellular_usb::simStatus(reply.body, reply.cmeError);
+    bool registered = false;
     if (result == Result::Ok || result == Result::AtError) {
       result = command(at, "AT+CEREG?", "+CEREG:");
       live.registration = static_cast<int16_t>(cellular_usb::registration(reply.body));
+      registered = radioReply(result) && cellular_usb::inService(live.registration);
       if (result == Result::Ok || result == Result::AtError) {
         result = command(at, "AT+CSQ", "+CSQ:");
-        live.signal = static_cast<int16_t>(cellular_usb::signal(reply.body));
+        if (registered) {
+          recordSignal(result);
+          if (diagnostic && (result == Result::Ok || result == Result::AtError) &&
+              ec21jIdentity(live.identification, live.revision)) readOperator();
+        }
       }
     }
+    if (!registered || cancelled() || gone || closing) clearRadio();
     publish();
     return result;
+  }
+
+  void pollRadio() {
+    if (!live.pppOnline || !live.atReady || at.fault || gone || closing ||
+        (at.quarantine && (!reached(at.resumeAt) || at.tx.state.pending()))) return;
+    const auto now = millisNow();
+    if (radioPolled && now - radioPolledAt >= radioStaleMs) radioQuery = RadioQuery::Registration;
+    if (radioQuery == RadioQuery::Registration && radioPolled && now - radioPolledAt < radioPollMs) return;
+    // A foreground request can queue at any time. Run only one query before checking it again.
+    portENTER_CRITICAL(&lock);
+    const bool idle = !pending && !completed;
+    const auto pollCancellation = cancellation.load();
+    portEXIT_CRITICAL(&lock);
+    if (!idle) return;
+    const auto workCancellation = activeCancellation;
+    activeCancellation = pollCancellation;
+    const auto query = radioQuery;
+    switch (query) {
+      case RadioQuery::Registration: {
+        const auto result = command(at, "AT+CEREG?", "+CEREG:", radioWaitMs);
+        if (radioReply(result) && cellular_usb::inService(cellular_usb::registration(reply.body)))
+          radioQuery = RadioQuery::Signal;
+        else clearRadio();
+        // Throttle failed registrations too, even though clearRadio resets the cycle.
+        radioPolled = true;
+        radioPolledAt = now;
+        break;
+      }
+      case RadioQuery::Signal: {
+        const auto result = command(at, "AT+CSQ", "+CSQ:", radioWaitMs);
+        recordSignal(result);
+        radioQuery = RadioQuery::Operator;
+        break;
+      }
+      case RadioQuery::Operator:
+        readOperator();
+        radioQuery = RadioQuery::Registration;
+        break;
+    }
+    if (!live.pppOnline || cancelled() || at.fault || gone || closing) clearRadio();
+    activeCancellation = workCancellation;
+    publish();
   }
 
   bool configureAuth(const Usb::Credentials& credentials) {
@@ -758,6 +855,7 @@ struct State {
   }
 
   Result stop(bool radioOff) {
+    if (radioOff && clearRadio()) publish();
     const bool hadDataMode = live.pppStarted || modemMode != ModemMode::Command;
     if (live.pppStarted || pppStopping) {
       beginPppStop();
@@ -932,6 +1030,7 @@ struct State {
       if (!startWork) {
         service(pdMS_TO_TICKS(20));
         if (live.pppStarted && !pppStopping && (pppError || modem.fault)) stop(true);
+        else pollRadio();
         continue;
       }
       const uint32_t began = millisNow();
@@ -949,7 +1048,7 @@ struct State {
       if (!cancelled()) switch (work.operation) {
         case Operation::Enumerate: result = enumerate(); break;
         case Operation::Probe: result = probe(); break;
-        case Operation::Sim: result = sim(); break;
+        case Operation::Sim: result = sim(true); break;
         case Operation::Start: result = start(work.credentials); break;
         case Operation::Stop: result = stop(true); break;
         case Operation::At: result = runAt(work.atCommand, output); break;

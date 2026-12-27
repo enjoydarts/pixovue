@@ -105,9 +105,10 @@ test-settings:
 	build/host/space-alert-audio
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/disaster_data_test.cpp -lexpat -o build/host/disaster-data
 	build/host/disaster-data
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/dmdata -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/dmdata_transport_test.cpp -o build/host/dmdata-transport
+	$(CC) -std=c11 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -c firmware/D1001/managed_components/m5stack__m5gfx/src/lgfx/utility/lgfx_miniz.c -o build/host/lgfx_miniz.o
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itests/support/dmdata -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src -isystem firmware/D1001/managed_components/m5stack__m5gfx/src tests/dmdata_transport_test.cpp build/host/lgfx_miniz.o -o build/host/dmdata-transport
 	build/host/dmdata-transport
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -DPIXOVUE_CELLULAR=1 -Itests/support/dmdata -Itests/support/cellular -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/dmdata_transport_test.cpp -o build/host/dmdata-transport-cellular
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -DPIXOVUE_CELLULAR=1 -Itests/support/dmdata -Itests/support/cellular -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src -isystem firmware/D1001/managed_components/m5stack__m5gfx/src tests/dmdata_transport_test.cpp build/host/lgfx_miniz.o -o build/host/dmdata-transport-cellular
 	build/host/dmdata-transport-cellular
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/infra_monitor_test.cpp -o build/host/infra-monitor
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/internet_health_test.cpp -o build/host/internet-health
