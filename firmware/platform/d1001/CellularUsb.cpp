@@ -875,13 +875,16 @@ struct State {
     switch (action) {
       case Usb::AtCommand::GpsCapabilities: result = command(at, "AT+QGPS=?", "+QGPS:"); break;
       case Usb::AtCommand::GpsState: result = command(at, "AT+QGPS?", "+QGPS:"); break;
+#if PIXOVUE_EC21J_TEST_ONLY
+      case Usb::AtCommand::GpsStartWithSky:
+#endif
       case Usb::AtCommand::GpsStart: result = command(at, "AT+QGPS=1"); break;
       case Usb::AtCommand::GpsLocation: result = command(at, "AT+QGPSLOC=2", "+QGPSLOC:"); break;
       case Usb::AtCommand::GpsStop: result = command(at, "AT+QGPSEND"); break;
       default: return Result::AtError;
     }
 #if PIXOVUE_EC21J_TEST_ONLY
-    if (action == Usb::AtCommand::GpsStart && result == Result::Ok) beginSky();
+    if (action == Usb::AtCommand::GpsStartWithSky && result == Result::Ok) beginSky();
 #endif
     output.cmeError = static_cast<int16_t>(reply.cmeError);
     if (result == Result::Ok) copy(output.response, reply.body);

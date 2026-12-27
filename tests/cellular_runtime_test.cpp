@@ -118,6 +118,44 @@ void gnssIndependence() {
   assert(requests(Op::Start) == 0 && requests(Op::Stop) == 0);
 }
 
+At requestedGnssStart(Config config, bool explicitOnce) {
+  Harness io;
+  io.config(config, true);
+  setWifi(0x0100100a);
+  fake.modem.generation = 1;
+  if (explicitOnce) assert(io.runtime.request(Action::Once));
+  io.tick(0);
+  assert(fake.pending && fake.pending->at == At::GpsCapabilities);
+  usbComplete(Result::Ok, "+QGPS: (1-4)");
+  io.tick(1);
+  assert(fake.pending && fake.pending->at == At::GpsState);
+  usbComplete(Result::Ok, "+QGPS: 0");
+  io.tick(2);
+  assert(fake.pending && (fake.pending->at == At::GpsStart || fake.pending->at == At::GpsStartWithSky));
+  return fake.pending->at;
+}
+
+void gnssSkyStartIsExplicitAndNarrow() {
+  auto onDemand = cellularConfig(LinkMode::WifiOnly);
+  onDemand.gnssMode = GnssMode::OnDemand;
+  const At onceStart = requestedGnssStart(onDemand, true);
+  assert(onceStart == (manualTrial() ? At::GpsStartWithSky : At::GpsStart));
+
+  auto periodic = onDemand;
+  periodic.gnssMode = GnssMode::Periodic;
+  assert(requestedGnssStart(periodic, false) == At::GpsStart);
+
+  auto otherMode = onDemand;
+  otherMode.mode = LinkMode::Automatic;
+  assert(requestedGnssStart(otherMode, true) == At::GpsStart);
+
+  Harness noOnce;
+  noOnce.config(onDemand, true);
+  setWifi(0x0100100a);
+  noOnce.tick(0);
+  assert(!fake.pending);
+}
+
 void unapproved() {
   assert(!reviewedProfile());
   Harness io;
@@ -467,6 +505,7 @@ constexpr Case cases[] = {
   {"wifi-fallback", fallbackWifi, Approval::Either},
   {"gnss-settings-during-ppp", gnssConfigRetainsSession, Approval::Approved},
   {"gnss-independence", gnssIndependence, Approval::Either},
+  {"gnss-sky-start-is-explicit-and-narrow", gnssSkyStartIsExplicitAndNarrow, Approval::Either},
   {"unapproved", unapproved, Approval::Unapproved},
   {"diagnostic-defers-dial", diagnosticDefersDial, Approval::Approved},
   {"diagnostic-with-active-ppp", diagnosticWithActivePpp, Approval::Approved},

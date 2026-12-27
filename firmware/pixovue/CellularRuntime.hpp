@@ -107,6 +107,9 @@ class Runtime {
   uint32_t dialDue_=0, persistAfter_=0, lastUsb_=0, idleAt_=0, diagAt_=0;
   uint64_t received_=0, sent_=0;
   bool needStart_=false, needStop_=false, once_=false, manual_=false, configuring_=false;
+#if PIXOVUE_EC21J_TEST_ONLY
+  bool skyRequested_=false;
+#endif
   bool fixInhibited_=false, idlePending_=false, stopped_=false, storageError_=false;
   Action diagnostic_=Action::None;
   bool online() const {return clock_->load();}
@@ -328,6 +331,11 @@ class Runtime {
       status_.test=TestStage::Failed;manual_=false;stopped_=true;
     }
     if (!fixInhibited_ && (once_ || (options_.config.gnssMode==GnssMode::Periodic && gnss_.due(now)))) {
+#if PIXOVUE_EC21J_TEST_ONLY
+      // A periodic fix must never open IF1, even if settings change mid-attempt.
+      if (!gnss_.active()) skyRequested_=once_ && options_.config.gnssMode==GnssMode::OnDemand &&
+          options_.config.mode==LinkMode::WifiOnly && !manual_;
+#endif
       gnss_.start(now);once_=false;
     }
   }
@@ -361,7 +369,13 @@ class Runtime {
       if (m.pppStarted && !m.atReady) {gnss_.disconnected(now);gnss_.state=gnss::State::Busy;return;}
       using At=Usb::AtCommand;
       constexpr At commands[]={At::GpsCapabilities,At::GpsCapabilities,At::GpsState,At::GpsStart,At::GpsLocation,At::GpsStop};
-      if (submit(Op::At,usb_.requestAt(++requestId_,commands[unsigned(command)]))) gnss_.sent(currentId_);
+      auto request=commands[unsigned(command)];
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (request==At::GpsStart && skyRequested_ && options_.config.gnssMode==GnssMode::OnDemand &&
+          options_.config.mode==LinkMode::WifiOnly && !manual_ && !needStart_ && !m.pppStarted)
+        request=At::GpsStartWithSky;
+#endif
+      if (submit(Op::At,usb_.requestAt(++requestId_,request))) gnss_.sent(currentId_);
       return;
     }
     if (needStart_ && reached(now,dialDue_) && routed) {

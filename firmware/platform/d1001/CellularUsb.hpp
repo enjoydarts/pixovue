@@ -11,7 +11,7 @@ namespace pixovue::d1001 {
 class CellularUsb {
  public:
   enum class Operation : uint8_t { None, Enumerate, Probe, Sim, Start, Stop, At, PowerOff };
-  enum class AtCommand : uint8_t { GpsCapabilities, GpsState, GpsStart, GpsLocation, GpsStop };
+  enum class AtCommand : uint8_t { GpsCapabilities, GpsState, GpsStart, GpsLocation, GpsStop, GpsStartWithSky };
   enum class Result : uint8_t {
     None, Ok, Unavailable, Busy, Cancelled, Power, UsbHost, UsbTimeout, Disconnected,
     UnknownProfile, NotApproved, BadCredentials, UsbTransfer, AtTimeout, AtError,

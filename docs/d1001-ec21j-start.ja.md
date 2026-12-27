@@ -73,7 +73,7 @@ pyserial の入った Python が必要。Apple Silicon Mac で Homebrew の espt
 
 v2.15.3 以降の `MODEM STATUS` には直近の測位の照会回数 `gnss_poll`、未測位応答の回数 `gnss_cme516`、有効な新しい位置として採用できなかった応答の回数 `gnss_reject` を表示する。測位成功時のみ `gnss_sat` が使用衛星数、`gnss_hdop100` が HDOP の 100 倍。未測位時は測位に使った衛星数と HDOP は不明。
 
-v2.15.4 以降の限定診断版（`PIXOVUE_EC21J_TEST_ONLY=1`）は、承認済みの構成に一致し、端末が自ら単独測位を開始できた場合に限り、USB IF1 の受信を試みる。モデムの NMEA 出力設定は変更しない。`MODEM STATUS` の集計値を使い、座標や受信文は記録しない。
+v2.15.4 以降の限定診断版（`PIXOVUE_EC21J_TEST_ONLY=1`）は、承認済みの構成と一致し、Wi-Fi 専用・位置情報「手動」で明示的に要求した単独測位を開始できた場合に限り、USB IF1 の受信を試みる。モデムの NMEA 出力設定は変更しない。`MODEM STATUS` の集計値を使い、座標や受信文は記録しない。
 
 | 項目 | 読み方 |
 | --- | --- |
