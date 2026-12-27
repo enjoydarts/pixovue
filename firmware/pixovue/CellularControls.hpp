@@ -17,7 +17,7 @@ struct Runtime {};
 
 namespace controls {
 enum class Command {
-  None, Status, Enumerate, Probe, Sim, StopModem, Once, StopFix, Test, Pause, Resume, Log, Authentication, Apn
+  None, Status, Enumerate, Probe, Sim, StopModem, Once, StopFix, Test, Handover, Pause, Resume, Log, Authentication, Apn
 };
 
 inline Command parse(std::string_view line) {
@@ -25,6 +25,9 @@ inline Command parse(std::string_view line) {
       {"MODEM STATUS", Command::Status}, {"MODEM ENUMERATE", Command::Enumerate},
       {"MODEM PROBE", Command::Probe}, {"MODEM SIM", Command::Sim}, {"MODEM STOP", Command::StopModem},
       {"GNSS ONCE", Command::Once}, {"GNSS STOP", Command::StopFix}, {"LTE TEST CONFIRM", Command::Test},
+#if PIXOVUE_EC21J_TEST_ONLY
+      {"LTE SWITCH CONFIRM", Command::Handover},
+#endif
       {"LTE STOP", Command::Pause}, {"LTE RESUME", Command::Resume}, {"LINK LOG", Command::Log},
       {"LTEAUTH", Command::Authentication}, {"LTEAPN", Command::Apn},
   };
@@ -62,6 +65,8 @@ void printStatus(Runtime& runtime, Port& port) {
     static_cast<unsigned long>(view.gnssPolls),static_cast<unsigned long>(view.gnssCme516),
     static_cast<unsigned long>(view.gnssRejects));
 #if PIXOVUE_EC21J_TEST_ONLY
+  port.printf(" switch_phase=%u switch_api=%lu switch_ntp=%lu",unsigned(view.switchPhase),
+    static_cast<unsigned long>(runtime.switchApi()),static_cast<unsigned long>(runtime.switchNtp()));
   port.printf(" gsv_state=%u nmea_valid=%lu gsv_valid=%lu gsv_view_peak=%u gsv_snr_peak=%u",
     unsigned(modem.gsvState),static_cast<unsigned long>(modem.nmeaValid),
     static_cast<unsigned long>(modem.gsvValid),unsigned(modem.gsvViewPeak),unsigned(modem.gsvSnrPeak));
@@ -151,6 +156,21 @@ bool serial(Runtime& runtime, Port& port, const char* line, bool settingsOpen,
         if (saved.gnssMode != GnssMode::Off) action = Action::Once;
         else response = "ERR GNSS SETTINGS";
         break;
+#if PIXOVUE_EC21J_TEST_ONLY
+      case Command::Handover: {
+        const auto previous=runtime.lastDiagnostic();
+        const auto view=runtime.view();
+        const auto live=runtime.modem();
+        if (!settingsOpen && controls::ltePermitted(saved,view) &&
+            saved.mode==LinkMode::WifiOnly && saved.preset==ApnPreset::ExciteFit && !saved.roamingAllowed &&
+            !view.paused && view.test==TestStage::Idle && !live.powered && !live.dials &&
+            view.diagOp==Usb::Operation::Sim && view.diagResult==Usb::Result::Ok &&
+            previous.profileApproved && previous.sim==cellular_usb::Sim::Ready && previous.registration==1)
+          action=Action::Handover;
+        else response="ERR LTE GATE";
+        break;
+      }
+#endif
       case Command::Test:
       case Command::Resume: {
         const auto view = runtime.view();

@@ -156,6 +156,152 @@ void gnssSkyStartIsExplicitAndNarrow() {
   assert(!fake.pending);
 }
 
+void armHandover(Harness& io) {
+  auto config=cellularConfig(LinkMode::WifiOnly);
+  config.gnssMode=GnssMode::Off;
+  io.config(config,true);
+  setWifi(0x0100100a);
+  io.tick(0);
+  io.tick(20000);  // Let the normal startup Wi-Fi grace elapse before the outage.
+  assert(binding().link.route==Route::Wifi && binding().link.state==LinkState::Ready);
+  assert(fake.modem.dials==0 && !fake.modem.pppStarted);
+  assert(io.runtime.request(Action::Handover));
+  io.tick(20001);
+  assert(io.runtime.holdWifi());
+}
+
+uint32_t handoverDial(Harness& io) {
+  setWifi(0);
+  io.tick(20002);
+  assert(!fake.pending || fake.pending->op!=Op::Start);
+  io.tick(25001);
+  assert(!fake.pending || fake.pending->op!=Op::Start);
+  io.tick(25002);
+  assert(fake.pending && fake.pending->op==Op::Start && fake.pending->allowDial);
+  return 25002;
+}
+
+uint32_t establishHandoverLte(Harness& io,uint32_t dialAt) {
+  fake.modem.generation=1;
+  fake.modem.dials=1;
+  fake.modem.pppStarted=fake.modem.pppOnline=fake.modem.powered=fake.modem.atReady=true;
+  usbComplete(Result::Ok);
+  io.tick(dialAt+1);
+  assert(binding().link.route==Route::Lte && binding().link.state==LinkState::Probing);
+  assert(!fake.queues.front()->items.empty());
+  const auto job=RuntimeTest::job(io.runtime);
+  assert(job.ticket.route==Route::Lte && job.trusted);
+  io.answer(job,ProbeResult::Success);
+  io.tick(dialAt+2);
+  assert(binding().link.route==Route::Lte && binding().link.state==LinkState::Ready);
+  assert(io.runtime.view().test==TestStage::Pending && io.runtime.holdWifi());
+  return dialAt+2;
+}
+
+void handoverRestoresWifiAfterProof() {
+  Harness io;
+  armHandover(io);
+  const auto dialAt=handoverDial(io);
+  const auto readyAt=establishHandoverLte(io,dialAt);
+  io.tick(readyAt+45000);
+  assert(!io.runtime.holdWifi());
+  setWifi(0x0100100a);
+  io.tick(readyAt+45001);
+  assert(binding().link.route==Route::Lte);
+  assert(!fake.queues.front()->items.empty());
+  auto first=RuntimeTest::job(io.runtime);
+  assert(first.ticket.route==Route::Wifi && first.ticket.kind==ProbeKind::Recover);
+  io.answer(first,ProbeResult::Success);
+  io.tick(readyAt+45002);
+  assert(binding().link.route==Route::Lte);
+
+  io.tick(readyAt+60002);
+  assert(!fake.queues.front()->items.empty());
+  auto second=RuntimeTest::job(io.runtime);
+  assert(second.ticket.route==Route::Wifi && second.ticket.kind==ProbeKind::Recover);
+  io.answer(second,ProbeResult::Success);
+  io.tick(readyAt+60003);
+  const auto status=io.runtime.view();
+  assert(binding().link.route==Route::Wifi && binding().link.state==LinkState::Ready);
+  assert(status.test==TestStage::Passed && status.paused && !io.runtime.holdWifi());
+  assert(fake.pending && fake.pending->op==Op::Stop);
+}
+
+void handoverRejectsUnsafeGates() {
+  {
+    Harness io(false);
+    io.config(cellularConfig(LinkMode::WifiOnly),true);
+    setWifi(0x0100100a);io.tick(0);
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    auto config=cellularConfig(LinkMode::WifiOnly);config.preset=ApnPreset::Custom;
+    io.config(config,true);setWifi(0x0100100a);io.tick(0);
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    auto config=cellularConfig(LinkMode::WifiOnly);config.roamingAllowed=true;
+    io.config(config,true);setWifi(0x0100100a);io.tick(0);
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    auto config=cellularConfig(LinkMode::Automatic);
+    io.config(config,true);setWifi(0x0100100a);io.tick(0);
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    io.config(cellularConfig(LinkMode::WifiOnly),true);setWifi(0);io.tick(0);
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && requests(Op::Start)==0);
+  }
+}
+
+void handoverTimesOutAndStopsAtByteCap() {
+  {
+    Harness io;
+    armHandover(io);
+    io.tick(200001);
+    const auto status=io.runtime.view();
+    assert(!io.runtime.holdWifi() && status.paused && status.test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    armHandover(io);
+    const auto dialAt=handoverDial(io);
+    const auto readyAt=establishHandoverLte(io,dialAt);
+    fake.modem.receivedBytes=3u*1024u*1024u;
+    io.tick(readyAt+1);
+    const auto status=io.runtime.view();
+    assert(!io.runtime.holdWifi() && status.paused && status.test==TestStage::Failed);
+    assert(fake.pending && fake.pending->op==Op::Stop);
+  }
+}
+
+void lteStopReleasesHandoverHold() {
+  Harness io;
+  armHandover(io);
+  const auto dialAt=handoverDial(io);
+  establishHandoverLte(io,dialAt);
+  assert(io.runtime.request(Action::Pause));
+  io.tick(dialAt+3);
+  const auto status=io.runtime.view();
+  assert(!io.runtime.holdWifi() && status.paused && status.test==TestStage::Cancelled);
+  assert(fake.pending && fake.pending->op==Op::Stop);
+}
+
 void unapproved() {
   assert(!reviewedProfile());
   Harness io;
@@ -506,6 +652,10 @@ constexpr Case cases[] = {
   {"gnss-settings-during-ppp", gnssConfigRetainsSession, Approval::Approved},
   {"gnss-independence", gnssIndependence, Approval::Either},
   {"gnss-sky-start-is-explicit-and-narrow", gnssSkyStartIsExplicitAndNarrow, Approval::Either},
+  {"trial-handover-restores-wifi-after-proof", handoverRestoresWifiAfterProof, Approval::TestOnly},
+  {"trial-handover-rejects-unsafe-gates", handoverRejectsUnsafeGates, Approval::TestOnly},
+  {"trial-handover-timeout-and-byte-cap", handoverTimesOutAndStopsAtByteCap, Approval::TestOnly},
+  {"trial-handover-stop-releases-hold", lteStopReleasesHandoverHold, Approval::TestOnly},
   {"unapproved", unapproved, Approval::Unapproved},
   {"diagnostic-defers-dial", diagnosticDefersDial, Approval::Approved},
   {"diagnostic-with-active-ppp", diagnosticWithActivePpp, Approval::Approved},

@@ -70,6 +70,7 @@ Use a USB serial terminal at 115200 baud. Send one line at a time and wait for i
 | `GNSS ONCE` | Requests one local fix with saved On Demand or Periodic mode. | Check antenna, AT availability, acquisition time and support. |
 | `GNSS STOP` | Stops the current fix and clears the local result. | Check pending AT work and the saved mode. |
 | `LTE TEST CONFIRM` | Requests one reviewed, operator-confirmed connection test. | Review the detected profile, APN, budget, roaming, PDP, authentication and PPP state. |
+| `LTE SWITCH CONFIRM` | On the reviewed manual trial only, disconnects this station for a single authorized automatic failover. Paid traffic and a temporary alert gap are possible. | [Gates and recovery checks](d1001-ec21j-start.ja.md#端末単体の切替試験). |
 | `LTE STOP` | Stops PPP and suppresses automatic LTE start. | Check the current route and disaster reception. |
 | `LTE RESUME` | Releases the manual pause subject to the saved mode and usage gate. | Check the cost, hardware and eligibility gates. |
 | `LINK LOG` | Prints the bounded route and transition log. | Check the first failed stage and elapsed time. |

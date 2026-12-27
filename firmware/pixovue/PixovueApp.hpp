@@ -585,6 +585,10 @@ class App {
     PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
 #if PIXOVUE_CELLULAR
     if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (result.status>=200 && result.status<300 && result.error==miruba::FetchError::None && config.token[0])
+      links_.noteApi();
+#endif
     if (result.status>0 && result.error==miruba::FetchError::None) cellular::successEpoch=epoch;
     else if (cellular::reportsLinkFailure(request) && !result.status &&
              (result.error==miruba::FetchError::Network || result.error==miruba::FetchError::Timeout)
@@ -734,6 +738,9 @@ class App {
 
   static void onTime(struct timeval*) {
     if (active_) active_->trusted_ = true;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (active_) active_->links_.noteNtp();
+#endif
   }
   static void task(void* context) {
     static_cast<App*>(context)->network();
@@ -1316,6 +1323,9 @@ class App {
     auto& boardScratch = *new (boardStorage) tab5::Board{};
     WiFi.mode(WIFI_STA);
 #if PIXOVUE_CELLULAR
+#if PIXOVUE_EC21J_TEST_ONLY
+    bool stationHeld=false,previousAutoReconnect=false;
+#endif
     const bool linkWorker=links_.begin(trusted_,night_,otaBusy_,otaCancelRequested_,apiRequestsInFlight_);
     if (!linkWorker) status("通信タスクの確保に失敗");
 #endif
@@ -1339,6 +1349,23 @@ class App {
       const auto work = wifiWork_.load();
 #if PIXOVUE_CELLULAR
       links_.manualWifi=work!=WifiWork::Idle;
+#if PIXOVUE_EC21J_TEST_ONLY
+      // Exercise a real station disconnect on this device only. Never erase credentials.
+      if (!stationHeld && links_.holdWifi() && work==WifiWork::Idle) {
+        previousAutoReconnect=WiFi.getAutoReconnect();
+        stationHeld=true;
+        if (!WiFi.setAutoReconnect(false) || !WiFi.disconnect(false,false))
+          links_.request(cellular::Action::Pause);
+      }
+      if (stationHeld && (!links_.holdWifi() || work!=WifiWork::Idle)) {
+        if (work!=WifiWork::Idle) links_.request(cellular::Action::Pause);
+        WiFi.setAutoReconnect(previousAutoReconnect);
+        stationHeld=false;
+        // Retry the last saved entry first after the controlled interruption.
+        if (wifiIndex) --wifiIndex;
+        cellular::wifiJoin=true;
+      }
+#endif
 #endif
       if (work == WifiWork::Scan) {
         scannedCount_ = 0;
@@ -1408,7 +1435,8 @@ class App {
       if (WiFi.status()!=WL_CONNECTED) {
         wifiBars_=0;signalAt=now;
 #if PIXOVUE_CELLULAR
-        const bool tryJoin=cellular::wifiJoin.exchange(false) || (fallback && int32_t(now-reconnectAt)>=0);
+        const bool tryJoin=!links_.holdWifi() &&
+            (cellular::wifiJoin.exchange(false) || (fallback && int32_t(now-reconnectAt)>=0));
 #else
         const bool tryJoin=int32_t(now-reconnectAt)>=0;
 #endif
@@ -3471,6 +3499,20 @@ class App {
       }
       serialLine_[serialSize_] = 0;
       bool authChanged=false;
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (!overflow_ && !strcmp(serialLine_,"LTE SWITCH CONFIRM")) {
+        takeMutex(lock_,portMAX_DELAY);
+        const bool unavailable=eewNotice_.activeCount || !eewConnected_.load() || eewGap_.load() ||
+            seismicGap_ || (liveTsunami_ && liveTsunami_->areaCount);
+        giveMutex(lock_);
+        if (unavailable) {
+          platform_.serial().println("PIXOVUE ERR LTE GATE");
+          cellular::wipe(serialLine_,sizeof serialLine_);
+          serialSize_=0;
+          continue;
+        }
+      }
+#endif
       if (!overflow_ && std::strlen(serialLine_)==serialSize_ &&
           cellular::serial(links_,platform_.serial(),serialLine_,settingsOpen_,settingsStore_,draft_.cellular,settings_.cellular,&authChanged)) {
         if (authChanged) configureLinks(true);

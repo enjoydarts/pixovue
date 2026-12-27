@@ -13,7 +13,7 @@
 
 namespace pixovue::cellular {
 using Usb=d1001::CellularUsb;
-enum class Action : uint8_t { None, Enumerate, Probe, Sim, Cancel, Once, StopFix, Test, Pause, Resume };
+enum class Action : uint8_t { None, Enumerate, Probe, Sim, Cancel, Once, StopFix, Test, Pause, Resume, Handover };
 enum class TestStage : uint8_t { Idle, Pending, Usb, Sim, Ppp, Dns, Clock, Https, Passed, Failed, Cancelled };
 struct Diagnostics {
   LinkSnapshot link{};
@@ -32,6 +32,9 @@ struct Diagnostics {
   Usb::Operation diagOp{};
   Usb::Result diagResult{};
   bool paused=false, storageError=false;
+#if PIXOVUE_EC21J_TEST_ONLY
+  uint8_t switchPhase=0;
+#endif
 };
 struct Transition {
   uint32_t at, generation, usb, elapsed, drops, stack, heap, dma;
@@ -109,6 +112,64 @@ class Runtime {
   bool needStart_=false, needStop_=false, once_=false, manual_=false, configuring_=false;
 #if PIXOVUE_EC21J_TEST_ONLY
   bool skyRequested_=false;
+  // Volatile one-shot: use the ordinary routing policy, never edit the user's settings.
+  enum SwitchPhase : uint8_t { Inactive, Disconnect, UsingLte, Rejoin, Returned, Aborted, Cancelled };
+  std::atomic<bool> holdWifi_{false};
+  std::atomic<uint32_t> switchApi_{0},switchNtp_{0};
+  uint32_t lteReadyAt_=0;
+  uint64_t switchRx_=0, switchTx_=0;
+  static constexpr uint32_t trialDurationMs=180000, trialLteMs=45000;
+  static constexpr uint64_t trialBytes=3u*1024*1024;
+  bool runningSwitch() const {
+    return status_.switchPhase>=Disconnect && status_.switchPhase<=Rejoin;
+  }
+  void resumeStation() {
+    if (holdWifi_.exchange(false)) wifiJoin=true;
+  }
+  void finishSwitch(SwitchPhase phase,Reason reason) {
+    resumeStation();
+    stopped_=true;
+    status_.paused=true;
+    status_.switchPhase=phase;
+    status_.test=phase==Returned?TestStage::Passed:phase==Cancelled?TestStage::Cancelled:TestStage::Failed;
+    status_.testReason=reason;
+  }
+  void startSwitch(uint32_t now,const Usb::Snapshot& m) {
+    if (runningSwitch() || manual_) return;
+    const auto& cfg=options_.config;
+    if (!reviewedProfile() || m.dials || m.pppStarted || m.powered || !online() || !lastWifiIp_ ||
+        !options_.hasWifi || manualWifi || switching || !options_.targets[0].host[0] ||
+        installed_.link.route!=Route::Wifi || installed_.link.state!=LinkState::Ready ||
+        cfg.mode!=LinkMode::WifiOnly || cfg.preset!=ApnPreset::ExciteFit || cfg.roamingAllowed ||
+        cfg.ltePaused || stopped_ || configuring_ || needStart_ || needStop_ || storageError_ ||
+        input_.usage==UsageTier::Stopped || ota_->load() || night_->load() ||
+        outstanding_!=Usb::Operation::None || diagnostic_!=Action::None || gnss_.active()) {
+      status_.switchPhase=Aborted;
+      status_.test=TestStage::Failed;status_.testReason=Reason::SettingsRequired;
+      return;
+    }
+    switchRx_=m.receivedBytes;switchTx_=m.sentBytes;
+    switchApi_=switchNtp_=0;
+    status_.testAt=now;status_.test=TestStage::Pending;status_.switchPhase=Disconnect;
+    status_.testReason=Reason::None;status_.dialResult=Usb::Result::None;
+    holdWifi_=true;
+  }
+  void checkSwitch(uint32_t now,const Usb::Snapshot& m) {
+    if (!runningSwitch()) return;
+    const auto& cfg=options_.config;
+    const auto rx=m.receivedBytes-switchRx_,tx=m.sentBytes-switchTx_;
+    if (rx>=trialBytes || tx>=trialBytes || rx+tx>=trialBytes ||
+        storageError_ || input_.usage==UsageTier::Stopped) finishSwitch(Aborted,Reason::UsageLimit);
+    else if (now-status_.testAt>=trialDurationMs) finishSwitch(Aborted,Reason::TcpFailure);
+    else if (!online() || cfg.mode!=LinkMode::WifiOnly || cfg.roamingAllowed ||
+             cfg.preset!=ApnPreset::ExciteFit || configuring_ || cfg.ltePaused ||
+             manualWifi || ota_->load() || night_->load() || !options_.hasWifi || stopped_)
+      finishSwitch(Aborted,Reason::SettingsRequired);
+    else if (status_.switchPhase==UsingLte && now-lteReadyAt_>=trialLteMs) {
+      status_.switchPhase=Rejoin;
+      resumeStation();
+    }
+  }
 #endif
   bool fixInhibited_=false, idlePending_=false, stopped_=false, storageError_=false;
   Action diagnostic_=Action::None;
@@ -268,6 +329,9 @@ class Runtime {
       else gnss_.complete(now,reply.id,ok,reply.result==Usb::Result::AtError?reply.cmeError:-1,
                           reply.response,online()?time(nullptr):0);
     } else if (reply.operation==Usb::Operation::Start && !needStop_) {
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (runningSwitch()) status_.dialResult=reply.result;
+#endif
       if (manual_) status_.dialResult=reply.result;
       if (ok && m.pppOnline) {needStart_=false;input_.lteStage=LteStage::IpReady;}
       else if (reply.result==Usb::Result::Registration && m.registration!=3 && m.registration!=5) {
@@ -301,10 +365,20 @@ class Runtime {
           outstanding_==Usb::Operation::Enumerate) usb_.cancel();
     }
     if (cancelFix_.exchange(false)) {if(act==Action::Once)act=Action::None;gnss_.clear(now);fixInhibited_=true;once_=false;}
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (runningSwitch() && act!=Action::Once) act=Action::None;
+#endif
     if (pause_.exchange(false)) {
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (runningSwitch()) finishSwitch(Cancelled,Reason::Cancelled);
+#endif
       if (manual_) status_.test=TestStage::Cancelled;
       stopped_=true;manual_=false;
-    } else if (act==Action::Resume) stopped_=false;
+    }
+#if PIXOVUE_EC21J_TEST_ONLY
+    else if (act==Action::Handover) startSwitch(now,m);
+#endif
+    else if (act==Action::Resume) stopped_=false;
     else if (act==Action::Test && !manual_ && !m.pppStarted && !needStart_ && reviewedProfile() &&
              (!manualTrial() || (options_.config.mode==LinkMode::WifiOnly && !options_.config.roamingAllowed &&
                                  options_.config.preset==ApnPreset::ExciteFit && online() && !m.dials &&
@@ -387,7 +461,11 @@ class Runtime {
       credentials.usernameSet=auth.usernameSet;credentials.passwordSet=auth.passwordSet;
       // Preserve method-only PAP/CHAP even when the provider specifies neither string.
       credentials.auth=auth.method==AuthMethod::Pap?Usb::Auth::Pap:Usb::Auth::Chap;
-      credentials.allowDial=reviewedProfile() && (!manualTrial() || (manual_ && !m.dials)) &&
+      bool permitted=!manualTrial() || (manual_ && !m.dials);
+#if PIXOVUE_EC21J_TEST_ONLY
+      if (runningSwitch()) permitted=holdWifi_ && !lastWifiIp_ && !m.dials;
+#endif
+      credentials.allowDial=reviewedProfile() && permitted &&
                             !pause_ && !stopped_ && !options_.config.ltePaused;
       credentials.allowRoaming=options_.config.roamingAllowed;
       submit(Op::Start,usb_.requestStart(++requestId_,credentials));
@@ -412,7 +490,7 @@ class Runtime {
     auto* sta=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip{};
     if (!sta || WiFi.status()!=WL_CONNECTED || esp_netif_get_ip_info(sta,&ip)!=ESP_OK) ip={};
-    // A trial never moves ordinary traffic to PPP, even if Wi-Fi fails mid-probe.
+    // The original bound probe cannot promote PPP if its Wi-Fi route is lost.
     if (manualTrial() && manual_ && (!ip.ip.addr || ip.ip.addr!=lastWifiIp_ || !online() ||
         options_.config.mode!=LinkMode::WifiOnly || options_.config.roamingAllowed || configuring_)) {
       manual_=false;stopped_=true;
@@ -424,6 +502,11 @@ class Runtime {
     input_.manualWifi=manualWifi.load();
     input_.wifiConfigured=options_.hasWifi;
     input_.mode=manualTrial()?LinkMode::WifiOnly:options_.config.mode;
+#if PIXOVUE_EC21J_TEST_ONLY
+    checkSwitch(now,modem);
+    if (runningSwitch() && (!lastWifiIp_ || status_.switchPhase!=Disconnect || needStart_))
+      input_.mode=LinkMode::Automatic;
+#endif
     input_.lteConfigured=reviewedProfile() && options_.config.configured() && options_.targets[0].host[0];
     input_.configurationGeneration=options_.lteRevision;
     const bool diagnostic=diagnostic_!=Action::None || outstanding_==Usb::Operation::Enumerate ||
@@ -437,13 +520,27 @@ class Runtime {
       input_.lteStage=LteStage::Failed;input_.lteFailure=Reason::LteLost;
     }
     consumeReports(now);
-    // A one-shot test publishes no ready LTE interval for other clients.
+    // Only the bound probe uses manualLte. The handover uses the automatic policy.
     input_.manualLte=manual_;
     input_.ltePaused=stopped_ || options_.config.ltePaused || configuring_;
     policy_.setOtaActive(ota_->load() || diagnostic || needStop_);
     auto actions=policy_.update(now,input_);
     const auto next=policy_.snapshot();
-    if (actions.connectWifi) wifiJoin=true;
+#if PIXOVUE_EC21J_TEST_ONLY
+    if (runningSwitch()) {
+      if (actions.stopLte) {
+        const bool restored=status_.switchPhase==Rejoin && next.route==Route::Wifi &&
+            next.state==LinkState::Ready && next.wifiVerified && input_.lteStage==LteStage::IpReady &&
+            modem.pppOnline && next.lteReason==Reason::None;
+        finishSwitch(restored?Returned:Aborted,restored?Reason::None:
+                     next.lteReason==Reason::None?Reason::LteLost:next.lteReason);
+      } else if (next.route==Route::Lte && next.state==LinkState::Ready &&
+                 status_.switchPhase==Disconnect) {
+        lteReadyAt_=now;status_.switchPhase=UsingLte;
+      }
+    }
+#endif
+    if (actions.connectWifi && !holdWifi()) wifiJoin=true;
     if (actions.stopLte) {
       needStart_=false;needStop_=true;
       if (manual_) {manual_=false;stopped_=true;status_.test=TestStage::Failed;status_.testReason=next.lteReason;}
@@ -482,6 +579,15 @@ class Runtime {
   }
  public:
   std::atomic<bool> manualWifi{false};
+#if PIXOVUE_EC21J_TEST_ONLY
+  bool holdWifi() const {return holdWifi_.load();}
+  void noteApi(){if (holdWifi() && isLte()) ++switchApi_;}
+  void noteNtp(){if (holdWifi() && isLte()) ++switchNtp_;}
+  uint32_t switchApi() const {return switchApi_.load();}
+  uint32_t switchNtp() const {return switchNtp_.load();}
+#else
+  bool holdWifi() const {return false;}
+#endif
   void configure(const Config& config,bool hasWifi,const char* api,const char* ambient,bool authChanged=false) {
     Options next{}; next.config=config;next.hasWifi=hasWifi;
     if (makeProbeTarget(ambient,next.targets[0])) makeProbeTarget(api,next.targets[1]);
