@@ -10,7 +10,7 @@
 - USB とバッテリーの両方を外してからカードを固定する。MAIN、DIV、GNSS はシルクを照合。MAIN から基板 ANT2 へは別の同軸ケーブルが必要。コネクターの極性、蓋との干渉、電源容量を確認する。適合を確認した LTE アンテナ 2 本を用意する。GNSS アンテナの給電条件が不明な場合は GNSS の試験を保留する。
 - **給電だけで網登録が起こり得る。** 診断版の発呼禁止や W_DISABLE# は完全な無線停止を保証しない。アンテナ適合を確認できるまで電源を入れない。通電中の抜き差しは禁止。[Seeed 回路図](https://files.seeedstudio.com/wiki/reTerminal_d10xx/res/reTerminal_D1001_260715.pdf)・[SORACOM のアンテナ要件](https://www.soracom.jp/store/5295/)・[Quectel ハードウェア設計資料](https://www.quectel.com/content/uploads/2024/02/Quectel_EC21_Series_Mini_PCIe_Hardware_Design_V1.5-4.pdf)
 
-## 2　USB 列挙と AT をまとめて確認する
+## 2　USB 列挙、AT、SIM を段階ごとに確認する
 
 H02 では安定した USB 給電を使う。USB-C の Serial/JTAG が操作用、内部 USB HS が EC21-J 用。監視プロセスの使用中はクライアントが接続を拒否する。既存の WDT 記録を保全し、使っているモニターを正常終了してから、リポジトリ直下で実行する。PORT の値は端末の実際のパスに置き換える。
 
@@ -21,25 +21,46 @@ PYTHON=python3
 "$PYTHON" tools/d1001_cellular.py --port "$PORT" status
 ```
 
-pyserial の入った Python が必要。Apple Silicon Mac で Homebrew の esptool を利用中なら、上の `PYTHON=python3` を `PYTHON=/opt/homebrew/opt/esptool/libexec/bin/python` に置き換えられる。通常の `status` は給電を要求しない。`dials=0` を確認する。通電条件を満たしたら、次の **1 コマンド** で列挙から AT まで実行する。
+pyserial の入った Python が必要。Apple Silicon Mac で Homebrew の esptool を利用中なら、上の `PYTHON=python3` を `PYTHON=/opt/homebrew/opt/esptool/libexec/bin/python` に置き換えられる。通常の `status` は給電を要求しない。`dials=0`、`ppp=0`、`ip=0` を確認する。診断コマンドも開始前にこれらを確認し、いずれかが満たされなければ停止する。
+
+```sh
+"$PYTHON" tools/d1001_cellular.py --port "$PORT" enumerate --power-confirmed
+```
+
+これは電源を入れて記述子を読む段階で、AT コマンドは送りません。成功は `diag_id` が 1 増加し、`diag_op=1` と `diag_result=ok` がそろった場合です。続ける前に `status` を実行し、`complete=1`、候補 IF と bulk endpoint、MPS を確認してください。未知または不完全な構成ならここで止めます。
+
+条件を満たし、AT の確認に進む場合は個別に実行します。
 
 ```sh
 "$PYTHON" tools/d1001_cellular.py --port "$PORT" probe --power-confirmed
 ```
 
-成功は `diag_id` が 1 増加し、`diag_op=2` と `diag_result=ok` がそろった場合。識別には `complete=1`、モデル、FW、各 IF とエンドポイント、非ゼロの `profile_fingerprint` も照合する。初回は `approved=0`、`dials=0` が正常。自動停止後の `power=0` と `enumerated=0` は現在値であり、直前の診断結果は残る。失敗時は `status` で記録を読み、再通電の前に原因を確認する。ツールは失敗時の自動再試行や任意 AT 送信を行わない。
+成功は `diag_id` が 1 増加し、`diag_op=2`、`diag_result=ok` がそろった場合です。モデル、FW、非ゼロの `profile_fingerprint` も照合してください。AT 確認の後、SIM 状態と登録情報を読む場合は次を実行します。
+
+```sh
+"$PYTHON" tools/d1001_cellular.py --port "$PORT" sim --power-confirmed
+```
+
+`sim` は `AT+CPIN?`、`AT+CEREG?`、`AT+CSQ` の読み取りです。PIN を入力したり試行したりせず、PPP 発呼もしません。成功は `diag_id` が 1 増加し、`diag_op=3`、`diag_result=ok` がそろった場合です。これは照会の完了を示します。SIM の認識には `sim=1`、ホーム網への登録には `registration=1` も確認します。自動停止後は同じ診断 ID の `observation=last` から `diag_sim`、`diag_reg`、`diag_csq` を確認します。各コマンドは開始時に `dials=0`、`ppp=0`、`ip=0` を要求し、実行中にダイヤル回数が増えた場合や PPP/IP が有効になった場合も失敗として止まります。
+
+どの段階も個別に実行でき、給電を伴うためそれぞれ `--power-confirmed` が必須です。診断完了後、PPP、開始処理、測位が動作していなければ、ランタイムは 5 秒のアイドル後に電源停止を開始します。AT の終了応答待ちが最大 3 秒、その後の電源断確認が最大 10 秒あるため、通常は最後の活動から約 18 秒以内に電源レールを切ります。PPP、開始処理、測位のいずれかが動作中なら自動停止しません。USB の終了処理で `enumerated` が 0 になるのはレール停止より遅れる場合があります。失敗時は再通電せず、`status` の `usb_step` と `usb_error` を確認します。クライアントは失敗時に自動再試行せず、任意 AT コマンドも受け付けません。
+
+`usb_step` の値は `0=none`、`1=claim`、`2=allocate`、`3=submit`、`4=receive`、`5=transmit` です。`usb_error` は 1〜3 では ESP-IDF エラーコード、4〜5 では USB 転送の完了ステータスです。`usb_step=0` は段階別 USB エラーの記録がないことを示します。
 
 | 観測 | 確認先 |
 | --- | --- |
 | `unsupported` または診断 ID なし | Wi-Fi 版や旧版で起動していないか。起動スロットと manifest を照合 |
 | `power`、`usb_host`、`usb_timeout` | V1.0 の EXP15、PCIE_3V3 の電圧降下、カード固定、内部 USB HS |
+| `usb_transfer` | `usb_step` と `usb_error` を記録し、段階に応じて interface claim、transfer allocation、submission または endpoint を調査 |
+| `sim=2` | モデムは SIM 未挿入と判定。APN や PIN を変更しない。装着状態を点検する場合は USB とバッテリーを外してから行う |
+| `registration=2`、`csq=-1` | 網を探索中で信号値は不明。圏外やアンテナ不良と断定しない |
 | `unknown_profile`、`complete=0` | 記述子の確認までで止める。IF 番号を当てずっぽうで変えない |
 | `at_timeout`、`at_error` | AT 候補の bulk IN/OUT、パケット長、起動待ち、ファームウェア識別 |
 | 画面の乱れ、再起動、USB 消失 | 試験を中止。電源とリセット記録を切り分け、再発呼を繰り返さない |
 
 ### IF 記録表
 
-全行が未実測。候補は [Quectel USB ドライバ資料](https://www.quectel.com/content/uploads/2024/02/Quectel_WCDMALTE_Linux_USB_Driver_User_Guide_V1.8-4.pdf)による。USB の製品番号だけでは発呼を承認しない。
+この表を非公開の試験記録に複製し、検出した追加 IF も含めて記入する。候補は [Quectel USB ドライバ資料](https://www.quectel.com/content/uploads/2024/02/Quectel_WCDMALTE_Linux_USB_Driver_User_Guide_V1.8-4.pdf)による。USB の製品番号だけでは発呼を承認しない。
 
 | IF 候補 | 用途 | 初回診断での扱い | 実測 class/subclass/protocol・bulk IN/OUT・MPS |
 | --- | --- | --- | --- |

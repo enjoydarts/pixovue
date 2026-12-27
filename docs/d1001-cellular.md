@@ -81,7 +81,7 @@ For drivers that require values, the local `LTEAUTH` input accepts optional `use
 
 ## Hardware record sheet
 
-All entries are untested. Record the hardware revision, firmware manifest, permitted USB descriptors, start and finish times, and sanitized observations in a private test record. Inject failures through software or isolated fixtures. Keep the card and antenna connections in place while powered.
+Copy this blank sheet for each assembly. Record the hardware revision, firmware manifest, permitted USB descriptors, start and finish times, and sanitized observations in a private test record. Inject failures through software or isolated fixtures. Keep the card and antenna connections in place while powered.
 
 | ID | Test | Record | Status |
 | --- | --- | --- | --- |

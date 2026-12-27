@@ -15,12 +15,14 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(cellular)
 
 
-def response(diag_id=0, op=0, result="none"):
+def response(diag_id=0, op=0, result="none", dials=0, ppp=0, ip=0,
+             usb_diagnostic="", observation=""):
     diagnostic = "" if diag_id is None else f" diag_id={diag_id} diag_op={op} diag_result={result} diag_ms=123"
     return (
-        "MODEM power=0 enumerated=0 at=0 ppp=0 ip=0 sim=0 registration=-1 csq=-1 dials=0 drops=1 imei=341083123812747\r\n"
+        observation +
+        f"MODEM power=0 enumerated=0 at=0 ppp={ppp} ip={ip} sim=0 registration=-1 csq=-1 dials={dials} drops=1 imei=341083123812747\r\n"
         "MODEM usb_vid=2c7c usb_pid=0121 cfg=1 interfaces=4 complete=1 model=ec21j "
-        "firmware=EC21JFAR06A01 profile_fingerprint=0123456789abcdef approved=0 iccid=731083123812747\r\n"
+        f"firmware=EC21JFAR06A01 profile_fingerprint=0123456789abcdef approved=0{usb_diagnostic} iccid=731083123812747\r\n"
         "MODEM if=2 alt=0 class=ff subclass=ff protocol=ff ep=2 bulk_in=83:512 bulk_out=03:512\r\n"
         "LINK route=wifi state=2 reason=0 usage=0 bytes=12345 paused=0 storage_error=0 test=idle op=7 result=ok ms=51"
         f"{diagnostic} lat=35.1234 lon=140.9876 password=FAKESECRET\r\n"
@@ -104,6 +106,112 @@ class SerialProtocolTests(unittest.TestCase):
         self.assertEqual(parsed["link"]["diag_id"], 5)
         self.assertEqual(parsed["link"]["op"], 7)
 
+    def test_enumerate_is_guarded_and_correlates_only_its_completion(self):
+        port = FakePort([])
+        with self.assertRaisesRegex(cellular.DiagnosticError, "Enumerate requires explicit power confirmation"):
+            port.run("enumerate")
+        self.assertEqual(port.writes, [])
+
+        port = FakePort([
+            (cellular.STATUS, response(4)),
+            (cellular.ENUMERATE, b"PIXOVUE OK CELLULAR QUEUED\n"),
+            (cellular.STATUS, response(5, 1, "ok")),
+        ])
+        parsed = port.run("enumerate", power_confirmed=True)
+        self.assertEqual(port.writes, [cellular.STATUS, cellular.ENUMERATE, cellular.STATUS])
+        self.assertEqual(parsed["link"]["diag_id"], 5)
+
+        port = FakePort([
+            (cellular.STATUS, response(4)),
+            (cellular.ENUMERATE, b"PIXOVUE OK CELLULAR QUEUED\n"),
+            (cellular.STATUS, response(5, 2, "ok")),
+        ])
+        with self.assertRaisesRegex(cellular.DiagnosticError, "Another modem diagnostic"):
+            port.run("enumerate", power_confirmed=True)
+
+        port = FakePort([
+            (cellular.STATUS, response(4)),
+            (cellular.ENUMERATE, b"PIXOVUE OK CELLULAR QUEUED\n"),
+            (cellular.STATUS, response(5, 1, "usb_timeout")),
+        ])
+        with self.assertRaisesRegex(cellular.DiagnosticError, r"Modem enumerate failed \(usb_timeout\)"):
+            port.run("enumerate", power_confirmed=True)
+
+    def test_sim_is_guarded_correlates_op_three_and_returns_sanitized_optional_fields(self):
+        port = FakePort([])
+        with self.assertRaisesRegex(cellular.DiagnosticError, "Sim requires explicit power confirmation"):
+            port.run("sim")
+        self.assertEqual(port.writes, [])
+
+        observed = "MODEM observation=last diag_sim=1 diag_reg=1 diag_csq=18\r\n"
+        details = " usb_step=3 usb_error=0"
+        port = FakePort([
+            (cellular.STATUS, response(7, 3, "ok", observation=observed, usb_diagnostic=details)),
+            (cellular.SIM, b"PIXOVUE OK CELLULAR QUEUED\n"),
+            (cellular.STATUS, response(7, 3, "ok", observation=observed, usb_diagnostic=details)),
+            (cellular.STATUS, response(8, 3, "ok", observation=observed, usb_diagnostic=details)),
+        ])
+        parsed = port.run("sim", power_confirmed=True)
+        self.assertEqual(port.writes, [cellular.STATUS, cellular.SIM, cellular.STATUS, cellular.STATUS])
+        self.assertEqual(parsed["link"]["diag_id"], 8)
+        self.assertEqual(parsed["usb"]["usb_step"], 3)
+        self.assertEqual(parsed["usb"]["usb_error"], 0)
+        self.assertEqual(parsed["observation"], {
+            "observation": "last", "diag_sim": 1, "diag_reg": 1, "diag_csq": 18,
+        })
+        self.assertNotIn("FAKESECRET", str(parsed))
+
+    def test_optional_usb_and_observation_fields_are_validated_and_backward_compatible(self):
+        base = response(None)
+        port = FakePort([(cellular.STATUS, base)])
+        self.assertNotIn("observation", port.run("status"))
+        for fields in [" usb_step=6 usb_error=0", " usb_step=2", " usb_step=2 usb_error=65536"]:
+            port = FakePort([(cellular.STATUS, response(None, usb_diagnostic=fields))])
+            with self.subTest(fields=fields), self.assertRaisesRegex(cellular.DiagnosticError, "Timed out"):
+                port.run("status")
+        for line in [
+            "MODEM observation=bad diag_sim=1 diag_reg=1 diag_csq=18\r\n",
+            "MODEM observation=last diag_sim=1 diag_reg=-2 diag_csq=18\r\n",
+            "MODEM observation=last diag_sim=1 diag_reg=1 diag_csq=32\r\n",
+            "MODEM observation=last diag_sim=1 diag_reg=1\r\n",
+        ]:
+            port = FakePort([(cellular.STATUS, response(None, observation=line))])
+            with self.subTest(line=line), self.assertRaisesRegex(cellular.DiagnosticError, "Timed out"):
+                port.run("status")
+        self.assertIn(b"MODEM power=", base)
+
+    def test_sim_refuses_ppp_or_ip_that_appears_during_polling(self):
+        for state in ({"ppp": 1}, {"ip": 1}):
+            with self.subTest(state=state):
+                port = FakePort([
+                    (cellular.STATUS, response(4)),
+                    (cellular.SIM, b"PIXOVUE OK CELLULAR QUEUED\n"),
+                    (cellular.STATUS, response(5, 3, "ok", **state)),
+                ])
+                with self.assertRaisesRegex(cellular.DiagnosticError, "became active"):
+                    port.run("sim", power_confirmed=True)
+                self.assertEqual(port.writes, [cellular.STATUS, cellular.SIM, cellular.STATUS])
+
+    def test_refuses_existing_dials_or_active_ppp_and_detects_dial_increment(self):
+        for modem_fields in [
+            {"dials": 1},
+            {"ppp": 1},
+            {"ip": 1},
+        ]:
+            with self.subTest(modem_fields=modem_fields):
+                port = FakePort([(cellular.STATUS, response(**modem_fields))])
+                with self.assertRaisesRegex(cellular.DiagnosticError, "Refusing a diagnostic"):
+                    port.run("probe", power_confirmed=True)
+                self.assertEqual(port.writes, [cellular.STATUS])
+
+        port = FakePort([
+            (cellular.STATUS, response(4)),
+            (cellular.PROBE, b"PIXOVUE OK CELLULAR QUEUED\n"),
+            (cellular.STATUS, response(5, 2, "ok", dials=1)),
+        ])
+        with self.assertRaisesRegex(cellular.DiagnosticError, "dial counter changed"):
+            port.run("probe", power_confirmed=True)
+
     def test_completed_failure_conflicting_diagnostic_and_reboot_stop_polling(self):
         for actual, expected in [
             (response(5, 2, "at_timeout"), "failed \\(at_timeout\\)"),
@@ -162,7 +270,9 @@ class SerialProtocolTests(unittest.TestCase):
 
     def test_cli_requires_port_and_confirmation_without_opening(self):
         with mock.patch.object(cellular, "open_port") as opened, mock.patch("sys.stderr", new=io.StringIO()):
-            for args in [["status"], ["--port", "/dev/cu.synthetic", "probe"]]:
+            for args in [["status"], ["--port", "/dev/cu.synthetic", "probe"],
+                         ["--port", "/dev/cu.synthetic", "enumerate"],
+                         ["--port", "/dev/cu.synthetic", "sim"]]:
                 with self.assertRaises(SystemExit) as error:
                     cellular.main(args)
                 self.assertEqual(error.exception.code, 2)
