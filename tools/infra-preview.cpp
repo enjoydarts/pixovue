@@ -71,6 +71,11 @@ struct Preview final : Canvas, aa::PixelWriter {
   int leftBound=W,topBound=H,rightBound=-1,bottomBound=-1;
   std::vector<TraceEntry> trace;
 #if PIXOVUE_HOME_PREVIEW
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+  void traceAction(int x,int y,int w,int h,std::string_view target) override {
+    action({x,y,w,h},std::string(target));
+  }
+#endif
   void action(home::Rect rect,const std::string& target) {
     if(tracing)trace.push_back({"touch",rect.x,rect.y,rect.w,rect.h,0,0,target});
   }
@@ -315,6 +320,40 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
   Preview museum(low,portrait);gallery::render(museum,&data,0,&image,GalleryViewMode::Museum,true,"15:10");
   galleryIndicators(museum);
   if(!museum.save(output+"/gallery.png"))return false;
+  if(portrait){
+    const auto variant=[&](const char* name,GalleryViewMode mode,const GalleryData* library,const gallery::Image* artwork){
+      Preview preview(low,true);
+      gallery::render(preview,library,0,artwork,mode,true,"15:10");
+      galleryIndicators(preview);
+      return preview.save(output+"/gallery-"+name+".png");
+    };
+    if(!variant("immersive",GalleryViewMode::Immersive,&data,&image)||
+       !variant("curator",GalleryViewMode::Curator,&data,&image)||
+       !variant("historical",GalleryViewMode::Historical,&data,&image)||
+       !variant("loading",GalleryViewMode::Museum,&data,nullptr)||
+       !variant("unavailable",GalleryViewMode::Museum,nullptr,nullptr))return false;
+    for(const int width:{imageH,360}){
+      auto crop=std::make_shared<std::vector<uint8_t>>();
+      crop->reserve(width*imageH*2);
+      for(int y=0;y<imageH;++y){
+        const auto start=frame->begin()+2*(y*imageW+(imageW-width)/2);
+        crop->insert(crop->end(),start,start+width*2);
+      }
+      auto cropped=image;cropped.width=width;cropped.bytes=crop->size();
+      cropped.pixels=std::shared_ptr<const uint8_t>(crop,crop->data());
+      if(!variant(width==imageH?"square":"vertical",GalleryViewMode::Museum,&data,&cropped))return false;
+    }
+    auto filtered=std::make_unique<Preview>(low,true);
+    gallery::render(*filtered,nullptr,0,nullptr,GalleryViewMode::Museum,true,"15:10",false,false,false,
+                    false,false,true,false,{},true);
+    galleryIndicators(*filtered);
+    if(!filtered->save(output+"/gallery-filtered.png"))return false;
+    const std::string original=work.rightsAttribution;
+    std::strcpy(work.rightsAttribution,
+       "試験用に作成した作品の帰属表記。作家名と所蔵元、画像提供元の情報を複数行で表示するための合成データです。");
+    if(!variant("rights",GalleryViewMode::Museum,&data,&image))return false;
+    std::strcpy(work.rightsAttribution,original.c_str());
+  }
   Preview detail(low,portrait);gallery::render(detail,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true);
   galleryIndicators(detail);
   if(!detail.save(output+"/gallery-detail.png"))return false;
@@ -1229,4 +1268,5 @@ int main(int argc,char**argv){
    if(!p.save(std::string(argv[2])+"/"+names[view]+(low?"-rgb565.png":"-rgb888.png")))return 4;
   }
  }
+ return 0;
 }

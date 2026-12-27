@@ -36,13 +36,13 @@ inline std::vector<std::string> bodyLines(std::string_view text,int width,int si
 // Never derive a page number from the previous orientation's line count.
 inline Page paginate(std::string_view title, std::string_view summary, size_t offset, bool portrait) {
   Page page;
-  const int width=portrait?728:1152;
+  const int width=portrait?704:1152;
   // A headline is repeated on each page. Fit the complete title, folding
   // embedded line breaks to spaces so they cannot displace the reading area.
   std::string heading(title.empty()?"記事未取得":title);
   for(char& ch:heading)if(ch=='\n'||ch=='\r'||ch=='\t')ch=' ';
-  page.titleFirst=portrait?221:211;
-  page.titleSize=portrait?48:49;
+  page.titleFirst=portrait?282:211;
+  page.titleSize=portrait?58:49;
   for(;;){
     page.headline=lines(heading,width,page.titleSize);
     if(page.headline.size()<=(portrait?4u:3u)||page.titleSize<=24)break;
@@ -51,8 +51,8 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
   page.titleStep=page.titleSize+(portrait?14:11);
   page.first=page.titleFirst+int(page.headline.size())*page.titleStep+54;
   page.step=portrait?46:43;
-  page.size=portrait?30:29;
-  page.capacity=std::max(1,1+((portrait?1030:595)-page.first)/page.step);
+  page.size=portrait?32:29;
+  page.capacity=std::max(1,1+((portrait?986:595)-page.first)/page.step);
   page.body=bodyLines(summary,width,page.size);
   const int count=int(page.body.size());
   if(count>page.capacity){
@@ -92,19 +92,19 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
     if(portrait && count<page.capacity){
       // Spend spare vertical space on legibility without adding another page.
       auto larger=bodyLines(summary,width,36);
-      if(page.first+(int(larger.size())-1)*54<=1080){
+      if(page.first+(int(larger.size())-1)*54<=986){
         page.body=std::move(larger);
         page.size=36;
         page.step=54;
-        page.capacity=1+(1080-page.first)/page.step;
+        page.capacity=1+(986-page.first)/page.step;
       }
     }
   }
   if(portrait){
-    const int bottom=page.offsets.size()>1?1030:1080;
+    constexpr int bottom=986;
     const int gaps=std::max(0,int(page.body.size())-1);
     if(gaps)page.step=std::min(page.size+24,(bottom-page.first)/gaps);
-    const int shift=std::max(0,bottom-page.first-gaps*page.step)*2/5;
+    const int shift=std::min(32,std::max(0,bottom-page.first-gaps*page.step)*2/5);
     page.titleFirst+=shift;
     page.first+=shift;
   }
@@ -112,8 +112,8 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
 }
 
 inline home::Rect pageButton(bool portrait, bool forward) {
-  const int left=portrait?36:64,right=portrait?764:1216;
-  return {forward?right-188:left,portrait?1067:626,188,62};
+  const int left=portrait?48:64,right=portrait?752:1216;
+  return {forward?right-188:left,portrait?1032:626,188,62};
 }
 
 inline bool advance(const Page& page,size_t& offset) {
@@ -131,7 +131,7 @@ inline bool turn(const Page& page,bool portrait,int x,int y,size_t& offset) {
 
 inline void draw(Canvas& c,const Data& d,bool portrait) {
   const auto page=paginate(d.headline,d.summary,d.newsOffset,portrait);
-  const int edge=portrait?36:64, width=portrait?728:1152;
+  const int edge=portrait?48:64, width=portrait?704:1152;
   int y=page.titleFirst;
   for(const auto& line:page.headline){
     c.text(edge,y,page.titleSize,line,home::ink);
@@ -140,14 +140,18 @@ inline void draw(Canvas& c,const Data& d,bool portrait) {
   c.alphaRect(edge,y-12,width,2,home::muted,48);
   for(size_t i=0;i<page.body.size();++i)
     c.text(edge,page.first+int(i)*page.step,page.size,page.body[i],home::ink);
-  if(page.offsets.size()<2&&d.newsParts<=1)return;
-  const auto button=[&](bool forward) {
+  if(portrait&&page.body.empty())
+    c.text(edge,page.first,32,d.headline.empty()?"ニュースを取得していません":"要約未取得",home::muted);
+  if(page.offsets.size()<2&&d.newsParts<=1&&(!portrait||page.body.empty()))return;
+  const auto button=[&](bool forward,bool enabled) {
+    if(!portrait&&!enabled)return;
     const auto b=pageButton(portrait,forward);
-    home::surface(c,b.x,b.y,b.w,b.h,rgb(0x263e51),9);
-    c.text(b.x+b.w/2,b.y+42,27,forward?"次へ":"前へ",home::ink,false,true);
+    if(enabled)home::surface(c,b.x,b.y,b.w,b.h,rgb(0x263e51),9);
+    else c.alphaRect(b.x,b.y,b.w,b.h,home::muted,20);
+    c.text(b.x+b.w/2,b.y+42,27,forward?"次へ":"前へ",enabled?home::ink:home::muted,false,true);
   };
-  if(page.current||d.newsPart)button(false);
-  if(page.current+1<page.offsets.size()||d.newsPart+1<d.newsParts)button(true);
+  button(false,page.current||d.newsPart);
+  button(true,page.current+1<page.offsets.size()||d.newsPart+1<d.newsParts);
   const auto box=pageButton(portrait,false);
   std::string counter=std::to_string(page.current+1)+" / "+std::to_string(std::max<size_t>(1,page.offsets.size()));
   if(d.newsParts>1)

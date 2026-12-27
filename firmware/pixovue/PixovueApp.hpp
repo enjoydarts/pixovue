@@ -135,6 +135,7 @@ class App {
   SettingsStore settingsStore_;
   OrientationFilter orientationFilter_;
   display_orientation_controls::Preview orientationPreview_;
+  uint8_t previewRemaining_ = 0;
   DisplayOrientation restoreOrientation_ = DisplayOrientation::Auto;
   DisplayOrientation priorOrientation_ = DisplayOrientation::Auto;
   bool orientationSensorAvailable_ = false, previewAuto_ = false;
@@ -165,6 +166,11 @@ class App {
     if (orientationPreview_.active() && (!previewPage || !orientationPreview_.secondsLeft(now))) {
       revertOrientation();
       if (previewPage) editNotice_ = "向きを元に戻しました";
+    }
+    const uint8_t remaining=previewPage && orientationPreview_.active() ? orientationPreview_.secondsLeft(now) : 0;
+    if(remaining!=previewRemaining_){
+      if(portraitDisplay())dirty_=true;
+      previewRemaining_=remaining;
     }
     const auto mode = orientationPreview_.active() ? draft_.displayOrientation : settings_.displayOrientation;
     const bool automatic = mode == DisplayOrientation::Auto;
@@ -4557,6 +4563,8 @@ class App {
         d.headline = item->title;
         d.summary = item->summary;
         d.publisher = std::string(item->publisher) + "　取込 " + clockText(item->ingestedAt);
+        if (isPortrait(platform_.orientation()) && item->publishedAt>0)
+          d.publisher=std::string(item->publisher)+"　発表 "+clockText(item->publishedAt);
         if (shared_.news.meta.stale || now > shared_.news.meta.expiresAt) d.publisher += "　旧データ";
       }
     }
@@ -4918,7 +4926,10 @@ class App {
         int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight(),bool(eewGap_.load()),eewReasonCode_==2});
     }
     if (settingsPage_ == 1) display_orientation_controls::drawEntry(c,portrait,draft_.displayOrientation);
-    if (portrait) portrait_settings::footer(c,settingsPage_,editNotice_);
+    if (portrait) {
+      if (settingsPage_!=7 || !(otaConfirmOpen_ || otaRollbackConfirmOpen_))
+        portrait_settings::footer(c,settingsPage_,editNotice_);
+    }
     else settings_style::footer(c,settingsPage_,editNotice_);
   }
   void changeSettings(int x, int y, uint32_t now) {
@@ -5846,15 +5857,15 @@ class App {
       DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering);
       const int old = benchmarkPosition_;
       if(portraitDisplay()){
-        benchmarkPosition_=(benchmarkPosition_+8)%652;
-        canvas.rect(36,945,728,116,rgb(0x1a2736));
-        canvas.circle({75+int(benchmarkPosition_),1003},32,home::normal);
+        benchmarkPosition_=(benchmarkPosition_+8)%kPortraitTravel;
+        portraitBenchmark(canvas,benchmarkPosition_);
         const bool stats=now-lastDiagnosticStats_>=1000;
         if(stats){
           lastDiagnosticStats_=now;
           portraitStats(canvas,diagnosticInfo());
         }
-        if(!submitFrame(36,stats?595:945,728,stats?466:116))return;
+        const auto box=portraitBenchmarkRegion(stats);
+        if(!submitFrame(box.x,box.y,box.w,box.h))return;
         recordFrame(start,now);
         return;
       }
@@ -5934,6 +5945,21 @@ class App {
     if (!active_) active_ = this;
     sntp_set_time_sync_notification_cb(onTime);
     platform_.beginWireless();
+#ifndef PIXOVUE_FIXTURE
+    // Match the Wi-Fi setup flow, including a provisioned cellular-only device.
+    const bool setupRequired=!config_.wifiCount
+#if PIXOVUE_CELLULAR
+        && !(cellular::reviewedProfile() && settings_.cellular.mode!=cellular::LinkMode::WifiOnly &&
+             !settings_.cellular.ltePaused && settings_.cellular.configured())
+#endif
+        ;
+    if(portraitDisplay() && platform_.canRender()){
+      DisplayCanvas boot(platform_,renderResources_,settings_.renderQuality,settings_.dithering);
+      portrait::startup(boot,setupRequired?portrait::Startup::Initial:
+          WiFi.status()==WL_CONNECTED?portrait::Startup::WaitingForTime:portrait::Startup::Connecting);
+      submitFrame();
+    }
+#endif
     wifiUi_.setScreen({int16_t(platform_.width()),int16_t(platform_.height())},false);
 #ifdef PIXOVUE_FIXTURE
     trusted_ = true;
@@ -5963,12 +5989,7 @@ class App {
       status("通信タスクの確保に失敗");
 #endif
 #ifndef PIXOVUE_FIXTURE
-    if (!config_.wifiCount
-#if PIXOVUE_CELLULAR
-        && !(cellular::reviewedProfile() && settings_.cellular.mode!=cellular::LinkMode::WifiOnly &&
-             !settings_.cellular.ltePaused && settings_.cellular.configured())
-#endif
-       ) {
+    if (setupRequired) {
       settingsOpen_ = true;
       draft_ = settings_;
       settingsPage_ = 12;
@@ -6697,10 +6718,11 @@ class App {
       if(infraView_==infra::View::World&&infraPublished_){
         infra::WorldRow rows[infra::kEvents]{};const size_t count=infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents);
         if(infraWorldOffset_&&infraWorldOffset_>=count){infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}
-        const size_t pages=(count+4)/5;
+        const size_t rowsPerPage=portraitDisplay()?portrait::infraWorldRows:5;
+        const size_t pages=(count+rowsPerPage-1)/rowsPerPage;
         if(pages>1&&!touchDown_&&homeDetail_.activeFor(scene)&&!controller_.paused()){
           uint32_t interval=6000;for(const auto& entry:settings_.rotation)if(entry.id==SceneId::InfraWorld){interval=std::min<uint32_t>(6000,std::max<uint32_t>(2000,entry.seconds*1000u/pages));break;}
-          if(now-infraWorldPageAt_>=interval){infraWorldOffset_=(infraWorldOffset_+5<count)?infraWorldOffset_+5:0;infraWorldPageAt_=now;dirty_=true;}
+          if(now-infraWorldPageAt_>=interval){infraWorldOffset_=(infraWorldOffset_+rowsPerPage<count)?infraWorldOffset_+rowsPerPage:0;infraWorldPageAt_=now;dirty_=true;}
         }
       }
       if(infraDrawnRevision_!=infraRevision_||now-infraFreshnessAt_>=10000){dirty_=true;infraDrawnRevision_=infraRevision_;infraFreshnessAt_=now;}giveMutex(lock_);}

@@ -244,18 +244,24 @@ inline void page(Canvas& c, const Snapshot& s, bool dark, int mode, Coverage cov
     alerts(c, p, s, coverage, mode == 3);
 }
 inline void page(Canvas& c, const Snapshot& s, bool dark, int mode = 2) { page(c, s, dark, mode, s.coverage); }
-inline constexpr home::Rect portraitClose{564,366,176,64};
+inline constexpr home::Rect portraitClose{520,1030,232,72};
 inline void interrupt(Canvas& c, const Event& e) {
   if(c.width()<c.height()){
-    c.rect(24,120,752,338,rgb(0x17293a));
-    c.rect(24,120,6,338,home::info);
-    c.text(56,174,26,"宇宙天気速報（Pixovue）",home::info);
-    c.text(740,174,19,originLabel(e),home::muted,true);
-    paragraph(c,56,239,30,684,3,e.summaryJa,home::ink);
-    home::label(c,56,407,486,"補助情報・通信や測位への影響の可能性",21,home::muted);
+    c.rect(24,132,752,1010,rgb(0x17293a));
+    c.rect(48,254,704,2,rgb(0x34495b));
+    c.text(48,215,41,"宇宙天気速報",home::ink);
+    const auto official=e.origin==Origin::Official;
+    const auto accent=official?home::info:home::normal;
+    home::label(c,48,322,704,std::string(originLabel(e))+"　／　"+kindLabel(e.kind),29,accent);
+    home::label(c,48,415,704,std::string(lifecycleLabel(e.lifecycle))+"　レベル "+std::to_string(e.level),47,accent);
+    home::label(c,48,515,704,std::string(official?"発表　":"観測　")+
+                localTime(official?e.issuedAt:e.evidenceAt),29,home::muted);
+    c.rect(48,558,704,2,rgb(0x34495b));
+    paragraph(c,48,630,38,704,5,e.summaryJa,home::ink);
+    home::label(c,48,939,704,"補助情報・通信や測位への影響の可能性",27,home::muted);
     const auto b=portraitClose;
     c.rect(b.x,b.y,b.w,b.h,rgb(0x304659));
-    c.text(b.x+b.w/2,b.y+42,23,"閉じる",home::ink,false,true);
+    c.text(b.x+b.w/2,b.y+46,28,"閉じる",home::ink,false,true);
     return;
   }
   c.rect(100, 120, 1080, 142, rgb(0x17293a));

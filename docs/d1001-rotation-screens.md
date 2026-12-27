@@ -33,7 +33,14 @@ sh tools/home-observations-preview.sh after
 sh tools/ui-gallery.sh --home
 sh tools/home-services-preview.sh after
 sh tools/rotation-preview.sh
+sh tools/portrait-partial-test.sh
 python3 tools/rotation-gallery.py
+```
+
+変更前後を比較する場合は、変更前に生成した `build/ui-rotation` の `rgb888` と `rgb565` を同じ親ディレクトリへ保存しておく。変更後の生成時に次のコマンドでその場所を指定する。今回の比較元は v2.16.4（e59c2e9）。出力先の `compare.html` と `cases.csv` はオフライン用 ZIP にも含まれる。
+
+```sh
+python3 tools/rotation-gallery.py --before build/portrait-v2-all/before
 ```
 
 縦画像の `.png.csv` は描画トレース。候補一覧は `build/ui-rotation/candidates.csv`。表には代表画像を挙げ、単独の出力がない画面はその旨を記す。ホストの色量子化と固定向きのレイアウトを両色深度で比較できる。[縦画像の生成スクリプト](../tools/rotation-preview.sh) ／ [画面・防災の fixture](../tools/rotation-preview.hpp) ／ [シーンの fixture](../tools/portrait-scenes-preview.hpp)
@@ -99,3 +106,27 @@ python3 tools/rotation-gallery.py
 | 描画品質診断・ベンチマーク | `renderDiagnostic` の横配置 | `portraitDiagnostic` | タップで3ページ切替、長押しで終了 | ページ切替は全面。ベンチマークは動くマーカーと統計欄を部分更新 | 縦 `diagnostic-1.png`〜`diagnostic-3.png` ／ 横監査 `audit-classic/diagnostic-1-rgb888.png`〜`audit-classic/diagnostic-3-rgb888.png` |
 
 向きの試用は15秒で期限切れになり、向きだけを復元する。確定前のほかの設定が残る。旧設定でキーが欠けている場合、未知の値、または環境を新規と判別できない場合は横 0°を使う。新規と判別できた設定の初期値は自動。姿勢変化では設定を書き込まず、確定したモードを既存の設定ストアに保存する。[向き設定と試用](../firmware/pixovue/DisplayOrientationControls.hpp) ／ [設定の互換処理](../firmware/pixovue/SettingsStore.hpp)
+
+
+## fixture・画像・入力・テストの対応表
+
+V2 の95組（25ホーム + 32詳細 + 38設定・共通群）は上の画面一覧で扱い、複数の状態・入力例を含む fixture 166種類は [比較ギャラリー](../build/ui-rotation/gallery/compare.html) と [`cases.csv`](../build/ui-rotation/gallery/cases.csv) に対応づけた。現在の CSV は各 fixture を90°/270°と RGB888/RGB565 で記録した664行である。CSV の `screen_id` と `variant` が fixture 名に対応し、`before_image` / `after_image` が比較画像、`render` / `touch` / `attribution` / `visual_review` / `result` / `notes` が各確認欄である。画像ファイルは縦 RGB888 が `build/ui-rotation/gallery/images/portrait/<fixture>.png`、RGB565 が `build/ui-rotation/gallery/images/portrait-rgb565/<fixture>.png`。元のホスト出力と描画トレースはそれぞれ `build/ui-rotation/rgb888/<fixture>.png` と同名の `.png.csv`、`build/ui-rotation/rgb565/<fixture>.png` と同名の `.png.csv` にある。CSV に値がないケースを合格と見なさない。描画生成や矩形トレースは実機入力試験の代用ではない。
+
+下表は現在のホスト生成 fixture 名を全件列挙し、実装関数、操作領域のトレース元、関連するホスト試験を結び付ける。タッチ列は fixture 上で出力する操作領域または画面共通操作の対応を示す。試験ファイルがあることは、その全画面・全 fixture を個別に実行済みという意味ではない。結果はケース CSV に記録する。
+
+| 画面群・実装関数 | fixture 名（画像 basename） | 入力・タッチの対応 | 関連試験・結果の記録 |
+| --- | --- | --- | --- |
+| 時計・標準 SceneId — `portrait::clock`、`portrait::classic` | `clock`, `clock-dark`, `clock-unsynced`, `night`, `weather`, `weather-dark`, `weather-expired`, `weather-freezing`, `forecast`, `forecast-dark`, `markets`, `markets-dark`, `markets-unavailable`, `market-large`, `indoor`, `indoor-dark`, `indoor-collecting`, `indoor-hourly`, `news`, `news-dark`, `news-empty`, `news-unavailable`, `news-long`, `news-long-last`, `news-multipart`, `traffic`, `traffic-dark`, `traffic-detail`, `astronomy`, `astronomy-dark` | シーン共通の巡回・一時停止・設定。News 長文は `next` / `previous`、Traffic 詳細は表示行から開く。標準画面の個別タップ矩形は PNG CSV に出ない場合がある。 | `tests/portrait_scenes_test.cpp`、`tests/portrait_partial_test.cpp`。個別 render / touch の結果はケース CSV。 |
+| 地球・衛星・大気質 — `portrait::earth`、`portrait::air` | `earth`, `earth-detail`, `satellite`, `satellite-awaiting`, `satellite-expired`, `day-night`, `air-quality`, `air-quality-detail-1`, `air-quality-detail-2`, `air-quality-detail-3`, `air-quality-unavailable` | 地球は地物・選択・詳細、衛星と昼夜は表示切替。大気質は主値・指標カード・詳細タイル。`primary` / `indicator` のトレースは `tracePortraitControls`。 | `tests/portrait_scenes_test.cpp`（地図・詳細・タッチ・欠測）。fixture 別結果はケース CSV。 |
+| 宇宙天気 — `portrait::space`、`spacealert::render::interrupt` | `space-weather`, `space-weather-detail`, `space-detail-observation-1`, `space-detail-observation-2`, `space-detail-observation-3`, `space-weather-alert-detail`, `space-weather-history-detail`, `space-weather-aurora-detail`, `space-weather-nict-detail`, `space-weather-interrupt` | 指標・補助指標・履歴・詳細切替。割り込みの `close`。 | `tests/portrait_scenes_test.cpp`、`tests/portrait_disaster_test.cpp`。出力された操作領域・判定はケース CSV。 |
+| 移動・交通・日常情報 — `portrait::journey`、`portrait::journeyAltitude`、`portrait::railway`、`portrait::fuelPrices`、`portrait::costOfLiving`、`portrait::outdoor` | `journey`, `journey-map-detail`, `journey-history-detail`, `journey-logger-detail`, `journey-altitude-detail`, `transit`, `transit-detail-1`, `transit-detail-2`, `transit-detail-3`, `transit-detail-4`, `fuel-prices`, `fuel-prices-detail-1`, `fuel-prices-detail-2`, `cost-of-living`, `cost-of-living-detail-1`, `cost-of-living-detail-2`, `cost-of-living-detail-3`, `outdoor-conditions`, `outdoor-conditions-detail-1`, `outdoor-conditions-detail-2`, `outdoor-conditions-detail-3`, `outdoor-conditions-detail-4` | 路線選択・後続行・ページ、燃料品目・比較、物価品目・推移・CPI、外出指標の詳細を含む。 | `tests/portrait_scenes_test.cpp`。関数別タッチ範囲のホスト出力は PNG CSV、実行結果はケース CSV。 |
+| 費用・自分のサービス — `portrait::cost`、`portrait::myInfra` | `cost`, `cost-history-detail`, `cost-providers-detail`, `cost-evaluation-detail`, `cost-observed`, `cost-collecting`, `my-infra`, `my-infra-list-detail`, `my-infra-service-detail` | 費用の履歴・提供元・評価、要確認一覧・サービス詳細。 | `tests/portrait_scenes_test.cpp`。fixture 単位の結果はケース CSV。 |
+| 稼働状況・インターネット健全性 — `portrait::renderInfraHome`、`renderInfraServices`、`renderInfraWorld`、`renderInfraAws`、`renderInfraDetail`、`renderInfraDetailPending`、`portrait::internetHealth` | `infra`, `infra-incident`, `infra-services-detail`, `infra-world`, `infra-world-detail`, `infra-aws-detail`, `infra-event-detail`, `infra-loading-detail`, `infra-failure-detail`, `infra-stale`, `internet-health`, `internet-health-detail` | サービス一覧・世界地図・AWS 地域・障害詳細と待機。通信実測は国選択、IPv4/IPv6・DNS 詳細。 | `tests/portrait_scenes_test.cpp`。画像にないネットワーク応答や実データ取得はこの fixture では検証しない。結果はケース CSV。 |
+| Gallery — `gallery::render` と `portraitArtwork` | `gallery`, `gallery-detail`, `gallery-long-1`, `gallery-long-2`, `gallery-long-3`, `gallery-long-4`, `gallery-immersive`, `gallery-historical`, `gallery-curator`, `gallery-loading`, `gallery-unavailable`, `gallery-rights`, `gallery-square`, `gallery-vertical`, `gallery-filtered` | 作品送り・詳細・解説ページ・表示モード・読込待ち・利用不可。画像上の操作トレースと実際の入力テストを区別する。 | `tests/gallery_render_test.cpp`、`tests/gallery_data_test.cpp`。fixture 結果はケース CSV。 |
+| 設定・向き・プロファイル — `portrait_settings::content`、`profile`、`display_orientation_controls::draw` | `settings-0`〜`settings-16`, `settings-profile`, `settings-orientation-auto`, `settings-orientation-landscape0`, `settings-orientation-landscape180`, `settings-orientation-portrait90`, `settings-orientation-portrait270`, `settings-orientation-no-imu` | 設定ページ移動、変更・保存・破棄。向きは自動・4方向・IMU なし、固定・自動復帰・試用・保存。矩形は設定関数の定義からトレース。 | `tests/settings_test.cpp` と `tests/portrait_partial_test.cpp`。実機での姿勢・タッチは未実施。結果はケース CSV。 |
+| Wi-Fi・LTE・OTA — `portrait_wifi::list`、`password`、`connecting`、`cellular::ui`、`portrait_settings::updatePage`、`drawOtaInstall` | `settings-wifi-list`, `settings-wifi-no-networks`, `settings-wifi-keyboard`, `settings-wifi-symbols`, `settings-wifi-connecting`, `settings-cellular-status`, `settings-ota-confirm`, `settings-ota-rollback`, `settings-ota-install`, `settings-ota-verify` | 再検索・ネットワーク選択・英字/記号/Shift/削除/接続/戻る、LTE 設定、OTA 確認・取消・中止。 | `tests/settings_test.cpp`、`tests/test_d1001_cellular_gallery.py`。実際の接続・発呼・更新は fixture で行わない。結果はケース CSV。 |
+| 診断 — `portraitDiagnostic` | `diagnostic-1`, `diagnostic-2`, `diagnostic-3` | 3ページ切替、長押し終了。ベンチ測定表示。 | `tests/portrait_partial_test.cpp`、`tests/status_overlay_test.cpp`。ベンチ実機値は未測定。結果はケース CSV。 |
+| 防災・警報 — `disaster_render::portrait::*`、`spacealert::render::interrupt` | `clock-banner`, `weather-banner-long`, `forecast-banner-disconnected`, `weather-alert`, `weather-map`, `earthquake-warning`, `earthquake-cancel`, `quake`, `quake-history`, `tsunami-warning`, `tsunami-areas`, `tsunami-history`, `typhoon`, `typhoon-map`, `space-weather-interrupt` | 警報帯タップ、速報の消音・次へ・閉じる、タブ、地図表示、履歴・予報区ページ。トレースされた `alert` / `eew` / `tab` / `map` / `history` 等を fixture の PNG CSV で確認。 | `tests/portrait_disaster_test.cpp`、`tests/disaster_map_test.cpp`、`tests/disaster_detail_layout_test.cpp`。実機通知・受信は未実施。結果はケース CSV。 |
+| 起動・状態表示 — `portrait::startup`、`drawStatusOverlay`、`drawDisasterBanner` | `startup-initial`, `startup-saved`, `startup-time`, `status-charging`, `status-capped`, `cellular-status-home` | 表示確認のみ。警報帯の個別タップは上記防災群。 | `tests/status_overlay_test.cpp`。起動・通信の実機接続状態は未実施。結果はケース CSV。 |
+
+ホストの描画監査、タッチ矩形トレース、単体試験、目視レビュー、実機確認は別の判定欄で扱う。現時点の CSV 664行はすべて描画監査合格だが、タッチは記録された矩形の有無を示す欄であり、実機入力の合格を意味しない。目視レビューは別記、実機接続・タッチ・LCD 転送・長時間動作は未実施。`gallery-rights`、`gallery-square`、`gallery-vertical`、`gallery-filtered` も含む。

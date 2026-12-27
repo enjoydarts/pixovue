@@ -110,20 +110,32 @@ static void displayOrientationSettings(const Settings& defaults) {
 
 static void portraitSettingsInput(const Settings& defaults) {
   using namespace portrait_settings;
-  const auto scene=mapTouch(11,80,1050,defaults);
-  assert(settings_navigation::rotationActionAt(scene.x,scene.y,800,true).row==23);
-  const auto save=mapTouch(9,80,1200,defaults);
+  const auto touch = [&](int page, Rect box, bool modal = false) {
+    const auto point = center(box);
+    return mapTouch(page, point.x, point.y, defaults, modal);
+  };
+  for (const bool second : {false,true}) {
+    const int first = second ? settings_navigation::kRowsPerPage : 0;
+    for (int i=0;i<settings_navigation::kRowsPerPage && first+i<int(kRotationCount);++i) {
+      const auto sceneRow = row(i,148,75,68);
+      const auto scene = mapTouch(second?11:0,80,sceneRow.y+sceneRow.h/2,defaults);
+      assert(settings_navigation::rotationActionAt(scene.x,scene.y,800,second).row==first+i);
+      assert(sceneRow.y+sceneRow.h<kFooterTop);
+    }
+  }
+  const auto save=mapTouch(9,80,kFooterTop+12,defaults);
   assert(settings_navigation::footerActionAt(save.x,save.y,800)==0);
-  const auto install=mapTouch(7,400,466,defaults);
+  const auto install=touch(7,row(1,364));
   assert(home::update::install.contains(install.x,install.y));
-  const auto confirm=mapTouch(7,200,550,defaults,true);
-  const auto modalFooter=mapTouch(7,80,1200,defaults,true);
+  const auto confirm=touch(7,{36,1012,354,68},true);
+  const auto modalFooter=mapTouch(7,80,kFooterTop+12,defaults,true);
   assert(home::update::confirm.contains(confirm.x,confirm.y));
   assert(modalFooter.x<0);
-  const auto profileClose=profileTouch(400,1200);
+  assert(touch(7,row(1,364),true).x<0);
+  const auto profileClose=profileTouch(400,kFooterTop+12);
   assert(home::closeRegion.contains(profileClose.x,profileClose.y));
   for (const auto page:{settings_navigation::kCommunicationPage,settings_navigation::kLocationPage}) {
-    const auto footer=mapTouch(page,80,1200,defaults);
+    const auto footer=mapTouch(page,80,kFooterTop+12,defaults);
     assert(settings_navigation::footerActionAt(footer.x,footer.y,800)==0);
     const auto status=mapTouch(page,80,748,defaults);
     assert(status.x<0 && settings_navigation::footerActionAt(status.x,status.y,800)<0);
@@ -131,8 +143,8 @@ static void portraitSettingsInput(const Settings& defaults) {
   auto draft=defaults.cellular;
   const auto communication=cellular::ui::control(5,true);
   const auto location=cellular::ui::control(3,true);
-  assert(cellular::ui::edit(settings_navigation::kCommunicationPage,40,communication.y+1,draft,true)==cellular::ui::Action::PauseLte);
-  assert(cellular::ui::edit(settings_navigation::kLocationPage,40,location.y+1,draft,true)==cellular::ui::Action::ToggleLocationDetails);
+  assert(cellular::ui::edit(settings_navigation::kCommunicationPage,communication.x+2,communication.y+1,draft,true)==cellular::ui::Action::PauseLte);
+  assert(cellular::ui::edit(settings_navigation::kLocationPage,location.x+2,location.y+1,draft,true)==cellular::ui::Action::ToggleLocationDetails);
 
   namespace wifi=miruba::portrait_wifi;
   for(unsigned row=0;row<5;++row)for(unsigned column=0;column<10;++column) {

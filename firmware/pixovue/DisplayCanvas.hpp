@@ -399,7 +399,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : 140;
     r.patchH = scene_ == SceneId::Night ? 320 : 286;
     if (isPortrait(platform_.orientation())) {
-      const auto box = home::portraitClockTimeRect;
+      const auto box = scene_==SceneId::Night ? home::portraitNightTimeRect : home::portraitClockTimeRect;
       r.patchX=box.x; r.patchY=box.y; r.patchW=box.w; r.patchH=box.h;
     }
     const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();

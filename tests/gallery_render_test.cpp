@@ -97,6 +97,18 @@ int main() {
   assert(gallery::portraitAction(0,0).x<0);
   const auto landscape=makeImage(work.imageId,1200,600);
   const auto portrait=makeImage(work.imageId,600,800);
+  // A QR must not truncate the end of the credit in either presentation.
+  const std::string credit=std::string(165,'W')+" CREDIT-END";
+  copyText(work.rightsAttribution,credit.c_str());
+  for(bool detail:{false,true}){
+    GalleryCanvas c;c.portrait=true;
+    gallery::render(c,&data,0,&portrait,GalleryViewMode::Museum,true,"13:41",false,false,true,detail);
+    std::string rendered;
+    for(const auto& part:c.texts)if(part.px==20)rendered+=part.text;
+    assert(rendered.find("CREDIT-END")!=std::string::npos);
+    assert(c.imageDrawn&&c.image.h>0);
+  }
+  work.rightsAttribution[0]=0;
   for(const auto* sample:{&landscape,&portrait}){
     for(bool detail:{false,true}){
       GalleryCanvas c;c.portrait=true;
@@ -120,6 +132,15 @@ int main() {
   }
   for(const auto mode:{GalleryViewMode::Museum,GalleryViewMode::Immersive,
                        GalleryViewMode::Curator,GalleryViewMode::Historical}){
+    GalleryCanvas portraitMode;portraitMode.portrait=true;
+    gallery::render(portraitMode,&data,0,&landscape,mode,true,"12:34");
+    assert(portraitMode.imageDrawn&&portraitMode.image.x>=36&&portraitMode.image.x+portraitMode.image.w<=764);
+    assert(std::abs(portraitMode.image.w*landscape.height-portraitMode.image.h*landscape.width)<=std::max(landscape.width,landscape.height));
+    assert(hasText(portraitMode,"Public Domain")&&hasText(portraitMode,"Example Museum"));
+    if(mode==GalleryViewMode::Curator)assert(hasText(portraitMode,"AI生成の解説"));
+    if(mode==GalleryViewMode::Historical)assert(hasText(portraitMode,"France"));
+    for(const auto& control:gallery::portraitButtons)
+      assert(control.box.x>=0&&control.box.y>=44&&control.box.x+control.box.w<=800&&control.box.y+control.box.h<=1212);
     GalleryCanvas canvas;
     gallery::render(canvas,&data,0,&landscape,mode,true,"12:34",true,false,false);
     assert(canvas.imageDrawn&&canvas.image.sourceW==1200&&canvas.image.sourceH==600);

@@ -80,6 +80,33 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     {SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},{SceneId::Markets,"markets"},
     {SceneId::Indoor,"indoor"},{SceneId::News,"news"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"}};
   for(const auto& scene:classicScenes)save(scene.second,[&](Canvas& c){portrait::classic(c,scene.first,classic);});
+  for(const auto& scene:classicScenes){
+    if(scene.first==SceneId::Night)continue;
+    auto dark=classic;
+    dark.theme=Theme::Dark;
+    save(std::string(scene.second)+"-dark",[&](Canvas& c){portrait::classic(c,scene.first,dark);});
+  }
+  auto extreme=classic;
+  extreme.temperature=-19.8;
+  extreme.weatherHumidity=100;extreme.weatherHumidityValid=true;
+  save("weather-freezing",[&](Canvas& c){portrait::classic(c,SceneId::Weather,extreme);});
+  extreme.marketName="合成市場　長い銘柄名と為替レート / JPY";
+  extreme.marketValid=true;extreme.marketValue=123456789.12;
+  save("market-large",[&](Canvas& c){portrait::classic(c,SceneId::Markets,extreme);});
+  auto expired=classic;
+  expired.weatherLocation.expired=expired.weatherLocation.warning=true;
+  expired.weatherLocation.status="位置情報の有効期限切れ";
+  expired.weatherValid=false;
+  save("weather-expired",[&](Canvas& c){portrait::classic(c,SceneId::Weather,expired);});
+  expired.nowEpoch=0;
+  save("clock-unsynced",[&](Canvas& c){expired.time="--:--";expired.date="時刻未同期";portrait::classic(c,SceneId::Clock,expired);});
+  expired.marketValid=expired.marketChangeValid=false;
+  expired.marketStatus="未取得";expired.marketObserved="";expired.seriesCount=0;
+  save("markets-unavailable",[&](Canvas& c){portrait::classic(c,SceneId::Markets,expired);});
+  expired.summary.clear();
+  save("news-empty",[&](Canvas& c){portrait::classic(c,SceneId::News,expired);});
+  expired.headline.clear();expired.publisher.clear();
+  save("news-unavailable",[&](Canvas& c){portrait::classic(c,SceneId::News,expired);});
   auto article=classic;
   article.headline="小さな駅にも運行案内を　電子ペーパーの案内板を試験設置";
   article.publisher="サンプル通信　取込 13:40";
@@ -97,6 +124,8 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   article.newsOffset=article.summary.size()-1;
   save("news-long-last",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
   landscape("news-long-last",[&](Canvas& c){renderHome(c,SceneId::News,article);});
+  article.newsPart=1;article.newsParts=3;article.newsOffset=0;
+  save("news-multipart",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
   auto room=classic;
   room.indoorSeries.fill(NAN);room.indoorSeries.back()=room.indoorTemperature;
   room.indoorSeriesCount=room.indoorSeries.size();
@@ -183,6 +212,8 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   save("infra-event-detail",[&](Canvas& c){portrait::renderInfraDetail(c,*incident);});
   save("infra-loading-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c);});
 
+  save("infra-failure-detail",[&](Canvas& c){portrait::renderInfraDetailPending(c,true);});
+  save("infra-stale",[&](Canvas& c){portrait::renderInfraHome(c,*infrastructure,infra::View::Services,false,0,true);});
   auto health=std::make_unique<internet_health::WorldSnapshot>();
   auto healthDetail=std::make_unique<internet_health::WorldDetail>();
   load("tests/fixtures/internet-health/world-synthetic.json",*health,internet_health::decodeWorldSummary);

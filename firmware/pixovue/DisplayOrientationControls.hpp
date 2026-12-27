@@ -51,17 +51,17 @@ class Preview {
 enum class Action { None, Automatic, Landscape0, Portrait90, Landscape180, Portrait270, FixCurrent, Save, Revert, Back };
 using Rect = home::Rect;
 
-constexpr Rect entryRect(bool portrait) { return portrait ? Rect{36,116,728,64} : Rect{640,610,560,68}; }
+constexpr Rect entryRect(bool portrait) { return portrait ? Rect{36,145,728,64} : Rect{640,610,560,68}; }
 
 constexpr Rect choiceRect(bool portrait, unsigned index) {
-  return portrait ? Rect{36,190 + int(index) * 88,728,72}
+  return portrait ? Rect{48,262 + int(index) * 108,704,76}
                   : Rect{56 + int(index % 2) * 592,172 + int(index / 2) * 92,576,76};
 }
 
-constexpr Rect shortcutRect(bool portrait) { return portrait ? Rect{36,690,728,72} : Rect{648,356,576,76}; }
+constexpr Rect shortcutRect(bool portrait) { return portrait ? Rect{48,848,704,72} : Rect{648,356,576,76}; }
 
 constexpr Rect footerRect(bool portrait, unsigned index) {
-  return portrait ? Rect{36 + int(index) * 246,1176,236,68}
+  return portrait ? Rect{48 + int(index) * 238,1148,228,68}
                   : Rect{56 + int(index) * 394,720,380,60};
 }
 
@@ -105,15 +105,20 @@ inline void drawEntry(Canvas& canvas, bool portrait, DisplayOrientation mode) {
 }
 
 inline void draw(Canvas& canvas, bool portrait, DisplayOrientation draft, DisplayOrientation effective,
-                 bool sensorAvailable, const Preview& preview, uint32_t, const char* notice) {
+                 bool sensorAvailable, const Preview& preview, uint32_t now, const char* notice) {
   if (portrait) canvas.fill(rgb(0x172b40));
   else home::background(canvas,home::Tone::Blue);
-  const int left = portrait ? 36 : 56;
-  canvas.rect(left,40,5,36,settings_style::accent);
-  canvas.text(left+24,75,38,"画面の向き",home::ink);
-  canvas.text(left,130,25,std::string("現在の向き　")+label(effective),home::muted);
+  const int left = portrait ? 48 : 56;
+  if (portrait) {
+    canvas.text(left,85,39,"画面の向き",home::ink);
+    canvas.rect(left,122,704,2,rgb(0x34495b));
+  } else {
+    canvas.rect(left,40,5,36,settings_style::accent);
+    canvas.text(left+24,75,38,"画面の向き",home::ink);
+  }
+  canvas.text(left,portrait?191:130,25,std::string("現在の向き　")+label(effective),home::muted);
   if (!sensorAvailable)
-    canvas.text(left,160,21,"姿勢センサーを確認できません。固定の向きは選べます。",home::muted);
+    canvas.text(left,portrait?232:160,21,"姿勢センサーを確認できません。固定の向きは選べます。",home::muted);
 
   constexpr DisplayOrientation modes[] = {DisplayOrientation::Auto, DisplayOrientation::Landscape0,
       DisplayOrientation::Portrait90, DisplayOrientation::Landscape180, DisplayOrientation::Portrait270};
@@ -131,11 +136,16 @@ inline void draw(Canvas& canvas, bool portrait, DisplayOrientation draft, Displa
   canvas.text(shortcut.x+shortcut.w/2,shortcut.y+46,26,draft==DisplayOrientation::Auto?
       "現在の向きで固定":"自動に戻す",settings_style::accent,false,true);
 
-  if (preview.active())
-    canvas.text(left,portrait?832:504,24,"向きを試用中。保存しない場合は15秒で元に戻ります。",home::muted);
+  if (preview.active()) {
+    if (portrait) {
+      canvas.text(left,1005,32,"試用中　残り " + std::to_string(preview.secondsLeft(now)) + " 秒",settings_style::accent);
+      canvas.text(left,1054,24,"保存しない場合は向きだけ元に戻ります。",home::muted);
+    } else
+      canvas.text(left,504,24,"向きを試用中。保存しない場合は15秒で元に戻ります。",home::muted);
+  }
   if (notice && *notice) {
-    const auto fitted = uitext::fitText(notice,portrait?728:1168,24,18,0);
-    canvas.text(left,portrait?1146:688,fitted.size,fitted.value,settings_style::accent);
+    const auto fitted = uitext::fitText(notice,portrait?704:1168,24,18,0);
+    canvas.text(left,portrait?1110:688,fitted.size,fitted.value,settings_style::accent);
   }
   constexpr const char* labels[] = {"保存","元に戻す","戻る"};
   for (unsigned i = 0; i < std::size(labels); ++i) {

@@ -46,8 +46,9 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
     }
   }
   aa::Rgb read(int,int)const override{return {};}
+  bool nightClock=false;
   void write(int x,int y,aa::Rgb)override{
-    assert(home::portraitClockTimeRect.contains(x,y));
+    assert((nightClock?home::portraitNightTimeRect:home::portraitClockTimeRect).contains(x,y));
   }
   void clockBackdrop()override{clockCaptured=true;}
   bool contains(std::string_view text)const{
@@ -70,7 +71,7 @@ int main() {
   }
   for(const bool night:{false,true}){
     BoundsCanvas c;
-    c.clockOnly=true;c.clockCaptured=true;
+    c.clockOnly=true;c.clockCaptured=true;c.nightClock=night;
     for(const auto* time:{"00:00","23:59","12:34:56","--:--"}){
       data.time=time;
       portrait::drawClockTime(c,data,night);
@@ -109,6 +110,12 @@ int main() {
     assert(portrait::classic(collecting,SceneId::Indoor,room));
     assert(collecting.contains("履歴を蓄積中")&&!collecting.indoorDashes);
   }
+  for(const auto stage:{portrait::Startup::Initial,portrait::Startup::Connecting,portrait::Startup::WaitingForTime}){
+    BoundsCanvas c;portrait::startup(c,stage);
+    assert(c.contains("Pixovue")&&c.latestBaseline<1156);
+  }
+  assert(portrait::homeRegionAt(SceneId::Earth,400,970)==-1);
+  assert(portrait::homeRegionAt(SceneId::AirQuality,400,1148)==-1);
   const auto field=middle(portrait::primaryTap);
   assert(portrait::homeRegionAt(SceneId::Earth,field.x,field.y)==0);
   assert(portrait::homeRegionAt(SceneId::Clock,field.x,field.y)==-1);
@@ -116,7 +123,7 @@ int main() {
       SceneId::AirQuality,SceneId::FuelPrices,SceneId::InternetHealth}){
     const int n=home::detailColumns(scene);
     for(int i=0;i<n;++i){
-      const auto r=portrait::detailTile(i,n);
+      const auto r=portrait::detailTile(scene,i,n);
       const auto tap=middle(r);
       assert(r.w>=56&&r.h>=56);
       assert(portrait::homeRegionAt(scene,tap.x,tap.y)==(scene==SceneId::AirQuality&&i==2?-1:i+1));

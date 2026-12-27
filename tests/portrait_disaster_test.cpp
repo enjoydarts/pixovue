@@ -162,6 +162,7 @@ void earthquakeAlert() {
   notice.canceled = true;
   portrait::eewDetail(canvas, notice, false, false, "12:34", false);
   assert(canvas.draws("発表取消"));
+  assert(!canvas.draws("予想震度"));
   assert(canvas.draws("切断・復旧待ち"));
   assert(!canvas.drawsAccent(portrait::nextEew.box));
   assert(!canvas.draws("津波情報発表中"));

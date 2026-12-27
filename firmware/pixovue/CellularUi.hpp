@@ -62,9 +62,9 @@ inline constexpr uint64_t kMonthlyLimits[] = {
     20'000'000'000, 50'000'000'000, 100'000'000'000,
 };
 
-constexpr int kPortraitControlTop = 116, kPortraitControlSpacing = 76;
+constexpr int kPortraitControlTop = 152, kPortraitControlSpacing = 76;
 constexpr settings_navigation::MenuTile control(int row, bool portrait = false) {
-  if (portrait) return {36,kPortraitControlTop+kPortraitControlSpacing*row,728,64};
+  if (portrait) return {48,kPortraitControlTop+kPortraitControlSpacing*row,704,64};
   return {kControlX, kControlTop + kControlSpacing * row, kControlWidth, kControlHeight};
 }
 
@@ -106,7 +106,10 @@ inline Action edit(int page, int x, int y, Config& draft, bool portrait = false)
 
 inline void drawControl(Canvas& c, bool portrait, int index, std::string_view label, std::string_view value = {}) {
   const auto box = control(index,portrait);
-  settings_style::panel(c, box.x, box.y, box.w, box.h, settings_style::surface);
+  if (portrait && !value.empty())
+    c.rect(box.x,box.y+box.h-1,box.w,1,rgb(0x34495b));
+  else
+    settings_style::panel(c,box.x,box.y,box.w,box.h,settings_style::surface);
   c.text(box.x + 20, box.y + 38, 25, label, home::ink);
   c.text(box.x + box.w - 22, box.y + 38, 23, value, settings_style::accent, true);
 }
@@ -115,10 +118,10 @@ inline void drawControl(Canvas& c, bool portrait, int index, std::string_view la
 // different line pitch, so keep their existing typography and offsets.
 inline void portraitStat(Canvas& c,int baseline,std::string_view label,std::string_view value,
                          Color color=settings_style::accent) {
-  c.text(36,baseline,26,label,home::ink);
+  c.text(48,baseline,26,label,home::ink);
   const auto fitted=uitext::fitText(value,435,26,20,0);
-  c.text(764,baseline,fitted.size,fitted.value,color,true);
-  c.alphaRect(36,baseline+17,728,1,home::muted,55);
+  c.text(752,baseline,fitted.size,fitted.value,color,true);
+  c.rect(48,baseline+17,704,1,rgb(0x34495b));
 }
 
 inline void drawCommunication(Canvas& c, const Config& draft, const CommunicationView& view,
@@ -146,9 +149,10 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   const char* ppp = view.dialLocked ? "LTE 発呼未承認" : view.supported ? view.status : "利用不可";
   const auto stat = [&](int index, std::string_view label, std::string_view value,
                         Color color = settings_style::accent) {
-    if(portrait)portraitStat(c,610+index*59,label,value,color);
+    if(portrait)portraitStat(c,674+index*48,label,value,color);
     else settings_style::row(c,182+index*68,label,value,674,1200,color);
   };
+  if (portrait) c.text(48,632,28,"通信状態",home::ink);
   stat(0,"選択回線",link);
   stat(1,"PPP",ppp,view.dialLocked?warning:settings_style::accent);
   stat(2,"候補回線",view.failure);
@@ -157,10 +161,10 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   stat(5,"最終成功",view.lastSuccess);
   stat(6,"今月の推定通信量",usage,view.usage==UsageState::Normal?settings_style::accent:warning);
   if (portrait) {
-    home::label(c,36,1015,728,"カスタム APN と認証情報は USB で設定",21);
-    home::label(c,36,1047,728,"LTE 停止時は LTE 経由の防災受信も停止",21,home::ink);
-    home::label(c,36,1079,728,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",21);
-    home::label(c,36,1111,728,"端末の PPP 集計。契約上の通信量は会員画面で確認",21);
+    home::label(c,48,1015,728,"カスタム APN と認証情報は USB で設定",21);
+    home::label(c,48,1047,728,"LTE 停止時は LTE 経由の防災受信も停止",21,home::ink);
+    home::label(c,48,1079,728,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",21);
+    home::label(c,48,1111,728,"端末の PPP 集計。契約上の通信量は会員画面で確認",21);
   } else {
     c.text(76,570,19,"カスタム APN と認証情報は USB で設定",home::muted);
     c.text(76,608,19,"LTE 停止時は LTE 経由の防災受信も停止",home::ink);
@@ -190,9 +194,10 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
   std::snprintf(elapsed, sizeof elapsed, "%u 秒", unsigned(view.elapsedSeconds));
   std::snprintf(age, sizeof age, "%u 秒", unsigned(view.ageSeconds));
   const auto stat = [&](int index, std::string_view label, std::string_view value) {
-    if(portrait)portraitStat(c,460+index*68,label,value);
+    if(portrait)portraitStat(c,540+index*63,label,value);
     else settings_style::row(c,182+index*68,label,value,674,1200);
   };
+  if (portrait) c.text(48,492,28,"測位状況",home::ink);
   stat(0,"状態",state);
   stat(1,"情報源","内蔵端末の GNSS");
   stat(2,"使用衛星数",haveFix?satellites:"—");
@@ -207,7 +212,7 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
     std::snprintf(text, sizeof text, "%.5f°  %.5f°", view.latitude, view.longitude);
     stat(6,"緯度・経度",text);
   }
-  const int notesX=portrait?36:76, notesY=portrait?958:456;
+  const int notesX=portrait?48:76, notesY=portrait?982:456;
   c.text(notesX,notesY,20,"端末内で測位し、座標は詳細画面で表示",home::muted);
   c.text(notesX,notesY+34,20,"測位は LTE データ通信とは別に動作",home::muted);
   c.text(notesX,notesY+68,20,"モデムの給電中は網登録が発生する場合があります",home::muted);

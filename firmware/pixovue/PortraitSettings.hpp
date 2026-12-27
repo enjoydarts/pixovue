@@ -11,9 +11,11 @@ using home::ink;
 using home::muted;
 
 inline constexpr int kLeft = 36, kRight = 764, kWidth = kRight - kLeft;
-inline constexpr int kFooterTop = 1176;
+inline constexpr int kFooterTop = 1148;
+inline constexpr Color kBackground{0x17,0x2b,0x40};
+inline constexpr Color kRule{0x34,0x49,0x5b};
 
-constexpr Rect row(int index, int top = 116, int pitch = 76, int height = 64) {
+constexpr Rect row(int index, int top = 152, int pitch = 76, int height = 64) {
   return {kLeft,top+index*pitch,kWidth,height};
 }
 
@@ -32,16 +34,27 @@ class Layout {
 
   void button(Rect box, Point action, std::string_view label, std::string_view value = {},
               Color background = surface, Color labelColor = ink, int reservedValueWidth = 0) {
-    if (box.contains(touch_.x,touch_.y)) hit_ = action;
+    if (action.x >= 0 && box.contains(touch_.x,touch_.y)) hit_ = action;
     if (!canvas_) return;
-    settings_style::panel(*canvas_,box.x,box.y,box.w,box.h,background);
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    if(action.x>=0)canvas_->traceAction(box.x,box.y,box.w,box.h,label);
+#endif
+    if (value.empty() || background.r!=surface.r || background.g!=surface.g || background.b!=surface.b)
+      settings_style::panel(*canvas_,box.x,box.y,box.w,box.h,background);
+    canvas_->rect(box.x,box.y+box.h-1,box.w,1,kRule);
     const int baseline = box.y + box.h/2 + 9;
     if (value.empty()) {
       const auto fitted = uitext::fitText(label,box.w-20,26,18,0);
       canvas_->text(box.x+box.w/2,baseline,fitted.size,fitted.value,labelColor,false,true);
     } else {
       const int valueWidth = reservedValueWidth ? reservedValueWidth : box.w * 2 / 5;
-      home::label(*canvas_,box.x+18,baseline,box.w-valueWidth-25,label,26,labelColor);
+      const auto split = reservedValueWidth && label.size()>20 ? label.rfind(' ',18) : std::string_view::npos;
+      if (split == std::string_view::npos)
+        home::label(*canvas_,box.x+16,baseline,box.w-valueWidth-20,label,26,labelColor);
+      else {
+        home::label(*canvas_,box.x+12,baseline-14,box.w-valueWidth-18,label.substr(0,split),24,labelColor);
+        home::label(*canvas_,box.x+12,baseline+14,box.w-valueWidth-18,label.substr(split+1),24,labelColor);
+      }
       const auto fitted = uitext::fitText(value,valueWidth-18,25,18,0);
       canvas_->text(box.x+box.w-18,baseline,fitted.size,fitted.value,accent,true);
     }
@@ -59,10 +72,9 @@ class Layout {
 };
 
 inline void header(Canvas& c, int page) {
-  c.fill(rgb(0x172b40));
-  c.rect(kLeft,37,5,35,accent);
-  c.text(kLeft+24,72,36,settings_style::titles[page],ink);
-  c.alphaRect(kLeft,95,kWidth,2,muted,70);
+  c.fill(kBackground);
+  home::label(c,48,85,704,settings_style::titles[page],39,ink);
+  c.rect(48,122,704,2,kRule);
 }
 
 inline void footerControls(Layout& ui, int page) {
@@ -80,7 +92,7 @@ inline void footerControls(Layout& ui, int page) {
 
 inline void footer(Canvas& canvas, int page, const char* notice) {
   Layout ui(canvas);
-  if (notice && *notice) ui.text(1146,notice,23,accent);
+  if (notice && *notice) ui.text(1134,notice,23,accent);
   footerControls(ui,page);
 }
 
@@ -94,15 +106,16 @@ inline void sceneOrder(Layout& ui, bool second, const Settings& settings, const 
     if (index >= int(kRotationCount)) break;
     const auto& e = settings.rotation[index];
     const auto coord = [&](Action action) { return center(settings_navigation::rotationActionRect(action,index,800)); };
-    const auto r = row(i,116,82,68);
+    const auto r = row(i,148,75,68);
     const bool ready = available && available[static_cast<unsigned>(e.id)];
     const auto value = std::to_string(e.seconds)+" 秒"+(e.enabled?(ready?" ・ 取得済":" ・ 未取得"):" ・ OFF");
     ui.button({kLeft,r.y,406,r.h},coord(Action::Toggle),settings_style::settingsSceneLabel(e.id),value,
               e.enabled?settings_style::selected:surface);
     ui.button({452,r.y,70,r.h},coord(Action::Decrease),"−");
     ui.button({530,r.y,70,r.h},coord(Action::Increase),"＋");
-    ui.button({608,r.y,70,r.h},index>0?coord(Action::MoveUp):noTouch,"↑");
-    ui.button({686,r.y,78,r.h},index+1<int(kRotationCount)?coord(Action::MoveDown):noTouch,"↓");
+    ui.button({608,r.y,70,r.h},index>0?coord(Action::MoveUp):noTouch,"↑",{},surface,index>0?ink:muted);
+    const bool canMoveDown=index+1<int(kRotationCount);
+    ui.button({686,r.y,78,r.h},canMoveDown?coord(Action::MoveDown):noTouch,"↓",{},surface,canMoveDown?ink:muted);
   }
 }
 
@@ -110,12 +123,15 @@ inline void updateControls(Layout& ui, const settings_style::UpdateState* state,
   const auto action = [](Rect rect) { return center(rect); };
   if (modal) {
     if (state) {
-      ui.text(400,state->rollback?"前の版へ戻しますか？":"この版をインストールしますか？",30,ink);
+      ui.text(355,"ファームウェアの変更",35,accent);
+      ui.text(418,state->rollback?"前の版へ戻しますか？":"この版をインストールしますか？",30,ink);
       ui.text(459,state->rollback?std::string("戻す版　")+state->previous:
                                 std::string("更新先　")+state->offer.version+"　"+state->offer.profile);
+      ui.text(528,std::string("現在の版　")+state->version);
+      ui.text(594,"更新中は電源を切らずにお待ちください。",26,home::caution);
     }
-    ui.button({36,508,354,68},action(home::update::confirm),"実行する",{},settings_style::selected,accent);
-    ui.button({410,508,354,68},action(home::update::cancel),"キャンセル");
+    ui.button({36,1012,354,68},action(home::update::confirm),"実行する",{},settings_style::selected,accent);
+    ui.button({410,1012,354,68},action(home::update::cancel),"キャンセル");
     return;
   }
   if (state) {
@@ -145,27 +161,31 @@ inline void updateControls(Layout& ui, const settings_style::UpdateState* state,
 }
 
 inline void updatePage(Canvas& c, const settings_style::UpdateState& state) {
+  const bool modal=state.confirm||state.rollback;
+  if (modal) c.rect(36,303,728,2,kRule);
   Layout ui(c);
-  updateControls(ui,&state,state.confirm||state.rollback);
+  updateControls(ui,&state,modal);
 }
 
-inline constexpr Rect kOtaProgress{36,430,728,470};
-inline constexpr Rect kOtaStop{136,756,528,72};
+inline constexpr Rect kOtaProgress{36,390,728,582};
+inline constexpr Rect kOtaStop{136,846,528,72};
 
 inline void drawOtaInstall(Canvas& c,const char* version,const char* stage,unsigned percent,
                            bool downloading,bool full) {
   if (full) {
-    c.fill(rgb(0x172b40));
-    c.text(400,174,40,"ファームウェアを更新中",ink,false,true);
-    c.text(400,241,30,std::string("Pixovue v")+version,muted,false,true);
-    c.text(400,1190,27,"電源を切らずにお待ちください",ink,false,true);
+    c.fill(kBackground);
+    home::label(c,48,85,704,"ファームウェアを更新中",38,ink);
+    c.rect(48,122,704,2,kRule);
+    home::label(c,48,207,704,std::string("Pixovue v")+version,32,muted);
+    home::label(c,48,1096,704,"電源を切らずにお待ちください",28,home::caution);
   }
   const auto box=kOtaProgress;
-  c.rect(box.x,box.y,box.w,box.h,rgb(0x14253a));
-  c.text(400,496,29,stage,muted,false,true);
-  c.rect(80,552,640,32,rgb(0x394955));
-  if (percent) c.rect(80,552,640*std::min(percent,100u)/100,32,accent);
-  c.text(400,685,48,std::to_string(percent)+"%",ink,false,true);
+  c.rect(box.x,box.y,box.w,box.h,kBackground);
+  home::label(c,48,453,704,stage,32,muted);
+  const auto progress=std::min(percent,100u);
+  c.rect(48,718,704,24,kRule);
+  if (progress) c.rect(48,718,704*progress/100,24,accent);
+  c.text(48,657,108,std::to_string(progress)+"%",ink);
   if (downloading) {
     Layout ui(c);
     ui.button(kOtaStop,noTouch,"更新を中止");
@@ -174,9 +194,9 @@ inline void drawOtaInstall(Canvas& c,const char* version,const char* stage,unsig
 
 inline void profileControls(Layout& ui,std::string_view current = {},std::string_view duration = {},
                             std::string_view automatic = {}) {
-  ui.button(row(0,740),center(home::serviceLayout::column(0)),"選択中",current);
-  ui.button(row(1,740),center(home::serviceLayout::column(1)),"適用期間",duration);
-  ui.button(row(2,740),center(home::serviceLayout::column(2)),"自動選択",automatic);
+  ui.button(row(0,862),center(home::serviceLayout::column(0)),"選択中",current);
+  ui.button(row(1,862),center(home::serviceLayout::column(1)),"適用期間",duration);
+  ui.button(row(2,862),center(home::serviceLayout::column(2)),"自動選択",automatic);
   ui.button({kLeft,kFooterTop,kWidth,68},center(home::closeRegion),"戻る");
 }
 
@@ -184,7 +204,8 @@ template<class RotationView>
 inline void profile(Canvas& c,const RotationView& view) {
   c.fill(rgb(0x142e38));
   Layout ui(c);
-  ui.text(76,"スマートローテーション",36,ink);
+  ui.text(85,"スマートローテーション",39,ink);
+  c.rect(48,122,704,2,kRule);
   ui.text(168,view.enabled?"プロファイル設定　・　有効":"プロファイル設定　・　無効");
   const auto current=view.enabled?profileLabel(view.profile):"従来モード";
   ui.text(234,current,38,ink);
@@ -210,10 +231,9 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
   const auto& smart=s.smartRotation;
   switch (page) {
     case settings_navigation::kMenuPage:
-      ui.text(132,"余白で一時停止　左右スワイプで移動",22);
-      ui.text(166,"ダブルタップで時計　長押しで設定",22);
+      ui.text(188,"長押しで設定・左右スワイプで移動",28);
       for (size_t i=0;i<settings_navigation::kPageOrder.size();++i) {
-        const Rect tile{kLeft+int(i%2)*370,200+int(i/2)*110,358,90};
+        const Rect tile{kLeft+int(i%2)*370,214+int(i/2)*101,358,78};
         ui.button(tile,center(settings_navigation::menuTile(i)),
                   settings_style::titles[settings_navigation::menuPageAt(i)]);
       }
@@ -224,18 +244,18 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
     case 1: {
       const auto adjust = [&](int index, int first, std::string_view label, std::string_view value) {
         const auto b = settings_style::adjustments[first], c = settings_style::adjustments[first+1];
-        ui.adjust(row(index,198),{b.x+12,b.y+12},{c.x+12,c.y+12},label,value);
+        ui.adjust(row(index,222,72,64),{b.x+12,b.y+12},{c.x+12,c.y+12},label,value);
       };
       adjust(0,0,"明るさ",percent(s.brightnessPct));
-      ui.button(row(1,198),{650,175},"テーマ",s.theme==Theme::Auto?"自動":s.theme==Theme::Light?"ライト":"ダーク");
-      ui.button(row(2,198),{300,248},"夜間",on(s.nightEnabled));
+      ui.button(row(1,222,72,64),{650,175},"テーマ",s.theme==Theme::Auto?"自動":s.theme==Theme::Light?"ライト":"ダーク");
+      ui.button(row(2,222,72,64),{300,248},"夜間",on(s.nightEnabled));
       adjust(3,2,"夜間輝度",percent(s.nightBrightnessPct));
       adjust(4,4,"夜間の開始",minuteText(s.nightFromMinute));
       adjust(5,6,"夜間の終了",minuteText(s.nightUntilMinute));
-      ui.button(row(6,198),{300,410},"動き",s.motion==Motion::Gentle?"gentle":"off");
-      ui.button(row(7,198),{650,410},"チャイム",state.chimeFailed?"利用不可":on(s.chime.enabled));
-      ui.button(row(8,198),{300,480},"Wi-Fi 設定を開く");
-      ui.button(row(9,198),{300,650},"初期設定に戻す",{},surface,home::caution);
+      ui.button(row(6,222,72,64),{300,410},"動き",s.motion==Motion::Gentle?"gentle":"off");
+      ui.button(row(7,222,72,64),{650,410},"チャイム",state.chimeFailed?"利用不可":on(s.chime.enabled));
+      ui.button(row(8,222,72,64),{300,480},"Wi-Fi 設定を開く");
+      ui.button(row(9,222,72,64),{300,650},"初期設定に戻す",{},surface,home::caution);
       ui.text(984,std::string("Pixovue API　")+state.api);
       ui.text(1020,"詳細診断　USB STATUS　　位置情報秘匿　ON");
       if (state.status && *state.status) ui.text(1058,state.status,22);
@@ -244,9 +264,9 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
     case 2:
       field(0,{250,182},"描画品質",qualityName(s.renderQuality));
       field(1,{250,270},"ディザリング",on(s.dithering));
-      ui.text(328,"LCD出力　"+std::to_string(state.bits)+" bit");
+      ui.text(350,"LCD出力　"+std::to_string(state.bits)+" bit");
       field(4,{250,440},"描画品質診断を開く");
-      ui.text(525,"保存後の描画設定を診断へ反映");
+      ui.text(568,"保存後の描画設定を診断へ反映");
       break;
     case 3:
       field(0,{250,185},"毎時チャイム",on(s.chime.enabled));
@@ -263,9 +283,9 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       field(1,{250,270},"重大警報の割り込み",on(a.alertInterruptEnabled));
       field(2,{250,360},"夜間の警報取得",on(a.alertNightPolling));
       field(3,{250,450},"緊急地震速報",on(a.eewEnabled));
-      ui.text(464,!a.eewEnabled?"停止中":!state.eewEnabled?"保存後に接続":state.eewConnected?
+      ui.text(492,!a.eewEnabled?"停止中":!state.eewEnabled?"保存後に接続":state.eewConnected?
               (state.eewGap?"受信中・未受信区間あり":"受信中"):state.eewSubscribing?"購読中":"未接続・復旧待ち");
-      ui.text(510,"気象庁の公式情報を確認してください");
+      ui.text(546,"気象庁の公式情報を確認してください");
       break;
     case 5: case 6: {
       const bool tsunami=page==6;
@@ -283,7 +303,7 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
         constexpr const char* intensity[]={"0","1","2","3","4","5弱","5強","6弱","6強","7"};
         field(6,{250,408},"夜間警報音",on(a.nightWarning));
         field(7,{800,408},"夜間予報音",on(a.nightForecast));
-        field(8,{250,490},"予報の通知震度",intensity[a.forecastThreshold]);
+        field(8,{250,490},"予報の通知震度",intensity[std::min<size_t>(a.forecastThreshold,std::size(intensity)-1)]);
         field(9,{800,490},"全国警報音",on(a.nationwideWarning));
       }
       const int next=tsunami?6:10;
@@ -294,8 +314,8 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       break;
     }
     case 8: {
-      ui.button({36,116,354,64},center(smart_controls::mode[0].box),"固定順",{},smart.enabled?surface:settings_style::selected);
-      ui.button({410,116,354,64},center(smart_controls::mode[1].box),"Smart 有効",{},smart.enabled?settings_style::selected:surface);
+      ui.button({36,152,354,64},center(smart_controls::mode[0].box),"固定順",{},smart.enabled?surface:settings_style::selected);
+      ui.button({410,152,354,64},center(smart_controls::mode[1].box),"Smart 有効",{},smart.enabled?settings_style::selected:surface);
       const char* labels[]={"夜間の優先抑制","切替理由を表示","降水予報","通信障害","大気質","宇宙天気",
           "自然現象新着","連続優先上限","待ち判定","プロファイル"};
       const bool enabled[]={smart.quietAtNight,smart.showReason,smart.precipitation,smart.infraAnomaly,
@@ -305,9 +325,9 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
             i==8?std::to_string(smart.maxStarvationSec)+" 秒":smart.profilesEnabled?"設定":"OFF";
         field(i+1,center(smart_controls::rules[i].box),labels[i],value);
       }
-      if (available) ui.text(980,"実効待ち判定 "+std::to_string(Controller(s).smartStarvationSec(available))+" 秒");
-      ui.text(1020,"保存すると切替方式を適用します");
-      if(smart.enabled&&state.scheduledNight&&smart.quietAtNight) ui.text(1056,"夜間は優先表示を停止",23,home::caution);
+      if (available) ui.text(1010,"実効待ち判定 "+std::to_string(Controller(s).smartStarvationSec(available))+" 秒");
+      ui.text(1049,"保存すると切替方式を適用します");
+      if(smart.enabled&&state.scheduledNight&&smart.quietAtNight) ui.text(1091,"夜間は優先表示を停止",23,home::caution);
       break;
     }
     case 9: {
@@ -320,8 +340,8 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       field(7,center(smart_controls::journeyExtras),"移動の履歴・ロガー",on(s.journeyExtras));
       field(8,center(smart_controls::journeyElevation),"高度の取得（詳細のみ）",on(s.journeyElevation));
       field(9,center(smart_controls::costBudget),"月の予算",s.costBudgetUsd?std::to_string(s.costBudgetUsd)+" USD":"未設定");
-      ui.text(920,"追加取得には提供元の許可も必要です",22);
-      ui.text(956,"予算は推定費用の目安です。課金の上限は変更しません。",22);
+      ui.text(933,"追加取得には提供元の許可も必要です",22);
+      ui.text(974,"予算は推定費用の目安です。課金の上限は変更しません。",22);
       break;
     }
     case 10: {
@@ -358,12 +378,12 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       const char* values[]={on(g.enabled),themes[static_cast<unsigned>(g.theme)%std::size(themes)],
           modes[static_cast<unsigned>(g.viewMode)%std::size(modes)],intervalNames[k<std::ptrdiff_t(std::size(intervals))?k:2],
           on(g.translateJapanese),on(g.aiDescription),on(g.showClock)};
-      for(int i=0;i<7;++i) ui.button(row(i,116,68,60),{250,170+i*75},labels[i],values[i]);
+      for(int i=0;i<7;++i) ui.button(row(i,152,68,60),{250,170+i*75},labels[i],values[i]);
       constexpr const char* providers[]={"Europeana","Art Institute of Chicago","The Met","Cleveland Museum of Art",
           "Smithsonian","Japan Search","National Diet Library","Rijksmuseum"};
-      ui.text(636,"提供元ごとに選択",25);
+      ui.text(650,"提供元",25);
       for (int i=0;i<int(std::size(providers));++i) {
-        const Rect box{kLeft+(i%2)*370,656+(i/2)*90,358,74};
+        const Rect box{kLeft+(i%2)*370,670+(i/2)*86,358,74};
         const bool selected=(g.providerMask&(1u<<i))!=0;
         ui.button(box,{i%2==0?700:970,182+(i/2)*78},providers[i],on(selected),
                   selected?settings_style::selected:surface,ink,80);

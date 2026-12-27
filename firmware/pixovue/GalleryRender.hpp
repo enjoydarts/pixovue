@@ -189,7 +189,11 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
     c.text(x,y,t.size,t.value,color);
   };
   auto control=[&](int i,std::string_view text,bool selected=false){
-    button(c,portraitButtons[i].box,text,selected?gold:ink,23);
+    const auto rect=portraitButtons[i].box;
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    c.traceAction(rect.x,rect.y,rect.w,rect.h,text);
+#endif
+    button(c,rect,text,selected?gold:ink,23);
   };
   if(detail){
     control(0,exhibition.empty()?"展示を選ぶ":exhibition);
@@ -209,8 +213,8 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
       c.text(left+available/2,close.y+(close.h+number.size)/2,number.size,number.value,muted,false,true);
     }
   }else{
-    c.text(36,78,24,"GALLERY",gold);
-    if(showClock)c.text(764,78,30,clock,muted,true);
+    c.text(48,85,32,"GALLERY",gold);
+    if(showClock)c.text(752,85,30,clock,muted,true);
   }
   if(!work){
     c.text(400,592,32,emptyFiltered?"表示できる作品がありません":"作品を読み込み中",ink,false,true);
@@ -219,18 +223,26 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
   }
   const bool curator=!detail&&mode==GalleryViewMode::Curator;
   const bool historical=!detail&&mode==GalleryViewMode::Historical;
-    const int top=detail?208:124, height=detail?290:curator?500:historical?600:736;
+  const bool immersive=!detail&&mode==GalleryViewMode::Immersive;
+  // Attribution has priority over the image. Keep every line even for the
+  // longest accepted rights identifier and credit, including with a source QR.
+  const int w=detail&&work->hasQr?548:704;
+  const std::string credit=std::string(work->rightsIdentifier)+"　"+work->rightsAttribution;
+  const auto rights=uitext::wrapPixels(credit,w,20,16);
+  const int reserve=std::max(0,int(rights.size())-1)*25;
+  const int top=detail?206:110;
+  const int caption=detail?561:curator?694:historical?790:965;
+  const int y=caption-reserve;
+  const int height=y-top-(detail?48:60);
   if(!artwork(c,image,work,36,top,728,height,true))
     c.text(400,top+height/2,27,"作品画像を読み込み中",muted,false,true);
   const auto title=work->titleJa[0]?work->titleJa:work->title;
   const auto creator=work->creatorJa[0]?work->creatorJa:work->creator[0]?work->creator:"作者情報なし";
   const auto provider=work->institution[0]?work->institution:work->provider;
-  const int y=detail?550:top+height+75;
-  const int w=detail&&work->hasQr?552:728;
-  label(36,y,w,title,detail?34:43,ink);
-  label(36,y+48,w,std::string(creator)+"　"+work->creationDate,27,gold);
-  label(36,y+89,w,provider,23,muted);
-  label(36,y+123,w,std::string(work->rightsIdentifier)+"　"+work->rightsAttribution,21,muted);
+  label(48,y,w,title,detail?34:immersive?35:42,ink);
+  label(48,y+42,w,std::string(creator)+"　"+work->creationDate,27,gold);
+  label(48,y+78,w,provider,23,muted);
+  for(size_t i=0;i<rights.size();++i)c.text(48,y+111+25*int(i),20,rights[i],muted);
   if(!detail){
     if(curator){
       c.text(36,874,22,work->descriptionAi?"AI生成の解説":"作品解説",gold);
@@ -241,9 +253,9 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
       label(36,996,728,std::string(work->country)+"　"+work->category,25,muted);
       if(work->titleJa[0]&&work->title[0])label(36,1052,728,std::string("原題　")+work->title,23,ink);
     }
-    c.rect(36,1094,728,1,rgb(0x495253));
-    c.text(36,1144,23,"タップで作品解説と操作を表示",muted);
-    c.text(764,1144,23,std::to_string(index+1)+" / "+std::to_string(count),gold,true);
+    c.rect(48,1110,704,1,rgb(0x495253));
+    c.text(48,1167,23,"タップで作品解説と操作を表示",muted);
+    c.text(752,1167,23,std::to_string(index+1)+" / "+std::to_string(count),gold,true);
     return;
   }
   if(work->hasQr)renderSourceQr(c,612,518,152,work->qrSize,work->qrBits,(size_t(work->qrSize)*work->qrSize+7)/8);
@@ -254,13 +266,13 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
   c.rect(36,727,728,1,rgb(0x495253));
   c.text(36,765,22,expanded? "作品解説　全文":"作品解説",gold);
   if(expanded?detailData->descriptionLongAi:work->descriptionAi)c.text(764,765,20,"AI生成の解説",gold,true);
-  const auto breaks=descriptionBreaks(desc,728,24,5);
+  const auto breaks=descriptionBreaks(desc,704,26,5);
   const size_t pages=breaks.size()-1;
   const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pages-1);
   if(descriptionPages)*descriptionPages=pages;
   int lineY=809;
-  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),728,24,5)){
-    label(36,lineY,728,line,24,ink);lineY+=34;
+  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),704,26,5)){
+    label(48,lineY,704,line,26,ink);lineY+=37;
   }
   if(pages>1){
     control(9,"解説　前へ");control(10,"解説　次へ");

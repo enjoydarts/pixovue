@@ -76,6 +76,9 @@ struct Canvas {
     if (alpha >= 128) rect(x, y, w, h, color);
   }
   virtual void clockBackdrop() {}
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+  virtual void traceAction(int,int,int,int,std::string_view) {}
+#endif
   // Expensive map renderers call this at bounded intervals. Host canvases keep
   // the default no-op; hardware canvases may yield to the system task.
   virtual void renderCheckpoint() {}

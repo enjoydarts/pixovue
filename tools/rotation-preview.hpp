@@ -25,6 +25,9 @@ void portraitAlertPreviews(Save save) {
   save("space-weather-interrupt",[](Canvas& c){
     home::background(c,home::Tone::Blue,true);
     spacealert::Event event{};
+    event.lifecycle=spacealert::Lifecycle::Alert;event.level=2;
+    event.issuedAt=1797741660;
+    std::strcpy(event.family,"geomagnetic");
     std::strcpy(event.summaryJa,"磁気嵐の可能性（合成データ）");
     spacealert::render::interrupt(c,event);
   });
@@ -93,6 +96,19 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
   namespace wifi=miruba::portrait_wifi;
   namespace pd=disaster_render::portrait;
   auto trace=[&](const auto& r,const char* id){c.action({r.x,r.y,r.w,r.h},id);};
+  const std::pair<const char*,SceneId> linked[]={{"earth",SceneId::Earth},{"air-quality",SceneId::AirQuality},
+    {"fuel-prices",SceneId::FuelPrices},{"cost-of-living",SceneId::CostOfLiving},
+    {"outdoor-conditions",SceneId::OutdoorConditions},{"internet-health",SceneId::InternetHealth}};
+  for(const auto& [fixture,scene]:linked)if(name==fixture){
+    trace(portrait::homePrimary(scene),"primary");
+    const int count=home::detailColumns(scene);
+    for(int i=0;i<count;++i)
+      if(scene!=SceneId::AirQuality||i!=2)trace(portrait::detailTile(scene,i,count),"indicator");
+  }
+  const bool network=name=="settings-"+std::to_string(settings_navigation::kCommunicationPage) ||
+                     name=="settings-cellular-status";
+  if(network||name=="settings-"+std::to_string(settings_navigation::kLocationPage))
+    for(int i=0;i<(network?6:4);++i)trace(cellular::ui::control(i,true),"cellular");
   if(name=="settings-wifi-keyboard" || name=="settings-wifi-symbols"){
     const bool symbols=name=="settings-wifi-symbols";
     for(unsigned row=0;row<3;++row){
@@ -126,6 +142,10 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
     for(int i=0;i<4;++i)c.action({rows.x,rows.y+i*rows.h/4,rows.w,rows.h/4},"indicator");
     for(int i=0;i<3;++i)c.action({aux.x+i*aux.w/3,aux.y,aux.w/3,aux.h},"auxiliary");
     trace(portrait::spaceHistory,"bulletin-history");
+  }
+  else if(name=="news-multipart"){
+    trace(news_layout::pageButton(true,false),"previous-part");
+    trace(news_layout::pageButton(true,true),"next");
   }
   else if(name=="news-long")trace(news_layout::pageButton(true,true),"next");
   else if(name=="news-long-last")trace(news_layout::pageButton(true,false),"previous");
@@ -164,7 +184,7 @@ inline bool rotationPreviews(const std::string& output) {
     auto save=[&](const std::string& name,auto draw){
       Preview c(low,true);
       draw(c);
-      if(name.rfind("diagnostic-",0)!=0 && name!="settings-ota-install"){
+      if(name.rfind("diagnostic-",0)!=0 && name!="settings-ota-install" && name!="settings-ota-verify"){
         StatusOverlayState status;
         status.settingsHeader=name.rfind("settings-",0)==0;
         status.detail=name.find("-detail")!=std::string::npos;
@@ -173,7 +193,7 @@ inline bool rotationPreviews(const std::string& output) {
           c.action(disaster_render::portrait::detailBack,"return");
         }
         status.home=!status.settingsHeader&&!status.detail;
-        status.showTime=name!="clock"&&name!="clock-banner"&&name!="night";
+        status.showTime=name.rfind("clock",0)!=0&&name!="night"&&name.rfind("startup-",0)!=0;
         status.dim=name=="night";status.time="13:41";status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
         if(name=="cellular-status-home"||name=="settings-cellular-status"){
           status.settingsHeader=name=="settings-cellular-status";
@@ -184,6 +204,9 @@ inline bool rotationPreviews(const std::string& output) {
           status.cellularSignalBars=4;
           status.cellularCarrier="SoftBank";
         }
+        if(name=="status-charging"){status.batteryPercent=99;status.charging=true;}
+        if(name=="status-capped"){status.wifiConnected=false;status.cappedOffline=true;status.batteryPercent=-1;}
+        if(name.rfind("startup-",0)==0){status.wifiConnected=name=="startup-time";status.batteryPercent=-1;}
         drawStatusOverlay(c,status,c.width(),c.height());
       }
       if(name.rfind("settings-orientation-",0)==0){
@@ -200,6 +223,11 @@ inline bool rotationPreviews(const std::string& output) {
       if(name=="settings-"+std::to_string(settings_navigation::kCommunicationPage))
         save("settings-cellular-status",draw);
     },low);
+    save("startup-initial",[](Canvas& c){portrait::startup(c,portrait::Startup::Initial);});
+    save("startup-saved",[](Canvas& c){portrait::startup(c,portrait::Startup::Connecting);});
+    save("startup-time",[](Canvas& c){portrait::startup(c,portrait::Startup::WaitingForTime);});
+    for(const auto* variant:{"status-charging","status-capped"})
+      save(variant,[](Canvas& c){portrait::classic(c,SceneId::Weather,portrait_preview::classicData());});
     portraitAlertPreviews(save);
     portraitScenePreviews([&](const std::string& name,auto draw){
       save(name,draw);

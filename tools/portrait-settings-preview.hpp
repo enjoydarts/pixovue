@@ -83,6 +83,9 @@ void portraitSettingsPreviews(Save save,bool low) {
     ps::drawOtaInstall(c,"2.16.0","ダウンロード・書き込み中",46,true,true);
   });
 
+  save("settings-ota-verify",[&](Canvas& c) {
+    ps::drawOtaInstall(c,"2.16.0","検証中",100,false,true);
+  });
   constexpr DisplayOrientation modes[]={DisplayOrientation::Auto,DisplayOrientation::Landscape0,
       DisplayOrientation::Portrait90,DisplayOrientation::Landscape180,DisplayOrientation::Portrait270};
   for (const auto mode:modes) {

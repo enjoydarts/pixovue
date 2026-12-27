@@ -74,6 +74,31 @@ SETTINGS = (
     "表示順・時間 2 / 2", "設定メニュー", "ギャラリー", "宇宙天気通知", "通信", "位置情報",
 )
 VARIANTS = {
+    "gallery-rights": "ギャラリー ／ 長い帰属表示",
+    "gallery-filtered": "ギャラリー ／ 絞り込み結果なし",
+    "gallery-vertical": "ギャラリー ／ 縦長",
+    "gallery-square": "ギャラリー ／ 正方形",
+    "settings-ota-verify": "更新 ／ 検証中・中止不可",
+    "news-multipart": "ニュース ／ 分割配信の続き",
+    "infra-failure-detail": "サービス稼働 ／ 詳細取得失敗",
+    "infra-stale": "サービス稼働 ／ 旧データ",
+    "weather-freezing": "天気 ／ 氷点下・湿度100%",
+    "market-large": "市場 ／ 長い銘柄名・大きい金額",
+    "startup-initial": "初期設定 ／ Wi-Fi 未設定",
+    "startup-saved": "起動 ／ 保存済み",
+    "startup-time": "起動 ／ 時刻未同期",
+    "status-charging": "通信状態 ／ 充電中",
+    "status-capped": "通信状態 ／ 通信上限・残量不明",
+    "gallery-immersive": "ギャラリー ／ 没入",
+    "gallery-historical": "ギャラリー ／ 歴史資料",
+    "gallery-curator": "ギャラリー ／ 作品解説",
+    "gallery-loading": "ギャラリー ／ 画像待機",
+    "gallery-unavailable": "ギャラリー ／ 作品なし",
+    "weather-expired": "天気 ／ 地点失効",
+    "clock-unsynced": "時計 ／ 時刻未同期",
+    "markets-unavailable": "市場 ／ 未取得",
+    "news-empty": "ニュース ／ 要約未取得",
+    "news-unavailable": "ニュース ／ 記事なし",
     "cellular-status-home": "通信状態 ／ Wi-Fi と LTE",
     "settings-cellular-status": "通信設定 ／ LTE 警告",
     "satellite-awaiting": "衛星画像 ／ 取得中",
@@ -103,6 +128,7 @@ VARIANTS = {
     "gallery-long-1": "ギャラリー ／ 作品解説 1",
     "gallery-long-2": "ギャラリー ／ 作品解説 2",
     "gallery-long-3": "ギャラリー ／ 作品解説 3",
+    "gallery-long-4": "ギャラリー ／ 作品解説 4",
     "infra-aws-detail": "サービス稼働 ／ AWS リージョン",
     "infra-event-detail": "サービス稼働 ／ 障害の詳細",
     "infra-incident": "サービス稼働 ／ 障害発生",
@@ -184,6 +210,7 @@ def collect(root, gallery):
     }
     pair_labels = {name: label for group in GROUPS.values() for name, label, _, _ in group}
     names = VARIANTS | pair_labels | {f"settings-{i}": f"設定 ／ {name}" for i, name in enumerate(SETTINGS)}
+    names.update({f"{key}-dark": f"{label} ／ ダーク" for key, label in pair_labels.items()})
     portrait_sources = set(path.stem for path in (rotation / "rgb888").glob("*.png"))
     required = set(pair_labels)
     if missing := required - portrait_sources:
@@ -492,7 +519,7 @@ def publish(source, destination, backup):
         raise
 
 
-def build(root):
+def build(root, baseline=None):
     output = root / "build/ui-rotation/gallery"
     bundle = root / "build/rotation/Pixovue-D1001-previews.zip"
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -502,6 +529,10 @@ def build(root):
         stage.mkdir()
         pairs, variants = collect(root, stage)
         write_html(stage, pairs, variants)
+        if baseline is not None:
+            from portrait_comparison import build_comparison
+            homes = [name for group in list(GROUPS.values())[:4] for name, *_ in group]
+            build_comparison(root, stage, variants, homes, baseline, png_size)
         with tempfile.TemporaryDirectory(prefix=".previews-", dir=bundle.parent) as package:
             packaged = Path(package) / bundle.name
             with zipfile.ZipFile(packaged, "w", compression=zipfile.ZIP_STORED) as archive:
@@ -518,8 +549,9 @@ def build(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT, help="Pixovue checkout with generated preview PNGs")
+    parser.add_argument("--before", type=Path, help="Previous portrait preview with rgb888/ and rgb565/")
     options = parser.parse_args()
     try:
-        build(options.root.resolve())
+        build(options.root.resolve(), options.before)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

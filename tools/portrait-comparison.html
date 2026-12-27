@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixovue D1001　縦画面の比較</title>
+<style>
+:root{color-scheme:dark;background:#101823;color:#edf4fb;font:16px/1.6 system-ui,sans-serif;--rule:#324457;--accent:#91dfca;--muted:#b6c8da}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1500px;padding:24px clamp(12px,4vw,54px)}
+header,nav,.controls,footer,.pair,.links{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,footer{justify-content:space-between}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(22px,3vw,32px);letter-spacing:.025em}h2{font-size:22px}
+p,figcaption,small,footer{color:var(--muted)}
+a{color:var(--accent);text-underline-offset:4px}
+small{font-size:13px;letter-spacing:.1em}
+button,select,input{font:inherit;color:inherit;padding:8px 12px;border:1px solid var(--rule);background:#172536;border-radius:7px;cursor:pointer}
+input{cursor:text;width:min(230px,100%)}select{max-width:100%}
+:focus-visible{outline:3px solid #97d8ff}
+button:hover,select:hover{border-color:var(--accent)}
+[aria-pressed=true]{background:var(--accent);color:#0c2e29;font-weight:650}
+nav{margin:22px 0 14px;padding:18px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.controls{margin-bottom:22px}.grow{flex:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,225px),1fr));gap:24px 16px}
+.grid button{background:none;text-align:left;border:0;padding:0;align-self:start}
+.grid img,figure img{display:block;width:100%;height:auto;border:1px solid var(--rule);border-radius:5px}
+.grid button:hover img{border-color:var(--accent)}
+.grid span{display:block;margin-top:7px;font-weight:560}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(8px,2vw,24px);max-width:1040px;margin:12px auto}
+figure{align-self:start}figcaption{padding-bottom:8px}figcaption strong{color:var(--accent)}figure img{cursor:zoom-in}
+#detail [role=group]{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px}
+#info{text-align:center;margin-bottom:18px}
+#detail.solo .pair{grid-template-columns:1fr;max-width:600px}
+footer{margin-top:28px;border-top:1px solid var(--rule);padding-top:18px;font-size:14px}
+dialog{max-width:100vw;max-height:100dvh;padding:0;background:#0a121b;border:1px solid var(--rule)}
+dialog button{position:sticky;top:0;display:block;margin-left:auto}
+dialog img{display:block;width:800px;max-width:none;cursor:zoom-out}
+dialog::backdrop{background:#000b}
+[hidden]{display:none!important}
+</style>
+<header><div><small>PIXOVUE　/　D1001　　800 × 1280</small><h1>縦画面の比較</h1></div>
+<div class="links"><a href="index.html">縦横を比較</a><a href="cases.csv" download>検証台帳 CSV</a></div></header>
+<nav id="groups" aria-label="画面の種類"></nav>
+<div class="controls">
+<input id="search" type="search" placeholder="画面を検索" aria-label="画面を検索">
+<select id="depth" aria-label="色深度"><option value="rgb888">RGB888</option><option value="rgb565">RGB565</option></select>
+<span class="grow"></span><span id="count" aria-live="polite"></span>
+<button id="grid" aria-pressed="true">一覧</button><button id="compare" aria-pressed="false">前後比較</button></div>
+<section class="grid" id="list"></section>
+<section id="detail" hidden>
+<div role="group" aria-label="画面を移動"><button id="prev">← 前へ</button><select id="screen" aria-label="個別画面"></select><button id="next">次へ →</button></div>
+<div class="pair">
+<figure id="before"><figcaption>変更前　v2.16.4</figcaption><img alt="変更前"></figure>
+<figure id="after"><figcaption><strong>変更後　Portrait V2</strong></figcaption><img alt="変更後"></figure>
+</div><p id="info"></p></section>
+<p id="empty" hidden>一致する画面がありません。</p>
+<footer><span>ホストの合成データを使用。警報は訓練用です。実機試験は含みません。</span><span>画像を選ぶと原寸で表示できます。</span></footer>
+<dialog id="zoom"><button id="close">閉じる</button><img alt=""></dialog>
+<script>
+const items=@FIXTURES@;
+const $=id=>document.getElementById(id);
+let mode='ホーム',current=items[0],filtered=[],detail=false;
+const create=(tag,caption)=>{let el=document.createElement(tag);if(caption)el.textContent=caption;return el};
+const active=(el,value)=>el.setAttribute('aria-pressed',String(value));
+function choose(row){current=row;detail=true;history.replaceState(null,'','#'+row.name);update();window.scrollTo(0,0)}
+function move(step){if(filtered.length)choose(filtered[(filtered.indexOf(current)+step+filtered.length)%filtered.length])}
+for(const label of [...new Set(items.map(x=>x.group)),'すべて']){
+ const b=create('button',label);b.onclick=()=>{mode=label;detail=false;$('search').value='';update()};$('groups').append(b)
+}
+function update(){
+ const term=$('search').value.trim().toLowerCase(),depth=$('depth').value;
+ filtered=items.filter(x=>(term? (x.name+' '+x.label).toLowerCase().includes(term):mode==='すべて'||x.group===mode));
+ for(const b of $('groups').children)active(b,!term&&b.textContent===mode);
+ active($('grid'),!detail);active($('compare'),detail);
+ $('count').textContent=filtered.length+' 画面';
+ $('empty').hidden=filtered.length>0;$('list').hidden=detail;$('detail').hidden=!detail||!filtered.length;
+ if(!filtered.length){$('list').replaceChildren();return}
+ if(!filtered.includes(current))current=filtered[0];
+ if(!detail){
+   history.replaceState(null,'',location.href.split('#')[0]);
+   $('list').replaceChildren(...filtered.map(row=>{
+    const b=create('button'),im=create('img');im.src=row[depth][1];im.width=800;im.height=1280;im.loading='lazy';im.alt='';
+    b.append(im,create('span',row.label));b.onclick=()=>choose(row);return b
+   }));return
+ }
+ $('screen').replaceChildren(...filtered.map(x=>new Option(x.label,x.name,false,x===current)));
+ const [old,now,touch,text,flags]=current[depth];
+ $('detail').classList.toggle('solo',!old);$('before').hidden=!old;
+ for(const [id,src] of [['before',old],['after',now]]){
+   if(!src)continue;
+   const im=$(id).querySelector('img');im.src=src;im.alt=current.label+(id==='before'?' 変更前':' 変更後');
+   im.tabIndex=0;im.onclick=()=>{const pic=$('zoom').querySelector('img');pic.src=src;pic.alt=im.alt;$('zoom').showModal()};
+   im.onkeydown=e=>{if(e.key==='Enter')im.click()}
+ }
+ $('info').textContent=(old?'':'新規ケース　')+current.name+'　文字列 '+text+'　記録した操作領域 '+touch+'　'+(flags.length?flags.join(' / '):'描画監査の指摘なし');
+}
+$('screen').onchange=e=>choose(filtered.find(x=>x.name===e.target.value));
+$('grid').onclick=()=>{detail=false;update()};$('compare').onclick=()=>{if(filtered.length)choose(current)};
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+$('search').oninput=update;$('depth').onchange=update;
+$('zoom').onclick=()=>$('zoom').close();
+document.onkeydown=e=>{if(!detail||$('zoom').open||['INPUT','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowLeft')move(-1);if(e.key==='ArrowRight')move(1)};
+const target=items.find(x=>x.name===location.hash.slice(1));
+if(target){mode=target.group;current=target;detail=true}
+update();
+</script>
+</html>
