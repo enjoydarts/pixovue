@@ -266,6 +266,22 @@ void handoverRejectsUnsafeGates() {
     assert(io.runtime.request(Action::Handover));io.tick(1);
     assert(!io.runtime.holdWifi() && requests(Op::Start)==0);
   }
+  {
+    Harness io;
+    io.config(cellularConfig(LinkMode::WifiOnly),true);setWifi(0x0100100a);io.tick(0);
+    fake.modem.dials=1;
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
+  {
+    Harness io;
+    io.config(cellularConfig(LinkMode::WifiOnly),true);setWifi(0x0100100a);io.tick(0);
+    fake.modem.powered=fake.modem.atReady=fake.modem.pppStarted=fake.modem.pppOnline=true;
+    assert(io.runtime.request(Action::Handover));io.tick(1);
+    assert(!io.runtime.holdWifi() && io.runtime.view().test==TestStage::Failed);
+    assert(requests(Op::Start)==0);
+  }
 }
 
 void handoverTimesOutAndStopsAtByteCap() {
