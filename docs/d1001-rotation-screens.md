@@ -48,8 +48,8 @@ python3 tools/rotation-gallery.py
 | `Weather` | `renderHome` → `weatherHome` | `portrait::classic` の現在天気 | 共通操作 | 本文は全面 | 縦 `weather.png` ／ 横観測 `Weather-light-rgb888.png`、`Weather-Stale-light-rgb888.png` |
 | `Forecast` | `renderHome` → `forecastHome` | `portrait::classic` の週間予報 | 共通操作 | 本文は全面 | 縦 `forecast.png` ／ 横観測 `Forecast-light-rgb888.png` |
 | `Markets` | `renderHome` の市場 | `portrait::classic` の市場 | 共通操作。銘柄はシーンへ移動する際に切替 | 本文は全面 | 縦 `markets.png` ／ 横監査 `audit-classic/markets-light-rgb888.png` |
-| `Indoor` | `renderHome` の室内 | `portrait::classic` の室内 | 共通操作 | 本文は全面 | 縦 `indoor.png` ／ 横観測 `Indoor-light-rgb888.png`、`Indoor-Partial-light-rgb888.png` |
-| `News` | `renderHome` のニュース | `portrait::classic` のニュース | 共通操作 | 本文は全面 | 縦 `news.png` ／ 横監査 `audit-classic/news-long-missing-summary-light-rgb888.png` |
+| `Indoor` | `renderHome` の室内 | `portrait::classic` の室内 | 共通操作 | 本文は全面 | 縦 `indoor.png`、蓄積中と1時間間隔は縦横 `indoor-collecting`、`indoor-hourly` ／ 横観測 `Indoor-light-rgb888.png`、`Indoor-Partial-light-rgb888.png` |
+| `News` | `renderHome` のニュース | `portrait::classic` のニュース | 長文は前へ・次へ。回転時に読んでいた位置を維持 | 本文は全面 | 長文は縦横 `news-long`、`news-long-last` ／ 縦 `news.png` ／ 横監査 `audit-classic/news-long-missing-summary-light-rgb888.png` |
 | `Journey` | `v2::journey`、`v2::journeyAltitude` | `portrait::journey`、`portrait::journeyAltitude` | 地図、履歴、ロガー、高度の詳細。高度は設定と取得条件で表示 | 本文は全面 | 縦 `journey.png`、`journey-map-detail.png`、`journey-history-detail.png`、`journey-logger-detail.png`、`journey-altitude-detail.png` ／ 横監査 `audit-classic/journey-light-rgb888.png`（従来画面）、横連携 `Journey-light-rgb888.png`、`Journey-Map-light-rgb888.png`、`Journey-History-light-rgb888.png`、`Journey-Logger-light-rgb888.png`、`JourneyAltitude-light-rgb888.png` |
 | `Traffic` | `renderHome`、詳細は `render` | `portrait::classic` の道路交通と詳細 | 主表示から規制の詳細を開く | 本文は全面 | 縦 `traffic.png`、`traffic-detail.png` ／ 横監査 `audit-classic/traffic-light-rgb888.png`、`audit-classic/traffic-detail-light-rgb888.png` |
 | `Astronomy` | `renderHome` の天文 | `portrait::classic` の天文 | 共通操作 | 本文は全面 | 縦 `astronomy.png` ／ 横監査 `audit-classic/astronomy-light-rgb888.png`、`audit-classic/astronomy-unavailable-light-rgb888.png` |

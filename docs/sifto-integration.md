@@ -6,6 +6,12 @@ Pixovueは既存の `GET /api/integrations/pixovue/summary` を5分単位で再�
 
 `estimated_cost_usd` は記録された推定USD。請求、税、クレジット、サブスクリプション、実際の支払額は別の情報源から扱う。Workerは15分以内の取得時刻、JSTの期間キー、非負の有限額と安全整数の呼出数を検証する。キャッシュは最大5分で、次のJST日・月境界までに失効する。停止時はSiftoで専用トークンを失効し、Workerから `SIFTO_COST_READ_TOKEN` を除く。失効をSifto側だけで行った場合、既存のキャッシュは期限まで利用できる。接続先とトークンの切り替えで旧キャッシュは直ちに参照できなくなる。
 
+## Pixovueが保存する日別履歴
+
+Worker の更新時に [D1 マイグレーション 0023](../server/migrations/0023_sifto_cost_observations.sql) を適用する。既存の集計取得時に、その日の推定費用・呼び出し数・観測時刻を保存する。JST の同じ日については最後に観測した値を残す。接続先とトークンに対応するハッシュで履歴を分離し、当日と過去14日より古い行は日次処理で削除する。
+
+上流の確定した日別値を優先する。日別の集計が提供されない場合、昨日までの観測分を `days` に加え、`source: "observation"` と `complete: false` を付ける。日末までに費用が増える可能性があるため、画面では「未確定」と明示し、同時刻比や月末の予測計算には使わない。取得前の日付や接続がなかった日は空白のまま残す。
+
 ## Sifto側の拡張契約
 
 `GET /api/integrations/pixovue/summary` の既存キーと型を保持し、所有者が拡張集計に同意したときだけ、同じ応答に `pixovue_v2` を追加する。Pixovueはこのオブジェクトの正規化を実装済み。現行Siftoが提供する基本集計だけでも機能し、追加のMCP呼び出しは行わない。連携可能な集計候補は [Sifto](https://github.com/enjoydarts/sifto) の `get_usage_overview`、`get_cost_breakdown`、`get_quality_metrics`、`get_eval_lab_health`、`get_eval_article_task_costs`。専用APIの実装と接続には上流側での対応が必要。
