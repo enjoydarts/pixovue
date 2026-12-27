@@ -110,6 +110,8 @@ python3 tools/rotation-gallery.py --before build/portrait-v2-all/before
 
 ## fixture・画像・入力・テストの対応表
 
+[縦表示 V2 の目視結果・ビルド容量・性能と未検証項目](d1001-portrait-v2-review.md)
+
 V2 の95組（25ホーム + 32詳細 + 38設定・共通群）は上の画面一覧で扱い、複数の状態・入力例を含む fixture 166種類は [比較ギャラリー](../build/ui-rotation/gallery/compare.html) と [`cases.csv`](../build/ui-rotation/gallery/cases.csv) に対応づけた。現在の CSV は各 fixture を90°/270°と RGB888/RGB565 で記録した664行である。CSV の `screen_id` と `variant` が fixture 名に対応し、`before_image` / `after_image` が比較画像、`render` / `touch` / `attribution` / `visual_review` / `result` / `notes` が各確認欄である。画像ファイルは縦 RGB888 が `build/ui-rotation/gallery/images/portrait/<fixture>.png`、RGB565 が `build/ui-rotation/gallery/images/portrait-rgb565/<fixture>.png`。元のホスト出力と描画トレースはそれぞれ `build/ui-rotation/rgb888/<fixture>.png` と同名の `.png.csv`、`build/ui-rotation/rgb565/<fixture>.png` と同名の `.png.csv` にある。CSV に値がないケースを合格と見なさない。描画生成や矩形トレースは実機入力試験の代用ではない。
 
 下表は現在のホスト生成 fixture 名を全件列挙し、実装関数、操作領域のトレース元、関連するホスト試験を結び付ける。タッチ列は fixture 上で出力する操作領域または画面共通操作の対応を示す。試験ファイルがあることは、その全画面・全 fixture を個別に実行済みという意味ではない。結果はケース CSV に記録する。
