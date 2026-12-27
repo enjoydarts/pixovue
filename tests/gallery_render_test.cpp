@@ -104,14 +104,18 @@ int main() {
       assert(c.imageDrawn&&c.image.x>=36&&c.image.y>=0&&c.image.x+c.image.w<=764&&c.image.y+c.image.h<=1170);
       assert(std::abs(c.image.w*sample->height-c.image.h*sample->width)<=std::max(sample->width,sample->height));
       assert(hasText(c,"Example Museum")&&hasText(c,"Public Domain"));
-        if(detail){
-          assert(hasText(c,"閉じる"));
-          assert(c.image.y>=190);
-          assert(c.image.y>=gallery::portraitButtons[3].box.y+gallery::portraitButtons[3].box.h+16);
-        }else {
-          const auto ownClock=std::find_if(c.texts.begin(),c.texts.end(),[](const auto& t){return t.text=="13:41";});
-          assert(ownClock!=c.texts.end()&&ownClock->y>=44); // Keep the gallery clock below the status band.
-        }
+      if(detail){
+        assert(hasText(c,"閉じる"));
+        assert(c.image.y>=gallery::portraitButtons[3].box.y+gallery::portraitButtons[3].box.h+16);
+        const auto number=std::find_if(c.texts.begin(),c.texts.end(),[](const auto& t){return t.text=="1 / 1";});
+        assert(number!=c.texts.end());
+        const auto close=gallery::portraitButtons[6].box, previous=gallery::portraitButtons[7].box;
+        assert(number->x>close.x+close.w&&number->x<previous.x);
+        assert(number->y==close.y+(close.h+number->px)/2);
+      }else{
+        const auto ownClock=std::find_if(c.texts.begin(),c.texts.end(),[](const auto& t){return t.text=="13:41";});
+        assert(ownClock!=c.texts.end()&&ownClock->y>=44);
+      }
     }
   }
   for(const auto mode:{GalleryViewMode::Museum,GalleryViewMode::Immersive,

@@ -202,7 +202,12 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
     }
     control(6,"閉じる");
     control(7,"前の作品");control(8,"次の作品");
-    if(count)c.text(302,1135,21,std::to_string(index+1)+" / "+std::to_string(count),muted,false,true);
+    if(count){
+      constexpr auto close=portraitButtons[6].box, previous=portraitButtons[7].box;
+      constexpr int left=close.x+close.w, available=previous.x-left;
+      const auto number=uitext::fitText(std::to_string(index+1)+" / "+std::to_string(count),available,21,16,12);
+      c.text(left+available/2,close.y+(close.h+number.size)/2,number.size,number.value,muted,false,true);
+    }
   }else{
     c.text(36,78,24,"GALLERY",gold);
     if(showClock)c.text(764,78,30,clock,muted,true);
@@ -259,7 +264,8 @@ inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* im
   }
   if(pages>1){
     control(9,"解説　前へ");control(10,"解説　次へ");
-    c.text(400,1032,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
+    constexpr auto back=portraitButtons[9].box;
+    c.text(400,back.y+(back.h+23)/2,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
   }
 }
 
