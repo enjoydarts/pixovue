@@ -13,7 +13,7 @@
 
 namespace pixovue {
 inline constexpr size_t kGalleryArtworkCapacity = 6;
-inline constexpr size_t kGalleryExhibitionCapacity = 8;
+inline constexpr size_t kGalleryExhibitionCapacity = 9;
 inline constexpr size_t kGalleryQrMaxSize = 49;
 inline constexpr size_t kGalleryQrMaxPackedBytes = (kGalleryQrMaxSize*kGalleryQrMaxSize+7)/8;
 #if defined(ESP_PLATFORM)
@@ -118,7 +118,7 @@ inline bool galleryDecodeQrBits(const char* encoded,uint8_t size,uint8_t* output
   if(usedBits&&(output[byteCount-1]&static_cast<uint8_t>((1u<<(8-usedBits))-1u)))return false;
   return true;
 }
-inline bool decodeGalleryArtwork(JsonObjectConst object,GalleryArtwork& output) {
+inline bool decodeGalleryArtwork(JsonObjectConst object,GalleryArtwork& output,bool allowWikimedia=false) {
   resetGalleryArtwork(output);
   if(object.isNull())return false;
   auto& item=output;
@@ -135,6 +135,7 @@ inline bool decodeGalleryArtwork(JsonObjectConst object,GalleryArtwork& output) 
      !galleryCopy(object["category"],item.category,sizeof(item.category))||
      !galleryCopy(object["provider"],item.provider,sizeof(item.provider))||
      !galleryCopy(object["sourceUrl"],item.sourceUrl,sizeof(item.sourceUrl)))return false;
+  if(!allowWikimedia&&!std::strcmp(item.provider,"wikimedia"))return false;
   if(!object["descriptionAi"].isNull()){
     if(!object["descriptionAi"].is<bool>())return false;
     item.descriptionAi=object["descriptionAi"].as<bool>();
@@ -160,7 +161,10 @@ inline bool decodeGalleryArtwork(JsonObjectConst object,GalleryArtwork& output) 
 }
 
 // Decodes the standard API envelope and rejects malformed batches atomically.
-inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output) {
+inline bool galleryWikimediaAllowed(uint8_t providerMask,bool masterpiecesActive,bool artworkRequested) {
+  return providerMask==0xff&&(masterpiecesActive||artworkRequested);
+}
+inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output,bool allowWikimedia=false) {
   resetGalleryData(output);
   if(!bytes||!length||length>32768)return false;
 #if defined(ESP_PLATFORM)
@@ -189,7 +193,7 @@ inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output
   if(!exhibitions.isNull()&&exhibitions.size()>kGalleryExhibitionCapacity)return false;
   if(payload["fetchedAt"].is<uint32_t>())output.fetchedAt=payload["fetchedAt"].as<uint32_t>();
   for(JsonVariantConst value:artworks){
-    if(output.count>=kGalleryArtworkCapacity||!value.is<JsonObjectConst>()||!decodeGalleryArtwork(value.as<JsonObjectConst>(),output.artworks[output.count])){resetGalleryData(output);return false;}
+    if(output.count>=kGalleryArtworkCapacity||!value.is<JsonObjectConst>()||!decodeGalleryArtwork(value.as<JsonObjectConst>(),output.artworks[output.count],allowWikimedia)){resetGalleryData(output);return false;}
     for(size_t i=0;i<output.count;++i)if(!std::strcmp(output.artworks[i].id,output.artworks[output.count].id)){resetGalleryData(output);return false;}
     ++output.count;
   }

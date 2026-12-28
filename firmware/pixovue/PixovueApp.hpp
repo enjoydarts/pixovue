@@ -1989,13 +1989,36 @@ class App {
     if(detailId[0]&&!localOnly){
       if(static_cast<int32_t>(millis()-detailRetryAt)<0)return false;
       const bool detailV2=galleryDetailV2Route_.useV2(millis());
-      char detailPath[192]{};
+      char detailPath[384]{},providers[96]{};
       snprintf(detailPath,sizeof(detailPath),"/v%u/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",
                detailV2?2u:1u,detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      const bool detailWikimedia=detailV2&&galleryWikimediaAllowed(config.providerMask,false,true);
+      if(detailV2){
+        strlcat(detailPath,"&caps=masterpieces-v1",sizeof(detailPath));
+        if(detailWikimedia){
+          galleryProviderQuery(config.providerMask,providers,sizeof(providers));
+          strlcat(detailPath,"&providers=",sizeof(detailPath));strlcat(detailPath,providers,sizeof(detailPath));
+          strlcat(detailPath,"&wikimedia=1",sizeof(detailPath));
+        }
+      }
       auto detailResult=galleryGet(detailPath,body,32768,
           detailV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json);
       if(detailResult.error==miruba::FetchError::Deferred)return false;
       ++galleryFetches_;
+      bool detailLegacyFallback=false;
+      const std::string_view detailError(reinterpret_cast<const char*>(body),std::min<size_t>(detailResult.length,32768));
+      const bool detailUnsupported=detailResult.error==miruba::FetchError::None&&detailResult.length<=32768&&
+          ((detailResult.status==400&&detailError==R"({"error":"bad_query"})")||
+           (detailResult.status==404&&detailError==R"({"error":"not_found"})"));
+      if(detailV2&&std::strcmp(exhibitionId,"masterpieces")&&detailUnsupported){
+        if(detailResult.status==404)galleryDetailV2Route_.observe(detailResult.status,true,detailError,millis());
+        else{galleryDetailV2Route_.legacy=true;galleryDetailV2Route_.since=millis();}
+        snprintf(detailPath,sizeof(detailPath),"/v1/pixovue/scenes/gallery?artwork=%s&detail=1&translate=%u&ai=%u",
+                 detailId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+        detailResult=galleryGet(detailPath,body,32768,miruba::transport::ContentMode::Json);
+        if(detailResult.error==miruba::FetchError::Deferred)return true;
+        ++galleryFetches_;detailLegacyFallback=true;
+      }
       if(detailResult.status==401||detailResult.status==403)ambientAuthBlocked_=true;
       if(detailV2&&detailResult.length<=32768&&galleryDetailV2Route_.observe(detailResult.status,
           detailResult.error==miruba::FetchError::None&&!galleryRequestCancel_.load(),
@@ -2004,7 +2027,7 @@ class App {
         return true;
       }
       auto detailCandidate=disasterStorage<GalleryData>();
-      if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate)&&
+      if(detailResult.status==200&&detailResult.error==miruba::FetchError::None&&detailCandidate&&decodeGallery(body,detailResult.length,*detailCandidate,detailWikimedia&&!detailLegacyFallback)&&
          detailCandidate->count==1&&!strcmp(detailCandidate->artworks[0].id,detailId)){
         takeMutex(lock_,portMAX_DELAY);const auto* visible=gallery::selected(galleryPublished_.get(),galleryIndex_);
         if(!strcmp(galleryDetailRequestId_,detailId)&&visible&&!strcmp(visible->id,detailId)){galleryDetailData_=detailCandidate;galleryDetailLoaded_=true;galleryDetailRequestId_[0]='\0';++galleryRevision_;++shared_.revision;}
@@ -2015,46 +2038,69 @@ class App {
     }
     bool metadataFetched=false;
     if(metadataDue){
-      char providers[96]{},path[257]{},legacyPath[257]{},skip[153]{};
+      char providers[96]{},path[512]{},legacyPath[257]{},skip[153]{};
       galleryProviderQuery(config.providerMask,providers,sizeof(providers));
       if(!providers[0])return false;
-      if(browseId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",browseId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
-      else if(pinnedId[0])snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",
+      const bool artworkRequested=browseId[0]||pinnedId[0];
+      const bool masterpiecesActive=!std::strcmp(exhibitionId,"masterpieces")&&!artworkRequested;
+      char legacyBase[257]{};
+      if(browseId[0])snprintf(legacyBase,sizeof(legacyBase),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",browseId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      else if(pinnedId[0])snprintf(legacyBase,sizeof(legacyBase),"/v1/pixovue/scenes/gallery?artwork=%s&translate=%u&ai=%u",
           pinnedId,unsigned(config.translateJapanese),unsigned(config.aiDescription));
-      else snprintf(path,sizeof(path),"/v1/pixovue/scenes/gallery?theme=%s&providers=%s&translate=%u&ai=%u",
-          galleryThemeQuery(config.theme),providers,unsigned(config.translateJapanese),unsigned(config.aiDescription));
-      if(!browseId[0]&&!pinnedId[0]&&exhibitionId[0]){const size_t used=strlen(path);if(used+strlen(exhibitionId)+13<sizeof(path)){strlcat(path,"&exhibition=",sizeof(path));strlcat(path,exhibitionId,sizeof(path));}}
-      strlcpy(legacyPath,path,sizeof(legacyPath));
-      if(!browseId[0]&&!pinnedId[0]){
+      else snprintf(legacyBase,sizeof(legacyBase),"/v1/pixovue/scenes/gallery?theme=%s&providers=%s&translate=%u&ai=%u",
+          galleryThemeQuery(masterpiecesActive?GalleryTheme::FineArt:config.theme),providers,
+          unsigned(config.translateJapanese),unsigned(config.aiDescription));
+      if(!browseId[0]&&!pinnedId[0]&&exhibitionId[0]&&std::strlen(legacyBase)+std::strlen(exhibitionId)+13<sizeof(legacyBase)){
+        strlcat(legacyBase,"&exhibition=",sizeof(legacyBase));strlcat(legacyBase,exhibitionId,sizeof(legacyBase));
+      }
+      strlcpy(legacyPath,legacyBase,sizeof(legacyPath));
+      const bool requestedV2=galleryV2Route_.useV2(millis());
+      if(requestedV2){
+        strlcpy(path,legacyBase,sizeof(path));path[2]='2';
+        strlcat(path,"&caps=masterpieces-v1",sizeof(path));
+        if(galleryWikimediaAllowed(config.providerMask,masterpiecesActive,artworkRequested)){
+          if(artworkRequested){strlcat(path,"&providers=",sizeof(path));strlcat(path,providers,sizeof(path));}
+          strlcat(path,"&wikimedia=1",sizeof(path));
+        }
+      }else strlcpy(path,legacyBase,sizeof(path));
+      const bool requestWikimedia=requestedV2&&std::strstr(path,"&wikimedia=1")!=nullptr;
+      if(!browseId[0]&&!pinnedId[0]&&requestedV2){
         const size_t baseLength=std::strlen(path);
         const size_t skipCapacity=baseLength+6<sizeof(path)?std::min(sizeof(skip),sizeof(path)-baseLength-6):0;
         takeMutex(lock_,portMAX_DELAY);
         galleryBuildSkip(skip,skipCapacity,galleryLibrary_,prioritizeUnseen?galleryPublished_.get():nullptr,uint32_t(time(nullptr)));
         giveMutex(lock_);
-        if(skip[0]&&galleryV2Route_.useV2(millis())){
-          char v2Path[257]{};strlcpy(v2Path,path,sizeof(v2Path));
-          if(!std::strncmp(v2Path,"/v1/",4)&&std::strlen(v2Path)+6+std::strlen(skip)<sizeof(v2Path)){
-            v2Path[2]='2';strlcat(v2Path,"&skip=",sizeof(v2Path));strlcat(v2Path,skip,sizeof(v2Path));strlcpy(path,v2Path,sizeof(path));
-          }
+        if(skip[0]&&std::strlen(path)+6+std::strlen(skip)<sizeof(path)){
+          strlcat(path,"&skip=",sizeof(path));strlcat(path,skip,sizeof(path));
         }
       }
-      const bool requestedV2=!std::strcmp(path,legacyPath)?false:std::strstr(path,"/v2/")!=nullptr;
       auto result=galleryGet(path,body,32768,
           requestedV2?miruba::transport::ContentMode::HomeJson:miruba::transport::ContentMode::Json);
       if(result.error==miruba::FetchError::Deferred)return false;
       ++galleryFetches_;
-      if(requestedV2&&result.status==404&&result.error==miruba::FetchError::None&&result.length<=32768&&
+      bool legacyFallback=false;
+      if(requestedV2&&!masterpiecesActive&&result.status==404&&result.error==miruba::FetchError::None&&result.length<=32768&&
          std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})"&&
          galleryV2Route_.observe(result.status,true,std::string_view(reinterpret_cast<const char*>(body),result.length),millis())){
         result=galleryGet(legacyPath,body,32768,miruba::transport::ContentMode::Json);
         if(result.error==miruba::FetchError::Deferred)return true;
         ++galleryFetches_;
+        legacyFallback=true;
+        // Legacy v1 never receives the negotiated Commons extension.
+      }else if(requestedV2&&!masterpiecesActive&&result.status==400&&result.error==miruba::FetchError::None&&result.length<=32768&&
+          std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"bad_query"})"){
+        galleryV2Route_.legacy=true;galleryV2Route_.since=millis();
+        result=galleryGet(legacyPath,body,32768,miruba::transport::ContentMode::Json);
+        if(result.error==miruba::FetchError::Deferred)return true;
+        ++galleryFetches_;
+        legacyFallback=true;
       }
       if(result.status==401||result.status==403)ambientAuthBlocked_=true;
       if(galleryRequestCancel_.load())return true;
       metadataAttempted=true;
       auto candidate=disasterStorage<GalleryData>();
-      if(result.status!=200||result.error!=miruba::FetchError::None||!candidate||!decodeGallery(body,result.length,*candidate)){
+      const bool allowWikimedia=requestedV2&&!legacyFallback&&result.status==200&&result.error==miruba::FetchError::None&&requestWikimedia;
+      if(result.status!=200||result.error!=miruba::FetchError::None||!candidate||!decodeGallery(body,result.length,*candidate,allowWikimedia)){
         waitAfterFailure(result.retryAfter);
         ++galleryFailures_;failures=std::min<uint32_t>(failures+1,8);return true;
       }

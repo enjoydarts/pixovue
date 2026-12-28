@@ -7,6 +7,11 @@
 
 using namespace pixovue;
 int main(){
+  static_assert(kGalleryExhibitionCapacity==9);
+  assert(!galleryWikimediaAllowed(0x7f,true,false));
+  assert(!galleryWikimediaAllowed(0xff,false,false));
+  assert(galleryWikimediaAllowed(0xff,true,false));
+  assert(galleryWikimediaAllowed(0xff,false,true));
   // Only real artwork digests enter the request, in priority order. A metadata
   // refresh must not exclude works that were only prefetched.
   GalleryLibraryState remembered{};
@@ -35,6 +40,17 @@ int main(){
   assert(data.exhibitionCount==1&&!std::strcmp(data.exhibitions[0].id,"winter-show"));
   assert(!data.artworks[0].title[0]&&data.artworks[0].imageWidth==0);
   assert(sizeof(data.descriptionLong)==2001);
+  std::string nineShows=R"({"payload":{"artworks":[],"exhibitions":[)";
+  for(unsigned i=0;i<9;++i){if(i)nineShows+=',';nineShows+="{\"id\":\"show-"+std::to_string(i)+"\",\"title\":\"Show\"}";}
+  nineShows+="]}}";
+  assert(decodeGallery(reinterpret_cast<const uint8_t*>(nineShows.data()),nineShows.size(),data));
+  assert(data.exhibitionCount==9&&!std::strcmp(data.exhibitions[8].id,"show-8"));
+  nineShows.insert(nineShows.size()-3,R"(,{"id":"show-9","title":"Show"})");
+  assert(!decodeGallery(reinterpret_cast<const uint8_t*>(nineShows.data()),nineShows.size(),data));
+  const std::string wikimediaJson=R"({"payload":{"artworks":[{"id":"commons:1","provider":"wikimedia","image":{"id":")"+hash+R"("}}]}})";
+  assert(!decodeGallery(reinterpret_cast<const uint8_t*>(wikimediaJson.data()),wikimediaJson.size(),data));
+  assert(decodeGallery(reinterpret_cast<const uint8_t*>(wikimediaJson.data()),wikimediaJson.size(),data,true));
+  assert(!std::strcmp(data.artworks[0].provider,"wikimedia"));
   std::string extendedDescription;for(int i=0;i<500;++i)extendedDescription+="展";
   const std::string longDetailResponse=R"({"payload":{"descriptionLong":")"+extendedDescription+R"(","descriptionLongAi":true,"artworks":[{"id":"fixture:long","title":"Long description","image":{"id":")"+hash+R"("}}]}})";
   assert(decodeGallery(reinterpret_cast<const uint8_t*>(longDetailResponse.data()),longDetailResponse.size(),data));
