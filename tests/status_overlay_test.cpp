@@ -350,6 +350,51 @@ int main() {
     }
     assert(fullBars);
   }
+  for (const auto& dims : {std::pair<int,int>{1280,800}, {800,1280}}) {
+    auto longCarrier = full;
+    longCarrier.lte = true;
+    longCarrier.dataWarning = true;
+    longCarrier.wifiConnected = true;
+    longCarrier.wifiBars = 4;
+    longCarrier.cellularSignalVisible = true;
+    longCarrier.cellularSignalBars = 3;
+    longCarrier.cellularCarrier = std::string(32, 'W');
+    Mock carrierCanvas;
+    carrierCanvas.width = dims.first;
+    carrierCanvas.height = dims.second;
+    drawStatusOverlay(carrierCanvas, longCarrier, dims.first, dims.second);
+    const auto carrierBox = statusOverlayRect(dims.first, dims.second);
+    assert(carrierCanvas.hasText(longCarrier.cellularCarrier));
+    assert(carrierCanvas.hasText("12:34") && carrierCanvas.hasText("100%"));
+    assert(carrierCanvas.hasText("LTE 警告") && carrierCanvas.circles == 1);
+    assert(carrierCanvas.circleGeometry.front().center.y == carrierBox.y + 18);
+    const int cellX = carrierBox.x + 97;
+    const auto signal = std::find_if(carrierCanvas.rects.begin(), carrierCanvas.rects.end(), [cellX](const auto& r) {
+      return std::get<0>(r) == cellX;
+    });
+    assert(signal != carrierCanvas.rects.end() && std::get<1>(*signal) == carrierBox.y + 13);
+    const int batteryX = carrierBox.x + 198;
+    const auto battery = std::find_if(carrierCanvas.rects.begin(), carrierCanvas.rects.end(), [batteryX](const auto& r) {
+      return std::get<0>(r) == batteryX;
+    });
+    assert(battery != carrierCanvas.rects.end() && std::get<1>(*battery) == carrierBox.y + 1);
+    bool wideCarrierRow = false;
+    for (const auto& text : carrierCanvas.textPositions) {
+      const int advance = aa::SmoothFont::measureScaled(text.value, text.px, aa::SmoothFont::kUiSize).advance;
+      const int left = text.x - (text.right ? advance : text.center ? advance / 2 : 0);
+      assert(left >= carrierBox.x && left + advance <= carrierBox.x + carrierBox.w);
+      assert(text.y >= carrierBox.y && text.y <= carrierBox.y + carrierBox.h);
+      if (text.value == longCarrier.cellularCarrier) {
+        assert(text.x == carrierBox.x + 5);
+        assert(text.y == carrierBox.y + 34);
+        assert(text.px >= 9 && text.px <= 13);
+        wideCarrierRow = true;
+      }
+      if (text.value == "12:34" || text.value == "100%" || text.value == "LTE 警告")
+        assert(text.y == carrierBox.y + 18);
+    }
+    assert(wideCarrierRow);
+  }
   for(bool header:{true,false}){
     auto portrait=full;
     portrait.home=!header;

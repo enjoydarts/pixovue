@@ -223,6 +223,14 @@ inline bool rotationPreviews(const std::string& output) {
           status.cellularSignalBars=4;
           status.cellularCarrier="SoftBank";
         }
+        if(name=="lte-carrier-long-home"){
+          status.home=true;
+          status.lte=true;
+          status.dataWarning=true;
+          status.cellularSignalVisible=true;
+          status.cellularSignalBars=3;
+          status.cellularCarrier="Long Carrier Network";
+        }
         if(name=="status-charging"){status.batteryPercent=99;status.charging=true;}
         if(name=="status-capped"){status.wifiConnected=false;status.cappedOffline=true;status.batteryPercent=-1;}
         if(name.rfind("startup-",0)==0){status.wifiConnected=name=="startup-time";status.batteryPercent=-1;}
@@ -251,12 +259,21 @@ inline bool rotationPreviews(const std::string& output) {
     portraitScenePreviews([&](const std::string& name,auto draw){
       save(name,draw);
       if(name=="weather")save("cellular-status-home",draw);
+      if(name=="weather")save("lte-carrier-long-home",draw);
     },[&](const std::string& name,auto draw){
       Preview c(low);draw(c);
       StatusOverlayState status;status.home=true;status.showTime=true;status.time="13:41";
       status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
       drawStatusOverlay(c,status,c.width(),c.height());
       ok=c.save(output+"/landscape-"+name+(low?"-rgb565.png":"-rgb888.png"))&&ok;
+      if(name=="weather"){
+        Preview carrier(low);draw(carrier);
+        status.lte=true;status.dataWarning=true;status.cellularSignalVisible=true;
+        status.cellularSignalBars=3;status.cellularCarrier="Long Carrier Network";
+        drawStatusOverlay(carrier,status,carrier.width(),carrier.height());
+        ok=carrier.save(output+"/landscape-lte-carrier-long-home"+
+                        (low?"-rgb565.png":"-rgb888.png"))&&ok;
+      }
     });
     for(int i=0;i<3;++i)save("diagnostic-"+std::to_string(i+1),[&](Canvas& c){
       DiagnosticInfo info;info.colorBits=low?16:24;info.framebufferBytes=800*1280*(low?2:3);

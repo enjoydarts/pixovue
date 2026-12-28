@@ -59,6 +59,7 @@ GROUPS = {
         ("cost-collecting", "Sifto ／ 日別履歴の蓄積開始時", "rotation", "cost-collecting"),
     ),
     "防災・設定": (
+        ("lte-carrier-long-home", "LTE 状態 ／ 長いキャリア名", "rotation", "lte-carrier-long-home"),
         ("settings-orientation-auto", "画面の向き", "rotation", "orientation"),
         ("earthquake-warning", "緊急地震速報", "audit", "earthquake-warning"),
         ("tsunami-warning", "津波情報", "audit", "tsunami-warning"),

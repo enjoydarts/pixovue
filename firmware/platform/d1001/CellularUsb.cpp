@@ -761,7 +761,10 @@ struct State {
 
   void readOperator() {
     const auto result = command(at, "AT+COPS?", "+COPS:", radioWaitMs);
-    copy(live.operatorName, radioReply(result) ? cellular_usb::operatorName(reply.body) : std::string_view{});
+    if (!radioReply(result)) return;
+    const auto name = cellular_usb::operatorName(reply.body);
+    if (name.empty()) return;
+    copy(live.operatorName, name);
     operatorAt = millisNow();
   }
 
@@ -807,10 +810,11 @@ struct State {
     switch (query) {
       case RadioQuery::Registration: {
         const auto result = command(at, "AT+CEREG?", "+CEREG:", radioWaitMs);
-        if (radioReply(result) && cellular_usb::inService(cellular_usb::registration(reply.body)))
-          radioQuery = RadioQuery::Signal;
-        else clearRadio();
-        // Throttle failed registrations too, even though clearRadio resets the cycle.
+        const int registration = radioReply(result) ? cellular_usb::registration(reply.body) : -1;
+        if (cellular_usb::inService(registration)) radioQuery = RadioQuery::Signal;
+        else if (registration >= 0) clearRadio();
+        // An unreadable reply leaves the previous observation to expire normally.
+        // Throttle the next poll even when registration was lost.
         radioPolled = true;
         radioPolledAt = now;
         break;

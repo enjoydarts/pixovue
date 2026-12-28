@@ -81,6 +81,11 @@ inline const char* cellularAlert(const StatusOverlayState& state) {
          state.lte && state.dataWarning ? "LTE 警告" : nullptr;
 }
 
+inline bool statusCarrierNeedsWideRow(const StatusOverlayState& state) {
+  if (!state.cellularSignalVisible || state.cellularCarrier.empty()) return false;
+  return uitext::fitText(state.cellularCarrier, 70, 14, 12, 0).value != state.cellularCarrier;
+}
+
 inline void drawWifiFan(Canvas& c, bool connected, int bars, int x, int y, Color foreground, Color muted) {
   const int cx = x + 12, cy = y + 26;
   if (!connected) bars = 0;
@@ -99,20 +104,22 @@ inline void drawWifiFan(Canvas& c, bool connected, int bars, int x, int y, Color
 }
 
 inline void drawCellularStatusCompact(Canvas& c, const StatusOverlayState& state, int x, int width,
-                                      int top, Color foreground, Color muted, Color caution) {
+                                      int top, Color foreground, Color muted, Color caution,
+                                      int wideX, int wideWidth, bool wideRow) {
+  const int rowOffset = wideRow ? -12 : 0;
   if (!state.cellularSignalVisible) {
     const auto* alert = cellularAlert(state);
     if (alert || state.lte) {
       const auto text = uitext::fitText(alert ? alert : "LTE", width, 14, 12, 0);
-      c.text(x, top + 32, text.size, text.value, alert ? caution : foreground);
+      c.text(x, top + 32 + rowOffset, text.size, text.value, alert ? caution : foreground);
     }
     return;
   }
 
   if (state.cellularSignalBars < 0) {
-    c.rect(x + 2, top + 15, 12, 2, muted);
+    c.rect(x + 2, top + 15 + rowOffset, 12, 2, muted);
   } else {
-    const int bottom = top + 29;
+    const int bottom = top + 29 + rowOffset;
     for (int i = 0; i < 4; ++i) {
       const int h = 4 + i * 3;
       c.rect(x + i * 5, bottom - h, 3, h, i < state.cellularSignalBars ? foreground : muted);
@@ -122,8 +129,20 @@ inline void drawCellularStatusCompact(Canvas& c, const StatusOverlayState& state
   std::string_view carrier = state.cellularCarrier;
   if (carrier.empty()) carrier = "LTE";
   const auto name = uitext::fitText(carrier, width, 14, 12, 0);
-  c.text(x + 21, top + 16, name.size, name.value, foreground);
   const auto* alert = cellularAlert(state);
+  if (name.value != carrier) {
+    // Keep the compact slot for status on the first row. Long but valid
+    // operator names get the full overlay width on a second row, where they
+    // no longer compete with Wi-Fi, time, or the battery indicator.
+    if (alert || (state.lte && carrier != "LTE")) {
+      const auto status = uitext::fitText(alert ? alert : "LTE", width, 13, 11, 0);
+      c.text(x + 21, top + 18, status.size, status.value, alert ? caution : muted);
+    }
+    const auto wideName = uitext::fitText(carrier, wideWidth, 13, 9, 0);
+    c.text(wideX, top + 34, wideName.size, wideName.value, foreground);
+    return;
+  }
+  c.text(x + 21, top + 16, name.size, name.value, foreground);
   if (alert || (state.lte && carrier != "LTE")) {
     const auto status = uitext::fitText(alert ? alert : "LTE", width, 13, 11, 0);
     c.text(x + 21, top + 32, status.size, status.value, alert ? caution : muted);
@@ -138,7 +157,9 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   const Color foreground = state.dim ? rgb(0x9ba8b0) : rgb(0xf3f5f6);
   const Color muted = state.dim ? rgb(0x67747b) : rgb(0x8fa3b2);
   const Color caution = state.dim ? rgb(0xb39c6b) : rgb(0xf0cb91);
-  const int baseline = box.y + 26;
+  const bool wideCarrier = statusCarrierNeedsWideRow(state);
+  const int rowOffset = wideCarrier ? -8 : 0;
+  const int baseline = box.y + 26 + rowOffset;
   const bool showCellular = state.cellularSignalVisible || state.lte || state.cappedOffline;
   const int timeX = box.x + (showCellular ? 5 : 102);
   const int wifiBaseX = box.x + (showCellular ? 62 : 159);
@@ -150,12 +171,13 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   }
 
   drawWifiFan(c, state.wifiConnected, std::clamp(state.wifiBars, 0, 4), wifiBaseX,
-              box.y, foreground, muted);
+              box.y + rowOffset, foreground, muted);
   if (showCellular)
-    drawCellularStatusCompact(c, state, box.x + 97, 70, box.y, foreground, muted, caution);
+    drawCellularStatusCompact(c, state, box.x + 97, 70, box.y, foreground, muted, caution,
+                              box.x + 5, box.w - 10, wideCarrier);
 
   const int batteryX = box.x + 198;
-  const int batteryY = box.y + 11;
+  const int batteryY = box.y + 11 + (wideCarrier ? -10 : 0);
   constexpr int batteryWidth = 23, batteryHeight = 16;
   c.rect(batteryX, batteryY, batteryWidth - 2, 2, muted);
   c.rect(batteryX, batteryY + batteryHeight - 2, batteryWidth - 2, 2, muted);
