@@ -3,6 +3,7 @@
 #undef main
 #include "FramebufferRegion.hpp"
 #include "PortraitScenes.hpp"
+#include <array>
 #include <cassert>
 #include <cstring>
 
@@ -122,6 +123,51 @@ int main(){
         decode(c,framebuffer,bpp,orientation);
         drawStatusOverlay(c,fresh,800,1280);
       });
+
+      // Exercise repeated partial status redraws with operator labels that
+      // enter and leave the fixed carrier row. Each result must equal a clean
+      // full overlay draw over the same scene pixels, with no stale glyphs.
+      auto longCarrier = fresh;
+      longCarrier.cellularCarrier = "Long mobile network operator";
+      longCarrier.cellularSignalVisible = true;
+      longCarrier.cellularSignalBars = 3;
+      auto shortCarrier = longCarrier;
+      shortCarrier.cellularCarrier = "au";
+      auto hiddenCarrier = shortCarrier;
+      hiddenCarrier.cellularSignalVisible = false;
+      hiddenCarrier.cellularSignalBars = -1;
+      hiddenCarrier.lte = false;
+      hiddenCarrier.dataWarning = false;
+      hiddenCarrier.limited = false;
+      auto lteReappears = hiddenCarrier;
+      lteReappears.lte = true;
+      lteReappears.cellularSignalVisible = true;
+      lteReappears.cellularSignalBars = 2;
+      lteReappears.cellularCarrier.clear();
+
+      Preview statusSequence(bpp==2,true);
+      base(statusSequence);
+      const auto scenePixels = statusSequence.pixels;
+      const auto sceneFrame = encode(scenePixels,bpp,orientation);
+      std::vector<uint8_t> statusCache(size_t(r.w)*r.h*bpp);
+      assert(captureFramebufferRegion(sceneFrame.data(),800,1280,bpp,r.x,r.y,r.w,r.h,
+                                      statusCache.data(),statusCache.size(),orientation));
+      const std::array<StatusOverlayState,4> transitions{{longCarrier,shortCarrier,hiddenCarrier,lteReappears}};
+      bool firstStatus = true;
+      for(const auto& state:transitions){
+        if(!firstStatus){
+          auto framebuffer=encode(statusSequence.pixels,bpp,orientation);
+          assert(restoreFramebufferRegion(framebuffer.data(),800,1280,bpp,r.x,r.y,r.w,r.h,
+                                          statusCache.data(),statusCache.size(),orientation));
+          decode(statusSequence,framebuffer,bpp,orientation);
+        }
+        drawStatusOverlay(statusSequence,state,800,1280);
+        Preview cleanStatus(bpp==2,true);
+        base(cleanStatus);
+        drawStatusOverlay(cleanStatus,state,800,1280);
+        assert(encode(statusSequence.pixels,bpp,orientation)==encode(cleanStatus.pixels,bpp,orientation));
+        firstStatus=false;
+      }
     }
   }
 }

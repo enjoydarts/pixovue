@@ -227,8 +227,8 @@ int main() {
       assert(left >= box.x && left + advance <= box.x + box.w);
       assert(text.y - text.px >= box.y && text.y <= box.y + box.h);
       if (text.value == "SoftBank") {
-        const int slotEnd = cellX + 21 + 70;
-        assert(left == cellX + 21 && left + advance <= slotEnd);
+        assert(text.right && text.x == liveCanvas.width - 24);
+        assert(text.y == box.y + 34 && text.y - text.px > box.y + 20);
       }
       if (text.value == "100%") {
         const int batteryRight = box.x + 223;
@@ -255,10 +255,18 @@ int main() {
     assert(unknownSignal != live);
     Mock unknownCanvas;
     drawStatusOverlay(unknownCanvas, unknownSignal, unknownCanvas.width, unknownCanvas.height);
-    assert(unknownCanvas.hasText("LTE"));
+    assert(unknownCanvas.hasText("受信停止"));
+    assert(!unknownCanvas.hasText("LTE"));
     assert(std::any_of(unknownCanvas.rects.begin(), unknownCanvas.rects.end(), [cellX](const auto& r) {
         return std::get<0>(r) == cellX + 2 && std::get<2>(r) == 12 && std::get<3>(r) == 2;
     }));
+    auto unknownActive = active;
+    unknownActive.lte = true;
+    unknownActive.cellularCarrier.clear();
+    unknownActive.cellularSignalBars = -1;
+    Mock unknownActiveCanvas;
+    drawStatusOverlay(unknownActiveCanvas, unknownActive, unknownActiveCanvas.width, unknownActiveCanvas.height);
+    assert(unknownActiveCanvas.hasText("LTE"));
     unknownSignal.cellularSignalVisible = false;
     assert(unknownSignal != live);
     auto hidden = live;
@@ -324,7 +332,7 @@ int main() {
       assert(text.y>=box.y && text.y<=box.y+box.h);
       if(text.value=="12:34")assert(text.px==18);
       if(text.value=="100%")assert(text.right&&text.x==776&&text.px==17);
-      if(text.value=="SoftBank")assert(text.px==14);
+      if(text.value=="SoftBank")assert(text.px==13 && text.right && text.y==box.y+34);
       if(text.value=="LTE 警告")assert(text.px==13);
     }
     for(const auto& circle:portraitCanvas.circleGeometry){
@@ -364,7 +372,7 @@ int main() {
     carrierCanvas.height = dims.second;
     drawStatusOverlay(carrierCanvas, longCarrier, dims.first, dims.second);
     const auto carrierBox = statusOverlayRect(dims.first, dims.second);
-    assert(carrierCanvas.hasText(longCarrier.cellularCarrier));
+    assert(std::count(carrierCanvas.texts.begin(), carrierCanvas.texts.end(), longCarrier.cellularCarrier) == 1);
     assert(carrierCanvas.hasText("12:34") && carrierCanvas.hasText("100%"));
     assert(carrierCanvas.hasText("LTE 警告") && carrierCanvas.circles == 1);
     assert(carrierCanvas.circleGeometry.front().center.y == carrierBox.y + 18);
@@ -385,15 +393,27 @@ int main() {
       assert(left >= carrierBox.x && left + advance <= carrierBox.x + carrierBox.w);
       assert(text.y >= carrierBox.y && text.y <= carrierBox.y + carrierBox.h);
       if (text.value == longCarrier.cellularCarrier) {
-        assert(text.x == carrierBox.x + 5);
+        assert(text.right && text.x == dims.first - 24);
         assert(text.y == carrierBox.y + 34);
         assert(text.px >= 9 && text.px <= 13);
+        assert(text.y - text.px > carrierBox.y + 20);
         wideCarrierRow = true;
       }
       if (text.value == "12:34" || text.value == "100%" || text.value == "LTE 警告")
         assert(text.y == carrierBox.y + 18);
     }
     assert(wideCarrierRow);
+    auto shortCarrier = longCarrier;
+    shortCarrier.cellularCarrier = "docomo";
+    Mock shortCanvas;
+    shortCanvas.width = dims.first;
+    shortCanvas.height = dims.second;
+    drawStatusOverlay(shortCanvas, shortCarrier, dims.first, dims.second);
+    assert(shortCanvas.hasText("docomo"));
+    assert(shortCanvas.circleGeometry.front().center.x == carrierCanvas.circleGeometry.front().center.x);
+    assert(shortCanvas.circleGeometry.front().center.y == carrierCanvas.circleGeometry.front().center.y);
+    assert(shortCanvas.textPositions.front().x == carrierCanvas.textPositions.front().x);
+    assert(shortCanvas.textPositions.front().y == carrierCanvas.textPositions.front().y);
   }
   for(bool header:{true,false}){
     auto portrait=full;

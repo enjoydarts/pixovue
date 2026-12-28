@@ -274,7 +274,7 @@ inline std::string_view operatorName(std::string_view reply) {
   if (fields.empty() || fields.front() != '"') return {};
   const auto nameEnd = fields.find('"', 1);
   if (nameEnd == std::string_view::npos) return {};
-  const auto name = trim(fields.substr(1, nameEnd - 1));
+  auto name = trim(fields.substr(1, nameEnd - 1));
   if (name.empty() || name.size() > 32) return {};
   fields = trim(fields.substr(nameEnd + 1));
   if (!fields.empty() && (fields.front() != ',' || unsignedNumber(trim(fields.substr(1))) != 7)) return {};
@@ -290,10 +290,22 @@ inline std::string_view operatorName(std::string_view reply) {
   }
   if (name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,-_&+") !=
       std::string_view::npos) return {};
-  if (asciiEqualIgnoreCase(name, "NTT DOCOMO") || asciiEqualIgnoreCase(name, "NTT DOCOMO, INC.") ||
-      asciiEqualIgnoreCase(name, "JP DOCOMO") || asciiEqualIgnoreCase(name, "DOCOMO JP") ||
-      asciiEqualIgnoreCase(name, "NTTDOCOMO") || asciiEqualIgnoreCase(name, "NTT DOCOMO, INC") ||
-      asciiEqualIgnoreCase(name, "DOCOMO")) return "docomo";
+  constexpr std::string_view docomoAliases[] = {
+      "NTT DOCOMO", "NTT DOCOMO, INC.", "JP DOCOMO", "DOCOMO JP", "NTTDOCOMO",
+      "NTT DOCOMO, INC", "DOCOMO"};
+  bool docomoName = false;
+  for (const auto alias : docomoAliases) {
+    if (asciiEqualIgnoreCase(name, alias)) { docomoName = true; break; }
+    size_t at = 0, repeats = 0;
+    while (at < name.size() && name.size() - at >= alias.size() &&
+           asciiEqualIgnoreCase(name.substr(at, alias.size()), alias)) {
+      at += alias.size();
+      ++repeats;
+      while (at < name.size() && name[at] == ' ') ++at;
+    }
+    if (at == name.size() && repeats > 1) { docomoName = true; break; }
+  }
+  if (docomoName) return "docomo";
   if (asciiEqualIgnoreCase(name, "RAKUTEN MOBILE") || asciiEqualIgnoreCase(name, "RAKUTEN")) return "Rakuten";
   if (asciiEqualIgnoreCase(name, "SOFTBANK CORP.") || asciiEqualIgnoreCase(name, "SOFTBANK")) return "SoftBank";
   if (asciiEqualIgnoreCase(name, "KDDI CORPORATION") || asciiEqualIgnoreCase(name, "KDDI") ||

@@ -77,6 +77,11 @@ int main() {
   assert(operatorName("+COPS: 0,0,\"JP DOCOMO\",7") == "docomo");
   assert(operatorName("+COPS: 0,0,\"NTTDoCoMo\",7") == "docomo");
   assert(operatorName("+COPS: 0,0,\"NTT DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"NTT DOCOMO NTT DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"NTT DOCOMONTT DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"NTT DOCOMO NTT DOCOMO NTT DOCOMO\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"nTt dOcOmO ntt docomo\",7") == "docomo");
+  assert(operatorName("+COPS: 0,0,\"JP DOCOMOJP DOCOMO\",7") == "docomo");
   assert(operatorName("+COPS: 1,1,\"DoCoMo\"") == "docomo");
   assert(operatorName("+COPS: 4,0,\"SoftBank Corp.\",7") == "SoftBank");
   assert(operatorName("+COPS: 0,2,\"44010\",7") == "docomo");
@@ -85,6 +90,7 @@ int main() {
   assert(operatorName("+COPS: 0,2,\"44050\",7") == "au");
   assert(operatorName("+COPS: 0,0,\"44051\",7") == "au");
   assert(operatorName("+COPS: 0,1,\" Example, Co. \",7") == "Example, Co.");
+  assert(operatorName("+COPS: 0,0,\"Example, Co. Example, Inc.\",7") == "Example, Co. Example, Inc.");
   for (const auto invalid : {"+COPS: 0", "+COPS: 2,0,\"NTT DOCOMO\",7",
                             "+COPS: 0,2,\"99999\",7", "+COPS: 0,2,\"docomo\",7",
                             "+COPS: 0,0,\"\",7", "+COPS: 0,0,\"docomo\",2",
