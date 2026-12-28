@@ -150,8 +150,50 @@ void provisionalWifiAndFailedLteVerification() {
     lte.update(2, lteInput);
     assert(lte.snapshot().state == LinkState::Probing && !lte.snapshot().lteVerified);
     assert(!lte.snapshot().canFetch(RequestClass::Weather));
-    assert(lte.update(30001, lteInput).stopLte);
+    assert(!lte.update(30001, lteInput).stopLte);
+    assert(lte.snapshot().lteHasIp);
+    assert(lte.update(90001, lteInput).stopLte);
   }
+
+  // One failed request starts a diagnostic without revoking a recent proof.
+  // The first failed bound recheck preserves the proof; a second one drops it.
+  LinkPolicy tcp;
+  auto tcpInput = automaticInputs();
+  tcpInput.mode = LinkMode::LteOnly;
+  const auto tcpStart = tcp.update(0, tcpInput);
+  tcpInput.lteSession = tcpStart.lteSession;
+  tcpInput.lteStage = LteStage::IpReady;
+  auto tcpProbe = tcp.update(1, tcpInput);
+  assert(tcp.reportProbe(1, tcpProbe.probe, ProbeResult::Success, true));
+  tcp.update(1, tcpInput);
+  assert(tcp.reportRequestFailure(2, Route::Lte, tcp.snapshot().generation, Reason::TcpFailure));
+  assert(tcp.snapshot().lteVerified && tcp.snapshot().canFetch(RequestClass::Weather));
+  tcpProbe = tcp.update(2, tcpInput);
+  assert(tcpProbe.probe.route == Route::Lte && tcpProbe.probe.kind == ProbeKind::Diagnose);
+  assert(tcp.reportProbe(2, tcpProbe.probe, ProbeResult::TcpFailure, true));
+  assert(tcp.snapshot().lteVerified && tcp.snapshot().canFetch(RequestClass::Weather));
+  tcpProbe = tcp.update(10002, tcpInput);
+  assert(tcpProbe.probe.route == Route::Lte && tcpProbe.probe.kind == ProbeKind::Diagnose);
+  assert(tcp.reportProbe(10002, tcpProbe.probe, ProbeResult::TcpFailure, true));
+  assert(!tcp.snapshot().lteVerified && !tcp.snapshot().canFetch(RequestClass::Weather));
+  assert(tcp.snapshot().lteHasIp);
+
+  LinkPolicy unboundTcp;
+  const auto unboundStart = unboundTcp.update(0, tcpInput);
+  auto unboundInput = tcpInput;
+  unboundInput.lteSession = unboundStart.lteSession;
+  auto unboundProbe = unboundTcp.update(1, unboundInput);
+  assert(unboundTcp.reportProbe(1, unboundProbe.probe, ProbeResult::Success, true));
+  unboundTcp.update(1, unboundInput);
+  assert(unboundTcp.reportRequestFailure(2, Route::Lte, unboundTcp.snapshot().generation, Reason::TcpFailure));
+  unboundProbe = unboundTcp.update(2, unboundInput);
+  assert(!unboundTcp.reportProbe(2, unboundProbe.probe, ProbeResult::TcpFailure, false));
+  assert(unboundTcp.reportRequestFailure(20000, Route::Lte, unboundTcp.snapshot().generation, Reason::TcpFailure));
+  unboundTcp.update(20002, unboundInput);
+  assert(unboundTcp.snapshot().lteVerified);
+  unboundTcp.update(30002, unboundInput);
+  assert(!unboundTcp.snapshot().lteVerified && !unboundTcp.snapshot().canFetch(RequestClass::Weather));
+  assert(unboundTcp.snapshot().lteHasIp);
 
   LinkPolicy idle;
   LinkInputs gnssOnly;
@@ -315,10 +357,20 @@ void requestGate() {
   assert(classifyRequest("/v1/pixovue/journey/map/location.png") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/favorites/something.PNG") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/favorites/%2e%2e/board") == RequestClass::WifiOnly);
-  assert(requestIntervalMs(RequestClass::News, 300000) == 900000);
-  assert(requestIntervalMs(RequestClass::News, 1200000) == 1200000);
-  assert(requestIntervalMs(RequestClass::Disaster, 1000) == 1000);
-  assert(requestIntervalMs(RequestClass::Cost, 300000) == 3600000);
+  assert(classifyRequest("/v1/pixovue/internet-health/world?country=JP") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/seismic-history?kind=earthquake") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/seismic-history/20261228-000000-event?cursor=next") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/seismic-history/%2e%2e") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/infra/events/aws:0123abcd?cursor=next") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/infra/regions?service=aws") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/infra/world") == RequestClass::LightJson);
+  const std::string hash64(64, 'a');
+  assert(classifyRequest("/v1/pixovue/journey/map/01234567-89ab-cdef-0123-456789abcdef") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/journey/map/" + hash64) == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/earth/assets/" + hash64 + ".png") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/infra/logos/" + hash64 + ".png") == RequestClass::LightJson);
+  assert(classifyRequest("/v1/pixovue/infra/logos/not-a-hash.png") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/earth/assets/" + hash64 + ".jpg") == RequestClass::WifiOnly);
   assert(lteAllowsOrigin("https://api.example.com"));
   assert(lteAllowsOrigin("https://api.example.com:443/"));
   assert(!lteAllowsOrigin("https://127.0.0.1/"));
@@ -367,7 +419,7 @@ void galleryGate() {
   assert(classifyRequest("/v2/pixovue/gallery/assets/" + imageId + ".jpg") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/pixovue/scenes/gallery/other") == RequestClass::WifiOnly);
   assert(classifyRequest("/v1/pixovue/journey/map/" + imageId + ".png") == RequestClass::WifiOnly);
-  assert(classifyRequest("/v1/pixovue/infra/logos/" + imageId + ".png") == RequestClass::WifiOnly);
+  assert(classifyRequest("/v1/pixovue/infra/logos/" + imageId + ".png") == RequestClass::LightJson);
 
   LinkSnapshot link;
   assert(!galleryRequestAllowed(link, true, false));
@@ -390,9 +442,9 @@ void galleryGate() {
     link.usage = tier;
     assert(link.canFetch(RequestClass::Gallery));
     assert(galleryRequestAllowed(link, true, false));
-    assert(!galleryRequestAllowed(link, true, true));
-    assert(!galleryRequestAllowed(link, false, false));
-    assert(!galleryRequestAllowed(link, false, true));
+    assert(galleryRequestAllowed(link, true, true));
+    assert(galleryRequestAllowed(link, false, false));
+    assert(galleryRequestAllowed(link, false, true));
   }
   for (auto tier : {UsageTier::EssentialOnly, UsageTier::Stopped}) {
     link.usage = tier;
@@ -450,8 +502,8 @@ void galleryFailureKeepsDisasterRoute() {
   assert(policy.snapshot().lteVerified && policy.snapshot().canFetch(RequestClass::Disaster));
 
   const auto ordinaryFailure = requestFailed(2001, RequestClass::Weather);
-  assert(ordinaryFailure.probe.route == Route::Lte && ordinaryFailure.probe.kind == ProbeKind::Verify);
-  assert(!policy.snapshot().lteVerified && !policy.snapshot().canFetch(RequestClass::Disaster));
+  assert(ordinaryFailure.probe.route == Route::Lte && ordinaryFailure.probe.kind == ProbeKind::Diagnose);
+  assert(policy.snapshot().lteVerified && policy.snapshot().canFetch(RequestClass::Disaster));
 }
 
 } // namespace

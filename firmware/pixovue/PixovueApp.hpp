@@ -270,6 +270,7 @@ class App {
   size_t galleryDescriptionPage_=0,galleryDescriptionPages_=1; // UI task only
   bool galleryDetailOpen_=false,galleryDetailLoaded_=false,galleryBrowsingHistory_=false;
   bool galleryBrowseEmpty_=false;
+  // Also preempts optional map, satellite and service-logo downloads.
   std::atomic<bool> galleryRequestCancel_{false};
   char galleryDetailRequestId_[97]{},galleryBrowseArtworkId_[97]{};
   std::shared_ptr<const GalleryData> galleryDetailData_;
@@ -643,7 +644,7 @@ class App {
                                     uint32_t permissionGeneration = 0, bool galleryPrefetch = false) {
     const auto request=cellular::classifyRequest(path?path:"");
     const auto epoch=cellular::generation();
-    if (!cellular::can(request)) return {miruba::FetchError::Deferred};
+    if (!cellular::can(request) || (cancelled && cancelled->load())) return {miruba::FetchError::Deferred};
     uint32_t galleryAddress=0;
 #if PIXOVUE_CELLULAR
     if (request==cellular::RequestClass::Gallery) {
@@ -669,6 +670,7 @@ class App {
             wdt::httpPhase=1; wdt::stage(wdt::caller(),40,wdt::httpClass.load()));
     const auto result = miruba::fetchApi(config,path,method,buffer,capacity,timeoutMs,contentMode,observedAt,cancelled,conditional,galleryAddress);
     PX_DIAG(wdt::httpStatus=result.status; wdt::httpPhase=0; wdt::stage(wdt::caller(),41));
+    if(!result.status&&cancelled&&cancelled->load())return {miruba::FetchError::Deferred};
 #if PIXOVUE_CELLULAR
     if (!cellular::valid(epoch) || !cellular::can(request)) return {miruba::FetchError::Deferred};
 #if PIXOVUE_EC21J_TEST_ONLY
@@ -1604,7 +1606,7 @@ class App {
           } else
             result.error = miruba::FetchError::Protocol;
         }
-        boardAt = millis() + backoff(result, bf, cellular::interval("/v1/board",poll));
+        boardAt = millis() + backoff(result, bf, poll);
         status(bf ? "市場取得失敗" : "オンライン");
       } else if (liveConfirmed && static_cast<int32_t>(now - favoritesAt) >= 0) {
         auto result = fetch("/v1/favorites/summary");
@@ -1624,7 +1626,7 @@ class App {
             }
             giveMutex(lock_);
             chartIndex = 0;
-            chartAt = millis() + cellular::interval("/v1/favorites/chart",15000);
+            chartAt = millis() + 15000;
           } else
             result.error = miruba::FetchError::Protocol;
         }
@@ -1662,7 +1664,7 @@ class App {
               result.error = miruba::FetchError::Protocol;
           }
           ++chartIndex;
-          chartAt = millis() + backoff(result, cf, cellular::interval("/v1/favorites/chart",15000));
+          chartAt = millis() + backoff(result, cf, 15000);
         } else
           chartAt = favoritesAt;
       }
@@ -1795,7 +1797,7 @@ class App {
     char path[112]{};
     snprintf(path, sizeof(path), "/v1/pixovue/earth/assets/%s.png", id);
     auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, capacity, 18000,
-                                miruba::transport::ContentMode::JourneyMapPng);
+                                miruba::transport::ContentMode::JourneyMapPng,nullptr,false,&galleryRequestCancel_);
     if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
     const bool decoded = result.status == 200 && result.error == miruba::FetchError::None &&
                          miruba::transport::validJourneyMapPng(png, result.length);
@@ -1844,7 +1846,7 @@ class App {
     char path[96];
     snprintf(path, sizeof path, "/v1/pixovue/journey/map/%s", id);
     auto result = fetchApiGated(endpoint.transportConfig(), path, HTTP_METHOD_GET, png, mapCapacity, 18000,
-                                  miruba::transport::ContentMode::JourneyMapPng,nullptr,false,nullptr,{},generation,
+                                  miruba::transport::ContentMode::JourneyMapPng,nullptr,false,&galleryRequestCancel_,{},generation,
                                   1u<<static_cast<unsigned>(SceneId::Journey),permission);
     if (result.status == 401 || result.status == 403) ambientAuthBlocked_ = true;
     if (result.status == 200 && result.error == miruba::FetchError::None &&
@@ -2562,12 +2564,12 @@ class App {
       bool acquired=infraPollDetail(endpoint,body);
       if(!acquired)acquired=pollSpaceWeatherAlerts(endpoint,body,spaceAlertNext,spaceAlertFailures,spaceAlertBaseline,
           spaceAlertRecovering,notBefore,generation,spaceAlertConfig,spaceAlertTag);
-      const bool nightWeather=night_&&cellular::wifiOnly()&&(mask&home::weatherMask);
+      const bool nightWeather=night_&&cellular::can(cellular::RequestClass::Weather)&&(mask&home::weatherMask);
       if (!acquired && endpoint.configured() && !ambientAuthBlocked_ && trusted_ &&
           (!night_||nightWeather) && cellular::light() && static_cast<int32_t>(now - notBefore) >= 0) {
         if(!night_)acquired=pollNewsPart(endpoint,body,generation,notBefore);
         for (unsigned i = 0; !acquired && i < count; ++i) {
-          if(night_&&(i!=weatherIndex||!cellular::wifiOnly()))continue;
+          if(night_&&i!=weatherIndex)continue;
           const uint32_t bit = masks[i];
           if (!(mask & bit) || static_cast<int32_t>(now - next[i]) < 0) continue;
           const auto permission = homePermissionGeneration_.load();
@@ -2618,7 +2620,7 @@ class App {
           }
           if (result.status == 429 && i != trafficIndex) notBefore = millis() + std::max<uint32_t>(30000, result.retryAfter * 1000u);
           if (i == trafficIndex) { trafficIncidentsHttp_ = result.status; trafficRateLimited_ = false; }
-          uint32_t interval = cellular::interval(path,intervals[i]);
+          uint32_t interval = intervals[i];
           bool publishedUnavailable = false;
           if (result.status == 200 && result.error == miruba::FetchError::None) {
             bool ok = false;
@@ -2685,7 +2687,6 @@ class App {
           }
           const bool unsupported=i>=ownIndex&&result.status==404&&result.error==miruba::FetchError::None&&
               std::string_view(reinterpret_cast<const char*>(body),result.length)==R"({"error":"not_found"})";
-          if (cellular::isLte()) interval=cellular::interval(path,interval);
           next[i] = millis() + (unsupported?home::ApiRoute::probeInterval:backoff(result, failures[i], interval));
           if (i == trafficIndex && result.status == 429) {
             trafficRetryDeadlineMs_ = next[i];
@@ -2693,13 +2694,13 @@ class App {
           }
           break;
         }
-        if (!night_ && cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
+        if (!acquired && !night_ && cellular::light() && (mask & (1u << static_cast<unsigned>(SceneId::Journey))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - mapAt) >= 0) {
           acquired=true;
           const auto delay = refreshJourneyMap(endpoint, generation, mapFailures);
           mapAt = millis() + delay;
         }
-        if (!night_ && cellular::wifiOnly() && (mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
+        if (!acquired && !night_ && cellular::light() && (mask & (1u << static_cast<unsigned>(SceneId::Satellite))) && !ambientAuthBlocked_ &&
             static_cast<int32_t>(millis() - earthImageAt) >= 0) {
           std::shared_ptr<const scenedata::Earth> earth;
           takeMutex(lock_, portMAX_DELAY);
@@ -2713,7 +2714,7 @@ class App {
       if(!acquired){
         bool backgroundAcquired=infraPoll(endpoint,body,infraNext,infraFailures,infraReadySince);
         if(!backgroundAcquired)backgroundAcquired=internetHealthPoll(endpoint,body,internetHealthNext,internetHealthFailures,internetHealthReadySince);
-        if((mask&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&cellular::wifiOnly()&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
+        if((mask&((1u<<static_cast<unsigned>(SceneId::Infra))|(1u<<static_cast<unsigned>(SceneId::InfraWorld))))&&!urgentInfraDetail()&&endpoint.configured()&&trusted_&&!night_&&!ambientAuthBlocked_&&cellular::light()&&static_cast<int32_t>(millis()-infraLogoAt)>=0){
           if(!backgroundAcquired)downloadInfraLogo(endpoint);
           infraLogoAt=millis()+3000;
         }
@@ -2780,7 +2781,9 @@ class App {
                                      uint8_t* body,size_t capacity,int timeout,miruba::transport::ContentMode contentMode=miruba::transport::ContentMode::Json){
     // Reuse the shared API mutex, OTA guard and EEW priority check. The
     // response buffer is already in PSRAM, like other ambient requests.
-    auto response=fetchApiGated(config,path,method,body,capacity,timeout,contentMode);
+    const auto* cancel=contentMode==miruba::transport::ContentMode::InfraLogoPng?&galleryRequestCancel_:nullptr;
+    auto response=fetchApiGated(config,path,method,body,capacity,timeout,contentMode,nullptr,false,cancel);
+    if(response.error==miruba::FetchError::Deferred)return response;
     if(!response.status)++infraNoResponse_;
     infraHttp_=response.status;return response;
   }
@@ -2819,7 +2822,7 @@ class App {
 #ifdef PIXOVUE_FIXTURE
     (void)endpoint;(void)body;return false;
 #else
-    if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||!cellular::wifiOnly())return false;
+    if(!endpoint.configured()||!trusted_||night_||ambientAuthBlocked_||!cellular::light())return false;
     char selected[192]{},cursor[128]{};uint32_t request=0;
     takeMutex(lock_,portMAX_DELAY);
     if(infraSelectedId_[0]&&!infraDetailReady_&&(!infraDetailRetryAt_||static_cast<int32_t>(millis()-infraDetailRetryAt_)>=0)){
@@ -2828,6 +2831,7 @@ class App {
     giveMutex(lock_);if(!selected[0])return false;
     char path[384];snprintf(path,sizeof(path),"/v1/pixovue/infra/events/%s%s%s",selected,cursor[0]?"?cursor=":"",cursor);
     auto result=fetchInfraApi(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
+    if(result.error==miruba::FetchError::Deferred)return false;
     auto detail=disasterStorage<infra::Detail>();
     const bool decoded=result.status==200&&result.error==miruba::FetchError::None&&detail&&infra::decodeDetail(body,result.length,*detail)&&!strcmp(detail->event.id,selected);
     takeMutex(lock_,portMAX_DELAY);
@@ -2841,7 +2845,7 @@ class App {
   }
   bool infraPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
     const uint32_t now=millis();
-    const bool connected=trusted_&&cellular::wifiOnly();
+    const bool connected=trusted_&&cellular::light();
     if(!connected)readySince=0;
     else if(!readySince)readySince=now;
     const bool networkSettled=readySince&&now-readySince>=15000;
@@ -2854,13 +2858,14 @@ class App {
     return false;
   }
   bool internetHealthPoll(const AmbientEndpoint& endpoint,uint8_t* body,uint32_t& next,uint32_t& failures,uint32_t& readySince){
-    const uint32_t now=millis();const bool connected=trusted_&&cellular::wifiOnly();
+    const uint32_t now=millis();const bool connected=trusted_&&cellular::light();
     if(!connected)readySince=0;else if(!readySince)readySince=now;
     if(!(ambientEnabledMask_.load()&(1u<<static_cast<unsigned>(SceneId::InternetHealth)))||!endpoint.configured()||!connected||!readySince||now-readySince<15000||night_||ambientAuthBlocked_)return false;
     char selected[3]{};bool detailNeeded=false;takeMutex(lock_,portMAX_DELAY);strlcpy(selected,internetHealthCountry_,sizeof(selected));const auto* row=internetHealthPublished_?internet_health::find(*internetHealthPublished_,selected):nullptr;const auto* detail=internetHealthDetail_.get();const bool rowHasData=row&&((row->v4.supported&&row->v4.windowEnd)||(row->v6.supported&&row->v6.windowEnd));detailNeeded=rowHasData&&(!detail||strcmp(detail->code,selected));if(rowHasData&&detail&&!strcmp(detail->code,selected)){const auto matches=[](const internet_health::WorldSummaryFamily& summary,const internet_health::WorldDetailFamily& current){if(summary.supported&&summary.windowEnd==0)return true;return summary.supported==current.supported&&(!summary.supported||summary.windowEnd==current.windowEnd);};detailNeeded=!matches(row->v4,detail->v4)||!matches(row->v6,detail->v6);}giveMutex(lock_);
     const bool summaryDue=static_cast<int32_t>(now-next)>=0;const uint32_t detailRetryAt=internetHealthDetailRetryAt_.load();const bool detailRetry=detailNeeded&&!summaryDue&&(!detailRetryAt||static_cast<int32_t>(now-detailRetryAt)>=0);if(!summaryDue&&!detailRetry)return false;
     char path[96]{};if(detailRetry)snprintf(path,sizeof(path),"/v1/pixovue/internet-health/world?country=%s",selected);else strlcpy(path,"/v1/pixovue/internet-health/world",sizeof(path));
     auto result=fetchApiGated(endpoint.transportConfig(),path,HTTP_METHOD_GET,body,32768,20000);
+    if(result.error==miruba::FetchError::Deferred)return false;
     internetHealthHttp_=result.status;
     if(result.status==401||result.status==403)ambientAuthBlocked_=true;
     bool selectionChanged=false;bool ok=false;if(result.status==200&&result.error==miruba::FetchError::None){const time_t epoch=time(nullptr);if(detailRetry){auto fresh=disasterStorage<internet_health::WorldDetail>();ok=fresh&&epoch>0&&internet_health::decodeWorldDetail(body,result.length,static_cast<int64_t>(epoch),*fresh)&&!strcmp(fresh->code,selected);if(ok){takeMutex(lock_,portMAX_DELAY);if(!strcmp(internetHealthCountry_,selected)){internetHealthDetail_=fresh;++internetHealthRevision_;}else selectionChanged=true;internetHealthDetailRetryAt_=0;internetHealthDetailFailures_=0;giveMutex(lock_);}}else{auto fresh=disasterStorage<internet_health::WorldSnapshot>();ok=fresh&&epoch>0&&internet_health::decodeWorldSummary(body,result.length,*fresh)&&fresh->fetchedAt<=epoch;if(ok){takeMutex(lock_,portMAX_DELAY);internetHealthPublished_=fresh;++internetHealthRevision_;giveMutex(lock_);}}}
@@ -2959,6 +2964,10 @@ class App {
         takeMutex(lock_,portMAX_DELAY);request=historyRequest_;endpoint=ambientEndpoint_;generation=ambientGeneration_;giveMutex(lock_);
         if(endpoint.configured()){
           auto regionResult=fetchApiGated(endpoint.transportConfig(),"/v1/pixovue/disaster-area",HTTP_METHOD_GET,body,32768,15000);
+          if(regionResult.error==miruba::FetchError::Deferred){
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+          }
           ambient::Region region{};bool regionOk=regionResult.status==200&&regionResult.error==miruba::FetchError::None&&ambient::decodeRegion(body,regionResult.length,time(nullptr),region);
           if(regionOk){takeMutex(lock_,portMAX_DELAY);if(generation==ambientGeneration_){
             if(strcmp(disaster_.region.revision,region.revision)){seismic_.reset();seismicGap_=true;requestSeismicRecovery();if(liveTsunami_)mergeTsunami(nullptr,0,region,false,time(nullptr));}
@@ -2969,6 +2978,10 @@ class App {
           else if(request.tsunami){path+="?kind=tsunami&days=30&region=all";if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
           else{path+="?kind=earthquake&days="+std::to_string(request.days)+"&region="+(request.local?"local":"all")+"&minIntensity="+minimum[std::clamp(request.minimum,1,9)];if(request.cursor[0])path+="&cursor="+std::string(request.cursor);}
           auto result=fetchApiGated(endpoint.transportConfig(),path.c_str(),HTTP_METHOD_GET,body,32768,30000);
+          if(result.error==miruba::FetchError::Deferred){
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+          }
           bool ok=false;
           if(result.status==200&&result.error==miruba::FetchError::None){
             if(request.detail){

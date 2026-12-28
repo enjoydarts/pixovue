@@ -108,7 +108,6 @@ class UsagePolicy {
 };
 
 RequestClass classifyRequest(std::string_view path);
-uint32_t requestIntervalMs(RequestClass request, uint32_t existingInterval);
 bool lteAllowsOrigin(std::string_view origin);
 bool lteAllowsIpv4(uint32_t address);
 
@@ -122,6 +121,10 @@ class LinkPolicy {
   static constexpr uint32_t usbTimeoutMs = 20000;
   static constexpr uint32_t registrationTimeoutMs = 90000;
   static constexpr uint32_t pppTimeoutMs = 30000;
+  static constexpr uint32_t lteDiagnosticTimeoutMs = 30000;
+  // Allow several fully bound verification probes before cycling a healthy
+  // PPP session when a public TCP endpoint is temporarily slow to answer.
+  static constexpr uint32_t lteVerificationTimeoutMs = 90000;
 
   LinkActions update(uint32_t now, const LinkInputs& input);
   const LinkSnapshot& snapshot() const { return snapshot_; }
@@ -157,11 +160,13 @@ class LinkPolicy {
   uint32_t lteStageAt_ = 0;
   uint32_t lteSelectedAt_ = 0;
   uint32_t lteProbeAt_ = 0;
+  uint32_t lteDiagnosingAt_ = 0;
   uint32_t configurationGeneration_ = 0;
   uint8_t wifiProofCount_ = 0;
   uint8_t wifiFailedProbes_ = 0;
   uint8_t wifiReconnectFailures_ = 0;
   uint8_t lteFailures_ = 0;
+  uint8_t lteProbeFailures_ = 0;
   LteStage lteStage_ = LteStage::Idle;
   LinkMode lastMode_ = LinkMode::WifiOnly;
   Reason lteFailure_ = Reason::None;
@@ -177,6 +182,7 @@ class LinkPolicy {
   bool lteRequested_ = false;
   bool lteBlocked_ = false;
   bool lteRetryScheduled_ = false;
+  bool lteDiagnosing_ = false;
   bool forcedPause_ = false;
   bool otaActive_ = false;
   bool wasManualLte_ = false;
@@ -309,9 +315,15 @@ inline bool reportsLinkFailure(RequestClass request) {
   return request != RequestClass::Gallery;
 }
 
-// A Wi-Fi cache fill must never turn into a paid prefetch during handover.
+// Gallery requests, including cache prefetch, follow the configured link and
+// usage policy exactly like other display data.
 inline bool galleryRequestAllowed(const LinkSnapshot& link, bool foreground, bool prefetch) {
-  return link.canFetch(RequestClass::Gallery) && (link.route == Route::Wifi || (foreground && !prefetch));
+  // Gallery uses the same configured LTE policy and usage accounting as the
+  // other display providers. Prefetch remains subject to canFetch(), including
+  // the user's pause and monthly cap.
+  (void)foreground;
+  (void)prefetch;
+  return link.canFetch(RequestClass::Gallery);
 }
 
 // Independent of the selected artwork. Skipping a bad asset or changing the
@@ -333,15 +345,25 @@ inline RequestClass classifyRequest(std::string_view urlPath) {
       std::any_of(urlPath.begin(), urlPath.end(), [](unsigned char ch) { return ch <= 32 || ch >= 127 || ch == '\\'; }))
     return RequestClass::WifiOnly;
   const std::string_view path = urlPath.substr(0, urlPath.find('?'));
+  const auto safeHexAsset = [](std::string_view candidate, std::string_view suffix) {
+    return candidate.size() == 64 + suffix.size() && candidate.substr(64) == suffix &&
+        candidate.substr(0, 64).find_first_not_of("0123456789abcdef") == std::string_view::npos;
+  };
   constexpr std::string_view assets = "/v1/pixovue/gallery/assets/";
   if (urlPath == path && path.size() == assets.size() + 64 + 4 &&
       path.substr(0, assets.size()) == assets && path.substr(assets.size() + 64) == ".jpg" &&
       path.substr(assets.size(), 64).find_first_not_of("0123456789abcdef") == std::string_view::npos)
     return RequestClass::Gallery;
+  constexpr std::string_view earthAssets = "/v1/pixovue/earth/assets/";
+  constexpr std::string_view infraLogos = "/v1/pixovue/infra/logos/";
+  if (path.substr(0, earthAssets.size()) == earthAssets && safeHexAsset(path.substr(earthAssets.size()), ".png"))
+    return RequestClass::LightJson;
+  if (path.substr(0, infraLogos.size()) == infraLogos && safeHexAsset(path.substr(infraLogos.size()), ".png"))
+    return RequestClass::LightJson;
+  if (detail::pathSuffix(path, ".png") || detail::pathSuffix(path, ".jpg") ||
+      detail::pathSuffix(path, ".jpeg") || detail::pathSuffix(path, ".bin")) return RequestClass::WifiOnly;
   if (path.find('%') != std::string_view::npos || path.find("..") != std::string_view::npos ||
-      path.find("//") != std::string_view::npos || detail::pathSuffix(path, ".png") ||
-      detail::pathSuffix(path, ".jpg") || detail::pathSuffix(path, ".jpeg") ||
-      detail::pathSuffix(path, ".bin")) return RequestClass::WifiOnly;
+      path.find("//") != std::string_view::npos) return RequestClass::WifiOnly;
 
   if (path == "/healthz") return RequestClass::TimeAndConnectivity;
   if (path == "/v1/board" || detail::pathPrefix(path, "/v1/favorites/")) return RequestClass::Market;
@@ -352,6 +374,28 @@ inline RequestClass classifyRequest(std::string_view urlPath) {
   if (path.substr(0, v1.size()) != v1 && path.substr(0, v2.size()) != v2) return RequestClass::WifiOnly;
   const auto name = path.substr(v1.size());
   if (name == "scenes/gallery") return RequestClass::Gallery;
+  const auto safeEventId = [](std::string_view id) {
+    return !id.empty() && id.size() <= 190 &&
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:-") == std::string_view::npos;
+  };
+  constexpr std::string_view journeyMap = "journey/map/";
+  const auto safeJourneyId = [](std::string_view id) {
+    return id.size() == 36 && id.find_first_not_of("0123456789abcdef-") == std::string_view::npos;
+  };
+  if (name.substr(0, journeyMap.size()) == journeyMap && safeJourneyId(name.substr(journeyMap.size())))
+    return RequestClass::LightJson;
+  if (name == "internet-health/world" || name == "seismic-history") return RequestClass::LightJson;
+  constexpr std::string_view historyDetail = "seismic-history/";
+  const auto safeHistoryId = [](std::string_view id) {
+    return !id.empty() && id.size() <= 40 &&
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string_view::npos;
+  };
+  if (name.substr(0, historyDetail.size()) == historyDetail && safeHistoryId(name.substr(historyDetail.size())))
+    return RequestClass::LightJson;
+  constexpr std::string_view infraEvent = "infra/events/";
+  if (name.substr(0, infraEvent.size()) == infraEvent && safeEventId(name.substr(infraEvent.size())))
+    return RequestClass::LightJson;
+  if (name == "infra/regions" || name == "infra/world") return RequestClass::LightJson;
   if (name == "dmdata/socket" || name == "disaster-area" || name == "weather-alerts" || name == "typhoons" ||
       name == "seismic-snapshot" || name == "space-weather/alerts") return RequestClass::Disaster;
   if (name == "traffic/nearby") return RequestClass::Traffic;
@@ -379,24 +423,6 @@ inline bool lteAllowsIpv4(uint32_t address) {
       (a == 192 && ((b == 0 && (c == 0 || c == 2)) || b == 168 || (b == 88 && c == 99))) ||
       (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
       (a == 203 && b == 0 && c == 113));
-}
-
-inline uint32_t requestIntervalMs(RequestClass request, uint32_t existingInterval) {
-  uint32_t minimum = 0;
-  switch (request) {
-    case RequestClass::Weather: case RequestClass::Indoor: case RequestClass::Market:
-    case RequestClass::Traffic: case RequestClass::LightJson:
-      minimum = 300000;
-      break;
-    case RequestClass::News:
-      minimum = 900000;
-      break;
-    case RequestClass::Astronomy: case RequestClass::Cost:
-      minimum = 3600000;
-      break;
-    default: break;
-  }
-  return std::max(existingInterval, minimum);
 }
 
 inline bool lteAllowsOrigin(std::string_view origin) {
@@ -502,6 +528,9 @@ inline void LinkPolicy::stopLte(LinkActions& actions) {
   lteStage_ = LteStage::Idle;
   snapshot_.lteHasIp = false;
   snapshot_.lteVerified = false;
+  lteDiagnosing_ = false;
+  lteDiagnosingAt_ = 0;
+  lteProbeFailures_ = 0;
   if (pending_.route == Route::Lte) pending_ = {};
 }
 
@@ -543,11 +572,21 @@ inline void LinkPolicy::observeLte(uint32_t now, const LinkInputs& input, LinkAc
   if (lteStage_ == LteStage::Registration && elapsed >= registrationTimeoutMs)
     failLte(now, Reason::RegistrationTimeout, actions);
   if (lteStage_ == LteStage::Ppp && elapsed >= pppTimeoutMs) failLte(now, Reason::PppTimeout, actions);
-  if (lteStage_ == LteStage::IpReady && !snapshot_.lteVerified && elapsed >= pppTimeoutMs)
+  if (lteStage_ == LteStage::IpReady && !snapshot_.lteVerified && elapsed >= lteVerificationTimeoutMs)
     failLte(now, lteFailure_ == Reason::None ? Reason::TcpFailure : lteFailure_, actions);
 }
 
 inline void LinkPolicy::scheduleProbe(uint32_t now, bool wifiAllowed, const LinkInputs& input, LinkActions& actions) {
+  if (lteDiagnosing_ && now - lteDiagnosingAt_ >= lteDiagnosticTimeoutMs) {
+    // A diagnostic that cannot bind or finish must not leave an old proof
+    // valid forever. Keep PPP up and resume the normal verification cadence.
+    snapshot_.lteVerified = false;
+    snapshot_.state = LinkState::Probing;
+    lteStageAt_ = now;
+    lteDiagnosing_ = false;
+    lteDiagnosingAt_ = 0;
+    lteProbeFailures_ = 0;
+  }
   if (pending_ && now - probeIssuedAt_ >= diagnosticIntervalMs) {
     if (pending_.route == Route::Wifi && pending_.kind != ProbeKind::Recover) {
       wifiUnconfirmed_ = true;
@@ -557,9 +596,11 @@ inline void LinkPolicy::scheduleProbe(uint32_t now, bool wifiAllowed, const Link
     pending_ = {};
   }
   if (pending_ || !input.probeEnabled) return;
-  if ((snapshot_.route == Route::Lte || input.manualLte) && snapshot_.lteHasIp && !snapshot_.lteVerified &&
+  if ((snapshot_.route == Route::Lte || input.manualLte) && snapshot_.lteHasIp &&
+      (!snapshot_.lteVerified || lteDiagnosing_) &&
       detail::deadlineReached(now, lteProbeAt_)) {
-    actions.probe = {Route::Lte, lteSession_, ++probeId_, ProbeKind::Verify};
+    actions.probe = {Route::Lte, lteSession_, ++probeId_,
+                     lteDiagnosing_ ? ProbeKind::Diagnose : ProbeKind::Verify};
     lteProbeAt_ = now + diagnosticIntervalMs;
   } else if (wifiAllowed && input.mode != LinkMode::WifiOnly && snapshot_.wifiHasIp && !input.manualWifi &&
              detail::deadlineReached(now, wifiProbeAt_)) {
@@ -706,9 +747,24 @@ inline bool LinkPolicy::reportProbe(uint32_t now, ProbeTicket ticket, ProbeResul
       snapshot_.lteVerified = true;
       snapshot_.lastSuccess = now;
       lteFailures_ = 0;
+      lteProbeFailures_ = 0;
+      lteDiagnosing_ = false;
+      lteDiagnosingAt_ = 0;
       lteFailure_ = reason;
     } else {
       lteFailure_ = reason;
+      if (lteDiagnosing_ && snapshot_.lteVerified) {
+        if (++lteProbeFailures_ >= 2) {
+          snapshot_.lteVerified = false;
+          snapshot_.state = LinkState::Probing;
+          lteStageAt_ = now;
+          lteDiagnosing_ = false;
+          lteDiagnosingAt_ = 0;
+          lteProbeFailures_ = 0;
+        } else {
+          lteProbeAt_ = now + diagnosticIntervalMs;
+        }
+      }
     }
     return true;
   }
@@ -762,10 +818,12 @@ inline bool LinkPolicy::reportRequestFailure(uint32_t now, Route route, uint32_t
       if (!wifiUnconfirmed_) wifiProbeAt_ = now;
     }
   } else if (snapshot_.lteVerified) {
-    snapshot_.lteVerified = false;
     lteFailure_ = reason;
-    lteStageAt_ = now;
-    lteProbeAt_ = now;
+    if (!lteDiagnosing_) {
+      lteDiagnosing_ = true;
+      lteDiagnosingAt_ = now;
+      lteProbeAt_ = now;
+    }
   }
   return true;
 }
@@ -784,6 +842,10 @@ inline bool LinkPolicy::reportRequestSuccess(uint32_t now, Route route, uint32_t
     snapshot_.lteVerified = true;
     lteFailure_ = Reason::None;
     lteFailures_ = 0;
+    lteProbeFailures_ = 0;
+    lteDiagnosing_ = false;
+    lteDiagnosingAt_ = 0;
+    if (pending_.route == Route::Lte && pending_.kind == ProbeKind::Diagnose) pending_ = {};
   }
   return true;
 }
@@ -798,6 +860,9 @@ inline bool LinkPolicy::invalidateRoute(uint32_t now, Route route, uint32_t sess
     lteFailure_ = reason;
     snapshot_.lteHasIp = false;
     snapshot_.lteVerified = false;
+    lteDiagnosing_ = false;
+    lteDiagnosingAt_ = 0;
+    lteProbeFailures_ = 0;
   } else return false;
   if (pending_.route == route) pending_ = {};
   if (snapshot_.route == route) changeRoute(now, Route::None, LinkState::Offline);

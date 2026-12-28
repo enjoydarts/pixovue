@@ -86,11 +86,11 @@ int main(){
   };
   reset();
   App hidden;
-  cellular::probe::replies=[](bool&,uint32_t)->cellular::dns::Result { assert(false); return {}; };
+  cellular::probe::replies=[](bool& bound,uint32_t)->cellular::dns::Result { bound=true; return {S::Address,0x08080808}; };
   hidden.galleryForeground_=false;
-  assert(queue(hidden,gallery)==E::Deferred && !backend.called && cellular::probe::attempts.empty());
+  assert(queue(hidden,gallery)==E::None && backend.called && cellular::probe::attempts.size()==1);
   hidden.galleryForeground_=true;
-  assert(queue(hidden,gallery,true)==E::Deferred && !backend.called && cellular::probe::attempts.empty());
+  assert(queue(hidden,gallery,true)==E::None && backend.calls==2);
 
   reset();
   App leaveDuringDns;
@@ -99,14 +99,14 @@ int main(){
     leaveDuringDns.galleryForeground_=false;
     return cellular::dns::Result{S::Address,0x08080808};
   };
-  assert(queue(leaveDuringDns,gallery)==E::Deferred && !backend.called);
+  assert(queue(leaveDuringDns,gallery)==E::None && backend.called);
   assert((cellular::probe::attempts==std::vector<uint32_t>{101}));
 
   reset();
   App leaveBeforeHttp;
   cellular::probe::replies=[](bool& bound,uint32_t) { bound=true; return cellular::dns::Result{S::Address,0x08080808}; };
   onLease=[&] {leaveBeforeHttp.galleryForeground_=false;};
-  assert(queue(leaveBeforeHttp,gallery)==E::Deferred && !backend.called && !locked);
+  assert(queue(leaveBeforeHttp,gallery)==E::None && backend.called && !locked);
   assert((cellular::probe::attempts==std::vector<uint32_t>{101}));
 
   reset();

@@ -76,7 +76,4 @@ inline bool valid(uint32_t){return true;}
 inline bool wifiOnly(){return can(RequestClass::WifiOnly);}
 inline bool light(){return can(RequestClass::LightJson);}
 inline bool disaster(){return can(RequestClass::Disaster);}
-inline uint32_t interval(const char* path,uint32_t previous) {
-  return isLte()?requestIntervalMs(classifyRequest(path),previous):previous;
-}
 } // namespace pixovue::cellular

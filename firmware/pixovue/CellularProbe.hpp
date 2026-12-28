@@ -167,14 +167,25 @@ inline Attempt attempt(const ProbeJob& job, const ProbeTarget& target, int64_t d
   config.addr_family = ESP_TLS_AF_INET;
   config.common_name = target.host;
   config.crt_bundle_attach = esp_crt_bundle_attach;
-  config.timeout_ms = static_cast<int>(std::min<int64_t>(2100, remainingMs));
+  const bool lteProbe = job.ticket.route == Route::Lte;
+  const int connectTimeoutMs = lteProbe ? 2600 : 2100;
+  const int maxConnectAttempts = lteProbe ? 2 : 1;
+  config.timeout_ms = static_cast<int>(std::min<int64_t>(connectTimeoutMs, remainingMs));
   config.non_block = true;
   // A numeric destination avoids a second DNS lookup. common_name supplies
   // the original hostname for TLS verification and SNI. Send no HTTP data.
-  const int status = esp_tls_conn_new_sync(numeric, std::strlen(numeric), target.port, &config, tls);
-  if (status == 1) {
-    result.result = ProbeResult::Success;
-  } else {
+  // One transient SYN/TCP timeout is common on a newly established PPP link.
+  // Retry the same resolved public address once while preserving the original
+  // hostname for SNI and certificate validation. Never treat DNS alone as proof.
+  for (int attempt = 0; attempt < maxConnectAttempts; ++attempt) {
+    const int64_t leftMs = (deadline - esp_timer_get_time()) / 1000;
+    if (leftMs <= 0) break;
+    config.timeout_ms = static_cast<int>(std::min<int64_t>(connectTimeoutMs, leftMs));
+    const int status = esp_tls_conn_new_sync(numeric, std::strlen(numeric), target.port, &config, tls);
+    if (status == 1) {
+      result.result = ProbeResult::Success;
+      break;
+    }
     esp_tls_error_handle_t error = nullptr;
     esp_err_t code = ESP_OK;
     int certificateFlags = 0;
@@ -187,6 +198,13 @@ inline Attempt attempt(const ProbeJob& job, const ProbeTarget& target, int64_t d
     } else {
       result.result = ProbeResult::TlsError;
     }
+    if (!result.bound || result.result != ProbeResult::TcpFailure || attempt != 0 ||
+        deadline - esp_timer_get_time() < 350000) break;
+    // esp_tls_conn_new_sync may leave a partially initialized socket behind.
+    // Reset it before the one retry on this same validated address.
+    esp_tls_conn_destroy(tls);
+    tls = esp_tls_init();
+    if (!tls) { result.bound = false; break; }
   }
   esp_tls_conn_destroy(tls);
   return result;
@@ -199,10 +217,26 @@ inline ProbeAnswer runProbe(const ProbeJob& job) {
   answer.ticket = job.ticket;
   if (!job.ticket || !job.dns || !job.iface.ifr_name[0] ||
       strnlen(job.iface.ifr_name, sizeof job.iface.ifr_name) == sizeof job.iface.ifr_name) return answer;
-  const int64_t deadline = esp_timer_get_time() + 7700000;
+  // Preserve the existing Wi-Fi diagnostic budget. LTE receives enough time
+  // for one TCP retry and a fully bound alternate service host while staying
+  // below the policy's 10s stale-probe window.
+  const int64_t deadline = esp_timer_get_time() +
+      (job.ticket.route == Route::Lte ? 9200000 : 7700000);
   const auto primary = probe::attempt(job, job.targets[0], deadline);
   answer.result = primary.result;
   answer.bound = primary.bound;
+  if (job.ticket.route == Route::Lte && primary.bound &&
+      probe::networkFailure(primary.result) && job.targets[1].host[0] &&
+      std::strncmp(job.targets[0].host, job.targets[1].host, sizeof job.targets[0].host) != 0 &&
+      deadline - esp_timer_get_time() > 1700000) {
+    // LTE can use the separately configured API host when the ambient host is
+    // transiently unreachable. Each host is DNS-resolved on the bound PPP
+    // interface and must complete a verified TLS handshake to count as proof.
+    const auto secondary = probe::attempt(job, job.targets[1], deadline);
+    if (secondary.bound && secondary.result == ProbeResult::Success)
+      answer.result = ProbeResult::Success;
+    return answer;
+  }
   if (!primary.bound || !probe::networkFailure(primary.result) ||
       job.ticket.route != Route::Wifi || job.ticket.kind == ProbeKind::Recover ||
       !job.targets[1].host[0] || std::strncmp(job.targets[0].host, job.targets[1].host, sizeof job.targets[0].host) == 0)
