@@ -207,7 +207,7 @@ int main() {
     assert(liveCanvas.hasText("SoftBank") && liveCanvas.hasText("受信停止"));
     assert(liveCanvas.circles == 1);
     const auto box = statusOverlayRect(liveCanvas.width, liveCanvas.height, live.home);
-    const int cellX = box.x + 97;
+    const int cellX = box.x + 94;
     const auto bar = std::find_if(liveCanvas.rects.begin(), liveCanvas.rects.end(), [cellX](const auto& r) {
       return std::get<0>(r) == cellX;
     });
@@ -227,13 +227,13 @@ int main() {
       assert(left >= box.x && left + advance <= box.x + box.w);
       assert(text.y - text.px >= box.y && text.y <= box.y + box.h);
       if (text.value == "SoftBank") {
-        assert(text.right && text.x == liveCanvas.width - 24);
-        assert(text.y == box.y + 34 && text.y - text.px > box.y + 20);
+        assert(!text.right && left >= cellX + 21 && left + advance <= box.x + 210);
+        assert(text.y == box.y + 26);
       }
       if (text.value == "100%") {
-        const int batteryRight = box.x + 223;
+        const int batteryRight = box.x + 242;
         assert(left > batteryRight);
-        assert(text.right && text.x == liveCanvas.width - 24 && text.px == 17);
+        assert(text.right && text.x == liveCanvas.width - 8 && text.px == 17);
       }
     }
 
@@ -281,7 +281,7 @@ int main() {
     wifiOnly.detail = layout == 2;
     Mock wifiCanvas;
     drawStatusOverlay(wifiCanvas, wifiOnly, wifiCanvas.width, wifiCanvas.height);
-    const int batteryX = box.x + 198;
+    const int batteryX = box.x + 218;
     assert(std::any_of(wifiCanvas.rects.begin(), wifiCanvas.rects.end(), [batteryX](const auto& r) {
       return std::get<0>(r) == batteryX && std::get<2>(r) == 21;
     }));
@@ -331,9 +331,9 @@ int main() {
       assert(left>=box.x && left+advance<=box.x+box.w);
       assert(text.y>=box.y && text.y<=box.y+box.h);
       if(text.value=="12:34")assert(text.px==18);
-      if(text.value=="100%")assert(text.right&&text.x==776&&text.px==17);
-      if(text.value=="SoftBank")assert(text.px==13 && text.right && text.y==box.y+34);
-      if(text.value=="LTE 警告")assert(text.px==13);
+      if(text.value=="100%")assert(text.right&&text.x==792&&text.px==17);
+      if(text.value=="SoftBank")assert(!text.right && text.y==box.y+26);
+      if(text.value=="LTE 警告")assert(text.px==11);
     }
     for(const auto& circle:portraitCanvas.circleGeometry){
       assert(circle.center.x-circle.radius>=box.x && circle.center.x+circle.radius<=box.x+box.w);
@@ -372,37 +372,33 @@ int main() {
     carrierCanvas.height = dims.second;
     drawStatusOverlay(carrierCanvas, longCarrier, dims.first, dims.second);
     const auto carrierBox = statusOverlayRect(dims.first, dims.second);
-    assert(std::count(carrierCanvas.texts.begin(), carrierCanvas.texts.end(), longCarrier.cellularCarrier) == 1);
+    assert(std::count_if(carrierCanvas.texts.begin(), carrierCanvas.texts.end(), [](const auto& value) {
+      return value.rfind("W", 0) == 0 && value.find("…") != std::string::npos;
+    }) == 1);
     assert(carrierCanvas.hasText("12:34") && carrierCanvas.hasText("100%"));
     assert(carrierCanvas.hasText("LTE 警告") && carrierCanvas.circles == 1);
-    assert(carrierCanvas.circleGeometry.front().center.y == carrierBox.y + 18);
-    const int cellX = carrierBox.x + 97;
+    assert(carrierCanvas.circleGeometry.front().center.y == carrierBox.y + 26);
+    const int cellX = carrierBox.x + 94;
     const auto signal = std::find_if(carrierCanvas.rects.begin(), carrierCanvas.rects.end(), [cellX](const auto& r) {
       return std::get<0>(r) == cellX;
     });
-    assert(signal != carrierCanvas.rects.end() && std::get<1>(*signal) == carrierBox.y + 13);
-    const int batteryX = carrierBox.x + 198;
+    assert(signal != carrierCanvas.rects.end() && std::get<1>(*signal) == carrierBox.y + 25);
+    const int batteryX = carrierBox.x + 218;
     const auto battery = std::find_if(carrierCanvas.rects.begin(), carrierCanvas.rects.end(), [batteryX](const auto& r) {
       return std::get<0>(r) == batteryX;
     });
-    assert(battery != carrierCanvas.rects.end() && std::get<1>(*battery) == carrierBox.y + 1);
-    bool wideCarrierRow = false;
+    assert(battery != carrierCanvas.rects.end() && std::get<1>(*battery) == carrierBox.y + 11);
+    int statusRight = 0;
     for (const auto& text : carrierCanvas.textPositions) {
       const int advance = aa::SmoothFont::measureScaled(text.value, text.px, aa::SmoothFont::kUiSize).advance;
       const int left = text.x - (text.right ? advance : text.center ? advance / 2 : 0);
       assert(left >= carrierBox.x && left + advance <= carrierBox.x + carrierBox.w);
-      assert(text.y >= carrierBox.y && text.y <= carrierBox.y + carrierBox.h);
-      if (text.value == longCarrier.cellularCarrier) {
-        assert(text.right && text.x == dims.first - 24);
-        assert(text.y == carrierBox.y + 34);
-        assert(text.px >= 9 && text.px <= 13);
-        assert(text.y - text.px > carrierBox.y + 20);
-        wideCarrierRow = true;
+      assert(text.y == carrierBox.y + 26);
+      if (text.value == "LTE 警告") statusRight = left + advance;
+      if (text.value.rfind("W", 0) == 0) {
+        assert(statusRight && left > statusRight && left + advance <= carrierBox.x + 210);
       }
-      if (text.value == "12:34" || text.value == "100%" || text.value == "LTE 警告")
-        assert(text.y == carrierBox.y + 18);
     }
-    assert(wideCarrierRow);
     auto shortCarrier = longCarrier;
     shortCarrier.cellularCarrier = "docomo";
     Mock shortCanvas;
@@ -410,6 +406,9 @@ int main() {
     shortCanvas.height = dims.second;
     drawStatusOverlay(shortCanvas, shortCarrier, dims.first, dims.second);
     assert(shortCanvas.hasText("docomo"));
+    const auto label = std::find_if(shortCanvas.textPositions.begin(), shortCanvas.textPositions.end(),
+                                    [](const auto& text) { return text.value == "docomo"; });
+    assert(label != shortCanvas.textPositions.end() && label->y == carrierBox.y + 26);
     assert(shortCanvas.circleGeometry.front().center.x == carrierCanvas.circleGeometry.front().center.x);
     assert(shortCanvas.circleGeometry.front().center.y == carrierCanvas.circleGeometry.front().center.y);
     assert(shortCanvas.textPositions.front().x == carrierCanvas.textPositions.front().x);

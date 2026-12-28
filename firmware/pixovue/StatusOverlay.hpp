@@ -98,30 +98,37 @@ inline void drawWifiFan(Canvas& c, bool connected, int bars, int x, int y, Color
   if (!connected) c.line({cx - 11, cy - 17}, {cx + 10, cy + 2}, foreground, 2);
 }
 
-inline void drawCellularStatusRow(Canvas& c, const StatusOverlayState& state, int x, int top,
-                                  Color foreground, Color muted, Color caution) {
+inline void drawCellularStatusRow(Canvas& c, const StatusOverlayState& state, int x, int right,
+                                  int top, Color foreground, Color muted, Color caution) {
   const auto* alert = cellularAlert(state);
-  if (!state.cellularSignalVisible) {
-    if (alert || state.lte) {
-      const auto text = uitext::fitText(alert ? alert : "LTE", 70, 14, 12, 0);
-      c.text(x, top + 18, text.size, text.value, alert ? caution : foreground);
+  const int baseline = top + 26;
+  int labelX = x;
+  std::string_view carrier;
+  if (state.cellularSignalVisible) {
+    if (state.cellularSignalBars < 0) {
+      c.rect(x + 2, top + 15, 12, 2, muted);
+    } else {
+      const int bottom = top + 29;
+      for (int i = 0; i < 4; ++i) {
+        const int h = 4 + i * 3;
+        c.rect(x + i * 5, bottom - h, 3, h, i < state.cellularSignalBars ? foreground : muted);
+      }
     }
-    return;
+    labelX += 21;
+    if (state.cellularCarrier != "LTE") carrier = state.cellularCarrier;
   }
 
-  if (state.cellularSignalBars < 0) {
-    c.rect(x + 2, top + 3, 12, 2, muted);
-  } else {
-    const int bottom = top + 17;
-    for (int i = 0; i < 4; ++i) {
-      const int h = 4 + i * 3;
-      c.rect(x + i * 5, bottom - h, 3, h, i < state.cellularSignalBars ? foreground : muted);
-    }
+  if (alert || state.lte || (state.cellularSignalVisible && carrier.empty())) {
+    const int statusSize = alert && !carrier.empty() ? 11 : 13;
+    const auto status = uitext::fitText(alert ? alert : "LTE", right - labelX, statusSize, 11, 0);
+    c.text(labelX, baseline, status.size, status.value, alert ? caution : foreground);
+    const auto advance = aa::SmoothFont::measureScaled(status.value, status.size, aa::SmoothFont::kUiSize);
+    labelX += (advance.complete ? advance.advance :
+               uitext::conservativeTextAdvance(status.value, status.size)) + 5;
   }
-
-  if (alert || state.lte || state.cellularCarrier.empty() || state.cellularCarrier == "LTE") {
-    const auto status = uitext::fitText(alert ? alert : "LTE", 70, 13, 11, 0);
-    c.text(x + 21, top + 18, status.size, status.value, alert ? caution : muted);
+  if (!carrier.empty() && labelX < right) {
+    const auto name = uitext::fitText(carrier, right - labelX, 14, 11, 0);
+    c.text(labelX, baseline, name.size, name.value, foreground);
   }
 }
 
@@ -134,8 +141,7 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   const Color muted = state.dim ? rgb(0x67747b) : rgb(0x8fa3b2);
   const Color caution = state.dim ? rgb(0xb39c6b) : rgb(0xf0cb91);
   const bool showCellular = state.cellularSignalVisible || state.lte || state.cappedOffline;
-  const int rowOffset = showCellular ? -8 : 0;
-  const int baseline = box.y + 26 + rowOffset;
+  const int baseline = box.y + 26;
   const int timeX = box.x + (showCellular ? 5 : 102);
   const int wifiBaseX = box.x + (showCellular ? 62 : 159);
 
@@ -146,12 +152,12 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   }
 
   drawWifiFan(c, state.wifiConnected, std::clamp(state.wifiBars, 0, 4), wifiBaseX,
-              box.y + rowOffset, foreground, muted);
+              box.y, foreground, muted);
   if (showCellular)
-    drawCellularStatusRow(c, state, box.x + 97, box.y, foreground, muted, caution);
+    drawCellularStatusRow(c, state, box.x + 94, box.x + 210, box.y, foreground, muted, caution);
 
-  const int batteryX = box.x + 198;
-  const int batteryY = box.y + (showCellular ? 1 : 11);
+  const int batteryX = box.x + 218;
+  const int batteryY = box.y + 11;
   constexpr int batteryWidth = 23, batteryHeight = 16;
   c.rect(batteryX, batteryY, batteryWidth - 2, 2, muted);
   c.rect(batteryX, batteryY + batteryHeight - 2, batteryWidth - 2, 2, muted);
@@ -169,13 +175,7 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
 
   const std::string percentage = state.batteryPercent < 0 ? "--%" :
       std::to_string(std::clamp(state.batteryPercent, 0, 100)) + "%";
-  c.text(width - 24, baseline, 17, percentage, foreground, true);
-  // Keep the carrier in a fixed row below the icons, even when its name or
-  // the modem's signal state changes between draws.
-  if (state.cellularSignalVisible && !state.cellularCarrier.empty() && state.cellularCarrier != "LTE") {
-    const auto name = uitext::fitText(state.cellularCarrier, box.w - 29, 13, 9, 0);
-    c.text(width - 24, box.y + 34, name.size, name.value, foreground, true);
-  }
+  c.text(width - 8, baseline, 17, percentage, foreground, true);
 }
 
 }  // namespace pixovue
