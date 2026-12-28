@@ -5,6 +5,7 @@ import { cachedJourneyMap, type JourneyMapReference } from "../map-cache.ts";
 import { planJourneyMap, planJourneyMapAtLocation, fetchJourneyMapPng, JourneyMapError } from "./journey-map.ts";
 import { resolveCoarseLocality } from "./locality.ts";
 import { isoSeconds, makeEnvelope, requestJson, SourceError, type Envelope } from "../types.ts";
+import { sampleJourneyPath } from "./journey-path.ts";
 
 export type JourneyPoint = { x: number; y: number } | null;
 export type JourneyPayload = {
@@ -47,8 +48,9 @@ type RecordPoint = {
 
 const DAY_MS = 86_400_000;
 const MAX_RECORDS = 1000;
-const MAX_HISTORY_PAGES = 3;
-const MAX_HISTORY_RECORDS = MAX_RECORDS * MAX_HISTORY_PAGES;
+// Accept a full day's high-rate history while keeping worst-case retained data
+// bounded even if a provider keeps returning small pages with fresh cursors.
+const MAX_HISTORY_RECORDS = 100_000;
 const HISTORY_DEADLINE_MS = 12000;
 const MAX_BODY_BYTES = 65_536;
 const MAX_HISTORY_BYTES = 1_100_000;
@@ -84,14 +86,14 @@ function object(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function toolData(response: unknown): unknown {
+function toolData(response: unknown, maxTextBytes = MAX_BODY_BYTES): unknown {
   const envelope = object(response);
   const result = object(envelope?.result) as MCPResult | null;
   if (result?.structuredContent !== undefined) return result.structuredContent;
   // Some Streamable HTTP implementations omit structuredContent. Accept only
   // the standard text block containing JSON; never include it in error output.
   const text = result?.content?.find((item) => item.type === "text")?.text;
-  if (typeof text === "string" && text.length <= MAX_BODY_BYTES) {
+  if (typeof text === "string" && text.length <= maxTextBytes) {
     try { return JSON.parse(text); } catch { return null; }
   }
   return null;
@@ -105,6 +107,7 @@ async function callTool(
   fetcher: typeof fetch,
   timeoutMs = MAX_TIMEOUT_MS,
 ): Promise<unknown> {
+  const maxBytes = name === "get_location_history" ? MAX_HISTORY_BYTES : MAX_BODY_BYTES;
   const response = await requestJson(
     url,
     {
@@ -117,13 +120,13 @@ async function callTool(
       body: JSON.stringify({ jsonrpc: "2.0", id: `pixovue-${name}`, method: "tools/call", params: { name, arguments: args } }),
     },
     fetcher,
-    name === "get_location_history" ? MAX_HISTORY_BYTES : MAX_BODY_BYTES,
+    maxBytes,
     timeoutMs,
   );
   const envelope = object(response);
   const result = object(envelope?.result);
   if (!envelope || envelope.error || !result || result.isError === true) return null;
-  return toolData(response);
+  return toolData(response, maxBytes);
 }
 
 /** Restricted measured position read shared by location-dependent scenes. */
@@ -143,25 +146,36 @@ function finite(value: unknown): value is number { return typeof value === "numb
 
 async function completeHistory(url: string, token: string, common: Range,
                                fetcher: typeof fetch, checkRange: boolean): Promise<unknown> {
-  const rows: unknown[] = [];
+  const rows: RecordPoint[] = [];
   const deadline = performance.now() + HISTORY_DEADLINE_MS;
   let cursor: string | undefined;
   const seen = new Set<string>();
-  for (let page = 0; page < MAX_HISTORY_PAGES; page++) {
+  for (;;) {
     const remaining = Math.floor(deadline - performance.now());
     if (remaining <= 0) return null;
     const raw = object(await callTool(url, token, "get_location_history", {
       ...common, limit: MAX_RECORDS, ...(cursor ? { cursor } : {}),
     }, fetcher, Math.min(MAX_TIMEOUT_MS, remaining)));
     if (!raw || !Array.isArray(raw.data) || raw.data.length > MAX_RECORDS || (checkRange && !matchesRange(raw, common))) return null;
-    rows.push(...raw.data);
+    if (rows.length + raw.data.length > MAX_HISTORY_RECORDS) return null;
+    for (const value of raw.data) {
+      const row = object(value);
+      rows.push(row ? {
+        observed_at: typeof row.observed_at === "string" && row.observed_at.length <= 40 ? row.observed_at : null,
+        status: typeof row.status === "string" && row.status.length <= 24 ? row.status : null,
+        lat: finite(row.lat) ? row.lat : null,
+        lon: finite(row.lon) ? row.lon : null,
+        accuracy_m: finite(row.accuracy_m) ? row.accuracy_m : null,
+        source: typeof row.source === "string" && row.source.length <= 24 ? row.source : null,
+      } : {});
+    }
+    if (!raw.data.length && (raw.has_more === true || raw.next_cursor !== null)) return null;
     if (raw.next_cursor === null && raw.has_more !== true) return { data: rows, next_cursor: null, has_more: false };
     const next = raw.next_cursor;
-    if (typeof next !== "string" || !next || next.length > 512 || seen.has(next)) return null;
+    if (typeof next !== "string" || !next || next.length > 512 || seen.has(next) || raw.has_more === false) return null;
     seen.add(next);
     cursor = next;
   }
-  return null;
 }
 
 function pointRuns(value: unknown): RecordPoint[][] | null {
@@ -200,39 +214,19 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number): numb
 }
 
 function relativePath(runs: RecordPoint[][]): JourneyPoint[] | undefined {
-  const usable: RecordPoint[][] = [];
-  let requiredPoints = 0;
-  for (const run of runs) {
-    const cost = Math.min(2, run.length) + (usable.length ? 1 : 0);
-    if (requiredPoints + cost > 128) break;
-    usable.push(run);
-    requiredPoints += cost;
+  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+  for (const run of runs) for (const p of run) {
+    const lat = p.lat as number, lon = p.lon as number;
+    minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
+    minLon = Math.min(minLon, lon); maxLon = Math.max(maxLon, lon);
   }
-  const retained = usable.flatMap((run) => run);
-  if (!retained.length) return undefined;
-  const lats = retained.map((p) => p.lat as number), lons = retained.map((p) => p.lon as number);
-  const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  if (!Number.isFinite(minLat)) return undefined;
   const latSpan = maxLat - minLat, lonSpan = maxLon - minLon;
   const scale = Math.max(latSpan, lonSpan) || 1;
-  const minimumPoints = usable.map((run) => Math.min(2, run.length));
-  const basePointCount = minimumPoints.reduce((sum, count) => sum + count, 0);
-  const budget = 128 - requiredPoints;
-  const variable = retained.length - basePointCount;
-  const output: JourneyPoint[] = [];
-  for (let r = 0; r < usable.length; r++) {
-    if (r) output.push(null);
-    const run = usable[r]!;
-    const minimum = minimumPoints[r]!;
-    const count = Math.min(run.length, minimum + (variable ? Math.floor(budget * (run.length - minimum) / variable) : 0));
-    for (let i = 0; i < count; i++) {
-      const p = run[count === 1 ? 0 : Math.round(i * (run.length - 1) / (count - 1))]!;
-      output.push({
+  return sampleJourneyPath(runs).map((p) => p === null ? null : {
         x: Math.max(0, Math.min(1000, Math.round(((p.lon as number) - minLon) / scale * 1000))),
         y: Math.max(0, Math.min(1000, Math.round((maxLat - (p.lat as number)) / scale * 1000))),
       });
-    }
-  }
-  return output;
 }
 
 export async function fetchJourneyRollup(
@@ -318,6 +312,7 @@ export async function fetchJourneyRollup(
       }
       if (location) {
         if (env.DB && env.GEOLOGKIT_MAP_ENABLED === "true" && payload.mapStatus === "insufficient" &&
+            payload.routeStatus !== "available" &&
             location.accuracyM !== null && location.accuracyM <= 1000) {
           const plan = planJourneyMapAtLocation(location.latitude, location.longitude);
           if (plan) {
@@ -353,7 +348,8 @@ export async function fetchJourneyRollup(
       // A missing scope/history error does not discard the coordinate-free
       // daily distance. The history request's error details are never logged.
     }
-    const ttl = Math.min(900, Math.floor((day.to.getTime() - now.getTime()) / 1000));
+    const refreshSeconds = payload.routeStatus === "unavailable" ? 60 : 300;
+    const ttl = Math.min(refreshSeconds, Math.floor((day.to.getTime() - now.getTime()) / 1000));
     return makeEnvelope("geologkit", isoSeconds(now), now, ttl, payload,
       payload.routeStatus === "unavailable" ? "partial" : "ok");
   } catch (error) {

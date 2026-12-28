@@ -1,4 +1,6 @@
 /** Coarse, server-rendered GSI pale basemap for the Journey scene. */
+import { sampleJourneyPath } from "./journey-path.ts";
+
 export type JourneyMapRow = {
   lat?: unknown; lon?: unknown; observed_at?: unknown; status?: unknown;
   source?: unknown; accuracy_m?: unknown;
@@ -18,21 +20,26 @@ export class JourneyMapError extends Error {
 
 const TILE = 256, SIZE = 512, MAX_ZOOM = 12, MIN_ZOOM = 5, MAX_TILE_BYTES = 524288;
 const EARTH = 6_371_008.8;
-const validRows = (rows: JourneyMapRow[]) => rows.filter((p) => p.status === "ok" && p.source === "gnss" &&
+const validRow = (p: JourneyMapRow) => p.status === "ok" && p.source === "gnss" &&
   typeof p.lat === "number" && Number.isFinite(p.lat) && Math.abs(p.lat) <= 85.05112878 &&
   typeof p.lon === "number" && Number.isFinite(p.lon) && Math.abs(p.lon) <= 180 &&
-  typeof p.observed_at === "string" && Number.isFinite(Date.parse(p.observed_at)));
+  typeof p.observed_at === "string" && Number.isFinite(Date.parse(p.observed_at));
 function world(lat: number, lon: number, z: number) {
   const n = 2 ** z;
-  const x = (lon + 180) / 360 * n;
+  const x = Math.max(0, Math.min(n - 1e-9, (lon + 180) / 360 * n));
   const r = lat * Math.PI / 180;
-  const y = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n;
+  const y = Math.max(0, Math.min(n - 1e-9, (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * n));
   return { x, y };
 }
 function distance(a: JourneyMapRow, b: JourneyMapRow): number {
   const r = Math.PI / 180, la = (a.lat as number) * r, lb = (b.lat as number) * r;
   const dlat = lb - la, dlon = ((b.lon as number) - (a.lon as number)) * r;
   return EARTH * 2 * Math.asin(Math.sqrt(Math.sin(dlat / 2) ** 2 + Math.cos(la) * Math.cos(lb) * Math.sin(dlon / 2) ** 2));
+}
+function plausibleGap(a: JourneyMapRow, b: JourneyMapRow): boolean {
+  const seconds = Math.abs(Date.parse(a.observed_at as string) - Date.parse(b.observed_at as string)) / 1000;
+  const metres = distance(a, b);
+  return seconds === 0 ? metres === 0 : Number.isFinite(metres) && metres / seconds <= 100;
 }
 
 function tileBlock(z: number, midX: number, midY: number): JourneyMapPlan {
@@ -46,13 +53,13 @@ function tileBlock(z: number, midX: number, midY: number): JourneyMapPlan {
 
 /** Selects a fixed 2x2 tile block, at no more than city-level zoom. */
 export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
-  const good = validRows(rows.slice(0, 3000));
-  if (!good.length) return null;
+  const good: JourneyMapRow[] = [];
   let run: JourneyMapRow[] = [], previous: JourneyMapRow | undefined;
   const runs: JourneyMapRow[][] = [];
   const finish = () => { if (run.length) runs.push(run); run = []; previous = undefined; };
-  for (const point of rows.slice(0, 3000)) {
-    if (!validRows([point]).length) { finish(); continue; }
+  for (const point of rows) {
+    if (!validRow(point)) { finish(); continue; }
+    good.push(point);
     if (previous) {
       const seconds = (Date.parse(point.observed_at as string) - Date.parse(previous.observed_at as string)) / 1000;
       const metres = distance(previous, point);
@@ -62,31 +69,54 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
     previous = point;
   }
   finish();
+  if (!good.length) return null;
   // A lone distant fix cannot describe a travelled route, but it can force the
-  // basemap down to zoom 5. Keep isolated fixes when no continuous path exists.
-  const continuous = runs.filter((segment) => segment.length > 1).flat();
-  const mapped = continuous.length ? continuous : good;
-  let z = MAX_ZOOM, minX = 0, maxX = 0, minY = 0, maxY = 0;
-  for (; z >= MIN_ZOOM; z--) {
-    const xy = mapped.map((p) => world(p.lat as number, p.lon as number, z));
-    minX = Math.min(...xy.map((p) => p.x)); maxX = Math.max(...xy.map((p) => p.x));
-    minY = Math.min(...xy.map((p) => p.y)); maxY = Math.max(...xy.map((p) => p.y));
-    if (Math.floor(minX / 2) === Math.floor(maxX / 2) && Math.floor(minY / 2) === Math.floor(maxY / 2)) break;
+  // basemap down to zoom 5. Keep it out of bounds when a travelled route or
+  // reliable isolated fix cannot fit in one supported 2x2 tile block.
+  const hasContinuous = runs.some((segment) => segment.length > 1);
+  const previousAnchors: Array<JourneyMapRow | undefined> = [];
+  let anchor: JourneyMapRow | undefined;
+  for (const segment of runs) {
+    previousAnchors.push(anchor);
+    if (segment.length > 1) anchor = segment.at(-1);
   }
-  if (z < MIN_ZOOM) z = MIN_ZOOM;
+  const nextAnchors: Array<JourneyMapRow | undefined> = new Array(runs.length);
+  anchor = undefined;
+  for (let index = runs.length - 1; index >= 0; index--) {
+    nextAnchors[index] = anchor;
+    if (runs[index]!.length > 1) anchor = runs[index]![0];
+  }
+  const mappedRuns = hasContinuous
+    ? runs.filter((segment, index) => segment.length > 1 || (segment.length === 1 &&
+        typeof segment[0]!.accuracy_m === "number" && Number.isFinite(segment[0]!.accuracy_m) &&
+        segment[0]!.accuracy_m! >= 0 && segment[0]!.accuracy_m! <= 30 &&
+        [previousAnchors[index], nextAnchors[index]].some((nearby) => nearby && plausibleGap(segment[0]!, nearby))))
+    : runs;
+  if (!mappedRuns.length) return null;
+  let z = MAX_ZOOM, minX = 0, maxX = 0, minY = 0, maxY = 0;
+  let covered = false;
+  for (; z >= MIN_ZOOM; z--) {
+    minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+    for (const segment of mappedRuns) for (const p of segment) {
+      const point = world(p.lat as number, p.lon as number, z);
+      minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y);
+    }
+    covered = Math.floor(minX / 2) === Math.floor(maxX / 2) &&
+      Math.floor(minY / 2) === Math.floor(maxY / 2);
+    if (covered) break;
+  }
+  if (!covered || z < MIN_ZOOM) return null;
   const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
   const plan = tileBlock(z, midX, midY);
   const { x: x0, y: y0 } = plan.tiles[0];
   const segments: Array<Array<{ x: number; y: number }>> = [];
-  for (const r of continuous.length ? runs.filter((segment) => segment.length > 1) : runs) {
+  for (const r of mappedRuns) {
     let segment: Array<{ x: number; y: number }> = [];
     const flush = () => { if (segment.length) segments.push(segment); segment = []; };
     for (const p of r) {
       const w = world(p.lat as number, p.lon as number, z);
-      if (w.x < x0 || w.x >= x0 + 2 || w.y < y0 || w.y >= y0 + 2) {
-        flush();
-        continue;
-      }
+      if (w.x < x0 || w.x >= x0 + 2 || w.y < y0 || w.y >= y0 + 2) return null;
       // Stable four-pixel quantization; never bridge a missing or clipped interval.
       const point = { x: Math.round(Math.round((w.x - x0) * TILE / 4) * 4 / SIZE * 1000),
         y: Math.round(Math.round((w.y - y0) * TILE / 4) * 4 / SIZE * 1000) };
@@ -95,30 +125,7 @@ export function planJourneyMap(rows: JourneyMapRow[]): JourneyMapPlan | null {
     }
     flush();
   }
-  // Keep isolated fixes visible while fitting points and separators in the device payload.
-  const usable: typeof segments = [];
-  let requiredPoints = 0;
-  for (const segment of segments) {
-    const cost = Math.min(2, segment.length) + (usable.length ? 1 : 0);
-    if (requiredPoints + cost > 128) break;
-    usable.push(segment);
-    requiredPoints += cost;
-  }
-  const minimumPoints = usable.map((segment) => Math.min(2, segment.length));
-  const extraBudget = 128 - requiredPoints;
-  const totalExtras = usable.reduce((sum, segment, i) => sum + segment.length - minimumPoints[i]!, 0);
-  const bounded: JourneyMapPoint[] = [];
-  for (let index = 0; index < usable.length; index++) {
-    const segment = usable[index]!;
-    const minimum = minimumPoints[index]!;
-    const extra = totalExtras ? Math.floor(extraBudget * (segment.length - minimum) / totalExtras) : 0;
-    const count = Math.min(segment.length, minimum + extra);
-    if (bounded.length) bounded.push(null);
-    for (let i = 0; i < count; i++) {
-      const sourceIndex = count === 1 ? 0 : Math.round(i * (segment.length - 1) / (count - 1));
-      bounded.push(segment[sourceIndex]!);
-    }
-  }
+  const bounded = sampleJourneyPath(segments);
   return { ...plan, ...(bounded.length ? { points: bounded } : {}) };
 }
 

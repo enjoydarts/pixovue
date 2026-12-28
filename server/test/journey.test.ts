@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchJourney, type JourneyEnv } from "../src/providers/journey.ts";
+import { fetchJourney, fetchJourneyRollup, type JourneyEnv } from "../src/providers/journey.ts";
 import { planJourneyMapAtLocation } from "../src/providers/journey-map.ts";
 import type { D1Database } from "@cloudflare/workers-types";
 
@@ -12,6 +12,12 @@ const env: JourneyEnv = {
 
 function response(structuredContent: unknown): Response {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: "pixovue", result: { structuredContent } }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+function textResponse(text: string): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: "pixovue", result: { content: [{ type: "text", text }] } }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
@@ -128,6 +134,97 @@ test("reads a bounded multi-page day before simplifying the route", async () => 
   assert.equal(JSON.parse(String(requests[2]?.body)).params.arguments.cursor,"page-2");
   assert.ok(result?.payload?.points?.length);
   assert.ok(result.payload.points.length <= 128);
+});
+
+test("reads more than three history pages and samples across the complete JST-day route", async () => {
+  const requests: RequestInit[] = [];
+  const range = { from: "2026-12-19T15:00:00Z", to: NOW.toISOString().replace(/\.000Z$/, "Z") };
+  const historyPage = (offset: number) => Array.from({ length: 1000 }, (_, i) => {
+    const index = offset + i;
+    return { observed_at: new Date(Date.parse(range.from) + index * 8_000).toISOString(),
+      status: "ok", lat: 35 + index * 0.000001, lon: 139 + index * 0.000001,
+      accuracy_m: 8, source: "gnss" };
+  });
+  const replies = [
+    { device_id: "owned-device", period: range, data: { distance_m: 12_456 } },
+    { device_id: "owned-device", period: range, data: historyPage(0), next_cursor: "page-2", has_more: true },
+    { device_id: "owned-device", period: range, data: historyPage(1000), next_cursor: "page-3", has_more: true },
+    { device_id: "owned-device", period: range, data: historyPage(2000), next_cursor: "page-4", has_more: true },
+    { device_id: "owned-device", period: range, data: historyPage(3000), next_cursor: null, has_more: false },
+    { device_id: "owned-device", data: { status: "no_fix" } },
+  ];
+  const api = (async (_url, init) => {
+    if (String(_url).startsWith("https://geoapi.heartrails.com/")) return response({ response: { location: [] } });
+    requests.push(init ?? {});
+    const body = JSON.parse(String(init?.body));
+    const item = replies.shift();
+    if (body.params.name === "get_location_history" && requests.length === 2)
+      return textResponse(JSON.stringify(item));
+    return response(item);
+  }) as typeof fetch;
+  const result = await fetchJourneyRollup({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, api);
+  assert.ok(result?.payload?.points);
+  assert.equal(result.payload.date, "2026-12-20");
+  assert.equal(Date.parse(result.expiresAt) - NOW.getTime(), 300_000);
+  assert.equal(requests.length, 6);
+  const historyCalls = requests.slice(1, 5).map((init) => JSON.parse(String(init.body)).params.arguments);
+  assert.deepEqual(historyCalls.map((args) => args.cursor ?? null), [null, "page-2", "page-3", "page-4"]);
+  assert.ok(result.payload.points.length <= 128);
+  assert.ok(result.payload.points.length > 2);
+  assert.equal(result.payload.routeStatus, "available");
+});
+
+test("does not publish partial route data when cursor history is malformed or fails", async () => {
+  const range = { from: "2026-12-19T15:00:00Z", to: NOW.toISOString().replace(/\.000Z$/, "Z") };
+  const brokenPages = [
+    [
+      { data: [point(35, 139, 0)], next_cursor: "repeat", has_more: true },
+      { data: [point(35.001, 139.001, 30)], next_cursor: "repeat", has_more: true },
+    ],
+    [{ data: [point(35, 139, 0)], next_cursor: "", has_more: true }],
+    [{ data: [point(35, 139, 0)], next_cursor: "next", has_more: true }, null],
+  ] as const;
+  for (const pages of brokenPages) {
+    let history = 0;
+    const api = (async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.params.name === "get_trip_summary") return response({ device_id: "owned-device", period: range, data: { distance_m: 3210 } });
+      if (body.params.name === "get_location_history") {
+        const page = pages[history++];
+        return page === null ? new Response("temporary failure", { status: 503 }) : response({ ...page, device_id: "owned-device", period: range });
+      }
+      return response({ device_id: "owned-device", data: { status: "no_fix" } });
+    }) as typeof fetch;
+    const result = await fetchJourneyRollup({ ...env, GEOLOGKIT_LOCATION_CONSENT: "true" }, NOW, api);
+    assert.equal(result?.payload?.distanceKm, 3.2);
+    assert.equal(result?.payload?.points, undefined);
+    assert.equal(result?.payload?.routeStatus, "unavailable");
+    assert.equal(Date.parse(result!.expiresAt) - NOW.getTime(), 60_000);
+  }
+});
+
+test("keeps the relative route when a whole-day map cannot fit one GSI block", async () => {
+  const range = { from: "2026-12-19T15:00:00Z", to: NOW.toISOString().replace(/\.000Z$/, "Z") };
+  const rows = Array.from({ length: 1700 }, (_, index) => ({
+    observed_at: new Date(Date.parse(range.from) + index * 20_000).toISOString(),
+    status: "ok", lat: 0, lon: index * (30 / 1699), accuracy_m: 8, source: "gnss",
+  }));
+  const mapId = "00000000-0000-4000-8000-000000000001";
+  const db = { prepare(sql: string) {
+    assert.match(sql, /^SELECT id FROM journey_maps/);
+    return { bind() { return { first: async () => ({ id: mapId }) }; } };
+  } } as unknown as D1Database;
+  const api = mockFetch([
+    { device_id: "owned-device", period: range, data: { distance_m: 3_335_000 } },
+    { device_id: "owned-device", period: range, data: rows.slice(0, 1000), next_cursor: "wide-2", has_more: true },
+    { device_id: "owned-device", period: range, data: rows.slice(1000), next_cursor: null, has_more: false },
+    { device_id: "owned-device", data: { status: "ok", lat: 0, lon: 30, accuracy_m: 8, observed_at: rows.at(-1)!.observed_at } },
+  ], []);
+  const result = await fetchJourneyRollup({ ...env, DB: db, GEOLOGKIT_LOCATION_CONSENT: "true", GEOLOGKIT_MAP_ENABLED: "true" }, NOW, api);
+  assert.equal(result?.payload?.routeStatus, "available");
+  assert.ok(result?.payload?.points && result.payload.points.length > 2);
+  assert.equal(result?.payload?.map, undefined);
+  assert.equal(result?.payload?.mapStatus, "insufficient");
 });
 
 test("shows a labeled last measured locality when today's route has no valid fixes", async () => {

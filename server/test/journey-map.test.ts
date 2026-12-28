@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planJourneyMap, fetchJourneyMapPng } from "../src/providers/journey-map.ts";
+import { sampleJourneyPath } from "../src/providers/journey-path.ts";
 
 function point(lat: number, lon: number, n: number) {
   return { lat, lon, observed_at: new Date(Date.UTC(2026, 11, 20, 0, 0, n)).toISOString(), status: "ok", source: "gnss", accuracy_m: 6 };
@@ -69,6 +70,59 @@ test("bounded route preserves valid separators even with many short runs", () =>
   assert.ok(plan?.points);
   assert.ok(plan.points.length <= 128);
   assert.ok(plan.points.every((p, i, all) => p !== null || (i > 0 && i < all.length - 1 && all[i - 1] !== null && all[i + 1] !== null)));
+});
+
+test("samples across the complete segment sequence and keeps the latest endpoint", () => {
+  const segments = Array.from({length:100}, (_, run) => [`${run}:first`, `${run}:last`]);
+  const sampled = sampleJourneyPath(segments, 20);
+  assert.ok(sampled.length <= 20);
+  assert.equal(sampled[0], "0:first");
+  assert.equal(sampled.at(-1), "99:last");
+  assert.ok(sampled.includes(null));
+  assert.equal(sampleJourneyPath([["older", "newest"]], 1)[0], "newest");
+});
+
+test("keeps every segment with a separator when one sample each fits", () => {
+  const segments = Array.from({length:20}, (_, run) => [`${run}:first`, `${run}:middle`, `${run}:last`]);
+  const sampled = sampleJourneyPath(segments, 39);
+  assert.equal(sampled.length, 39);
+  assert.equal(sampled.filter((point) => point === null).length, 19);
+  assert.equal(sampled[0], "0:first");
+  assert.equal(sampled.at(-1), "19:last");
+});
+
+test("plans every returned row beyond 3000 and includes a plausible later precise singleton", () => {
+  const rows = Array.from({length:3000}, (_, i) => point(35 + i * .00001, 139, i));
+  rows.push({...point(35.1, 139.1, 3599), accuracy_m:6});
+  const plan = planJourneyMap(rows);
+  assert.ok(plan?.points);
+  assert.ok(plan.points.length <= 128);
+  assert.ok(plan.points.includes(null));
+  const latest = rows.at(-1)!;
+  const n = 2 ** plan.tiles[0]!.z;
+  const lat = latest.lat as number, lon = latest.lon as number;
+  const radians = lat * Math.PI / 180;
+  const worldX = Math.max(0, Math.min(n - 1e-9, (lon + 180) / 360 * n));
+  const worldY = Math.max(0, Math.min(n - 1e-9, (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * n));
+  const expected = {
+    x: Math.round(Math.round((worldX - plan.tiles[0]!.x) * 256 / 4) * 4 / 512 * 1000),
+    y: Math.round(Math.round((worldY - plan.tiles[0]!.y) * 256 / 4) * 4 / 512 * 1000),
+  };
+  assert.deepEqual(plan.points.at(-1), expected);
+});
+
+test("does not include an implausible precise singleton in continuous-route bounds", () => {
+  const route=[point(35,139,0),point(35.002,139,30),point(35.004,139,60)];
+  const plan=planJourneyMap(route)!;
+  const withOutlier=planJourneyMap([...route,{...point(43,145,180),accuracy_m:6}])!;
+  assert.equal(withOutlier.areaKey,plan.areaKey);
+  assert.deepEqual(withOutlier.points,plan.points);
+});
+
+test("returns no raster plan when approved route spans beyond the coarsest supported block", () => {
+  const rows=[point(35,-100,0),point(35.001,-100,30),
+    {...point(35.002,100,600),accuracy_m:6},{...point(35.003,100,630),accuracy_m:6}];
+  assert.equal(planJourneyMap(rows),null);
 });
 
 test("fetches only four planned tiles and emits a 512px merged PNG", async () => {
