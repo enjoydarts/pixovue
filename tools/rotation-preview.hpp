@@ -264,16 +264,12 @@ inline bool rotationPreviews(const std::string& output) {
       Preview c(low);draw(c);
       StatusOverlayState status;status.home=true;status.showTime=true;status.time="13:41";
       status.wifiConnected=true;status.wifiBars=3;status.batteryPercent=86;
-      drawStatusOverlay(c,status,c.width(),c.height());
-      ok=c.save(output+"/landscape-"+name+(low?"-rgb565.png":"-rgb888.png"))&&ok;
-      if(name=="weather"){
-        Preview carrier(low);draw(carrier);
+      if(name=="lte-carrier-long-home"){
         status.lte=true;status.dataWarning=true;status.cellularSignalVisible=true;
         status.cellularSignalBars=3;status.cellularCarrier="Long Carrier Network";
-        drawStatusOverlay(carrier,status,carrier.width(),carrier.height());
-        ok=carrier.save(output+"/landscape-lte-carrier-long-home"+
-                        (low?"-rgb565.png":"-rgb888.png"))&&ok;
       }
+      drawStatusOverlay(c,status,c.width(),c.height());
+      ok=c.save(output+"/landscape-"+name+(low?"-rgb565.png":"-rgb888.png"))&&ok;
     });
     for(int i=0;i<3;++i)save("diagnostic-"+std::to_string(i+1),[&](Canvas& c){
       DiagnosticInfo info;info.colorBits=low?16:24;info.framebufferBytes=800*1280*(low?2:3);

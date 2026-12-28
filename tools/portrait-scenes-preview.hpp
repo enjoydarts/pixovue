@@ -80,6 +80,7 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     {SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},{SceneId::Markets,"markets"},
     {SceneId::Indoor,"indoor"},{SceneId::News,"news"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"}};
   for(const auto& scene:classicScenes)save(scene.second,[&](Canvas& c){portrait::classic(c,scene.first,classic);});
+  landscape("lte-carrier-long-home",[&](Canvas& c){renderHome(c,SceneId::Weather,classic);});
   for(const auto& scene:classicScenes){
     if(scene.first==SceneId::Night)continue;
     auto dark=classic;
