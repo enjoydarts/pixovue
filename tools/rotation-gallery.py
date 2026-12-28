@@ -176,6 +176,7 @@ VARIANTS = {
     "space-weather-history-detail": "宇宙天気 ／ 速報履歴",
     "space-weather-nict-detail": "宇宙天気 ／ 国内電離圏",
     "traffic-detail": "交通情報 ／ 道路別",
+    "traffic-long-name": "交通情報 ／ 長い道路名と地点名",
     "transit-detail-1": "鉄道運行 ／ 全国",
     "transit-detail-2": "鉄道運行 ／ 滞在地域",
     "transit-detail-3": "鉄道運行 ／ お気に入り",

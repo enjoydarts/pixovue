@@ -575,20 +575,28 @@ inline void traffic(Canvas& c,const Data& d,bool detail) {
   const char* captions[]={"渋滞","事故","規制","通行止め"};
   const unsigned counts[]={d.trafficCongestion,d.trafficAccident,d.trafficRestrictions,d.trafficClosures};
   const auto countKnown=[&](int i){return !expired&&(i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid);};
+  const auto wasEllipsized=[](const std::vector<std::string>& rows){
+    return !rows.empty()&&rows.back().size()>=3&&rows.back().compare(rows.back().size()-3,3,"…")==0;
+  };
   if(!detail){
     if(road){
-      const auto name=uitext::wrapPixels(road->name,704,43,2);
-      for(size_t i=0;i<name.size();++i)c.text(48,268+int(i)*52,43,name[i],ink);
+      const auto name=uitext::wrapPixels(road->name,704,34,4);
+      for(size_t i=0;i<name.size();++i)c.text(48,268+int(i)*40,34,name[i],ink);
       if(road->delayValid||road->affectedValid)
         featureValue(c,48,492,704,road->delayValid?std::to_string(road->delayMinutes):number(road->affectedKm,1),
-                     road->delayValid?"分":"km",name.size()>1?148:193,62,caution,caution);
+                     road->delayValid?"分":"km",148,62,caution,caution);
       else label(c,48,453,704,"影響量未取得",54,muted);
       label(c,48,553,704,road->delayValid?"遅延":road->affectedValid?"影響区間":"道路情報",34);
+      const auto rows=uitext::wrapPixels(text.empty()?"交通情報を取得できません":text,704,24,6);
+      for(size_t i=0;i<rows.size();++i)c.text(48,585+int(i)*30,24,rows[i],ink);
+      if(wasEllipsized(rows))label(c,48,761,704,"詳細の末尾を省略",17,caution);
+    }else{
+      const auto rows=uitext::wrapPixels(text.empty()?"交通情報を取得できません":text,704,24,12);
+      for(size_t i=0;i<rows.size();++i)c.text(48,349+int(i)*32,24,rows[i],ink);
+      if(wasEllipsized(rows))label(c,48,733,704,"詳細の末尾を省略",17,caution);
     }
-    const auto rows=uitext::wrapPixels(text.empty()?"交通情報を取得できません":text,704,31,road?2:5);
-    for(size_t i=0;i<rows.size();++i)c.text(48,(road?612:349)+int(i)*42,31,rows[i],ink);
     for(int j=0;j<4;++j){
-      const int i=3-j,top=689+j*112;
+      const int i=3-j,top=778+j*94;
       c.alphaRect(48,top,704,2,muted,56);
       label(c,48,top+71,380,captions[i],34,ink);
       label(c,752,top+72,312,countKnown(i)?std::to_string(counts[i])+" 件":"未取得",39,
@@ -601,21 +609,29 @@ inline void traffic(Canvas& c,const Data& d,bool detail) {
     const auto n=expired?0:std::min<size_t>(5,d.trafficRoads.size());
     for(size_t i=0;i<n;++i){
       const auto& item=d.trafficRoads[i];
-      const int y=360+int(i)*119;
+      const int y=360+int(i)*100;
       line(c,y);
-      paragraph(c,edge,y+33,27,510,2,item.name,ink);
+      const auto nameLines=uitext::wrapPixels(item.name,width,22,2);
+      for(size_t row=0;row<nameLines.size();++row)c.text(edge,y+25+int(row)*24,22,nameLines[row],ink);
       const auto impact=item.delayValid?"遅延 "+std::to_string(item.delayMinutes)+"分":item.affectedValid?number(item.affectedKm,1)+" km":"";
-      label(c,right,y+37,190,impact,24,caution,true);
+      const int impactY=y+(nameLines.size()>1?64:43);
+      if(!impact.empty())label(c,edge,impactY,width,impact,19,caution);
       std::string events;
       for(int j=0;j<4;++j){
         const unsigned reports[]={item.congestion,item.accident,item.restrictions,item.closures};
         if(reports[j])events+=std::string(captions[j])+" "+std::to_string(reports[j])+"件　";
       }
-      label(c,edge,y+104,width,events.empty()?"報告中の事象なし":events,24);
+      const auto eventLines=uitext::wrapPixels(events.empty()?"報告中の事象なし":events,width,14,2);
+      const int eventY=impact.empty()?impactY:impactY+18;
+      for(size_t row=0;row<eventLines.size();++row)c.text(edge,eventY+int(row)*14,14,eventLines[row],muted);
     }
-    const int y=384+int(n)*119;
-    if(d.trafficRoadsTruncated)label(c,edge,y,width,"影響の大きい路線を表示しています",21);
-    paragraph(c,edge,y+43,24,width,std::max(1,(1088-y)/42),text.empty()&&!n?"個別の道路情報を取得できません":text,ink);
+    const int y=384+int(n)*100;
+    const int bodyY=y+(d.trafficRoadsTruncated?43:31);
+    if(d.trafficRoadsTruncated)label(c,edge,y,width,"影響の大きい路線を表示しています",19);
+    const auto rows=uitext::wrapPixels(text.empty()&&!n?"個別の道路情報を取得できません":text,
+      width,20,std::clamp((1128-bodyY)/38,1,6));
+    for(size_t i=0;i<rows.size();++i)c.text(edge,bodyY+int(i)*25,20,rows[i],ink);
+    if(wasEllipsized(rows))label(c,edge,1134,width,"事象詳細の末尾を省略",16,caution);
   }
   footer(c,d.trafficAttribution);
 }

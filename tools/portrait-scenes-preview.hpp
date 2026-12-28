@@ -80,6 +80,12 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     {SceneId::Weather,"weather"},{SceneId::Forecast,"forecast"},{SceneId::Markets,"markets"},
     {SceneId::Indoor,"indoor"},{SceneId::News,"news"},{SceneId::Traffic,"traffic"},{SceneId::Astronomy,"astronomy"}};
   for(const auto& scene:classicScenes)save(scene.second,[&](Canvas& c){portrait::classic(c,scene.first,classic);});
+  auto trafficLong=classic;
+  trafficLong.trafficArea="合成県北部・青葉市と川霧町周辺";
+  trafficLong.traffic="合成県北部広域環状自動車道の青葉市北端から川霧町中央部にかけて、事故処理のため左側車線を規制しています。";
+  trafficLong.trafficRoads={{"合成県北部広域環状自動車道 北行き（青葉市北端〜川霧町中央部）",2,1,1,0,true,true,12,5.8},
+    {"合成県東西連絡自動車道 西行き（川霧町〜水鏡市境）",1,0,1,0,true,true,7,3.1}};
+  save("traffic-long-name",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,trafficLong);});
   landscape("lte-carrier-long-home",[&](Canvas& c){renderHome(c,SceneId::Weather,classic);});
   for(const auto& scene:classicScenes){
     if(scene.first==SceneId::Night)continue;
