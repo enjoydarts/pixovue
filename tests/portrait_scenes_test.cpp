@@ -7,7 +7,9 @@ using namespace pixovue;
 
 namespace {
 struct BoundsCanvas final : Canvas, aa::PixelWriter {
+  struct TextCall { int x,y,px; std::string value; };
   std::vector<std::string> textRuns;
+  std::vector<TextCall> textCalls;
   bool clockCaptured=false,clockOnly=false;
   bool mapReady=false;
   bool mapPng(int,int,int,int,const uint8_t*,size_t)override{return mapReady;}
@@ -44,6 +46,7 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
     const int left=right?x-metric.advance:center?x-metric.advance/2:x;
     assert(left>=0&&left+metric.advance<=width());
     textRuns.emplace_back(value);
+    textCalls.push_back({left,y,px,std::string(value)});
     if(clockOnly) {
       assert(clockCaptured);
       aa::SmoothFont::drawScaled(*this,left,px>=100?y:y-std::max(2,px/9),value,px,font,{255,255,255});
@@ -134,6 +137,36 @@ int main() {
     BoundsCanvas c;
     portrait::classic(c,SceneId::Markets,valid);
     assert(c.contains("123456789.12")&&c.contains("JPY"));
+  }
+  {
+    auto roadData=fixtureData();
+    roadData.trafficOverviewValid=true;
+    roadData.trafficArea="東京都周辺";
+    roadData.trafficObserved="12:34 更新";
+    roadData.traffic="通行止め　E1 下り　東京インターチェンジから神奈川インターチェンジまで\n遅延 123分　影響区間 45.6 km\n12/28 12:34 確認";
+    TrafficRoadView road;
+    road.name="E1 東名高速道路 東京インターチェンジから神奈川インターチェンジまでの長い区間";
+    road.delayValid=true;
+    road.delayMinutes=123;
+    roadData.trafficRoads.push_back(road);
+    BoundsCanvas home;
+    portrait::classic(home,SceneId::Traffic,roadData);
+    assert(home.textCalls.front().x==48);
+    assert(std::any_of(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
+      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==48&&call.px==34;
+    }));
+    const auto firstIncident=std::find_if(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
+      return call.value.find("通行止め")!=std::string::npos;
+    });
+    assert(firstIncident!=home.textCalls.end()&&firstIncident->y==585&&firstIncident->px==24);
+    assert(std::any_of(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
+      return call.value.find("12:34 確認")!=std::string::npos&&call.y<=735;
+    }));
+    BoundsCanvas detail;
+    portrait::classic(detail,SceneId::Traffic,roadData,true);
+    assert(std::any_of(detail.textCalls.begin(),detail.textCalls.end(),[](const auto& call){
+      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==36&&call.px==22;
+    }));
   }
   {
     auto room=fixtureData();
