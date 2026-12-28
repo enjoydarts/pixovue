@@ -2458,7 +2458,7 @@ class App {
                                     "/v1/pixovue/scenes/fuel_prices", "/v1/pixovue/scenes/cost_of_living",
                                     "/v1/pixovue/scenes/outdoor_conditions",
                                     "/v2/pixovue/scenes/my_infra", "/v2/pixovue/scenes/journey_elevation"};
-    constexpr uint32_t intervals[] = {300000, 900000, 900000, 900000, 300000, 1800000, 1800000,
+    constexpr uint32_t intervals[] = {300000, 900000, 300000, 900000, 300000, 1800000, 1800000,
                                       1800000, 1800000, 300000, 900000,
                                       600000, 86400000, 1800000, 300000, 300000};
     constexpr unsigned count = sizeof(masks) / sizeof(masks[0]);
@@ -2630,7 +2630,18 @@ class App {
               case 2:
                 ok = useV2 ? decodeService(body,result.length,generation,permission,bit,&App::journeyPublished_,home_services::decodeJourneyV2)
                            : decodeAmbient(body, result.length, &SharedData::journey, generation, bit, permission);
-                if (ok) mapAt = millis();
+                if (ok) {
+                  mapAt = millis();
+                  takeMutex(lock_, portMAX_DELAY);
+                  const auto journeyMeta = shared_.journey.meta;
+                  giveMutex(lock_);
+                  const int64_t epoch = time(nullptr);
+                  if (journeyMeta.available && epoch > 0 && journeyMeta.expiresAt > epoch) {
+                    const int64_t untilExpiry = journeyMeta.expiresAt - epoch;
+                    interval = static_cast<uint32_t>(std::clamp<int64_t>(
+                        untilExpiry * 1000 + 2000, 5000, interval));
+                  }
+                }
                 break;
               case 3: ok = decodeAmbient(body, result.length, &SharedData::astronomy, generation, bit); break;
               case 4:
@@ -3993,9 +4004,11 @@ class App {
         const bool ready = shared_.journeyMap && !strcmp(shared_.journey.mapId, shared_.journeyMapId);
         const auto bytes = ready ? shared_.journeyMapSize : 0;
         const auto points = shared_.journey.pointCount;
+        const auto meta = shared_.journey.meta;
         giveMutex(lock_);
-        platform_.serial().printf("PIXOVUE MAP ready=%d bytes=%lu points=%lu\n", ready,
-                                  (unsigned long)bytes, (unsigned long)points);
+        platform_.serial().printf("PIXOVUE MAP ready=%d bytes=%lu points=%lu fetched_at=%lld expires_at=%lld\n", ready,
+                                  (unsigned long)bytes, (unsigned long)points,
+                                  (long long)meta.fetchedAt, (long long)meta.expiresAt);
       } else if (!overflow_ && !strcmp(serialLine_, "SCENESTATUS")) {
         const time_t now = time(nullptr);
         const std::string hour = localDate(now) + "T" + clockText(now);
