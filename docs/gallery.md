@@ -158,3 +158,57 @@ Provider adapter tests use synthetic JSON. In a live API spot check, six works f
 Host tests cover provider adapters, fixture image delivery and artwork navigation. [GitHub Actions](https://github.com/enjoydarts/pixovue/actions/workflows/verify.yml) builds the D1001 profiles for each push. Physical display checks, sustained cache ingestion, a 24-hour soak and emergency-alert interruption with Gallery enabled require separate field verification.
 
 Tap a work to open its details, original-source QR and Gallery controls. Use **解説 前へ** and **解説 次へ** below a multi-page explanation to read it without changing the work. **前の作品** and **次の作品** in the bottom row change the displayed artwork. In that view you can browse favorites or recent works, exclude works and select a configured exhibition. Favorites, excluded works, the pin, the exhibition and recent selections are stored on the device. The history view follows the latest-first order.
+
+## Masterpieces / 世界の名画
+
+この展示は既定で無効です。Worker は名前が `masterpieces` の既存の設定展を上書きしません。
+対応するD1001は v2 要求で `caps=masterpieces-v1` を送信します。既存の8提供元ビットは変更しません。
+対応端末で全8提供元を選んだうえで専用展示を開いたときだけ、追加の `wikimedia=1` によって審査済みCommons画像が候補に入ります。
+既存提供元を絞った場合は、その条件に合う美術館版だけを選びます。専用展示は `fine-art` です。
+
+### 候補調査と権利審査
+
+候補観測を `gallery_masterpiece_candidates` に保存します。WikidataのQIDやP18、Commonsの
+権利ラベルと閲覧数から、配信承認を生成することはありません。既定の8 QID以外は、調査した
+候補をオペレーターがキューへ追加します。読み取り専用プローブは `server` 内で
+`node scripts/masterpieces-probe.ts --live --verify-thumbnails` を実行します。
+`--discover --limit 100` で候補QIDを取得し、審査対象リストを `--operator-file` で指定できます。
+別の所蔵版や版画の別刷りは画像・別名として残し、
+承認済みの同じ作品を一度の展示で重複表示しません。
+
+`gallery_masterworks` の正規作品に、根拠のある所蔵番号や公式オブジェクトIDを
+`gallery_masterwork_aliases` で紐付けます。曖昧な一致は登録しません。旧Gallery IDは保持します。
+作品画像には `gallery_masterwork_images` の版と `gallery_rights_evidence` の審査を関連付けます。
+審査には原作品、複製、出所、提供地域を含め、氏名または担当者ID、ポリシー版、根拠、確認日、
+次の確認までの有効期限を記録します。審査期限は最長14日です。CommonsではページID、ページ版、
+ファイルのタイムスタンプとSHA1も一致させます。権利ラベルだけの候補や、帰属や再利用条件が不明な候補は
+承認対象にしません。対象地域で利用できるかは運用者が確認します。
+[Commonsの再利用ガイド](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia/en)
+[PD-Art画像の再利用と地域差](https://commons.wikimedia.org/wiki/Commons:PDARTREUSE)
+
+定期処理は1回につき1 QIDです。作品配信中にWikidata・Commonsメタデータ・閲覧数APIを呼び出しません。
+429・503・maxlagでは処理を止め、再試行時刻を保存します。閲覧数は完了月の英語版・日本語版の数値と
+sitelinksの集計を使い、欠損を0件扱いせず、根拠と重みのカバー率を保存します。借用するのは構造化された
+事実と数値で、説明文の転載は行いません。
+[MediaWiki APIの利用指針](https://www.mediawiki.org/wiki/API:Etiquette)
+[Wikimedia Analytics APIの利用条件](https://doc.wikimedia.org/generated-data-platform/aqs/analytics-api/documentation/access-policy.html)
+
+### ステージングと停止
+
+1. 既存Galleryの回帰テストを実行します。ステージングに追加migration 0024と0025を適用し、
+   `PIXOVUE_GALLERY_MASTERPIECES_ENABLED` と `PIXOVUE_GALLERY_WIKIMEDIA_ENABLED` を無効のまま配備します。
+2. 調査した候補について個別画像を審査します。審査済みの画像だけを有効な根拠に関連付けてください。
+   候補の観測結果で審査済みの根拠は上書きされません。
+3. ステージングで `PIXOVUE_GALLERY_WIKIMEDIA_ENABLED=true` にすると、分離したジョブで候補の更新と
+   承認済みサムネイルの準備を行います。展示とCommons画像の配信は
+   `PIXOVUE_GALLERY_MASTERPIECES_ENABLED=true` も設定した環境に限ります。
+4. 対応D1001で画像の読み込み、回転、キャッシュ、速報優先とLTEの制限動作を確認してから、
+   本番有効化の承認を受けます。
+
+Commons画像は原画を取得せず、審査済みの500pxまたは960pxのサムネイルを既存D1001のJPEG上限内で
+検査します。960px版が上限に合わない場合は、同じファイル版であることを再確認して500px版を1回だけ
+試します。作品詳細のQRはCommonsの審査対象版を開きます。R2の保存先は `gallery/masterpieces/v1/` に分離されます。一般公開のR2 URLは不要です。
+画像配信は認証を通し、304を返す前にも審査期限と画像版の紐付けを確認します。
+問題があれば展示フラグをOFFにし、該当根拠を失効させます。収集も止める場合はWikimediaフラグもOFFにします。
+キャッシュ済み端末画像の即時回収はできません。R2の物理削除は分離したprefixに限り、
+同一ダイジェストを持つ既存美術館の画像と配信根拠は保持します。

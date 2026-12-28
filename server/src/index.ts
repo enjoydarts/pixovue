@@ -47,6 +47,8 @@ import {readWorldDetail,readWorldSummary,worldDetailFixture,worldFixture} from '
 import {WORLD_COUNTRIES} from './internet-health/world-countries.ts';
 import {ingestAtlasStream} from './internet-health/stream-ingest.ts';
 import { galleryImageResponse, pruneGalleryAssets } from './gallery/assets.ts';
+import { masterpieceImageResponse, pruneMasterpieceAssets } from './gallery/masterpieces-registry.ts';
+import { runMasterpieceJob, updateMasterpieceScores } from './gallery/masterpieces-jobs.ts';
 import { pruneGalleryWorkSources } from './gallery/work-sources.ts';
 import { galleryFixture, galleryFixtureImage } from './gallery/fixture.ts';
 import { gallerySelection, gallerySource, readGallery, type GalleryEnv } from './gallery/service.ts';
@@ -455,9 +457,14 @@ export async function handle(request: Request, env: Env, now = new Date(), fetch
   if(galleryAsset){
     if(url.search)return json({error:'bad_query'},400);
     try{
-      const image=env.MODE==='fixture'?galleryFixtureImage(galleryAsset[1]!):
-        env.PIXOVUE_GALLERY_ENABLED==='true'&&env.DB&&env.GALLERY_IMAGES?
-          await galleryImageResponse(request,env.DB,env.GALLERY_IMAGES,galleryAsset[1]!,now):null;
+      const id=galleryAsset[1]!;
+      let image:Response|null=null;
+      if(env.MODE==='fixture')image=galleryFixtureImage(id);
+      else if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.DB&&env.GALLERY_IMAGES){
+        image=await galleryImageResponse(request,env.DB,env.GALLERY_IMAGES,id,now);
+        if(!image&&env.PIXOVUE_GALLERY_MASTERPIECES_ENABLED==='true'&&env.PIXOVUE_GALLERY_WIKIMEDIA_ENABLED==='true')
+          image=await masterpieceImageResponse(request,env.DB,env.GALLERY_IMAGES,id,now);
+      }
       return image??json({error:'not_found'},404);
     }catch{return json({error:'temporarily_unavailable'},503);}
   }
@@ -762,10 +769,20 @@ export default {
       if(env.PIXOVUE_GALLERY_ENABLED==='true'&&env.GALLERY_IMAGES){
         ambientJobs.push(pruneGalleryAssets(env.DB,env.GALLERY_IMAGES,now));
         ambientJobs.push(pruneGalleryWorkSources(env.DB,now));
+        if(env.PIXOVUE_GALLERY_WIKIMEDIA_ENABLED==='true')
+          ambientJobs.push(pruneMasterpieceAssets(env.DB,env.GALLERY_IMAGES,now));
         ambientJobs.push(env.DB.prepare('DELETE FROM gallery_refresh_budget WHERE day<?1')
           .bind(new Date(now.getTime()-40*86400_000).toISOString().slice(0,10)).run());
       }
     }
     if(ambientJobs.length)await Promise.allSettled(ambientJobs);
+    if(fiveMinuteTick&&Date.now()-started<35_000&&env.PIXOVUE_GALLERY_ENABLED==='true'&&
+      env.PIXOVUE_GALLERY_WIKIMEDIA_ENABLED==='true'&&env.GALLERY_IMAGES){
+      if(tickMinute%1440===15)
+        await updateMasterpieceScores(env.DB,now).catch(()=>console.warn('gallery_masterpieces_score_failed'));
+      await runMasterpieceJob(env.DB,env.GALLERY_IMAGES,now,fetch,env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true').catch(()=>{
+        console.warn(JSON.stringify({event:'gallery_masterpieces_job',result:'failed'}));
+      });
+    }
   },
 };

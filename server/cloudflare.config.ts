@@ -90,6 +90,8 @@ export default defineConfig(({mode})=>{
       SATELLITE_USAGE_CONFIRMED:bindings.text(String(satelliteEnabled)),
       EARTH_IMAGES:satelliteEnabled&&earthBucket?bindings.r2({name:earthBucket}):undefined,
       PIXOVUE_GALLERY_ENABLED:galleryEnabled?bindings.text('true'):undefined,
+      PIXOVUE_GALLERY_MASTERPIECES_ENABLED:galleryEnabled&&process.env.PIXOVUE_GALLERY_MASTERPIECES_ENABLED==='true'?bindings.text('true'):undefined,
+      PIXOVUE_GALLERY_WIKIMEDIA_ENABLED:galleryEnabled&&process.env.PIXOVUE_GALLERY_WIKIMEDIA_ENABLED==='true'?bindings.text('true'):undefined,
       PIXOVUE_GALLERY_SOFTWARE_JPEG:gallerySoftwareJpeg?bindings.text('true'):undefined,
       PIXOVUE_GALLERY_NDL_ENABLED:galleryEnabled&&process.env.PIXOVUE_GALLERY_NDL_ENABLED==='true'?bindings.text('true'):undefined,
       GALLERY_IMAGES:galleryEnabled?bindings.r2({name:assetBucket!}):undefined,

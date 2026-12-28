@@ -11,6 +11,9 @@ import { localizeArtwork, type GalleryLocalizationEnv } from './localize.ts';
 import { galleryDetailArtwork } from './qr.ts';
 import { restoreGalleryWork, saveGalleryWork } from './work-sources.ts';
 
+import { getMasterpieceWork, listMasterpieceWorks } from './masterpieces-registry.ts';
+import { dedupeApprovedAliases, masterpiecesCapability, masterpiecesExhibition, masterpieceProviderAllowed, selectMasterpieces } from './masterpieces-catalog.ts';
+
 export const gallerySource='gallery';
 const catalogLifetime=3600;
 const maxCatalogItems=6;
@@ -24,17 +27,18 @@ const artCollections=new Set(['aic','met','cleveland','rijksmuseum']);
 
 export type GalleryEnv=GalleryLocalizationEnv&{
   DB?:D1Database; GALLERY_IMAGES?:R2Bucket; PIXOVUE_GALLERY_ENABLED?:string;
+  PIXOVUE_GALLERY_MASTERPIECES_ENABLED?:string; PIXOVUE_GALLERY_WIKIMEDIA_ENABLED?:string;
   PIXOVUE_GALLERY_SOFTWARE_JPEG?:string; PIXOVUE_GALLERY_NDL_ENABLED?:string;
   GALLERY_EUROPEANA_API_KEY?:string; GALLERY_SMITHSONIAN_API_KEY?:string; PIXOVUE_GALLERY_EXHIBITIONS?:string;
 };
 type Exhibition={id:string;title:string;theme:GalleryTheme;providers?:string[];start?:string;end?:string;query:Omit<GalleryQuery,'theme'|'limit'|'page'>};
-export type GalleryRequest={longDescription?:boolean;skip?:string[];theme:GallerySelection;providers:string[];exhibition?:string;artwork?:string;detail:boolean;translate:boolean;ai:boolean};
+export type GalleryRequest={masterpieces?:boolean;wikimedia?:boolean;longDescription?:boolean;skip?:string[];theme:GallerySelection;providers:string[];exhibition?:string;artwork?:string;detail:boolean;translate:boolean;ai:boolean};
 export type GalleryCatalog={descriptionLong?:string;descriptionLongAi?:boolean;artworks:GalleryArtwork[];exhibitions:{id:string;title:string}[]};
 type ProviderStats={retry_at:number;failures:number};
 
 export function gallerySelection(params:URLSearchParams,rotation=false):GalleryRequest|null {
   const keys=['theme','providers','exhibition','artwork','detail','translate','ai'];
-  if(rotation)keys.push('skip');
+  if(rotation)keys.push('skip','caps','wikimedia');
   const skip=params.get('skip');
   if(skip!==null&&(!/^(?:[a-f0-9]{4}){1,38}$/u.test(skip)||params.has('artwork')))return null;
   if([...params.keys()].some(key=>!keys.includes(key)||params.getAll(key).length!==1))return null;
@@ -45,10 +49,15 @@ export function gallerySelection(params:URLSearchParams,rotation=false):GalleryR
   const exhibition=params.get('exhibition')??undefined,artwork=params.get('artwork')??undefined;
   if(exhibition!==undefined&&!/^[a-z0-9-]{1,40}$/u.test(exhibition))return null;
   if(artwork!==undefined&&!/^[a-f0-9]{64}$/u.test(artwork))return null;
+  const capability=params.get('caps');
+  if(capability!==null&&capability!==masterpiecesCapability)return null;
+  const wikimedia=params.get('wikimedia');
+  if(wikimedia!==null&&(wikimedia!=='1'||capability!==masterpiecesCapability||
+    providers.length!==galleryProviderIds.length||(!artwork&&exhibition!==masterpiecesExhibition.id)))return null;
   const detail=params.get('detail');
   if(detail!==null&&(!artwork||detail!=='1'))return null;
   for(const key of ['translate','ai'])if(params.has(key)&&!['0','1'].includes(params.get(key)!))return null;
-  return {...(rotation&&detail==='1'?{longDescription:true}:{}),...(skip?{skip:skip.match(/.{4}/gu)!}:{}),theme,providers:providers.sort(),exhibition,artwork,detail:detail==='1',
+  return {...(capability?{masterpieces:true}:{}),...(wikimedia?{wikimedia:true}:{}),...(rotation&&detail==='1'?{longDescription:true}:{}),...(skip?{skip:skip.match(/.{4}/gu)!}:{}),theme,providers:providers.sort(),exhibition,artwork,detail:detail==='1',
     translate:params.get('translate')!=='0',ai:params.get('ai')==='1'};
 }
 
@@ -113,7 +122,7 @@ async function fromProvider(db:D1Database,provider:GalleryProvider,query:Gallery
 }
 
 async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvider[],selection:GalleryRequest,
-                            show:Exhibition|undefined,displayExhibitions:GalleryCatalog['exhibitions'],now:Date,fetcher:typeof fetch,softwareJpeg:boolean){
+                            show:Exhibition|undefined,displayExhibitions:GalleryCatalog['exhibitions'],now:Date,fetcher:typeof fetch,softwareJpeg:boolean,canonicalDedupe=false){
   const day=now.toISOString().slice(0,10);
   const budget=await db.prepare(
     'INSERT INTO gallery_refresh_budget(day,refreshes) VALUES(?1,1) ON CONFLICT(day) DO UPDATE SET refreshes=refreshes+1 WHERE refreshes<?2',
@@ -150,7 +159,8 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
   const candidates=reports.flatMap(report=>report.status==='fulfilled'?report.value.works:[])
     .filter(work=>!show||withinExhibition(work,show.query));
   const minimumFineArt=mixed?2:0;
-  const ordered=selectArtwork(candidates,String(hour),maxCatalogItems+4,minimumFineArt);
+  const distinct=canonicalDedupe?await dedupeApprovedAliases(db,candidates):candidates;
+  const ordered=selectArtwork(distinct,String(hour),maxCatalogItems+4,minimumFineArt);
   const fresh=new Map<string,{candidate:GalleryCandidate;work:GalleryArtwork}>();
   const imageIds=new Set<string>();
   let imageAttempts=0;
@@ -186,7 +196,8 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
       usable.push(work);
     }
   }
-  const artworks=selectArtwork(usable,String(hour),maxCatalogItems,minimumFineArt);
+  const unique=canonicalDedupe?await dedupeApprovedAliases(db,usable):usable;
+  const artworks=selectArtwork(unique,String(hour),maxCatalogItems,minimumFineArt);
   let cachedWorks=0;
   const selectedByProvider:Record<string,number>={};
   for(const work of artworks){
@@ -205,7 +216,7 @@ async function buildCatalog(db:D1Database,bucket:R2Bucket,providers:GalleryProvi
 }
 
 async function roundForDevice(db:D1Database,catalog:GalleryArtwork[],providers:GalleryProvider[],
-                              selection:GalleryRequest,now:Date):Promise<GalleryArtwork[]>{
+                              selection:GalleryRequest,now:Date,canonicalDedupe=false):Promise<GalleryArtwork[]>{
   const recent=new Set(selection.skip);
   const allowed=new Set(providers.map(p=>p.id));
   const images=new Set<string>(),pool:GalleryArtwork[]=[];
@@ -228,11 +239,12 @@ async function roundForDevice(db:D1Database,catalog:GalleryArtwork[],providers:G
       try{include(JSON.parse(row.json) as GalleryArtwork);}catch{/* Ignore an invalid cache entry. */}
     }
   }
-  const unseen=pool.filter(w=>!recent.has(w.id.slice(0,4)));
+  const unique=canonicalDedupe?await dedupeApprovedAliases(db,pool):pool;
+  const unseen=unique.filter(w=>!recent.has(w.id.slice(0,4)));
   // Prefix collisions only affect priority. On a small collection return the
   // least recent eligible work rather than leaving an empty display.
   const seed=String(Math.floor(now.getTime()/60_000));
-  if(!unseen.length)return pool.sort((a,b)=>
+  if(!unseen.length)return unique.sort((a,b)=>
     selection.skip!.indexOf(b.id.slice(0,4))-selection.skip!.indexOf(a.id.slice(0,4))).slice(0,maxCatalogItems);
   return selectArtwork(unseen,seed,maxCatalogItems,selection.theme==='mixed'?2:0);
 }
@@ -251,7 +263,14 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
   if(!db||!bucket||env.PIXOVUE_GALLERY_ENABLED!=='true')return unavailable<GalleryCatalog>(gallerySource,now);
   const softwareJpeg=env.PIXOVUE_GALLERY_SOFTWARE_JPEG==='true';
   const shows=exhibitions(env.PIXOVUE_GALLERY_EXHIBITIONS,now);
+  const configuredCollision=shows.some(show=>show.id===masterpiecesExhibition.id);
+  const canonicalDedupe=env.PIXOVUE_GALLERY_MASTERPIECES_ENABLED==='true';
+  const masterpiecesEnabled=canonicalDedupe&&selection.masterpieces===true;
+  const wikimediaEnabled=env.PIXOVUE_GALLERY_WIKIMEDIA_ENABLED==='true';
   const displayExhibitions=shows.map(({id,title})=>({id,title}));
+  if(masterpiecesEnabled&&!configuredCollision)displayExhibitions.push(masterpiecesExhibition);
+  if(masterpiecesEnabled&&configuredCollision)console.warn('gallery_masterpieces_reserved_exhibition_collision');
+  const currentTime=()=>new Date(now.getTime()+Date.now()-startedAt);
   const localize=async(works:GalleryArtwork[],long=false)=>{
     if(!env.GALLERY_AI||(!selection.translate&&!selection.ai))return works;
     const translated=[...works];
@@ -274,6 +293,24 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
     return [...translated];
   };
   if(selection.artwork){
+    if(masterpiecesEnabled){
+      const masterwork=await getMasterpieceWork(db,selection.artwork,now);
+      if(masterwork){
+        if(!masterpieceProviderAllowed(masterwork.artwork,selection,wikimediaEnabled))return unavailable<GalleryCatalog>(gallerySource,now);
+        const work=caption(masterwork.artwork);
+        const localized=(await localize([work],Boolean(selection.longDescription&&selection.ai)))[0]??work;
+        const checked=await getMasterpieceWork(db,selection.artwork,currentTime());
+        if(!checked||checked.artwork.image.id!==work.image.id||
+           !masterpieceProviderAllowed(checked.artwork,selection,wikimediaEnabled))return unavailable<GalleryCatalog>(gallerySource,now);
+        const ttl=Math.min(catalogLifetime,checked.validUntil-Math.ceil(now.getTime()/1000));
+        if(ttl<=0)return unavailable<GalleryCatalog>(gallerySource,now);
+        const descriptionLong=selection.longDescription&&(localized.descriptionJa??localized.description);
+        return makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,ttl,{
+          artworks:[selection.detail?galleryDetailArtwork(caption(localized)):caption(localized)],exhibitions:displayExhibitions,
+          ...(descriptionLong?{descriptionLong,descriptionLongAi:Boolean(localized.descriptionAi)}:{}),
+        });
+      }
+    }
     const found=await db.prepare('SELECT w.json FROM gallery_artworks w JOIN gallery_assets a ON a.id=w.asset_id WHERE w.id=?1 AND a.expires_at>?2')
       .bind(selection.artwork,Math.floor(now.getTime()/1000)).first<{json:string}>();
     const work=found?JSON.parse(found.json) as GalleryArtwork:
@@ -294,21 +331,41 @@ export async function readGallery(env:GalleryEnv,selection:GalleryRequest,now:Da
       {artworks:[selection.detail?galleryDetailArtwork(artwork):artwork],exhibitions:displayExhibitions,
         ...(descriptionLong?{descriptionLong,descriptionLongAi:Boolean(localized.descriptionAi)}:{})});
   }
+  if(selection.exhibition===masterpiecesExhibition.id&&!configuredCollision){
+    if(!masterpiecesEnabled||selection.theme!=='fine-art')return unavailable<GalleryCatalog>(gallerySource,now);
+    const rows=await listMasterpieceWorks(db,now);
+    const batch=selectMasterpieces(rows,selection,wikimediaEnabled,now);
+    const localized=await localize(batch.map(row=>caption(row.artwork)));
+    const checked=batch.length?await listMasterpieceWorks(db,currentTime()):[];
+    const valid=new Map(checked.filter(row=>masterpieceProviderAllowed(row.artwork,selection,wikimediaEnabled))
+      .map(row=>[row.artwork.id+'/'+row.artwork.image.id,row]));
+    let ttl=300;
+    const artworks=localized.filter(artwork=>{
+      const current=valid.get(artwork.id+'/'+artwork.image.id);
+      if(!current)return false;
+      ttl=Math.min(ttl,current.validUntil-Math.ceil(now.getTime()/1000));
+      return true;
+    }).map(caption);
+    return ttl>0?makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,ttl,
+      {artworks,exhibitions:displayExhibitions},artworks.length===maxCatalogItems?'ok':'partial'):
+      unavailable<GalleryCatalog>(gallerySource,now);
+  }
+  if(selection.wikimedia)return unavailable<GalleryCatalog>(gallerySource,now);
   const show=shows.find(x=>x.id===selection.exhibition);
   if(selection.exhibition&&!show)return unavailable<GalleryCatalog>(gallerySource,now);
   const providers=galleryProviders(env).filter(p=>(!selection.providers.length||selection.providers.includes(p.id))&&(!show?.providers||show.providers.includes(p.id)));
   if(!providers.length)return unavailable<GalleryCatalog>(gallerySource,now);
-  const scopeVersion=selection.theme==='mixed'||selection.theme==='fine-art'?'v2/':'';
+  const scopeVersion=(canonicalDedupe?'canon/':'')+(selection.theme==='mixed'||selection.theme==='fine-art'?'v2/':'');
   const scope=scopeVersion+[selection.theme,providers.map(p=>p.id).sort().join(','),show?JSON.stringify(show):''].join('/');
   const scopeHash=await sha256Hex(new TextEncoder().encode(scope));
   const result=await readScopedScene(db,gallerySource,scopeHash,gallerySource,now,
-    ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,softwareJpeg),
+    ()=>buildCatalog(db,bucket,providers,selection,show,displayExhibitions,now,fetcher,softwareJpeg,canonicalDedupe),
     {maxStaleSeconds:48*3600,minimumNewScopeIntervalSeconds:10,scopeFamily:gallerySource});
   const catalog=result.payload as GalleryCatalog|null;
   // Discovery and retained assets have independent lifetimes. A backoff or
   // exhausted discovery budget must not strand a device on its previous batch.
   const available=catalog?.artworks??[];
-  const works=selection.skip?await roundForDevice(db,available,providers,selection,now):available;
+  const works=selection.skip?await roundForDevice(db,available,providers,selection,now,canonicalDedupe):available;
   const artworks=await localize(works.map(caption));
   if(!catalog)return artworks.length||displayExhibitions.length?
     makeEnvelope<GalleryCatalog>(gallerySource,isoSeconds(now),now,60,{artworks,exhibitions:displayExhibitions},'partial'):result;
