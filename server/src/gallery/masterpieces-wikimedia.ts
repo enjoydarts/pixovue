@@ -36,7 +36,8 @@ export type WikidataStatement = {
   qualifiers: Record<string, WikidataValue[]>;
 };
 
-export type ThumbnailChoice = { url: string; width: number; height: number; requestedWidth: 500 | 960 };
+type ThumbnailWidth = 330 | 500 | 960;
+export type ThumbnailChoice = { url: string; width: number; height: number; requestedWidth: ThumbnailWidth };
 export type CommonsRightsClassification = "manual-review" | "reject";
 export type CommonsRightsEvidence = {
   classification: CommonsRightsClassification;
@@ -385,7 +386,20 @@ function filePageUrl(file: string): string {
   return `https://commons.wikimedia.org/wiki/${encodeURIComponent(filePageTitle(file))}`;
 }
 
-function safeThumbnail(value: unknown, widthValue: unknown, heightValue: unknown, requestedWidth: 500 | 960): ThumbnailChoice | null {
+// Wikimedia repeats the source basename after the width prefix.
+const thumbnailPath = /^\/wikipedia\/commons\/thumb\/([a-f0-9])\/\1[a-f0-9]\/([^/]+)\/(330|500|960)px-\2$/u;
+
+function thumbnailBasename(pathname: string, requestedWidth?: ThumbnailWidth): string | null {
+  const parts = thumbnailPath.exec(pathname);
+  if (!parts || (requestedWidth !== undefined && Number(parts[3]) !== requestedWidth)) return null;
+  try {
+    const basename = decodeURIComponent(parts[2]!);
+    return /\.jpe?g$/iu.test(basename) && !/[\/\\\p{Cc}\p{Cf}]/u.test(basename) ? basename : null;
+  } catch { return null; }
+}
+
+function safeThumbnail(value: unknown, widthValue: unknown, heightValue: unknown, requestedWidth: ThumbnailWidth,
+  filename: string): ThumbnailChoice | null {
   const urlText = safeText(value, 1024);
   if (!urlText) return null;
   let url: URL;
@@ -402,8 +416,11 @@ function safeThumbnail(value: unknown, widthValue: unknown, heightValue: unknown
     url.search = "";
   }
   const width = positiveInteger(widthValue, 100_000), height = positiveInteger(heightValue, 100_000);
-  if (!isSafeMasterpieceThumbnailUrl(url.href) || !width || !height || width < WIKIMEDIA_IMAGE_MIN_DIMENSION || height < WIKIMEDIA_IMAGE_MIN_DIMENSION ||
-      width > WIKIMEDIA_IMAGE_MAX_WIDTH || height > WIKIMEDIA_IMAGE_MAX_HEIGHT || !/\.(?:jpg|jpeg)$/iu.test(url.pathname)) return null;
+  if (!isSafeMasterpieceThumbnailUrl(url.href) ||
+      thumbnailBasename(url.pathname, requestedWidth)?.replace(/_/gu, " ") !== filename ||
+      !width || !height || width > requestedWidth ||
+      width < WIKIMEDIA_IMAGE_MIN_DIMENSION || height < WIKIMEDIA_IMAGE_MIN_DIMENSION ||
+      width > WIKIMEDIA_IMAGE_MAX_WIDTH || height > WIKIMEDIA_IMAGE_MAX_HEIGHT) return null;
   return { url: url.href, width, height, requestedWidth };
 }
 
@@ -412,7 +429,7 @@ export function isSafeMasterpieceThumbnailUrl(value: unknown): value is string {
   try {
     const url = new URL(value);
     return url.protocol === "https:" && COMMONS_IMAGE_HOSTS.has(url.hostname) && !url.username && !url.password && !url.port &&
-      !url.search && !url.hash && /(?:^|\/)wikipedia\/commons\/thumb\//u.test(url.pathname);
+      !url.search && !url.hash && thumbnailBasename(url.pathname) !== null;
   } catch { return false; }
 }
 
@@ -468,7 +485,7 @@ export function classifyWikimediaRights(metadata: Json | undefined, revisionTemp
   };
 }
 
-function imageInfoUrl(files: readonly string[], width: 500 | 960): URL {
+function imageInfoUrl(files: readonly string[], width: ThumbnailWidth): URL {
   return commonsUrl("/w/api.php", new URLSearchParams({ action: "query", titles: files.map(filePageTitle).join("|"),
     prop: "imageinfo", iiprop: "url|size|mime|sha1|timestamp|extmetadata", iiurlwidth: String(width),
     iiextmetadatafilter: "LicenseShortName|LicenseUrl|UsageTerms|Copyrighted|Restrictions|AttributionRequired|Artist|Credit",
@@ -476,7 +493,7 @@ function imageInfoUrl(files: readonly string[], width: 500 | 960): URL {
 }
 
 type CommonsPage = { pageid: number | null; filename: string; info: Json; thumbnail: ThumbnailChoice | null };
-function commonsPages(value: unknown, requestedWidth: 500 | 960): CommonsPage[] {
+function commonsPages(value: unknown, requestedWidth: ThumbnailWidth): CommonsPage[] {
   const root = object(value), query = object(root?.query), pages = query?.pages;
   if (!Array.isArray(pages)) return [];
   return pages.flatMap((raw): CommonsPage[] => {
@@ -484,7 +501,7 @@ function commonsPages(value: unknown, requestedWidth: 500 | 960): CommonsPage[] 
     if (!page || !title || !info) return [];
     const filename = title.replace(/^File:/iu, "").replace(/_/gu, " ");
     const pageid = positiveInteger(page.pageid);
-    const thumbnail = safeThumbnail(info.thumburl, info.thumbwidth, info.thumbheight, requestedWidth);
+    const thumbnail = safeThumbnail(info.thumburl, info.thumbwidth, info.thumbheight, requestedWidth, filename);
     return [{ pageid: pageid ?? null, filename, info, thumbnail }];
   });
 }
@@ -586,6 +603,14 @@ async function wbgetentities(client: RequestClient, ids: readonly string[]): Pro
 
 function sourceDate(info: Json, key: string): string | null { return safeText(info[key], 32) ?? null; }
 
+function sameCommonsFileVersion(primary: CommonsPage, fallback: CommonsPage): boolean {
+  const sha1 = safeText(primary.info.sha1, 40);
+  const timestamp = sourceDate(primary.info, "timestamp");
+  return primary.pageid !== null && primary.pageid === fallback.pageid &&
+    Boolean(sha1 && sha1 === fallback.info.sha1) &&
+    timestamp !== null && timestamp === sourceDate(fallback.info, "timestamp");
+}
+
 function emptyRights(reason: string): CommonsRightsEvidence {
   return { classification: "manual-review", reviewed: false, reasons: [reason], revisionTemplates: [] };
 }
@@ -617,18 +642,23 @@ export async function fetchMasterpieceWikimedia(qids: readonly string[] = VERIFI
     const allPages: CommonsPage[] = [];
     for (let i = 0; i < files.length; i += 50) {
       const fileBatch = files.slice(i, i + 50);
-      let batch = commonsPages(await client.json(imageInfoUrl(fileBatch, 960), "commons"), 960);
-      const fallbackFiles = batch.filter((page) => !page.thumbnail).map((page) => page.filename);
-      if (fallbackFiles.length) {
-        const fallback = commonsPages(await client.json(imageInfoUrl(fallbackFiles, 500), "commons"), 500);
-        const byTitle = new Map(batch.map((page) => [page.filename, page]));
+      const batch = commonsPages(await client.json(imageInfoUrl(fileBatch, 960), "commons"), 960);
+      const byTitle = new Map(batch.map((page) => [page.filename, page]));
+      let fallbackFiles = batch.filter((page) => !page.thumbnail).map((page) => page.filename);
+      for (const width of [500, 330] as const) {
+        if (!fallbackFiles.length) break;
+        const fallback = commonsPages(await client.json(imageInfoUrl(fallbackFiles, width), "commons"), width);
+        const requestedFiles = new Set(fallbackFiles);
+        fallbackFiles = [];
         for (const page of fallback) {
           const prior = byTitle.get(page.filename);
-          if (prior && page.thumbnail) byTitle.set(page.filename, { ...prior, thumbnail: page.thumbnail });
+          if (!requestedFiles.has(page.filename) || !prior || !sameCommonsFileVersion(prior, page)) continue;
+          if (page.thumbnail) byTitle.set(page.filename, { ...prior, thumbnail: page.thumbnail });
+          else if (width === 500 && (positiveInteger(page.info.thumbheight) ?? 0) > WIKIMEDIA_IMAGE_MAX_HEIGHT)
+            fallbackFiles.push(page.filename);
         }
-        batch = [...byTitle.values()];
       }
-      allPages.push(...batch);
+      allPages.push(...byTitle.values());
     }
     pages = new Map(allPages.map((page) => [page.filename, page]));
     const pageIds = [...new Set(allPages.flatMap((page) => page.pageid ? [page.pageid] : []))];
@@ -658,7 +688,7 @@ export async function fetchMasterpieceWikimedia(qids: readonly string[] = VERIFI
     if (!work.currentFile) warnings.push("p18-image-missing");
     if (options.pinnedFiles?.[work.qid] && work.currentFile !== options.pinnedFiles[work.qid]) warnings.push("p18-file-changed");
     if (!page) warnings.push("commons-file-missing");
-    if (page && !page.thumbnail) warnings.push("no-fitting-500-or-960-thumbnail");
+    if (page && !page.thumbnail) warnings.push("no-fitting-330-500-or-960-thumbnail");
     if (!revision) warnings.push("commons-revision-missing");
     if (timeYear(work.p571) === null && work.p571.length) warnings.push("creation-time-unparsed");
     const creatorLabels = work.p170.flatMap((statement) => {
@@ -693,13 +723,13 @@ export async function readMasterpieceWikimedia(qid: string, pinnedFile: string, 
   return candidate;
 }
 
-export async function readMasterpieceThumbnailVariant(file: string, width: 500 | 960, options: RequestOptions = {}): Promise<{
+export async function readMasterpieceThumbnailVariant(file: string, width: ThumbnailWidth, options: RequestOptions = {}): Promise<{
   thumbnail: ThumbnailChoice;
   commonsPageId: number;
   sha1: string | null;
   fileTimestamp: string | null;
 } | null> {
-  const normalizedFile = file.replace(/^File:/iu, "").trim();
+  const normalizedFile = file.replace(/^File:/iu, "").replace(/_/gu, " ").trim();
   if (!validCommonsFileName(normalizedFile)) throw new Error("invalid pinned Commons file");
   const client = boundedClient(options);
   const result = commonsPages(await client.json(imageInfoUrl([normalizedFile], width), "commons"), width)
@@ -739,6 +769,7 @@ export async function verifyMasterpieceThumbnail(thumbnail: ThumbnailChoice, fet
   minIntervalMs = WIKIMEDIA_MIN_INTERVAL_MS): Promise<{ bytes: number; width: number; height: number; sha256: string } | null> {
   if (!isSafeMasterpieceThumbnailUrl(thumbnail.url)) return null;
   const url = new URL(thumbnail.url);
+  if (!thumbnailBasename(url.pathname, thumbnail.requestedWidth)) return null;
   if (minIntervalMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, Math.min(60_000, minIntervalMs)));
   const response = await fetcher(url.href, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(8_000),
     headers: { Accept: "image/jpeg", "User-Agent": WIKIMEDIA_USER_AGENT } });

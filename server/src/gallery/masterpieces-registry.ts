@@ -1,5 +1,6 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { downloadGalleryImage, galleryJpegSize, maxGalleryBytes } from './assets.ts';
+import { isSafeMasterpieceThumbnailUrl } from './masterpieces-wikimedia.ts';
 import { galleryDescription, galleryThemes, galleryText, galleryUrl, openRights, sha256Hex,
   type GalleryArtwork, type GalleryCandidate, type GalleryProvider } from './model.ts';
 
@@ -313,6 +314,5 @@ export function isApprovedWikimediaThumbnail(value: RequestInfo | URL | unknown,
   else if (value instanceof Request) input = value.url;
   else return false;
   const url = galleryUrl(input, hosts);
-  return Boolean(url && !url.search && ['thumb.wikimedia.org', 'upload.wikimedia.org'].includes(url.hostname) &&
-    /^\/wikipedia\/commons\/thumb\/[0-9a-f]\/([0-9a-f]{2})\/[^/]+\/(?:500|960)px-[^/]+\.jpe?g$/iu.test(url.pathname));
+  return Boolean(url && isSafeMasterpieceThumbnailUrl(url.href));
 }

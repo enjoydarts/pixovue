@@ -12,6 +12,7 @@ import {
   scoreWikimediaCandidates,
   verifyMasterpieceThumbnail,
 } from "../src/gallery/masterpieces-wikimedia.ts";
+import { isApprovedWikimediaThumbnail } from "../src/gallery/masterpieces-registry.ts";
 
 const json = (value: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(value), {
   status, headers: { "Content-Type": "application/json", ...Object.fromEntries(new Headers(headers).entries()) },
@@ -19,7 +20,11 @@ const json = (value: unknown, status = 200, headers: HeadersInit = {}) => new Re
 const qid = "Q12418";
 const creator = "Q762";
 const file = "Mona Lisa.jpg";
-const thumb960 = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Mona_Lisa.jpg/960px-Mona_Lisa.jpg";
+function thumbUrl(title: string, width: number) {
+  const name = encodeURIComponent(title.replace(/^File:/u, "").replace(/ /gu, "_"));
+  return 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/' + name + '/' + width + 'px-' + name;
+}
+const thumb330 = thumbUrl(file, 330);
 const thumb500 = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Mona_Lisa.jpg/500px-Mona_Lisa.jpg";
 
 function statement(value: unknown, rank = "normal", qualifiers?: Record<string, unknown>) {
@@ -42,8 +47,8 @@ function entity() {
   };
 }
 function pageviews(views: number) { return { items: [{ timestamp: "20261101", views }] }; }
-function commonsPage(title: string, width: 500 | 960, height: number, thumbnailUrl?: string) {
-  const thumb = thumbnailUrl ?? (width === 960 ? thumb960 : thumb500);
+function commonsPage(title: string, width: number, height: number, thumbnailUrl?: string) {
+  const thumb = thumbnailUrl ?? thumbUrl(title, width);
   return { pageid: 77, title, imageinfo: [{ url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Mona_Lisa.jpg",
     thumburl: thumb, thumbwidth: width, thumbheight: height, width: 7479, height: 11146, mime: "image/jpeg",
     sha1: "0123456789abcdef0123456789abcdef01234567", timestamp: "2026-12-20T12:00:00Z",
@@ -54,7 +59,8 @@ function commonsPage(title: string, width: 500 | 960, height: number, thumbnailU
     } }] };
 }
 
-function fixtureFetcher(options: { commons500?: boolean; jawikiStatus?: number; apiError?: unknown; thumbnailUrl?: string } = {}) {
+function fixtureFetcher(options: { jawikiStatus?: number; apiError?: unknown; thumbnailUrl?: string;
+  tall?: boolean; mutate330?: (page: ReturnType<typeof commonsPage>) => void } = {}) {
   const urls: URL[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -72,7 +78,10 @@ function fixtureFetcher(options: { commons500?: boolean; jawikiStatus?: number; 
       if (url.searchParams.get("prop") === "imageinfo") {
         const width = Number(url.searchParams.get("iiurlwidth"));
         const title = url.searchParams.get("titles")?.split("|")[0] ?? `File:${file}`;
-        return json({ query: { pages: [commonsPage(title, width === 500 ? 500 : 960, width === 500 ? 745 : 1431, options.thumbnailUrl)] } });
+        const height = width === 330 ? 564 : width === 500 ? (options.tall ? 855 : 745) : 1431;
+        const page = commonsPage(title, width, height, width === 500 ? options.thumbnailUrl : undefined);
+        if (width === 330) options.mutate330?.(page);
+        return json({ query: { pages: [page] } });
       }
       if (url.searchParams.get("prop") === "revisions") {
         return json({ query: { pages: [{ pageid: 77, revisions: [{ revid: 1259378186, timestamp: "2026-12-20T13:00:00Z",
@@ -114,6 +123,7 @@ test("metadata adapter preserves claims/revision/hash, selects fitting 500px thu
   assert.equal(work.sha1, "0123456789abcdef0123456789abcdef01234567");
   assert.equal(work.sitelinks, 3, "all Wikidata project sitelinks are counted, not only EN and JA");
   assert.deepEqual(work.thumbnail, { url: thumb500, width: 500, height: 745, requestedWidth: 500 });
+  assert.deepEqual(fixture.urls.flatMap(url => url.searchParams.get("iiurlwidth") ?? []), ["960", "500"]);
   assert.equal(work.rights.classification, "manual-review");
   assert.equal(work.rights.reviewed, false);
   assert.ok(work.rights.reasons.includes("public-domain-claim-needs-individual-review"));
@@ -121,6 +131,31 @@ test("metadata adapter preserves claims/revision/hash, selects fitting 500px thu
   assert.deepEqual(work.pageviews, { period: { from: "20261101", to: "20261130" }, en: 126196, ja: null });
   assert.equal(fixture.urls.filter((url) => url.hostname === "wikimedia.org").length, 2);
   assert.ok(fixture.urls.every((url) => url.searchParams.get("maxlag") === "5" || url.hostname === "wikimedia.org"));
+});
+
+test("tall paintings use 330px only after 500px exceeds the display height", async () => {
+  const fixture = fixtureFetcher({ tall: true });
+  const [work] = await fetchMasterpieceWikimedia([qid], { fetcher: fixture.fetcher, minIntervalMs: 0 });
+  assert.deepEqual(work?.thumbnail, { url: thumb330, width: 330, height: 564, requestedWidth: 330 });
+  assert.deepEqual(fixture.urls.flatMap(url => url.searchParams.get("iiurlwidth") ?? []), ["960", "500", "330"]);
+  assert.equal(fixture.urls.length, 8);
+  assert.equal(work?.sha1, "0123456789abcdef0123456789abcdef01234567");
+});
+
+test("330px fallback rejects mismatched Commons file versions or thumbnail basenames and widths", async () => {
+  const changes: Array<(page: ReturnType<typeof commonsPage>) => void> = [
+    page => { page.pageid = 78; },
+    page => { page.imageinfo[0]!.sha1 = "b".repeat(40); },
+    page => { page.imageinfo[0]!.timestamp = "2026-12-20T12:05:00Z"; },
+    page => { page.imageinfo[0]!.thumburl = thumbUrl("Other.jpg", 330); },
+    page => { page.imageinfo[0]!.thumburl = thumb500; },
+  ];
+  for (const mutate330 of changes) {
+    const fixture = fixtureFetcher({ tall: true, mutate330 });
+    const [work] = await fetchMasterpieceWikimedia([qid], { fetcher: fixture.fetcher, minIntervalMs: 0 });
+    assert.equal(work?.thumbnail, null);
+    assert.ok(work?.warnings.includes("no-fitting-330-500-or-960-thumbnail"));
+  }
 });
 
 test("multi-page Commons revision query omits rvlimit and uses each page's latest revision", async () => {
@@ -306,6 +341,15 @@ test("Pageviews scoring uses log percentiles and carries missing-value coverage"
 
 test("thumbnail allowlist only accepts HTTPS Commons thumbnail paths and verifies bounded baseline JPEG", async () => {
   assert.equal(isSafeMasterpieceThumbnailUrl(thumb500), true);
+  const hosts = ["upload.wikimedia.org", "thumb.wikimedia.org"];
+  assert.equal(isSafeMasterpieceThumbnailUrl(thumb330), true);
+  assert.equal(isApprovedWikimediaThumbnail(thumb330, hosts), true);
+  assert.equal(isApprovedWikimediaThumbnail(thumb330, ["thumb.wikimedia.org"]), false);
+  for (const url of [thumb330.replace("330px-", "400px-"), thumb330.replace("330px-Mona", "330px-Other"),
+    thumb330.replace("upload.wikimedia.org", "commons.wikimedia.org")]) {
+    assert.equal(isSafeMasterpieceThumbnailUrl(url), false);
+    assert.equal(isApprovedWikimediaThumbnail(url, hosts), false);
+  }
   assert.equal(isSafeMasterpieceThumbnailUrl("https://upload.wikimedia.org/wikipedia/commons/a/a1/Mona_Lisa.jpg"), false);
   assert.equal(isSafeMasterpieceThumbnailUrl("https://127.0.0.1/wikipedia/commons/thumb/a.jpg"), false);
   const bytes = Uint8Array.from([
