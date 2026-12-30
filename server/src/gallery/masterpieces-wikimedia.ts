@@ -390,6 +390,17 @@ function safeThumbnail(value: unknown, widthValue: unknown, heightValue: unknown
   if (!urlText) return null;
   let url: URL;
   try { url = new URL(urlText); } catch { return null; }
+  if (url.search) {
+    const expected = new Map([
+      ["utm_source", "commons.wikimedia.org"],
+      ["utm_campaign", "imageinfo"],
+      ["utm_content", "thumbnail"],
+    ]);
+    const entries = [...url.searchParams.entries()];
+    if (entries.length !== expected.size || new Set(entries.map(([key]) => key)).size !== expected.size ||
+        entries.some(([key, value]) => expected.get(key) !== value)) return null;
+    url.search = "";
+  }
   const width = positiveInteger(widthValue, 100_000), height = positiveInteger(heightValue, 100_000);
   if (!isSafeMasterpieceThumbnailUrl(url.href) || !width || !height || width < WIKIMEDIA_IMAGE_MIN_DIMENSION || height < WIKIMEDIA_IMAGE_MIN_DIMENSION ||
       width > WIKIMEDIA_IMAGE_MAX_WIDTH || height > WIKIMEDIA_IMAGE_MAX_HEIGHT || !/\.(?:jpg|jpeg)$/iu.test(url.pathname)) return null;

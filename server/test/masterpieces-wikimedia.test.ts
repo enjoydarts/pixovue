@@ -42,8 +42,8 @@ function entity() {
   };
 }
 function pageviews(views: number) { return { items: [{ timestamp: "20261101", views }] }; }
-function commonsPage(title: string, width: 500 | 960, height: number) {
-  const thumb = width === 960 ? thumb960 : thumb500;
+function commonsPage(title: string, width: 500 | 960, height: number, thumbnailUrl?: string) {
+  const thumb = thumbnailUrl ?? (width === 960 ? thumb960 : thumb500);
   return { pageid: 77, title, imageinfo: [{ url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Mona_Lisa.jpg",
     thumburl: thumb, thumbwidth: width, thumbheight: height, width: 7479, height: 11146, mime: "image/jpeg",
     sha1: "0123456789abcdef0123456789abcdef01234567", timestamp: "2026-12-20T12:00:00Z",
@@ -54,7 +54,7 @@ function commonsPage(title: string, width: 500 | 960, height: number) {
     } }] };
 }
 
-function fixtureFetcher(options: { commons500?: boolean; jawikiStatus?: number; apiError?: unknown } = {}) {
+function fixtureFetcher(options: { commons500?: boolean; jawikiStatus?: number; apiError?: unknown; thumbnailUrl?: string } = {}) {
   const urls: URL[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -72,7 +72,7 @@ function fixtureFetcher(options: { commons500?: boolean; jawikiStatus?: number; 
       if (url.searchParams.get("prop") === "imageinfo") {
         const width = Number(url.searchParams.get("iiurlwidth"));
         const title = url.searchParams.get("titles")?.split("|")[0] ?? `File:${file}`;
-        return json({ query: { pages: [commonsPage(title, width === 500 ? 500 : 960, width === 500 ? 745 : 1431)] } });
+        return json({ query: { pages: [commonsPage(title, width === 500 ? 500 : 960, width === 500 ? 745 : 1431, options.thumbnailUrl)] } });
       }
       if (url.searchParams.get("prop") === "revisions") {
         return json({ query: { pages: [{ pageid: 77, revisions: [{ revid: 1259378186, timestamp: "2026-12-20T13:00:00Z",
@@ -160,6 +160,22 @@ test("multi-page Commons revision query omits rvlimit and uses each page's lates
   assert.equal(revisionRequests[0]?.searchParams.get("pageids"), "77|78");
   assert.equal(revisionRequests[0]?.searchParams.has("rvlimit"), false);
   assert.deepEqual(works.map((work) => work.commonsRevisionId), [1077, 1078]);
+});
+
+test("Commons's exact imageinfo tracking query is stripped, while unknown and duplicate query keys are rejected", async () => {
+  const tracking = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail";
+  const accepted = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}` });
+  const [work] = await fetchMasterpieceWikimedia([qid], { fetcher: accepted.fetcher, minIntervalMs: 0 });
+  assert.equal(work?.thumbnail?.url, thumb960, "persisted URL is canonical and queryless");
+  assert.equal(isSafeMasterpieceThumbnailUrl(`${thumb960}${tracking}`), false, "the strict downstream guard remains queryless");
+
+  const unknown = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}&utm_medium=anything` });
+  const [unknownWork] = await fetchMasterpieceWikimedia([qid], { fetcher: unknown.fetcher, minIntervalMs: 0 });
+  assert.equal(unknownWork?.thumbnail, null);
+
+  const duplicate = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}&utm_source=commons.wikimedia.org` });
+  const [duplicateWork] = await fetchMasterpieceWikimedia([qid], { fetcher: duplicate.fetcher, minIntervalMs: 0 });
+  assert.equal(duplicateWork?.thumbnail, null);
 });
 
 test("pinned file recheck reads that exact Commons file and exposes a P18 change", async () => {
