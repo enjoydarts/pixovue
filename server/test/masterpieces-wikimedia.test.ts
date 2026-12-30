@@ -173,6 +173,32 @@ test("429, 503, and maxlag stop the adapter and preserve Retry-After", async () 
   (error: unknown) => error instanceof WikimediaBackoffError && error.code === "maxlag" && error.retryAfter === 23);
 });
 
+test("Wikidata splits only oversized entity batches and keeps a bounded single-entity cap", async () => {
+  const ids = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"];
+  const batchSizes: number[] = [];
+  const splitFetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    const batch = (url.searchParams.get("ids") ?? "").split("|");
+    batchSizes.push(batch.length);
+    const padding = "x".repeat(batch.length * 300_000);
+    return json({ padding, entities: Object.fromEntries(batch.map((id) => [id, {
+      labels: { en: { value: `Work ${id}` } }, claims: {},
+    }])) });
+  };
+  const candidates = await fetchMasterpieceWikimedia(ids, { fetcher: splitFetcher, minIntervalMs: 0 });
+  assert.deepEqual(batchSizes, [8, 4, 4]);
+  assert.equal(candidates.length, ids.length);
+
+  let singleCalls = 0;
+  const tooLargeSingle: typeof fetch = async () => {
+    singleCalls++;
+    return json({ padding: "x".repeat(2_100_000), entities: { [qid]: { labels: {}, claims: {} } } });
+  };
+  await assert.rejects(fetchMasterpieceWikimedia([qid], { fetcher: tooLargeSingle, minIntervalMs: 0 }),
+    /wikidata response too large/u);
+  assert.equal(singleCalls, 1, "a single QID remains bounded and is not retried or split");
+});
+
 test("decompressed Content-Encoding bodies skip wire-length equality but retain declared and stream caps", async () => {
   const payload = JSON.stringify({ entities: { [qid]: { labels: { en: { value: "Mona Lisa" } }, claims: {} } } });
   const compressedFetcher: typeof fetch = async () => new Response(payload, { status: 200,
@@ -185,10 +211,10 @@ test("decompressed Content-Encoding bodies skip wire-length equality but retain 
   await assert.rejects(fetchMasterpieceWikimedia([qid], { fetcher: identityFetcher, minIntervalMs: 0 }), /content length mismatch/u);
 
   const declaredOverCap: typeof fetch = async () => new Response("{}", { status: 200,
-    headers: { "Content-Type": "application/json", "Content-Encoding": "gzip", "Content-Length": "524289" } });
+    headers: { "Content-Type": "application/json", "Content-Encoding": "gzip", "Content-Length": "2097153" } });
   await assert.rejects(fetchMasterpieceWikimedia([qid], { fetcher: declaredOverCap, minIntervalMs: 0 }), /response size rejected/u);
 
-  const streamedOverCap = JSON.stringify({ entities: { [qid]: { labels: { en: { value: "x".repeat(520_000) } }, claims: {} } } });
+  const streamedOverCap = JSON.stringify({ entities: { [qid]: { labels: { en: { value: "x".repeat(2_100_000) } }, claims: {} } } });
   const streamFetcher: typeof fetch = async () => new Response(streamedOverCap, { status: 200,
     headers: { "Content-Type": "application/json" } });
   await assert.rejects(fetchMasterpieceWikimedia([qid], { fetcher: streamFetcher, minIntervalMs: 0 }), /response too large/u);

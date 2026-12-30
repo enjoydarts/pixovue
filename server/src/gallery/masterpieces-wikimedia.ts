@@ -5,6 +5,9 @@ export const WIKIMEDIA_MIN_INTERVAL_MS = 6_000;
 export const WIKIMEDIA_MAX_QIDS = 100;
 export const WIKIMEDIA_MAXLAG_SECONDS = 5;
 export const WIKIMEDIA_MAX_RESPONSE_BYTES = 512_000;
+// One entity can legitimately carry a large sitelink and claim set. Keep that
+// case bounded while allowing oversized multi-entity batches to split below.
+export const WIKIDATA_MAX_RESPONSE_BYTES = 2_097_152;
 export const WIKIMEDIA_IMAGE_MAX_BYTES = 512 * 1024;
 export const WIKIMEDIA_IMAGE_MAX_WIDTH = 1280;
 export const WIKIMEDIA_IMAGE_MAX_HEIGHT = 800;
@@ -548,12 +551,24 @@ export function scoreWikimediaCandidates(candidates: readonly Pick<MasterpieceWi
 
 async function wbgetentities(client: RequestClient, ids: readonly string[]): Promise<Map<string, Json>> {
   const out = new Map<string, Json>();
-  // All sitelinks are required for the popularity metric. Small batches keep
-  // the unfiltered response safely under the per-request byte cap.
+  // All sitelinks are required for the popularity metric. Batch at most eight,
+  // then split only on an explicit body-size failure. Every request still goes
+  // through the shared serialized rate limiter and has a hard 2 MiB cap.
   for (let i = 0; i < ids.length; i += 8) {
-    const batch = ids.slice(i, i + 8);
-    const value = await client.json(wikidataEntitiesUrl(batch), "wikidata");
-    for (const [id, entity] of mapEntities(value)) out.set(id, entity);
+    const pending: string[][] = [ids.slice(i, i + 8)];
+    while (pending.length) {
+      const batch = pending.shift()!;
+      try {
+        const value = await client.json(wikidataEntitiesUrl(batch), "wikidata", WIKIDATA_MAX_RESPONSE_BYTES);
+        for (const [id, entity] of mapEntities(value)) out.set(id, entity);
+      } catch (error) {
+        const oversized = error instanceof Error &&
+          (error.message === "wikidata response too large" || error.message === "wikidata response size rejected");
+        if (!oversized || batch.length < 2) throw error;
+        const middle = Math.ceil(batch.length / 2);
+        pending.unshift(batch.slice(middle), batch.slice(0, middle));
+      }
+    }
   }
   return out;
 }
