@@ -42,7 +42,12 @@ inline bool upsertLedger(LedgerImage& image,const LedgerRecord& record,int64_t t
   }
   if(std::strncmp(r.eventId,record.eventId,sizeof(r.eventId))!=0||r.kind!=record.kind)continue;
   if(record.canceled){
-   LedgerRecord tombstone=record;tombstone.reportEpoch=std::max(r.reportEpoch,record.reportEpoch);tombstone.serial=std::max(r.serial,record.serial);tombstone.expiresEpoch=std::max(r.expiresEpoch,record.expiresEpoch);r=tombstone;sealLedger(image);return true;
+   // Packed 64-bit fields can be unaligned. Compare by value without binding references.
+   LedgerRecord tombstone=record;
+   if(r.reportEpoch>record.reportEpoch)tombstone.reportEpoch=r.reportEpoch;
+   if(r.serial>record.serial)tombstone.serial=r.serial;
+   if(r.expiresEpoch>record.expiresEpoch)tombstone.expiresEpoch=r.expiresEpoch;
+   r=tombstone;sealLedger(image);return true;
   }
   if(record.reportEpoch<r.reportEpoch||(r.canceled&&record.reportEpoch<=r.reportEpoch))return false;
   if(record.reportEpoch==r.reportEpoch&&record.serial==r.serial){
