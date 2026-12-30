@@ -164,16 +164,16 @@ test("multi-page Commons revision query omits rvlimit and uses each page's lates
 
 test("Commons's exact imageinfo tracking query is stripped, while unknown and duplicate query keys are rejected", async () => {
   const tracking = "?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail";
-  const accepted = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}` });
+  const accepted = fixtureFetcher({ thumbnailUrl: `${thumb500}${tracking}` });
   const [work] = await fetchMasterpieceWikimedia([qid], { fetcher: accepted.fetcher, minIntervalMs: 0 });
-  assert.equal(work?.thumbnail?.url, thumb960, "persisted URL is canonical and queryless");
-  assert.equal(isSafeMasterpieceThumbnailUrl(`${thumb960}${tracking}`), false, "the strict downstream guard remains queryless");
+  assert.equal(work?.thumbnail?.url, thumb500, "persisted URL is canonical and queryless");
+  assert.equal(isSafeMasterpieceThumbnailUrl(`${thumb500}${tracking}`), false, "the strict downstream guard remains queryless");
 
-  const unknown = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}&utm_medium=anything` });
+  const unknown = fixtureFetcher({ thumbnailUrl: `${thumb500}${tracking}&utm_medium=anything` });
   const [unknownWork] = await fetchMasterpieceWikimedia([qid], { fetcher: unknown.fetcher, minIntervalMs: 0 });
   assert.equal(unknownWork?.thumbnail, null);
 
-  const duplicate = fixtureFetcher({ thumbnailUrl: `${thumb960}${tracking}&utm_source=commons.wikimedia.org` });
+  const duplicate = fixtureFetcher({ thumbnailUrl: `${thumb500}${tracking}&utm_source=commons.wikimedia.org` });
   const [duplicateWork] = await fetchMasterpieceWikimedia([qid], { fetcher: duplicate.fetcher, minIntervalMs: 0 });
   assert.equal(duplicateWork?.thumbnail, null);
 });
