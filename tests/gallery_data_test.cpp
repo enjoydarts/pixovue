@@ -12,6 +12,10 @@ int main(){
   assert(!galleryWikimediaAllowed(0xff,false,false));
   assert(galleryWikimediaAllowed(0xff,true,false));
   assert(galleryWikimediaAllowed(0xff,false,true));
+  assert(!std::strcmp(galleryThemeQuery(GalleryTheme::Masterpieces),"fine-art"));
+  assert(!std::strcmp(galleryRequestExhibition(GalleryTheme::Masterpieces,""),"masterpieces"));
+  assert(!std::strcmp(galleryRequestExhibition(GalleryTheme::Masterpieces,"winter-show"),"winter-show"));
+  assert(!std::strcmp(galleryRequestExhibition(GalleryTheme::Mixed,""),""));
   // Only real artwork digests enter the request, in priority order. A metadata
   // refresh must not exclude works that were only prefetched.
   GalleryLibraryState remembered{};
@@ -31,6 +35,14 @@ int main(){
   assert(!std::strcmp(skip,"dead1234aaaabbbb"));
   galleryBuildSkip(skip,10,remembered,&batch,3000002);
   assert(!std::strcmp(skip,"dead1234"));
+  constexpr size_t pathCapacity=257;
+  constexpr size_t baseLength=242;
+  galleryBuildSkip(skip,gallerySkipCapacity(baseLength,pathCapacity),remembered,&batch,3000002);
+  assert(!std::strcmp(skip,"dead1234"));
+  assert(baseLength+std::strlen("&skip=")+std::strlen(skip)==pathCapacity-1);
+  galleryBuildSkip(skip,gallerySkipCapacity(247,pathCapacity),remembered,&batch,3000002);
+  assert(!skip[0]);
+  assert(gallerySkipCapacity(256,pathCapacity)==0);
 
   const std::string hash(64,'a');
   std::string json=R"({"payload":{"artworks":[{"id":"fixture:1","title":"","provider":"fixture","category":"","image":{"id":")"+hash+R"("},"rights":{}}],"exhibitions":[{"id":"winter-show","title":"冬の展示"}]}})";

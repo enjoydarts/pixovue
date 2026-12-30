@@ -113,7 +113,7 @@ constexpr int adjacent(int page,int direction){
 }
 enum class Theme { Auto, Light, Dark };
 struct SpaceWeatherAlertSettings { bool pollingEnabled=false,visualInterruptEnabled=false,nightPolling=false,soundEnabled=false;uint8_t soundVolumePct=20,nightVolumePct=0; };
-enum class GalleryTheme : uint8_t { FineArt, TimeTravel, HistoricalAtlas, NaturalHistory, VintageDesign, JapaneseHeritage, Mixed };
+enum class GalleryTheme : uint8_t { FineArt, TimeTravel, HistoricalAtlas, NaturalHistory, VintageDesign, JapaneseHeritage, Mixed, Masterpieces };
 enum class GalleryViewMode : uint8_t { Museum, Immersive, Curator, Historical };
 struct GallerySettings {
   bool enabled=false;
@@ -391,7 +391,7 @@ inline void applyGallerySettingAction(Settings& settings,GallerySettingAction ac
       if(gallery.enabled)for(auto& entry:settings.rotation)
         if(entry.id==SceneId::Gallery){entry.enabled=true;break;}
       break;
-    case GallerySettingAction::NextTheme:gallery.theme=static_cast<GalleryTheme>((static_cast<unsigned>(gallery.theme)+1)%7);break;
+    case GallerySettingAction::NextTheme:gallery.theme=static_cast<GalleryTheme>((static_cast<unsigned>(gallery.theme)+1)%8);break;
     case GallerySettingAction::NextViewMode:gallery.viewMode=static_cast<GalleryViewMode>((static_cast<unsigned>(gallery.viewMode)+1)%4);break;
     case GallerySettingAction::NextInterval:{size_t i=0;while(i<6&&intervals[i]!=gallery.artworkIntervalSeconds)++i;gallery.artworkIntervalSeconds=intervals[(i+1)%7];break;}
     case GallerySettingAction::ToggleTranslation:gallery.translateJapanese=!gallery.translateJapanese;break;
@@ -415,7 +415,7 @@ inline void applyGallerySettingAction(Settings& settings,GallerySettingAction ac
 
 inline bool valid(const Settings& s) {
   if (static_cast<unsigned>(s.theme) > 2 || static_cast<unsigned>(s.motion) > 1 ||
-      static_cast<unsigned>(s.gallery.theme)>static_cast<unsigned>(GalleryTheme::Mixed) ||
+      static_cast<unsigned>(s.gallery.theme)>static_cast<unsigned>(GalleryTheme::Masterpieces) ||
       static_cast<unsigned>(s.gallery.viewMode)>static_cast<unsigned>(GalleryViewMode::Historical) ||
       (s.gallery.artworkIntervalSeconds!=60&&s.gallery.artworkIntervalSeconds!=300&&s.gallery.artworkIntervalSeconds!=900&&s.gallery.artworkIntervalSeconds!=1800&&s.gallery.artworkIntervalSeconds!=3600&&s.gallery.artworkIntervalSeconds!=10800&&s.gallery.artworkIntervalSeconds!=86400) ||
       static_cast<unsigned>(s.renderQuality) > 3 || !s.hidePreciseLocation ||

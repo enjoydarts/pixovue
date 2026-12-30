@@ -14,6 +14,7 @@
 namespace pixovue {
 inline constexpr size_t kGalleryArtworkCapacity = 6;
 inline constexpr size_t kGalleryExhibitionCapacity = 9;
+inline constexpr char kGalleryMasterpiecesExhibition[] = "masterpieces";
 inline constexpr size_t kGalleryQrMaxSize = 49;
 inline constexpr size_t kGalleryQrMaxPackedBytes = (kGalleryQrMaxSize*kGalleryQrMaxSize+7)/8;
 #if defined(ESP_PLATFORM)
@@ -160,10 +161,18 @@ inline bool decodeGalleryArtwork(JsonObjectConst object,GalleryArtwork& output,b
   return true;
 }
 
-// Decodes the standard API envelope and rejects malformed batches atomically.
 inline bool galleryWikimediaAllowed(uint8_t providerMask,bool masterpiecesActive,bool artworkRequested) {
   return providerMask==0xff&&(masterpiecesActive||artworkRequested);
 }
+inline constexpr size_t gallerySkipCapacity(size_t baseLength,size_t pathCapacity) {
+  constexpr size_t parameterLength=sizeof("&skip=")-1;
+  return baseLength<pathCapacity&&pathCapacity-baseLength>parameterLength
+      ?pathCapacity-baseLength-parameterLength:0;
+}
+inline const char* galleryRequestExhibition(GalleryTheme theme,const char* selected) {
+  return !selected[0]&&theme==GalleryTheme::Masterpieces?kGalleryMasterpiecesExhibition:selected;
+}
+// Decodes the standard API envelope and rejects malformed batches atomically.
 inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output,bool allowWikimedia=false) {
   resetGalleryData(output);
   if(!bytes||!length||length>32768)return false;
@@ -210,6 +219,7 @@ inline bool decodeGallery(const uint8_t* bytes,size_t length,GalleryData& output
   output.valid=true;return true;
 }
 inline const char* galleryThemeQuery(GalleryTheme theme) {
+  if(theme==GalleryTheme::Masterpieces)return "fine-art";
   static constexpr const char* names[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
   const auto index=static_cast<unsigned>(theme);return index<sizeof(names)/sizeof(names[0])?names[index]:"mixed";
 }

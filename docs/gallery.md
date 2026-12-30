@@ -162,8 +162,9 @@ Tap a work to open its details, original-source QR and Gallery controls. Use **�
 ## Masterpieces / 世界の名画
 
 この展示は既定で無効です。Worker は名前が `masterpieces` の既存の設定展を上書きしません。
-対応するD1001は v2 要求で `caps=masterpieces-v1` を送信します。既存の8提供元ビットは変更しません。
-対応端末で全8提供元を選んだうえで専用展示を開いたときだけ、追加の `wikimedia=1` によって審査済みCommons画像が候補に入ります。
+D1001の設定画面で「Gallery」→「テーマ」→「世界の名画」を選べます。Galleryの詳細画面からも展示を切り替えられます。
+対応するD1001は v2 要求で `caps=masterpieces-v1` を送信します。名画テーマを明示的に選ぶと全提供元で専用展示を問い合わせるため、通常テーマの提供元設定を編集する必要はありません。
+対応端末で専用展示を開いたとき、追加の `wikimedia=1` によって審査済みCommons画像が候補に入ります。
 既存提供元を絞った場合は、その条件に合う美術館版だけを選びます。専用展示は `fine-art` です。
 
 ### 候補調査と権利審査

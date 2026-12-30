@@ -374,7 +374,7 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
     }
     case 13: {
       const auto& g=s.gallery;
-      const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery"};
+      const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery","世界の名画"};
       const char* modes[]={"美術館","没入","作品解説","歴史資料"};
       const uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
       const char* intervalNames[]={"1 分","5 分","15 分","30 分","1 時間","3 時間","24 時間"};

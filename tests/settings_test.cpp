@@ -330,6 +330,8 @@ int main() {
   assert(!strcmp(restored.daily.transitFixedRegion,"13")&&!strcmp(restored.daily.fuelFixedPrefecture,"47"));
   assert(restored.smartRotation.outdoorForecastThreshold==31);
   assert(restored.gallery.enabled&&restored.gallery.theme==GalleryTheme::JapaneseHeritage&&restored.gallery.viewMode==GalleryViewMode::Curator);
+  assert(encoded["gallery"]["theme"]=="japanese-heritage");
+  assert(encoded["gallery"]["masterpieces"].isNull());
   assert(restored.gallery.artworkIntervalSeconds==3600&&restored.gallery.providerMask==0xa5&&restored.gallery.translateJapanese&&restored.gallery.showClock);
   assert(restored.spaceWeatherAlerts.pollingEnabled&&restored.spaceWeatherAlerts.visualInterruptEnabled&&restored.spaceWeatherAlerts.nightPolling&&restored.spaceWeatherAlerts.soundEnabled);
   assert(restored.spaceWeatherAlerts.soundVolumePct==65&&restored.spaceWeatherAlerts.nightVolumePct==15);
@@ -411,6 +413,18 @@ int main() {
   Settings galleryActions=restored;
   applyGallerySettingAction(galleryActions,GallerySettingAction::NextTheme);
   assert(galleryActions.gallery.theme==GalleryTheme::Mixed);
+  applyGallerySettingAction(galleryActions,GallerySettingAction::NextTheme);
+  assert(galleryActions.gallery.theme==GalleryTheme::Masterpieces);
+  galleryActions.gallery.theme=GalleryTheme::Masterpieces;
+  JsonDocument masterpiecesEncoded;encodeSettings(galleryActions,masterpiecesEncoded);
+  assert(masterpiecesEncoded["gallery"]["theme"]=="fine-art");
+  assert(masterpiecesEncoded["gallery"]["masterpieces"]==true);
+  std::string masterpiecesJson;serializeJson(masterpiecesEncoded,masterpiecesJson);
+  Settings masterpiecesRestored;
+  assert(decodeSettings(masterpiecesJson.data(),masterpiecesJson.size(),masterpiecesRestored));
+  assert(masterpiecesRestored.gallery.theme==GalleryTheme::Masterpieces);
+  applyGallerySettingAction(galleryActions,GallerySettingAction::NextTheme);
+  assert(galleryActions.gallery.theme==GalleryTheme::FineArt);
   applyGallerySettingAction(galleryActions,GallerySettingAction::NextInterval);
   assert(galleryActions.gallery.artworkIntervalSeconds==10800);
   applyGallerySettingAction(galleryActions,GallerySettingAction::ToggleProvider7);

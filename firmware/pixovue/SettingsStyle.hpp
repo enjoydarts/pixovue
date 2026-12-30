@@ -122,7 +122,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       menu(c);
     } else if(settingsPage_==13){
       const auto& g=draft_.gallery;
-      constexpr const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery"};
+      constexpr const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery","世界の名画"};
       constexpr const char* modes[]={"美術館","没入","作品解説","歴史資料"};
       constexpr uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
       constexpr const char* intervalNames[]={"1 分","5 分","15 分","30 分","1 時間","3 時間","24 時間"};

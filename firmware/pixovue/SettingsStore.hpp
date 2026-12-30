@@ -140,10 +140,12 @@ inline void encodeSettings(const Settings& s, JsonDocument& d) {
   services["profile"]=static_cast<uint8_t>(s.smartRotation.profile);services["untilEpoch"]=s.smartRotation.untilEpoch;
   services["automatic"]=s.smartRotation.automatic;
   auto gallery=d["gallery"].to<JsonObject>();
-  static constexpr const char* galleryThemes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
+  static constexpr const char* galleryThemes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed","masterpieces"};
   static constexpr const char* galleryModes[]={"museum","immersive","curator","historical"};
   gallery["enabled"]=s.gallery.enabled;
-  gallery["theme"]=galleryThemes[static_cast<unsigned>(s.gallery.theme)];
+  const bool masterpieces=s.gallery.theme==GalleryTheme::Masterpieces;
+  gallery["theme"]=galleryThemes[masterpieces?static_cast<unsigned>(GalleryTheme::FineArt):static_cast<unsigned>(s.gallery.theme)];
+  if(masterpieces)gallery["masterpieces"]=true;
   gallery["viewMode"]=galleryModes[static_cast<unsigned>(s.gallery.viewMode)];
   gallery["artworkIntervalSeconds"]=s.gallery.artworkIntervalSeconds;
   gallery["translateJapanese"]=s.gallery.translateJapanese;
@@ -526,10 +528,12 @@ inline bool decodeSettings(const char* bytes, size_t length, Settings& output) {
        !gallery["viewMode"].is<const char*>()||!gallery["artworkIntervalSeconds"].is<uint32_t>()||
        !gallery["translateJapanese"].is<bool>()||!gallery["aiDescription"].is<bool>()||
        !gallery["showClock"].is<bool>()||!gallery["providerMask"].is<uint8_t>())return false;
-    static constexpr const char* themes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed"};
+    static constexpr const char* themes[]={"fine-art","time-travel","historical-atlas","natural-history","vintage-design","japanese-heritage","mixed","masterpieces"};
     static constexpr const char* modes[]={"museum","immersive","curator","historical"};
     bool found=false;const char* theme=gallery["theme"].as<const char*>();
     for(size_t i=0;i<std::size(themes);++i)if(!strcmp(theme,themes[i])){s.gallery.theme=static_cast<GalleryTheme>(i);found=true;break;}
+    if(found&&gallery["masterpieces"].is<bool>()&&gallery["masterpieces"].as<bool>()&&s.gallery.theme==GalleryTheme::FineArt)
+      s.gallery.theme=GalleryTheme::Masterpieces;
     if(!found)return false;
     found=false;const char* mode=gallery["viewMode"].as<const char*>();
     for(size_t i=0;i<std::size(modes);++i)if(!strcmp(mode,modes[i])){s.gallery.viewMode=static_cast<GalleryViewMode>(i);found=true;break;}
