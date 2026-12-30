@@ -6,7 +6,7 @@ import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { galleryFixture, galleryFixtureImage } from '../src/gallery/fixture.ts';
 import { galleryImageResponse } from '../src/gallery/assets.ts';
 import { getMasterpieceWork, listMasterpieceWorks, materializeMasterpieceAsset, masterpieceImageResponse, pruneMasterpieceAssets } from '../src/gallery/masterpieces-registry.ts';
-import type { GalleryCandidate, GalleryProvider } from '../src/gallery/model.ts';
+import { sha256Hex, type GalleryCandidate, type GalleryProvider } from '../src/gallery/model.ts';
 
 const now = new Date('2026-12-28T12:00:00Z');
 const time = Math.floor(now.getTime() / 1000);
@@ -135,6 +135,40 @@ test('materialization caps asset cache lifetime at the reviewed rights expiry', 
   const response = await masterpieceImageResponse(new Request('https://pixovue.test/image.jpg'), db, bucket, asset!.id, now);
   assert.equal(response?.status, 200);
   assert.match(response?.headers.get('Cache-Control') ?? '', /max-age=75/u);
+});
+
+test('imported fixed-path asset is served only after bounded bytes match its canonical SHA256 and approved rights', async () => {
+  const { db, sqlite, bucket, objects } = storage();
+  const seeded = seed(sqlite, 'imported-valid', 'Q100', 'commons-object-1', 'approved');
+  const bytes = new Uint8Array(await galleryFixtureImage(galleryFixture(now).payload!.artworks[0]!.image.id)!.arrayBuffer());
+  const id = await sha256Hex(bytes);
+  const objectKey = `gallery/masterpieces/v1/${id}/imported.jpg`;
+  await bucket.put(objectKey, bytes, { httpMetadata: { contentType: 'image/jpeg' }, customMetadata: {} });
+  sqlite.prepare('INSERT INTO gallery_masterpiece_assets(id,object_key,width,height,size,expires_at) VALUES(?,?,?,?,?,?)')
+    .run(id, objectKey, 128, 128, bytes.length, time + 3600);
+  sqlite.prepare('INSERT INTO gallery_masterpiece_image_assets(image_key,asset_id,evidence_id) VALUES(?,?,?)')
+    .run('imported-valid', id, seeded.evidence);
+  const response = await masterpieceImageResponse(new Request('https://pixovue.test/image.jpg'), db, bucket, id, now);
+  assert.equal(response?.status, 200);
+  assert.deepEqual(new Uint8Array(await response!.arrayBuffer()), bytes);
+
+  const mismatchId = 'f'.repeat(64);
+  const mismatchKey = `gallery/masterpieces/v1/${mismatchId}/imported.jpg`;
+  await bucket.put(mismatchKey, bytes, { httpMetadata: { contentType: 'image/jpeg' }, customMetadata: {} });
+  sqlite.prepare('INSERT INTO gallery_masterpiece_assets(id,object_key,width,height,size,expires_at) VALUES(?,?,?,?,?,?)')
+    .run(mismatchId, mismatchKey, 128, 128, bytes.length, time + 3600);
+  sqlite.prepare('INSERT INTO gallery_masterpiece_image_assets(image_key,asset_id,evidence_id) VALUES(?,?,?)')
+    .run('imported-valid', mismatchId, seeded.evidence);
+  assert.equal(await masterpieceImageResponse(new Request('https://pixovue.test/image.jpg'), db, bucket, mismatchId, now), null);
+  assert.equal(objects.has(mismatchKey), true, 'GET rejects but does not delete mismatched imported bytes');
+
+  sqlite.prepare("UPDATE gallery_rights_evidence SET review_status='revoked',revoked_at=? WHERE evidence_id=?")
+    .run(time, seeded.evidence);
+  assert.equal(await masterpieceImageResponse(new Request('https://pixovue.test/image.jpg'), db, bucket, id, now), null);
+  await pruneMasterpieceAssets(db, bucket, now);
+  assert.equal(objects.has(objectKey), false);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM gallery_masterpiece_assets WHERE id=?').get(id)?.n, 0);
+  assert.equal(objects.has(mismatchKey), false);
 });
 
 test('pruning revoked masterpiece evidence removes only its new asset and preserves legacy Gallery assets', async () => {

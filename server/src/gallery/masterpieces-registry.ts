@@ -5,7 +5,7 @@ import { galleryDescription, galleryThemes, galleryText, galleryUrl, openRights,
   type GalleryArtwork, type GalleryCandidate, type GalleryProvider } from './model.ts';
 
 const assetLifetime = 14 * 86400;
-const masterpieceAssetKeyPattern = /^gallery\/masterpieces\/v1\/[0-9a-f]{64}\/[a-f0-9-]{36}\.jpg$/u;
+const masterpieceAssetKeyPattern = /^gallery\/masterpieces\/v1\/[0-9a-f]{64}\/(?:[a-f0-9-]{36}\.jpg|imported\.jpg)$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
 export type MasterpieceWork = {
@@ -276,9 +276,37 @@ export async function masterpieceImageResponse(
   };
   if (request.headers.get('If-None-Match') === headers.ETag) return new Response(null, { status: 304, headers });
   const file = await bucket.get(row.object_key);
-  if (!file || file.size !== row.size || file.httpMetadata?.contentType !== 'image/jpeg' ||
-      file.customMetadata?.hash !== id) return null;
-  return new Response(file.body as unknown as ReadableStream, {
+  if (!file || file.size !== row.size || file.size > maxGalleryBytes || file.httpMetadata?.contentType !== 'image/jpeg') return null;
+  const imported = row.object_key === `gallery/masterpieces/v1/${id}/imported.jpg`;
+  if (!imported && file.customMetadata?.hash !== id) return null;
+  let body: Uint8Array<ArrayBuffer>;
+  if (imported) {
+    if (!file.body) return null;
+    const reader = file.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxGalleryBytes || size > row.size) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally { reader.releaseLock(); }
+    body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+    if (body.byteLength !== row.size || await sha256Hex(body) !== id) return null;
+  } else {
+    return new Response(file.body as unknown as ReadableStream, {
+      headers: { ...headers, 'Content-Type': 'image/jpeg', 'Content-Length': String(file.size) },
+    });
+  }
+  return new Response(body, {
     headers: { ...headers, 'Content-Type': 'image/jpeg', 'Content-Length': String(file.size) },
   });
 }
