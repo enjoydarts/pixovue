@@ -11,6 +11,8 @@ Pixovue turns the reTerminal D1001 into a desk display for local weather, indoor
 >
 > **Firmware:** [`VERSION`](VERSION) identifies builds from the current source. Download published firmware and OTA packages from [GitHub Releases](https://github.com/enjoydarts/pixovue/releases/latest).
 
+**Linux preview:** [Build and operate the native Ubuntu client](docs/linux/installation.md). See the [Linux verification report](docs/linux/verification.md) for current coverage.
+
 ![Pixovue clock, weather icon and next four hourly forecasts](docs/screenshots/clock.png)
 
 ## At a glance

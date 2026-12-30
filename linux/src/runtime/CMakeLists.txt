@@ -1,0 +1,6 @@
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(systemd REQUIRED IMPORTED_TARGET libsystemd)
+add_library(pixovue_runtime STATIC ServiceWatchdog.cpp)
+target_include_directories(pixovue_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pixovue_runtime PUBLIC Qt6::Core PRIVATE PkgConfig::systemd)

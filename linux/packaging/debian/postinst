@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if ! getent passwd pixovue >/dev/null; then
+    adduser --system --group --home /var/lib/pixovue --no-create-home pixovue
+  fi
+  install -d -o pixovue -g pixovue -m 0750 /var/lib/pixovue /run/pixovue
+  install -d -o root -g pixovue -m 0750 /etc/pixovue
+  if [ ! -e /etc/pixovue/device.token ]; then
+    install -o root -g root -m 0600 /dev/null /etc/pixovue/device.token
+  fi
+  chown root:pixovue /etc/pixovue/pixovue.conf
+  chmod 0640 /etc/pixovue/pixovue.conf
+  systemctl daemon-reload || true
+  systemctl enable pixovue-core.service pixovue-recovery.timer || true
+fi
+exit 0

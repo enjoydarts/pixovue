@@ -1,0 +1,9 @@
+Package: pixovue-linux
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: @ARCH@
+Depends: adduser, systemd, libc6, libgcc-s1, libstdc++6, libqt6core6t64, libqt6gui6, libqt6network6, libqt6sql6, libqt6sql6-sqlite, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-layouts, qml6-module-qtqml-workerscript, qt6-wayland, fonts-noto-cjk, libsystemd0
+Maintainer: enjoydarts <minoru@kitayama.dev>
+Description: Pixovue Linux monitoring display and alert services
+ Native Linux application services and Qt Quick user interface for Pixovue.

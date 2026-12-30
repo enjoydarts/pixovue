@@ -1,0 +1,102 @@
+name: Pixovue Worker review and deployment
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Review or deployment environment
+        type: choice
+        options: [cloudflare-staging, cloudflare-production]
+        required: true
+      phase:
+        description: Upload a candidate for review or promote a reviewed candidate
+        type: choice
+        options: [prepare, promote]
+        required: true
+      active:
+        description: Active version ID at 100% traffic
+        required: true
+        type: string
+      candidate:
+        description: Prepared version ID (promote only)
+        type: string
+      prepare_run:
+        description: Candidate prepare run ID (promote only)
+        type: string
+      confirmation:
+        description: Enter PROMOTE to change traffic (promote only)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pixovue-worker-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci && npm run typecheck && npm test && npm run test:space-weather-d1 && npm run build
+        working-directory: server
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - name: Verify review and protect production operation
+        env:
+          PHASE: ${{ inputs.phase }}
+          TARGET: ${{ inputs.target }}
+          PREPARE_RUN: ${{ inputs.prepare_run }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          BACKUP_RESTORE_RECORD: ${{ vars.PIXOVUE_BACKUP_RESTORE_RECORD }}
+          STAGING_ACCEPTANCE: ${{ vars.PIXOVUE_STAGING_ACCEPTANCE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          if [[ "$PHASE" == promote ]]; then
+            [[ "$CONFIRMATION" == PROMOTE && "$PREPARE_RUN" =~ ^[0-9]+$ ]]
+            [[ "$(gh run view "$PREPARE_RUN" --json conclusion,headSha,workflowName,event --jq '[.conclusion,.headSha,.workflowName,.event] | @tsv')" == "$(printf 'success\t%s\tPixovue Worker review and deployment\tworkflow_dispatch' "$GITHUB_SHA")" ]]
+            if [[ "$TARGET" == cloudflare-production ]]; then
+              test -n "$BACKUP_RESTORE_RECORD"
+              test -n "$STAGING_ACCEPTANCE"
+            fi
+          fi
+      - name: Prepare or promote the reviewed Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PIXOVUE_WORKER_HEALTH_URL: ${{ vars.PIXOVUE_WORKER_HEALTH_URL }}
+          PIXOVUE_REVIEWED_WORKER_CONFIG: ${{ secrets.PIXOVUE_REVIEWED_WORKER_CONFIG }}
+          PHASE: ${{ inputs.phase }}
+          ACTIVE: ${{ inputs.active }}
+          CANDIDATE: ${{ inputs.candidate }}
+          PREPARE_RUN: ${{ inputs.prepare_run }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          python3 tools/worker-release-gate.py "$PHASE" --active "$ACTIVE" --candidate "$CANDIDATE" \
+            --commit "$GITHUB_SHA" --run-id "${PREPARE_RUN:-$GITHUB_RUN_ID}" > worker-deployment.json
+          cat worker-deployment.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-deployment-${{ github.run_id }}
+          path: worker-deployment.json
+          if-no-files-found: error

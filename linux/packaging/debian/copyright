@@ -1,0 +1,15 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Pixovue Linux
+Source: https://github.com/enjoydarts/pixovue
+
+Files: *
+Copyright: Pixovue contributors
+License: MIT
+ Full license text is installed as /usr/share/doc/pixovue-linux/LICENSE.
+
+Files: usr/bin/pixovue-ui
+Copyright: Pixovue contributors
+           The Manrope Project Authors
+License: MIT and OFL-1.1
+ The UI embeds the Manrope fonts under the SIL Open Font License 1.1.
+ Full font license text is installed as /usr/share/doc/pixovue-linux/Manrope-OFL.txt.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Pixovue Core service recovery timer
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=10s
+Unit=pixovue-recovery.service
+
+[Install]
+WantedBy=timers.target

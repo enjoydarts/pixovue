@@ -1,0 +1,117 @@
+name: Publish Pixovue Linux release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing immutable linux-vX.Y.Z tag
+        required: true
+        type: string
+      ci_run_id:
+        description: Successful Linux CI run ID for this exact tag commit
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  package-and-publish:
+    environment: linux-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: pixovue-firmware-release
+      cancel-in-progress: false
+    outputs:
+      source_sha: ${{ steps.validate.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@v3
+      - uses: anchore/sbom-action/download-syft@v0
+      - name: Validate Linux tag and successful source run
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < linux/VERSION)"
+          [[ "$RELEASE_TAG" == "linux-v$version" ]]
+          source_sha="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$source_sha" origin/main
+          [[ "$(gh run view "$CI_RUN_ID" --json conclusion,headSha,event -q '.conclusion+" "+.headSha+" "+.event')" == "success $source_sha push" ]]
+          run_path="$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN_ID" --jq .path)"
+          [[ "$run_path" == ".github/workflows/linux.yml@refs/tags/$RELEASE_TAG" ]]
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then echo 'tag already has a release; refusing overwrite' >&2; exit 1; fi
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$latest" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'D1001 latest is not a stable vX.Y.Z; stopping' >&2; exit 1; }
+      - name: Download successful tag-run package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: gh run download "$CI_RUN_ID" -n "pixovue-linux-ci-${{ steps.validate.outputs.source_sha }}" -D release-input
+      - name: Generate SBOM and signed release metadata
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.LINUX_COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.LINUX_COSIGN_PASSWORD }}
+          COSIGN_KEY_ID: ${{ vars.LINUX_COSIGN_KEY_ID }}
+          COSIGN_PUBLIC_KEY: ${{ vars.LINUX_COSIGN_PUBLIC_KEY }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          test -n "$COSIGN_PRIVATE_KEY" && test -n "$COSIGN_KEY_ID" && test -n "$COSIGN_PUBLIC_KEY"
+          tag="$RELEASE_TAG"
+          version="${tag#linux-v}"
+          mkdir -p release-assets
+          package="pixovue-linux_${version}_amd64.deb"
+          test -f "release-input/$package"
+          cp "release-input/$package" release-assets/
+          extracted="$(mktemp -d)"
+          dpkg-deb -x "release-assets/$package" "$extracted"
+          syft scan "dir:$extracted" -o "spdx-json=release-assets/pixovue-linux-${version}-sbom.spdx.json"
+          source_sha="${{ steps.validate.outputs.source_sha }}"
+          python3 - "$version" "$tag" "$source_sha" "$COSIGN_KEY_ID" <<'PY'
+          import hashlib,json,sys
+          from datetime import datetime,timedelta,timezone
+          from pathlib import Path
+          version,tag,commit,key_id=sys.argv[1:]
+          assets=[]
+          for p in sorted(Path('release-assets').glob('*')):
+              if p.suffix in ('.deb','.json') and not p.name.endswith('-manifest.json'):
+                  b=p.read_bytes(); assets.append({'name':p.name,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
+          manifest={'product':'linux','version':version,'tag':tag,'commit':commit,'arch':'amd64','min_os':'Ubuntu 26.04','toolchain':'CMake/Ninja; Qt 6; C++20','assets':assets,'ipc_schema':'shared/contracts/compatibility.json','db_schema':'SQLite schema versioned by Pixovue Core','api_capabilities':'See shared/contracts/compatibility.json','signature':{'scheme':'Cosign sign-blob','key_id':key_id}}
+          now=datetime.now(timezone.utc)
+          manifest["createdAt"]=now.isoformat(timespec="seconds")
+          manifest["validUntil"]=(now+timedelta(days=180)).isoformat(timespec="seconds")
+          Path(f'release-assets/pixovue-linux-{version}-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          PY
+          cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY \
+            --output-signature "release-assets/pixovue-linux-${version}-manifest.json.sig" \
+            "release-assets/pixovue-linux-${version}-manifest.json"
+          printf '%s\n' "$COSIGN_PUBLIC_KEY" > /tmp/pixovue-cosign.pub
+          python3 linux/packaging/scripts/verify-release.py --public-key /tmp/pixovue-cosign.pub \
+            --manifest "release-assets/pixovue-linux-${version}-manifest.json" \
+            --signature "release-assets/pixovue-linux-${version}-manifest.json.sig" \
+            --package "release-assets/$package" --expected-version "$version"
+          (cd release-assets && sha256sum *.deb *.json *.sig > "pixovue-linux-${version}-SHA256SUMS.txt")
+      - name: Verify D1001 latest, then create Linux release without changing latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$latest" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest=false --generate-notes
+          after="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$after" == "$latest" ]]

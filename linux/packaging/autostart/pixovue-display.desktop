@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pixovue Display Session
+Comment=Start Pixovue on the active physical seat
+Exec=/usr/lib/pixovue/seat0-autostart.sh
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,35 @@
+[Unit]
+Description=Pixovue Core data and state service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300s
+StartLimitBurst=12
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=pixovue
+Group=pixovue
+ExecStart=/usr/bin/pixovue-core --live
+Restart=on-failure
+RestartSec=3s
+RestartSteps=5
+RestartMaxDelaySec=60s
+WatchdogSec=30s
+TimeoutStartSec=25s
+TimeoutStopSec=8s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+LimitCORE=0
+UMask=0027
+ReadWritePaths=/var/lib/pixovue /run/pixovue
+EnvironmentFile=-/etc/pixovue/pixovue.conf
+LoadCredential=device.token:/etc/pixovue/device.token
+RuntimeDirectory=pixovue
+RuntimeDirectoryMode=0750
+StateDirectory=pixovue
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

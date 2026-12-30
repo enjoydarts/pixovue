@@ -1,0 +1,2 @@
+# Create this root-owned file to pause automatic Core recovery during maintenance.
+# Delete it to resume recovery checks.

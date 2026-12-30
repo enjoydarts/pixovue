@@ -1,0 +1,14 @@
+[Unit]
+Description=Pixovue bounded service recovery check
+
+ConditionPathExists=!/etc/pixovue/maintenance
+
+[Service]
+Type=oneshot
+RuntimeDirectory=pixovue-recovery
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/lib/pixovue/recover-services.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true

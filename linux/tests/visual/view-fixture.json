@@ -1,0 +1,208 @@
+{
+  "state": {
+    "clock": {
+      "utc": "2026-12-27T12:58:00Z",
+      "timezone": "Asia/Tokyo",
+      "ntpSynced": true
+    },
+    "weather": {
+      "status": "ok",
+      "location": {
+        "label": "松戸市（合成）"
+      },
+      "source": {
+        "name": "Open-Meteo · 合成データ",
+        "observedAt": "2026-12-27T12:50:00Z",
+        "fetchedAt": "2026-12-27T12:55:00Z",
+        "expiresAt": "2026-12-27T15:55:00Z"
+      },
+      "current": {
+        "temperatureC": 7.2,
+        "humidityPercent": 49,
+        "windMps": 2.8,
+        "apparentTemperatureC": 5.8,
+        "condition": "晴れ"
+      },
+      "forecast": [
+        {
+          "time": "2026-12-27T22:00",
+          "condition": "晴",
+          "temperatureC": 7,
+          "rainChancePercent": 10
+        },
+        {
+          "time": "2026-12-27T23:00",
+          "condition": "晴",
+          "temperatureC": 6,
+          "rainChancePercent": 10
+        },
+        {
+          "time": "2026-12-28T00:00",
+          "condition": "曇",
+          "temperatureC": 5,
+          "rainChancePercent": 20
+        },
+        {
+          "time": "2026-12-28T01:00",
+          "condition": "曇",
+          "temperatureC": 5,
+          "rainChancePercent": 20
+        },
+        {
+          "time": "2026-12-28T02:00",
+          "condition": "曇",
+          "temperatureC": 4,
+          "rainChancePercent": 20
+        },
+        {
+          "time": "2026-12-28T03:00",
+          "condition": "小雨",
+          "temperatureC": 4,
+          "rainChancePercent": 60
+        },
+        {
+          "time": "2026-12-28T04:00",
+          "condition": "小雨",
+          "temperatureC": 4,
+          "rainChancePercent": 60
+        },
+        {
+          "time": "2026-12-28T05:00",
+          "condition": "曇",
+          "temperatureC": 5,
+          "rainChancePercent": 30
+        }
+      ],
+      "daily": [
+        {
+          "date": "2026-12-27",
+          "condition": "晴",
+          "minTemperatureC": 3,
+          "maxTemperatureC": 10,
+          "rainChancePercent": 10
+        },
+        {
+          "date": "2026-12-28",
+          "condition": "晴",
+          "minTemperatureC": 3,
+          "maxTemperatureC": 11,
+          "rainChancePercent": 10
+        },
+        {
+          "date": "2026-12-29",
+          "condition": "曇",
+          "minTemperatureC": 6,
+          "maxTemperatureC": 13,
+          "rainChancePercent": 30
+        },
+        {
+          "date": "2026-12-30",
+          "condition": "雨",
+          "minTemperatureC": 5,
+          "maxTemperatureC": 9,
+          "rainChancePercent": 80
+        },
+        {
+          "date": "2026-12-31",
+          "condition": "晴",
+          "minTemperatureC": 3,
+          "maxTemperatureC": 10,
+          "rainChancePercent": 20
+        }
+      ]
+    },
+    "astronomy": {
+      "sunrise": "2026-12-26T21:49:00Z",
+      "sunset": "2026-12-27T07:33:00Z"
+    },
+    "journey": {
+      "status": "partial",
+      "source": "合成軌跡",
+      "locationConsent": "granted",
+      "locality": "表示見本",
+      "distanceKm": 7.4,
+      "segments": [
+        [
+          {
+            "x": 140,
+            "y": 700
+          },
+          {
+            "x": 220,
+            "y": 580
+          },
+          {
+            "x": 390,
+            "y": 560
+          }
+        ],
+        [
+          {
+            "x": 450,
+            "y": 530
+          },
+          {
+            "x": 550,
+            "y": 440
+          },
+          {
+            "x": 680,
+            "y": 410
+          }
+        ],
+        [
+          {
+            "x": 720,
+            "y": 310
+          },
+          {
+            "x": 810,
+            "y": 300
+          },
+          {
+            "x": 855,
+            "y": 200
+          }
+        ]
+      ]
+    },
+    "gallery": {
+      "status": "unavailable",
+      "source": "合成データ",
+      "artworks": []
+    }
+  },
+  "trainingAlert": {
+    "major": true,
+    "title": "緊急地震速報（警報）",
+    "training": true,
+    "message": "監視地域の該当状況は未確認です。周囲の状況を確認してください。"
+  },
+  "exhibition": {
+    "status": "ok",
+    "source": "合成データ",
+    "expiresAt": "2026-12-28T00:00:00Z",
+    "exhibitions": [
+      {
+        "id": "masterpieces",
+        "title": "世界の名画"
+      }
+    ],
+    "artworks": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "title": "湖畔の朝",
+        "creator": "Pixovue",
+        "creationDate": "2026",
+        "institution": "合成作品",
+        "provider": "fixture",
+        "rights": {
+          "identifier": "Synthetic fixture",
+          "attribution": "Pixovue V4デザイン資料",
+          "url": ""
+        },
+        "description": "湖と山の遠近感を示すために制作した合成作品です。"
+      }
+    ]
+  }
+}

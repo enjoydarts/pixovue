@@ -1,0 +1,22 @@
+[Unit]
+Description=Pixovue Alert safety service
+PartOf=pixovue-display.target
+After=graphical-session.target pixovue-core.service
+StartLimitIntervalSec=300s
+StartLimitBurst=12
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/pixovue-alert
+Restart=always
+RestartSec=3s
+RestartSteps=5
+RestartMaxDelaySec=60s
+WatchdogSec=30s
+TimeoutStartSec=25s
+TimeoutStopSec=8s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=pixovue-display.target
