@@ -123,6 +123,45 @@ test("metadata adapter preserves claims/revision/hash, selects fitting 500px thu
   assert.ok(fixture.urls.every((url) => url.searchParams.get("maxlag") === "5" || url.hostname === "wikimedia.org"));
 });
 
+test("multi-page Commons revision query omits rvlimit and uses each page's latest revision", async () => {
+  const ids = ["Q201", "Q202"];
+  const files = new Map([["Q201", "First work.jpg"], ["Q202", "Second work.jpg"]]);
+  const revisionRequests: URL[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.hostname === "www.wikidata.org") {
+      const requested = (url.searchParams.get("ids") ?? "").split("|");
+      return json({ entities: Object.fromEntries(requested.map((id) => [id, {
+        labels: { en: { value: id }, ja: { value: id } },
+        claims: { P18: [statement({ value: files.get(id), type: "string" }, "preferred")] },
+      }])) });
+    }
+    if (url.hostname === "commons.wikimedia.org" && url.searchParams.get("prop") === "imageinfo") {
+      const titles = (url.searchParams.get("titles") ?? "").split("|");
+      return json({ query: { pages: titles.map((title, index) => ({
+        pageid: 77 + index, title,
+        imageinfo: [{ thumburl: thumb500, thumbwidth: 500, thumbheight: 745, width: 700, height: 1000,
+          mime: "image/jpeg", sha1: "0123456789abcdef0123456789abcdef01234567", timestamp: "2026-12-20T12:00:00Z", extmetadata: {} }],
+      })) } });
+    }
+    if (url.hostname === "commons.wikimedia.org" && url.searchParams.get("prop") === "revisions") {
+      revisionRequests.push(url);
+      return json({ query: { pages: [77, 78].map((pageid) => ({ pageid, revisions: [
+        { revid: pageid + 1000, timestamp: "2026-12-29T12:00:00Z", slots: { main: { content: "{{PD-old-100}}" } } },
+        { revid: pageid + 10, timestamp: "2020-01-01T00:00:00Z", slots: { main: { content: "{{No license}}" } } },
+      ] })) } });
+    }
+    if (url.hostname === "wikimedia.org") return json({}, 404);
+    throw new Error(`unexpected URL ${url.href}`);
+  };
+
+  const works = await fetchMasterpieceWikimedia(ids, { fetcher, minIntervalMs: 0, now: new Date("2026-12-30T12:00:00Z") });
+  assert.equal(revisionRequests.length, 1);
+  assert.equal(revisionRequests[0]?.searchParams.get("pageids"), "77|78");
+  assert.equal(revisionRequests[0]?.searchParams.has("rvlimit"), false);
+  assert.deepEqual(works.map((work) => work.commonsRevisionId), [1077, 1078]);
+});
+
 test("pinned file recheck reads that exact Commons file and exposes a P18 change", async () => {
   const fixture = fixtureFetcher();
   const pinned = await readMasterpieceWikimedia(qid, "Old Mona Lisa scan.jpg", { fetcher: fixture.fetcher, minIntervalMs: 0,

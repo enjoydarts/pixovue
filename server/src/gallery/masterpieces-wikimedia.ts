@@ -624,7 +624,7 @@ export async function fetchMasterpieceWikimedia(qids: readonly string[] = VERIFI
     for (let i = 0; i < pageIds.length; i += 50) {
       const pageBatch = pageIds.slice(i, i + 50);
       const url = commonsUrl("/w/api.php", new URLSearchParams({ action: "query", pageids: pageBatch.join("|"), prop: "revisions",
-        rvprop: "ids|timestamp|content", rvslots: "main", rvlimit: "1", format: "json", formatversion: "2",
+        rvprop: "ids|timestamp|content", rvslots: "main", format: "json", formatversion: "2",
         maxlag: String(WIKIMEDIA_MAXLAG_SECONDS) }));
       for (const [pageId, revision] of extractRevisionPages(await client.json(url, "commons"))) revisions.set(pageId, revision);
     }
