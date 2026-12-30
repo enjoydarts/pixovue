@@ -1,12 +1,13 @@
 #pragma once
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QString>
 
 namespace pixovue::disaster {
 
-// Durable, fixture-fed notification state. This type has no network or audio API.
+// Durable notification state. This type has no network or audio API.
 class Ledger final {
 public:
     enum class State { Reserved, Sent, Started, Finished, Cancelled, Expired, Uncertain };
@@ -36,6 +37,11 @@ public:
     bool expire(QDateTime nowUtc = QDateTime::currentDateTimeUtc(), QString *error = nullptr);
     State state(const QString &key, bool *found = nullptr) const;
     qint64 latestRevision(const QString &eventId, const QString &kind, bool *found = nullptr) const;
+    QJsonObject notificationCounts(QString* error = nullptr) const;
+    QJsonObject loadTsunami(QString* error = nullptr) const;
+    bool saveTsunami(const QJsonObject& recovery, QString* error = nullptr);
+    bool eventCancelled(const QString& id, const QString& kind) const;
+    bool hasNotificationAtOrAbove(const QString& prefix, int rank, QString* error = nullptr) const;
     static QString stateName(State state);
 private:
     QString path_;

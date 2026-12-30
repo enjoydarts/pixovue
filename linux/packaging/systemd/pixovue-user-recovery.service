@@ -1,0 +1,10 @@
+[Unit]
+Description=Check failed Pixovue display and audio units
+PartOf=pixovue-display.target
+ConditionPathExists=!/etc/pixovue/maintenance
+ConditionPathExists=!%t/pixovue-maintenance
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pixovue/recover-services.sh user
+NoNewPrivileges=true

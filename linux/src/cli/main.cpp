@@ -3,6 +3,13 @@
 #include <QCoreApplication>
 #include <QCommandLineParser>
 #include <QFile>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
+#include <QJsonArray>
+#include <QStandardPaths>
+#include <QDateTime>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QTextStream>
@@ -44,16 +51,83 @@ bool connectAndReadSnapshot(QLocalSocket &socket, pixovue::ipc::FrameDecoder &de
     return false;
 }
 
+QJsonObject fields(const QJsonObject &source, const QStringList &keys) {
+    QJsonObject result;
+    for (const auto &key : keys)
+        if (source.contains(key)) result[key] = source.value(key);
+    return result;
+}
+
+QJsonObject diagnostic(const QJsonObject &snapshot) {
+    const auto state = snapshot["state"].toObject();
+    const auto seismic = state["disasters"].toObject();
+    auto receive = fields(seismic, {"connection","connected","connectedAt","subscriptionGeneration",
+        "eewGap","eewGapSince","lastEewGapEndedAt","lastControlPongAt","lastAppPongAt","lastFrameAt","lastTelegramAt",
+        "ledgerHealthy","clockTrusted","lastNotificationState","alertAvailable","ledgerCounts",
+        "cooldownSeconds","duplicateCount","rejectedCount","queueOverflow"});
+    receive["tsunami"] = fields(seismic["tsunami"].toObject(), {"coverage","lastSuccessfulAt"});
+    receive["activeCount"] = seismic["events"].isArray() ? seismic["events"].toArray().size() :
+                            seismic["active"].isObject() ? 1 : 0;
+    return {{"core", fields(state["core"].toObject(), {"ready","version","commit","database",
+              "ipc","schema","fixtureMode","networkState","lastSyncUtc","uiConnected","alertConnected","maintenance"})},
+            {"clock", fields(state["clock"].toObject(), {"utc","ntpSynced","timezone"})},
+            {"audio", fields(state["audio"].toObject(), {"connected","available","lastDelivery"})},
+            {"seismic", receive}, {"settingsValid", !state.contains("settingsError")},
+            {"revision", snapshot["revision"]}};
+}
+
+QJsonObject unitInfo(const QString &unit, bool user) {
+    QProcess command;
+    QStringList parts;
+    if (user) parts << "--user";
+    parts << "show" << unit << "--property=ActiveState,SubState,Result,NRestarts,ExecMainCode,ExecMainStatus,ActiveEnterTimestampMonotonic";
+    command.start("/usr/bin/systemctl", parts);
+    if (!command.waitForFinished(1000) || command.exitCode() != 0)
+        return {{"available", false}};
+    QJsonObject result{{"available",true}};
+    for (const auto &line : QString::fromUtf8(command.readAllStandardOutput()).split('\n')) {
+        const auto pos = line.indexOf('=');
+        if (pos > 0) result[line.left(pos)] = line.mid(pos + 1);
+    }
+    return result;
+}
+
+void print(const QJsonObject &result, bool json) {
+    QTextStream(stdout) << QJsonDocument(result).toJson(json ? QJsonDocument::Compact : QJsonDocument::Indented) << '\n';
+}
+
+int maintenance(const QString &action) {
+    const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtime.isEmpty()) return 1;
+    const QString path = runtime + "/pixovue-maintenance";
+    QFile flag(path);
+    if (action == "on") {
+        if (!flag.exists() && !flag.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return 1;
+        flag.close();
+        if (QProcess::execute("/usr/bin/systemctl", {"--user", "stop", "pixovue-display.target"}) != 0) return 1;
+    } else if (action == "off") {
+        if (flag.exists() && !flag.remove()) return 1;
+        // The helper checks the physical seat even if invoked via SSH.
+        if (QProcess::execute("/usr/lib/pixovue/seat0-autostart.sh", {"resume"}) != 0) return 1;
+    } else if (action != "status") return 2;
+    print({{"displayMaintenance", flag.exists()}, {"coreMaintenance", QFileInfo::exists("/etc/pixovue/maintenance")},
+           {"display", unitInfo("pixovue-display.target", true)}}, true);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("pixovuectl"));
     const QStringList args = app.arguments();
-    if (args.size() < 2) {
-        QTextStream(stderr) << "usage: pixovuectl status --json | fixture replay <fixture.json>\n";
-        return 2;
+    if (args.size() < 2 || args[1] == "--help" || args[1] == "help") {
+        QTextStream(stdout) << "pixovuectl status [--json] | doctor [--json] | seismic status [--json] | audio status [--json]\n"
+            "             diagnostics export FILE | maintenance on|off|status | fixture replay FILE\n"
+            "maintenance stops the display and audio only, Core remains running.\n";
+        return args.size() < 2 ? 2 : 0;
     }
+    if (args.size() == 3 && args[1] == "maintenance") return maintenance(args[2]);
     QLocalSocket socket;
     pixovue::ipc::FrameDecoder decoder;
     QString error;
@@ -62,12 +136,31 @@ int main(int argc, char **argv) {
         QTextStream(stderr) << "Core IPC unavailable: " << error << '\n';
         return 1;
     }
-    if (args.at(1) == QStringLiteral("status")) {
-        if (args.size() != 3 || args.at(2) != QStringLiteral("--json") || snapshot.isEmpty()) {
-            QTextStream(stderr) << "usage: pixovuectl status --json\n";
-            return 2;
+    const bool json = args.last() == "--json";
+    const int operands = args.size() - (json ? 1 : 0);
+    auto overview = diagnostic(snapshot);
+    if (args[1] == "status" && operands == 2) {
+        print(json ? snapshot : overview, json);
+        return 0;
+    }
+    if ((args[1] == "audio" || args[1] == "seismic") && operands == 3 && args[2] == "status") {
+        print(overview[args[1]].toObject(), json);
+        return 0;
+    }
+    const bool exportFile = args.size() == 4 && args[1] == "diagnostics" && args[2] == "export";
+    if ((args[1] == "doctor" && operands == 2) || exportFile) {
+        overview["systemd"] = QJsonObject{{"core", unitInfo("pixovue-core.service", false)},
+            {"ui", unitInfo("pixovue-ui.service", true)}, {"alert", unitInfo("pixovue-alert.service", true)}};
+        overview["socketPrivate"] = !(QFileInfo(socket.serverName()).permissions() &
+            (QFileDevice::WriteOther | QFileDevice::ReadOther | QFileDevice::ExeOther));
+        if (!exportFile) { print(overview, json); return 0; }
+        QFile file(args[3]);
+        const auto data = QJsonDocument(overview).toJson();
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+            file.write(data) != data.size() || !file.flush()) {
+            QTextStream(stderr) << "diagnostic export failed, choose a new private file\n";
+            return 1;
         }
-        QTextStream(stdout) << QJsonDocument(snapshot).toJson(QJsonDocument::Compact) << '\n';
         return 0;
     }
     if (args.at(1) == QStringLiteral("fixture") && args.size() == 4 &&

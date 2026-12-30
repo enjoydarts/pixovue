@@ -9,6 +9,7 @@ target_include_directories(pixovue_ipc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(pixovue_ipc PUBLIC Qt6::Core)
 
 add_library(pixovue_core STATIC
+    settings.cpp settings.h
     service.cpp
     service.h
 )
@@ -25,16 +26,13 @@ target_link_libraries(pixovue-core PRIVATE pixovue_core)
 add_executable(pixovue-alert ../alert/main.cpp)
 set_target_properties(pixovue-alert PROPERTIES AUTOMOC ON)
 target_compile_features(pixovue-alert PRIVATE cxx_std_20)
-target_link_libraries(pixovue-alert PRIVATE pixovue_ipc Qt6::Core Qt6::Network pixovue_runtime)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Multimedia)
+target_compile_definitions(pixovue-alert PRIVATE PIXOVUE_ALERT_AUDIO=1)
+target_link_libraries(pixovue-alert PRIVATE Qt6::Multimedia pixovue_ipc Qt6::Core Qt6::Network pixovue_runtime)
 
 add_executable(pixovuectl ../cli/main.cpp)
 target_compile_features(pixovuectl PRIVATE cxx_std_20)
 target_link_libraries(pixovuectl PRIVATE pixovue_ipc Qt6::Core Qt6::Network)
-
-include(GNUInstallDirs)
-install(TARGETS pixovue-core pixovue-alert pixovuectl
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
 
 if(BUILD_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)

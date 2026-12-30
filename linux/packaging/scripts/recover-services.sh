@@ -1,22 +1,36 @@
 #!/bin/sh
 set -eu
 [ ! -e /etc/pixovue/maintenance ] || exit 0
-systemctl is-failed --quiet pixovue-core.service || exit 0
-
-# Restart at most once in each 15-minute recovery window. Normal Restart=
-# attempts are tracked separately by the service's start limit.
+scope=${1:-system}
+case "$scope" in
+    user)
+        base=${XDG_RUNTIME_DIR:?}
+        [ ! -e "$base/pixovue-maintenance" ] || exit 0
+        systemctl --user is-active --quiet pixovue-display.target || exit 0
+        /usr/lib/pixovue/seat0-autostart.sh check || exit 0
+        units="pixovue-ui.service pixovue-alert.service"
+        set -- --user
+        ;;
+    system)
+        base=/run/pixovue-recovery
+        units=pixovue-core.service
+        set --
+        ;;
+    *) exit 2 ;;
+esac
 read -r uptime _ < /proc/uptime
 now=${uptime%%.*}
-last=0
-stamp=/run/pixovue-recovery/last
-if [ -r "$stamp" ]; then
-    read -r last < "$stamp"
-fi
-case "$last" in *[!0-9]*|'') last=0 ;; esac
-if [ "$last" -gt 0 ] && [ "$((now - last))" -lt 900 ]; then
-    exit 0
-fi
-printf '%s\n' "$now" > "$stamp.tmp"
-mv "$stamp.tmp" "$stamp"
-systemctl reset-failed pixovue-core.service
-systemctl start pixovue-core.service
+for unit in $units; do
+    systemctl "$@" is-failed --quiet "$unit" || continue
+    systemctl "$@" is-enabled --quiet "$unit" || continue
+    stamp="$base/last-$unit"
+    last=0
+    if [ -r "$stamp" ]; then read -r last < "$stamp" || last=0; fi
+    case "$last" in *[!0-9]*|'') last=0 ;; esac
+    if [ "$last" -gt 0 ] && [ "$((now-last))" -lt 900 ]; then continue; fi
+    printf '%s\n' "$now" > "$stamp.tmp"
+    mv "$stamp.tmp" "$stamp"
+    echo "pixovue-recovery unit=$unit retry=1 next_allowed_uptime=$((now+900))"
+    systemctl "$@" reset-failed "$unit"
+    systemctl "$@" start "$unit"
+done

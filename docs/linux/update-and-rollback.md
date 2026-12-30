@@ -25,18 +25,55 @@ The verifier checks the signed SHA-256 and size, target version, validity
 window and actual Debian metadata. Pass the installed version explicitly
 for an update. The release window is 180 days from signing. Request a
 reviewed rollback by adding `--installed-version VERSION --reviewed-rollback`.
-Before updating a configured service,
-check for active alerts. Create the maintenance marker and arrange a service
-window. Back up configuration and SQLite using SQLite's backup command or
-stop Core and take a consistent copy of the database and associated WAL.
-Keep credentials out of the release archive and store backups securely.
+Provision Cosign on the administrator path and a trusted, root-owned public key
+at /etc/pixovue/linux-release.pub. Keep the current and new release in two
+directories, each with the .deb, signed manifest and detached .sig.
+Use the following command to check the update on an enrolled installation.
 
-Install the verified package, start Core and the user target, confirm their
-health, then remove the marker. For a rollback, use the previously verified
-package with the explicitly selected version. Stop and preserve the newer
-database if the older package cannot open its schema. Use the matching
-pre-update backup when recovery actually requires restoration. Preserve the
-notification ledger data and treat uncertain delivery as uncertain.
+```sh
+sudo pixovue-update --version 0.1.1 --release /srv/pixovue/0.1.1 --previous /srv/pixovue/0.1.0
+```
+
+Append --apply only during an approved interruption. The script verifies
+both releases and their schema versions, checks disk space, takes a lock,
+runs dpkg in dry-run mode and checks local service health. An active alert,
+a reception gap, pending delivery, a failing ledger, maintenance markers
+or repeated service restarts block the change. Leave the physical session
+active for the supervised update.
+
+A root-only backup under /var/lib/pixovue-update contains consistent SQLite
+copies and the service configuration. The script stops the user target and
+Core, installs the package, reloads both managers and checks the running
+version, IPC, display, audio and database. It restores the previous signed
+package on failure. Both binaries must accept the same state and ledger
+schemas. The rollback retains the newest notification ledger to avoid
+replaying old events. A failed version is blocked until an operator has
+reviewed it.
+
+After a power interruption inspect /var/lib/pixovue-update/status, dpkg
+--audit and both sets of journal entries. Keep the physical operator
+informed that delivery may be unavailable. Finish package configuration
+or explicitly reinstall the verified previous package under supervision.
+Back up current state first. Never silently restore an older ledger or
+replace a database of an unknown version. A broken package manager or
+incompatible schema requires manual recovery.
+
+## Independent publication
+
+Verify Linux CI and the device acceptance record on the intended commit.
+The release workflow requires a matching existing Linux tag and successful tag
+run. A protected linux-release environment supplies the approval, release
+key and identity. The workflow signs the manifest after Syft generates the
+SBOM and verifies the signed artifact. The unsigned development inventory
+only lists direct test-system dependencies. It cannot authorize an update.
+
+Firmware and Linux publication share the pixovue-firmware-release concurrency
+group. After concurrent runs, inspect each tag for a cancelled pending job or
+a missing release, then rerun the missing publication after review. Never
+overwrite a published tag. The job downloads the latest D1001 OTA manifest
+before and after Linux publication and compares both bytes and tag. If they
+differ, stop publication work and have the authorized firmware operator
+review the intended latest release. Manual edits in GitHub can bypass CI.
 
 The Worker dispatch is independent. Its protected prepare step can upload a
 candidate without moving traffic. Promotion checks the exact main SHA,

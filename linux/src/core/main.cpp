@@ -12,10 +12,29 @@
 
 #ifdef PIXOVUE_HAS_SCENE_FEED
 #include "SceneFeed.hpp"
+#include "live_feed.h"
+#include <QRegularExpression>
+#include <QSocketNotifier>
+#include <sys/signalfd.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 int main(int argc, char **argv) {
+    // Handle orderly shutdown inside the Qt loop, including WAL and socket cleanup.
+    sigset_t signalsToWatch;
+    sigemptyset(&signalsToWatch);
+    sigaddset(&signalsToWatch, SIGTERM);
+    sigaddset(&signalsToWatch, SIGINT);
+    if (::sigprocmask(SIG_BLOCK, &signalsToWatch, nullptr) != 0) return 1;
+    const int signalFd = ::signalfd(-1, &signalsToWatch, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (signalFd < 0) return 1;
     QCoreApplication app(argc, argv);
+    QSocketNotifier shutdown(signalFd, QSocketNotifier::Read);
+    QObject::connect(&shutdown, &QSocketNotifier::activated, &app, [&] {
+        signalfd_siginfo event{};
+        if (::read(signalFd, &event, sizeof(event)) == sizeof(event)) app.quit();
+    });
     QCoreApplication::setApplicationName(QStringLiteral("pixovue-core"));
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Pixovue Linux Core local service"));
@@ -93,6 +112,27 @@ int main(int argc, char **argv) {
 #ifdef PIXOVUE_HAS_SCENE_FEED
         auto *feed = new pixovue::linuxapp::SceneFeed(service, origin, credentialPath, &app);
         feed->start();
+        QByteArray token;
+        QFile credential(credentialPath);
+        if (!credentialPath.isEmpty() && credential.open(QIODevice::ReadOnly) && credential.size() <= 256)
+            token = credential.read(257).trimmed();
+        if (!QRegularExpression("^[A-Za-z0-9_-]{43}$").match(QString::fromLatin1(token)).hasMatch()
+            || origin.port(443) != 443) token.clear();
+        using S = pixovue::core::Service;
+        using Live = pixovue::disaster::LiveFeed;
+        auto *live = new Live(origin, token, service.databasePath() + ".live-ledger", &service);
+        QObject::connect(live, &Live::stateChanged, &service, [&](const QJsonObject &state) {
+            service.setSceneModel("disasters", state);
+        });
+        QObject::connect(live, &Live::notificationRequested, &service, &S::dispatchAlert);
+        QObject::connect(live, &Live::notificationCancelled, &service, &S::cancelAlert);
+        QObject::connect(&service, &S::alertAvailable, live, &Live::setAlertAvailable);
+        QObject::connect(&service, &S::alertMuted, live, &Live::mute);
+        QObject::connect(&service, &S::alertStatus, live, &Live::handleAlertStatus);
+        QObject::connect(&service, &S::settingsChanged, live, &Live::setPolicy);
+        QObject::connect(&service, &S::spaceWeatherReceived, live, &Live::ingestSpaceWeather);
+        live->setPolicy(service.snapshotState()["settings"].toObject());
+        live->start();
 #endif
     }
     return app.exec();

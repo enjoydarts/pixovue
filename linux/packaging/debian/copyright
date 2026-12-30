@@ -3,13 +3,16 @@ Upstream-Name: Pixovue Linux
 Source: https://github.com/enjoydarts/pixovue
 
 Files: *
-Copyright: Pixovue contributors
+Copyright: 2026 Pixovue contributors
 License: MIT
  Full license text is installed as /usr/share/doc/pixovue-linux/LICENSE.
 
 Files: usr/bin/pixovue-ui
-Copyright: Pixovue contributors
-           The Manrope Project Authors
+Copyright: 2026 Pixovue contributors
+           2018 The Manrope Project Authors
 License: MIT and OFL-1.1
  The UI embeds the Manrope fonts under the SIL Open Font License 1.1.
+ The land geometry and country reference positions use public domain Natural Earth data.
+ The simplified display geometry is derived from public GIS data from the Japan Meteorological Agency.
+ See /usr/share/doc/pixovue-linux/SOURCES.md for provenance.
  Full font license text is installed as /usr/share/doc/pixovue-linux/Manrope-OFL.txt.

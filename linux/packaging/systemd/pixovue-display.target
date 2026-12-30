@@ -1,6 +1,6 @@
 [Unit]
 Description=Pixovue physical display and alert session
-Wants=pixovue-ui.service pixovue-alert.service
+Wants=pixovue-user-recovery.timer
 After=graphical-session.target
 PartOf=graphical-session.target
 

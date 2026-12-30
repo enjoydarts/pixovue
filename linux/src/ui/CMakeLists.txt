@@ -1,6 +1,7 @@
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2)
 
-add_executable(pixovue-ui main.cpp ThemeController.cpp ThemeController.hpp)
+add_executable(pixovue-ui main.cpp ThemeController.cpp ThemeController.hpp SmartRotation.cpp SmartRotation.hpp
+    Operations.cpp Operations.hpp)
 set_target_properties(pixovue-ui PROPERTIES AUTOMOC ON)
 target_compile_features(pixovue-ui PRIVATE cxx_std_20)
 target_link_libraries(pixovue-ui PRIVATE Qt6::Core Qt6::Gui Qt6::Network
@@ -9,7 +10,12 @@ qt_add_resources(pixovue-ui pixovue_ui
     PREFIX "/pixovue/ui"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/qml"
     FILES qml/Main.qml qml/ThemePanel.qml qml/WeatherIcon.qml qml/ForecastChart.qml
-          qml/JourneyPane.qml qml/GalleryPane.qml)
+          qml/JourneyPane.qml qml/GalleryPane.qml qml/AppliancePane.qml
+          qml/LandMap.qml qml/TimeSeries.qml qml/ScenePresentation.js qml/SettingsPane.qml qml/OperationPane.qml qml/AlertPane.qml qml/Japan.js)
+qt_add_resources(pixovue-ui pixovue_ui_data
+    PREFIX "/pixovue/data"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../../assets"
+    FILES ../../assets/screen-routes.json ../../assets/natural-earth-land.geojson)
 qt_add_resources(pixovue-ui pixovue_ui_fonts
     PREFIX "/pixovue/fonts"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fonts/manrope"

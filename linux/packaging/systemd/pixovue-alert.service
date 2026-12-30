@@ -1,13 +1,18 @@
 [Unit]
 Description=Pixovue Alert safety service
 PartOf=pixovue-display.target
-After=graphical-session.target pixovue-core.service
+After=graphical-session.target
+ConditionPathExists=!%t/pixovue-maintenance
+ConditionPathExists=!/etc/pixovue/maintenance
 StartLimitIntervalSec=300s
 StartLimitBurst=12
 
 [Service]
 Type=notify
+ExecCondition=/usr/lib/pixovue/seat0-autostart.sh check
 NotifyAccess=main
+EnvironmentFile=-/etc/pixovue/audio.conf
+LimitCORE=0
 ExecStart=/usr/bin/pixovue-alert
 Restart=always
 RestartSec=3s

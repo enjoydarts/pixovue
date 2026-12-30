@@ -1,0 +1,172 @@
+#!/usr/bin/python3 -I
+"""Perform a supervised, signed Pixovue upgrade with an explicitly selected rollback."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+
+ROOT = Path("/var/lib/pixovue-update")
+DB = Path("/var/lib/pixovue/state.sqlite")
+CONFIG = Path("/etc/pixovue")
+PIN = CONFIG / "linux-release.pub"
+SCHEMA = {"ipc": 1, "state": 1, "ledger": 1}
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def command(*argv, timeout=30):
+    return subprocess.run(argv, check=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
+
+
+def check_health(health, preflight=False):
+    core, seismic = health["core"], health["seismic"]
+    require(core["ready"] and core["uiConnected"] and core["alertConnected"], "local service not ready")
+    require(not core["fixtureMode"] and not core["maintenance"], "fixture or maintenance mode")
+    require(core["database"] == "ready" and health["settingsValid"], "database or settings problem")
+    require(core["ipc"] == 1 and core["schema"] == 1 and seismic["ledgerHealthy"], "incompatible local state")
+    if preflight:
+        require(not seismic["activeCount"] and not seismic.get("eewGap", False), "active notice or reception gap")
+        require(seismic.get("connection") in {"disabled", "receiving"}, "receiver is recovering")
+        require(not any(seismic.get("ledgerCounts", {}).get(k) for k in ("reserved", "sent", "started")),
+                "pending delivery")
+        require(not any(int(unit.get("NRestarts", 0)) > 2 for unit in health["systemd"].values()),
+                "recent restart loop")
+
+
+def stage_release(directory, version, target, previous=False):
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "invalid version")
+    name = f"pixovue-linux-{version}-manifest.json"
+    package = f"pixovue-linux_{version}_amd64.deb"
+    target.mkdir(mode=0o700)
+    for asset in [package, name, name + ".sig"]:
+        original = directory / asset
+        require(original.is_file() and not original.is_symlink() and original.stat().st_size <= 512*1024**2,
+                "invalid release file")
+        shutil.copyfile(original, target / asset)
+    command("/usr/bin/python3", "-I", "/usr/lib/pixovue/verify-release.py",
+            "--public-key", PIN, "--manifest", target / name, "--signature", target / (name + ".sig"),
+            "--package", target / package, "--expected-version", version,
+            *(["--reviewed-rollback"] if previous else []), timeout=90)
+    manifest = json.loads((target / name).read_text())
+    require(manifest.get("schemas") == SCHEMA, "unreviewed schema change, manual migration required")
+    return target / package
+
+
+def phase(name):
+    temp = ROOT / ".status"
+    temp.write_text(name + "\n")
+    temp.chmod(0o644)
+    os.replace(temp, ROOT / "status")
+
+
+def backup(folder):
+    folder.mkdir(mode=0o700)
+    for path in (DB, DB.with_name(DB.name + ".live-ledger")):
+        require(path.is_file() and not path.is_symlink(), "expected state database missing")
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5) as source:
+            require(source.execute("PRAGMA quick_check").fetchone() == ("ok",), "database not healthy")
+            with sqlite3.connect(folder / path.name) as dest:
+                source.backup(dest)
+    shutil.copyfile(CONFIG / "pixovue.conf", folder / "pixovue.conf")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--release", required=True, type=Path)
+    parser.add_argument("--previous", required=True, type=Path)
+    parser.add_argument("--apply", action="store_true", help="accept a planned interruption and install")
+    args = parser.parse_args()
+    require(os.geteuid() == 0, "requires administrator privileges")
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ.update(PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME="/root", LANG="C.UTF-8")
+    ROOT.mkdir(exist_ok=True)
+    ROOT.chmod(0o755)
+    lock = (ROOT / "lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require(PIN.is_file() and not PIN.is_symlink() and PIN.stat().st_uid == 0 and not PIN.stat().st_mode & 0o022,
+            "provision a trusted root-owned release key")
+    current = command("dpkg-query", "-W", "-f=" + chr(36) + "{Version}", "pixovue-linux")
+    require(subprocess.run(["dpkg", "--compare-versions", args.version, "gt", current]).returncode == 0,
+            "only a newer version can be installed")
+    require(not (CONFIG / "maintenance").exists(), "maintenance in progress")
+    require(shutil.disk_usage(ROOT).free >= 1024**3, "less than 1 GiB available")
+    user = re.search(r"^PIXOVUE_ALLOWED_CLIENT_UID=(\d+)$", (CONFIG / "pixovue.conf").read_text(), re.M)
+    require(user and int(user[1]) > 0, "no configured display account")
+    desktop = pwd.getpwuid(int(user[1]))
+    account = ["runuser", "-u", desktop.pw_name, "--", "env", "XDG_RUNTIME_DIR=/run/user/" + user[1]]
+    def local_health():
+        return json.loads(command(*account, "/usr/bin/pixovuectl", "doctor", "--json"))
+    def display(*params):
+        command(*account, "/usr/bin/systemctl", "--user", *params)
+    def stop():
+        display("stop", "pixovue-display.target")
+        command("systemctl", "stop", "pixovue-core.service")
+    def install(binary, expected):
+        command("dpkg", "--install", binary, timeout=240)
+        command("systemctl", "daemon-reload")
+        display("daemon-reload")
+        command("systemctl", "start", "pixovue-core.service")
+        display("start", "pixovue-display.target")
+        phase("verifying")
+        for _ in range(15):
+            try:
+                health = local_health()
+                check_health(health)
+                require(health["core"]["version"] == expected, "unexpected binary version")
+                for component in ("ui", "alert"):
+                    display("is-active", "--quiet", "pixovue-" + component + ".service")
+                return
+            except (RuntimeError, KeyError, ValueError, subprocess.SubprocessError):
+                time.sleep(2)
+        raise RuntimeError("local post-installation check failed")
+
+    check_health(local_health(), True)
+    with tempfile.TemporaryDirectory(dir=ROOT) as temporary:
+        folder = Path(temporary)
+        fresh = stage_release(args.release, args.version, folder / "new")
+        old = stage_release(args.previous, current, folder / "old", True)
+        command("dpkg", "--dry-run", "--install", fresh)
+        failure = ROOT / ("failed-" + args.version)
+        require(not failure.exists(), "version previously failed, review required")
+        if not args.apply:
+            print("Both signatures verified. No service has been stopped.")
+            return
+        backup(ROOT / ("backup-" + str(time.time_ns())))
+        check_health(local_health(), True)
+        phase("installing")
+        try:
+            stop()
+            install(fresh, args.version)
+            phase("complete")
+        except (RuntimeError, KeyError, OSError, ValueError, subprocess.SubprocessError):
+            failure.write_text("Failed local installation or health check\n")
+            phase("rollback")
+            try:
+                stop()
+                install(old, current)
+            except Exception:
+                phase("failed")
+                raise
+            phase("rolled_back")
+            raise RuntimeError("reverted package after failed upgrade, retained current notification ledger")
+    print("Signed upgrade passed local health checks.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Update stopped: {error}") from None

@@ -48,7 +48,8 @@ jobs:
           git merge-base --is-ancestor "$source_sha" origin/main
           [[ "$(gh run view "$CI_RUN_ID" --json conclusion,headSha,event -q '.conclusion+" "+.headSha+" "+.event')" == "success $source_sha push" ]]
           run_path="$(gh api "repos/$GH_REPO/actions/runs/$CI_RUN_ID" --jq .path)"
-          [[ "$run_path" == ".github/workflows/linux.yml@refs/tags/$RELEASE_TAG" ]]
+          [[ "$run_path" == ".github/workflows/linux.yml@refs/tags/$RELEASE_TAG" || "$run_path" == ".github/workflows/linux.yml" ]]
+          [[ "$(gh run view "$CI_RUN_ID" --json headBranch -q .headBranch)" == "$RELEASE_TAG" ]]
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then echo 'tag already has a release; refusing overwrite' >&2; exit 1; fi
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
@@ -88,7 +89,7 @@ jobs:
           for p in sorted(Path('release-assets').glob('*')):
               if p.suffix in ('.deb','.json') and not p.name.endswith('-manifest.json'):
                   b=p.read_bytes(); assets.append({'name':p.name,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
-          manifest={'product':'linux','version':version,'tag':tag,'commit':commit,'arch':'amd64','min_os':'Ubuntu 26.04','toolchain':'CMake/Ninja; Qt 6; C++20','assets':assets,'ipc_schema':'shared/contracts/compatibility.json','db_schema':'SQLite schema versioned by Pixovue Core','api_capabilities':'See shared/contracts/compatibility.json','signature':{'scheme':'Cosign sign-blob','key_id':key_id}}
+          manifest={'product':'linux','version':version,'tag':tag,'commit':commit,'arch':'amd64','min_os':'Ubuntu 26.04','toolchain':'CMake/Ninja; Qt 6; C++20','assets':assets,'ipc_schema':'shared/contracts/compatibility.json','schemas':{'ipc':1,'state':1,'ledger':1},'api_capabilities':'See shared/contracts/compatibility.json','signature':{'scheme':'Cosign sign-blob','key_id':key_id}}
           now=datetime.now(timezone.utc)
           manifest["createdAt"]=now.isoformat(timespec="seconds")
           manifest["validUntil"]=(now+timedelta(days=180)).isoformat(timespec="seconds")
@@ -112,6 +113,20 @@ jobs:
           set -euo pipefail
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           [[ "$latest" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          check_ota() {
+            local output="$1"
+            gh release download "$latest" -p pixovue-d1001-ota.json --output "$output"
+            jq -e --arg v "${latest#v}" '
+              .schemaVersion == 1 and .board == "d1001-v1" and .layout == "ab-v1" and
+              .version == $v and (.profiles | keys == ["rgb565", "rgb888"]) and
+              all(.profiles[]; (.size > 0) and (.sha256 | test("^[0-9a-f]{64}$")) and
+                (.url | startswith("https://github.com/enjoydarts/pixovue/releases/download/v" + $v + "/")))
+            ' "$output" > /dev/null
+          }
+          check_ota "$RUNNER_TEMP/firmware-before.json"
+          [[ "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" == "$(git rev-parse "refs/tags/$RELEASE_TAG")" ]]
           gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest=false --generate-notes
           after="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           [[ "$after" == "$latest" ]]
+          check_ota "$RUNNER_TEMP/firmware-after.json"
+          cmp "$RUNNER_TEMP/firmware-before.json" "$RUNNER_TEMP/firmware-after.json"

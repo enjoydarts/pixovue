@@ -13,7 +13,7 @@ rights decisions and cached responses.
 | Gallery rights and IO | Linux accepts Worker-selected images, including real dimensions and expiry, and keeps authenticated bytes in memory |
 | Journey | Shared fixture exercises whole-day endpoints, three segments and safe shrinkage; Linux rejects gaps that look like points |
 | Geometry and UI | Firmware Canvas and Qt Quick remain independent |
-| Disaster notifications | Linux fixture ledger tests ordering, cancellation and uncertain restarts. Live Worker/seismic parity is still pending |
+| Disaster notifications | Linux validates a byte-identical C++17 EEW state machine against the D1001 host tests. A local TLS source exercises cancellation, subscription recovery and durable deduplication. Live provider acceptance remains open |
 
 No firmware or Worker version bump is coupled to the Linux version.
 New Linux-specific features require an API capability or new compatible

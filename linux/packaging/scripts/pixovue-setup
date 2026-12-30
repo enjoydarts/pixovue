@@ -1,0 +1,79 @@
+#!/usr/bin/python3 -I
+"""Explicitly provision the Linux user and existing Pixovue Worker token."""
+import argparse
+import getpass
+import grp
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+import tempfile
+import warnings
+from urllib.parse import urlsplit
+
+
+def check_origin(text):
+    url = urlsplit(text)
+    if (url.scheme != "https" or not url.hostname or url.port not in (None, 443)
+            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::443)?/?", text)
+            or len(url.hostname) > 253):
+        raise ValueError("expected a plain HTTPS Worker origin on port 443")
+    return text.rstrip("/")
+
+
+def atomic(path, content, mode, group):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as target:
+        os.fchown(target.fileno(), 0, group)
+        os.fchmod(target.fileno(), mode)
+        target.write(content.encode())
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(target.name, path)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--user", required=True)
+    cli.add_argument("--origin", type=check_origin, required=True)
+    cli.add_argument("--replace-token", action="store_true")
+    cli.add_argument("--grant-display-access", action="store_true", help="add this account to the pixovue group")
+    args = cli.parse_args()
+    if os.geteuid() or not re.fullmatch("[a-z_][a-z0-9_.-]*", args.user):
+        cli.error("run as root with a local desktop user")
+    user = pwd.getpwnam(args.user)
+    if user.pw_uid == 0 or args.user == "pixovue":
+        cli.error("the display account must be unprivileged")
+    group = grp.getgrnam("pixovue")
+    folder = Path("/etc/pixovue")
+    config = folder / "pixovue.conf"
+    secret = folder / "device.token"
+    original = config.read_text()
+    former = re.search("^PIXOVUE_API_ORIGIN=(.*)$", original, re.M)
+    if secret.stat().st_size and (not former or former[1] != args.origin) and not args.replace_token:
+        cli.error("changing the Worker origin requires a new token")
+    replacement = None
+    if args.replace_token or not secret.stat().st_size:
+        with open("/dev/tty", "w") as tty, warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            replacement = getpass.getpass("Device token: ", stream=tty).strip()
+        if not re.fullmatch("[A-Za-z0-9_-]{43}", replacement):
+            cli.error("malformed device token")
+    lines = [line for line in original.splitlines()
+             if not line.startswith(("PIXOVUE_API_ORIGIN=", "PIXOVUE_ALLOWED_CLIENT_UID="))]
+    lines += ["PIXOVUE_API_ORIGIN=" + args.origin, "PIXOVUE_ALLOWED_CLIENT_UID=" + str(user.pw_uid)]
+    if args.grant_display_access and args.user not in group.gr_mem:
+        subprocess.run(["/usr/sbin/usermod", "-a", "-G", "pixovue", args.user], check=True)
+    if replacement is not None:
+        if former and former[1] and former[1] != args.origin:
+            # A failed credential rotation must never bind a new token to the old Worker.
+            atomic(config, "\n".join(lines[:-2] + ["PIXOVUE_API_ORIGIN="]) + "\n", 0o640, group.gr_gid)
+        atomic(secret, replacement + "\n", 0o600, 0)
+    atomic(config, "\n".join(lines) + "\n", 0o640, group.gr_gid)
+    print("Configuration saved. Restart Core after reviewing notification availability.")
+    if group.gr_gid not in os.getgrouplist(args.user, user.pw_gid):
+        print("Display access is pending administrator approval.")
+
+
+if __name__ == "__main__":
+    main()

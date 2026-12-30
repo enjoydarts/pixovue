@@ -1,7 +1,10 @@
 #!/bin/sh
 set -e
 if [ "$1" = remove ]; then
-  systemctl stop pixovue-recovery.timer pixovue-core.service || true
-  systemctl --global disable pixovue-display.target || true
+  uid=$(sed -n 's/^PIXOVUE_ALLOWED_CLIENT_UID=\([0-9][0-9]*\)$/\1/p' /etc/pixovue/pixovue.conf 2>/dev/null || true)
+  if [ -n "$uid" ] && [ "$uid" != 0 ] && [ -d "/run/user/$uid" ]; then
+    runuser -u "$(id -nu "$uid")" -- env "XDG_RUNTIME_DIR=/run/user/$uid" systemctl --user stop pixovue-display.target || true
+  fi
+  systemctl disable --now pixovue-recovery.timer pixovue-core.service || true
 fi
 exit 0

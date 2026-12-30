@@ -1,48 +1,36 @@
-# V4 verification
+# Pixovue Linux V5 の検証記録
 
-This branch is a native Linux preview. The V4 bundle's full acceptance
-criteria are still open.
+対象は Linux 0.1.0 開発版。V4 のローカルコミット `3d3b186b` を引き継ぎ、独立した作業ツリーで検証した。D1001 v2.17.2 の基準は [導入前の確認](implementation-baseline.md)、各シーンの実データと制約は [対応表](scene-matrix.md) に記載した。
 
-| Area | Verified locally |
+| 範囲 | 検証内容 |
 | --- | --- |
-| Baseline | Clean source at `cebca27fae238d6d8bd65b5124d2a63df5accf85`; host/API/collector CI and three D1001 firmware builds verified |
-| Ubuntu build | Ubuntu 26.04 amd64 Docker environment, Qt 6.10, native C++20, CMake and Ninja |
-| Linux suite | Eight CTest targets passed, including versioned IPC, weather fixture parity, Gallery and Journey validation, theme, SQLite ledger, release policy and two end-to-end process tests |
-| Shared contract | Three Node tests passed against the existing Worker parser/sampler and D1001 weather payloads |
-| Isolated HTTPS | Validated TLS to a local fixture Worker, exact v1 Weather fallback, bearer handling, Gallery JPEG, and 401 without fallback |
-| Fault injection | Sent a synthetic emergency event during a UI hang, verified the Core and Alert watchdogs, killed the UI and Core, restarted Core and rejected a replayed revision |
-| Native screenshots | 28 of 202 states and 47 of 395 reference capture slots. Rendered at 1280×800 and 2560×1600. The weather layout was also inspected at 1280×720 |
-| Debian | Built and checked the amd64 package, verified the checksum and ran lintian with no errors. Desktop/systemd unit files passed validation. Ephemeral amd64 install, reinstall and removal preserved the operator credential and state directory |
-| D1001 OTA | Root firmware version, firmware files, Worker/collector source and the current D1001 workflow have no changes. Read-only GitHub check returned `v2.17.2` as latest |
+| ネイティブ | Ubuntu 26.04.1 amd64 コンテナ、Qt 6.10.2、C++20、Ninja。Core、UI、Alert、CLI をビルド |
+| CTest | 管理 IPC、4 プロセス試験、更新方針、公開判定、模擬 Worker、シーン契約、Smart Rotation、地震速報ソース同一性と C++17 試験、通知台帳、TLS 購読、IPC、天気、テーマの14件 |
+| ASan / UBSan | 単体・契約試験11件。ローカルのエミュレーションでは LeakSanitizer を無効化。D1001 の packed 台帳を参照渡ししていた問題を検出し、同じ保存形式の値比較で修正。取消前後の最大値と CRC を確認 |
+| 共有契約 | Worker の既存パーサーと D1001 fixture を使い天気・名画・移動の3件。監視地域や履歴を含むローカル HTTPS、WSS の試験と分離 |
+| 障害注入 | UI を SIGSTOP、合成イベントを投入、Core と Alert の watchdog と受理を確認。UI と Core の強制終了・世代更新・重複排除、権限のない IPC、診断への混入、失効、回復時の再発報抑制を検査 |
+| Debian | 一時コンテナで導入、再導入、インストール済みバイナリの障害試験、削除と設定保持。systemd unit と XDG エントリは静的検査。署名済み更新の手順分岐とロールバックは模擬 OS と一時 SQLite で検査 |
+| OTA と CI | D1001 の版・URL・プロファイル・公開 workflow を維持。Linux 用のバージョン、タグ、公開とログを分離。Linux の必須集計はネイティブと sanitizer の両方の成功を要求。既存の check 名と D1001 の workflow は維持し、変更パスによる省略はしない |
 
-The Ubuntu build ran with Linux amd64 binaries. GNU tar in the emulated
-archive environment produced an ENOSYS error while creating the Debian data
-archive. The final archive was assembled using native Linux tar with the
-same installed amd64 binaries. Its installation was verified on amd64.
-Lintian still reports advisory warnings for maintainer systemctl calls,
-missing man pages and the copyright field format.
+## 画面レビュー
 
-The installed systemd units were checked statically. The Docker process
-test provides a local systemd-notify socket and validates process
-watchdogs and readiness. It does not boot GNOME or systemd as PID 1.
+実行プログラムから 2560×1600 と 1280×720 で各395枚を取得。202状態のうち193状態は明暗両方、9状態は指定実効テーマ。警告、実行失敗、未実装プレビューは各0件。両解像度で完全一致は夜間時計の明暗のみ。自動判定は起動、寸法、PNG、警告、状態とテーマの対応、ハッシュを対象とした。モックと実データのピクセル一致や全操作の合否を意味しない。
 
-## Coverage still open
+- 時計・天気・地球・Gallery・宇宙天気・設定は明暗の構図、主値、区切り線、余白をレビュー。装飾用のカードを並べず、薄い仕切りと文字階層を使う。地図は横幅を使い、座標と出典を保持。Gallery は元画像の比率と帰属を維持する。
+- 時刻と設定を右寄せにし、道路交通・鉄道・稼働状況に集計対象を示す。警報は合成表示と取消を明示。夜間時計は専用の低輝度。テーマの自動切替は日の出・日没、日跨ぎ、同期喪失と警報中の保留を単体検証。
+- 作品と夕景はテスト専用の素材。通常時計は利用者が画像を指定できる。Wi-Fi の接続情報とキーボードは Ubuntu 側が管理する。地図や観測図の見た目は既存のデータ範囲、地図の投影、Qt のフォントにより見本と差がある。
 
-- 174 states are outside the implemented Qt coverage. The
-  [screen manifest](../../linux/tests/visual/case-manifest.csv) tracks all
-  V4 IDs. Run `capture.py --require-complete` to make an incomplete
-  manifest a failing verification.
-- Live DMDATA ticket and WebSocket reception, EEW/Tsunami snapshot
-  reconciliation, space-weather notifications and real audio remain to
-  implement and compare with the firmware's complete replay suite.
-- The remaining data services, detailed Linux operational/settings panels,
-  complete rotation rules, long-duration cache behaviour and complete
-  Linux DB migration/rollback testing remain open.
-- GitHub publishing/signing and protected Worker deployment workflows
-  were added and parsed locally. The live workflow runs, release key
-  verification, staging migrations and production deployment were
-  outside the authorized execution of this task.
-- The physical Quieter 4C installation, seat and audio measurements,
-  reboot and power recovery, and 24–72 hour endurance tests are pending.
+```sh
+python3 linux/tests/visual/audit.py build/pixovue-linux/src/ui/pixovue-ui build/review --require-complete
+python3 linux/tests/visual/audit.py build/pixovue-linux/src/ui/pixovue-ui build/review-16x9 --size 1280x720 --require-complete
+python3 linux/tests/visual/compare.py "$V5_DIRECTORY" build/review
+```
 
-No fixture credentials or actual emergency events are included in the package.
+比較ページは元の設計ディレクトリを参照するローカル資料。配布物にモック、端末設定、認証情報を含めない。
+
+## 公開前に残る確認
+
+- 実機の GNOME 自動ログイン、seat0、EDID・拡大率とフォント、タッチ・キーボード、視距離、スピーカー、音の優先と停止、画面の再接続を確認する。試験音は専用音源で行う。
+- 物理ホストの systemd で再起動・ハング・バックオフと手動停止を確認する。24時間と72時間で CPU、GPU、メモリ、画像キャッシュ、ログ容量、再接続と通知継続を記録する。停電復帰・ネットワーク断・アップデート中断も対象。
+- 未承認の実機変更、外部サービスの本番通信、公開用の鍵を使った署名、GitHub Actions 実行、タグ・公開・デプロイはこの検証に含まない。リリース前に権利・配信条件、端末権限、有効な署名済みの新旧パッケージとバックアップを確認する。
+- Ubuntu amd64 の実行検証は Apple Silicon 上でエミュレーションを利用。アーカイブ作成と Lintian は GNU tar のエミュレーション制約を避け、arm64 Linux で同じ amd64 パッケージを処理する。

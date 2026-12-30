@@ -54,18 +54,21 @@ QVariantMap ThemeController::colors() const {
     const bool dim = quietNight_ && !majorAlert_;
     const bool useLight = actualLight_ && !quietNight_;
     return {
-        {"background", QColor(dim ? "#080D10" : useLight ? "#F2F5F7" : "#101820")},
-        {"surface", QColor(dim ? "#11161A" : useLight ? "#E3EAF0" : "#1A2630")},
-        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#1A2936" : "#EDF2F5")},
-        {"muted", QColor(dim ? "#A69A85" : useLight ? "#4C6374" : "#ABBBC7")},
-        {"rule", QColor(useLight ? "#A3B2BE" : "#394A58")},
-        {"control", QColor(useLight ? "#657C8D" : "#648093")},
-        {"alert", QColor(useLight ? "#A32E36" : "#FF9A90")},
-        {"accent", QColor(useLight ? "#176B59" : "#82D6C1")},
-        {"weather", QColor(useLight ? "#17649A" : "#8BC8F4")},
-        {"settings", QColor(useLight ? "#1B6395" : "#91C9EE")},
-        {"gold", QColor(useLight ? "#81520B" : "#F1C77B")},
-        {"onAccent", QColor(useLight ? "#FFFFFF" : "#102029")}
+        {"background", QColor(dim ? "#080D10" : useLight ? "#F5F2EB" : "#111517")},
+        {"surface", QColor(dim ? "#11161A" : useLight ? "#E8E5DE" : "#222729")},
+        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#242B2C" : "#F0EADF")},
+        {"muted", QColor(dim ? "#A69A85" : useLight ? "#4D5D60" : "#AEB9BA")},
+        {"rule", QColor(useLight ? "#A9ABA5" : "#3B4445")},
+        {"control", QColor(useLight ? "#737C7C" : "#7D8989")},
+        {"alert", QColor(useLight ? "#9E292F" : "#FFA99F")},
+        {"accent", QColor(useLight ? "#246253" : "#B2D3CA")},
+        {"weather", QColor(useLight ? "#1E626D" : "#A7CDD7")},
+        {"settings", QColor(useLight ? "#794A25" : "#DEB58F")},
+        {"gold", QColor(useLight ? "#794A25" : "#E0B98E")},
+        {"atlas", QColor(useLight ? "#1C6667" : "#90CBC9")},
+        {"solar", QColor(useLight ? "#794A25" : "#E9C591")},
+        {"olive", QColor(useLight ? "#3B6337" : "#B6CDAF")},
+        {"onAccent", QColor(useLight ? "#FFFFFF" : "#111517")}
     };
 }
 
@@ -143,6 +146,16 @@ void ThemeController::updateContext(const QDateTime &time, bool trusted, const Q
     quietNight_ = quietNight;
     majorAlert_ = majorAlert;
     resolve();
+}
+
+QVariantMap ThemeController::interval() const {
+    const auto dawn = sunrise_.toTimeZone(zone_), dusk = sunset_.toTimeZone(zone_);
+    const bool useSun = draft_.method == solar && trusted_ && dawn.isValid() && dusk.isValid() &&
+        dawn.date() == time_.date() && dusk.date() == time_.date() && dawn < dusk;
+    return {{"start", (useSun ? dawn.time() : draft_.light).msecsSinceStartOfDay() / 86400000.0},
+            {"end", (useSun ? dusk.time() : draft_.dark).msecsSinceStartOfDay() / 86400000.0},
+            {"now", trusted_ ? time_.time().msecsSinceStartOfDay() / 86400000.0 : -1.0},
+            {"solar", useSun}};
 }
 
 void ThemeController::resolve() {

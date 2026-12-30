@@ -8,6 +8,7 @@ Build from the repository root on Ubuntu:
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build pkg-config python3 libsystemd-dev \
+  openssl ca-certificates zlib1g-dev libssl-dev qt6-multimedia-dev qt6-websockets-dev \
   qt6-base-dev qt6-declarative-dev libqt6sql6-sqlite qml6-module-qtquick \
   qml6-module-qtquick-window qml6-module-qtquick-controls qml6-module-qtquick-layouts \
   qml6-module-qtquick-templates qml6-module-qtqml-workerscript fonts-noto-cjk
@@ -19,18 +20,29 @@ linux/packaging/scripts/build-deb.sh --root build/linux-stage --version "$(cat l
   --output "build/pixovue-linux_$(cat linux/VERSION)_amd64.deb"
 ```
 
-After verifying a signed package on the authorized device, install using
-`sudo apt install ./pixovue-linux_0.1.0_amd64.deb`. Add the chosen desktop user
-to the `pixovue` group. Set `PIXOVUE_ALLOWED_CLIENT_UID` to that user's numeric
-UID and `PIXOVUE_API_ORIGIN` to the HTTPS origin in `/etc/pixovue/pixovue.conf`.
-Authorize the user only if they are allowed to view the account's dashboard
-data. Log out and log in so the group change applies.
+On the approved desktop, first [verify the manifest and package](update-and-rollback.md).
+Replace the example origin and user with the approved Worker and desktop account.
+The token prompt requires a controlling terminal. Use a dedicated Linux token.
 
-Write the existing Worker device token to `/etc/pixovue/device.token` using a
-root-owned editor or secrets provisioning tool. Keep file ownership
-`root:root` and mode `0600`. systemd hands the credential to Core. Start or
-restart Core after updating its configuration. GNOME's XDG autostart starts
-the UI and Alert when the active local `seat0` session logs in. Confirm both
-their user units and the Core system unit.
+```sh
+sudo apt install ./pixovue-linux_0.1.0_amd64.deb
+sudo pixovue-setup --user display-user --origin https://worker.example --grant-display-access
+sudo systemctl restart pixovue-core.service
+```
+
+The setup program records the UID and origin in /etc/pixovue/pixovue.conf.
+The token is root-owned with mode 0600. systemd LoadCredential exposes it to Core.
+Changing the origin requires --replace-token. If setup fails partway through
+an origin change the origin may be blank. Provision it again before restarting.
+Log out and log back in to apply supplementary group changes.
+The XDG entry validates the physical seat, session and configured UID before
+starting the user target. Configure GNOME automatic login separately with
+the owner's consent. Remote Login does not designate the physical display.
+See [operations](operations.md) and [notification setup](disaster.md).
+
+An optional operator-owned JPEG panorama of up to 12 MiB can be placed at
+`$XDG_DATA_HOME/Pixovue/pixovue-ui/panorama.jpg` (normally under
+`~/.local/share`). The clock uses a neutral background when none is provided.
+Only install artwork you have permission to display.
 
 D1001 firmware uses its own [installation instructions](../getting-started.md).

@@ -6,14 +6,29 @@ authorized Ubuntu device or an isolated lab environment.
 ```sh
 systemctl status pixovue-core.service pixovue-recovery.timer
 systemctl --user status pixovue-display.target pixovue-ui.service pixovue-alert.service
-pixovuectl status --json
+pixovuectl doctor --json
+pixovuectl seismic status --json
+pixovuectl audio status --json
+pixovuectl maintenance status
+pixovuectl diagnostics export "$HOME/pixovue-diagnostic-$(date +%s).json"
 journalctl -u pixovue-core.service -n 50
 journalctl --user -u pixovue-ui.service -u pixovue-alert.service -n 50
 ```
 
-The local status response contains display data that can include private
-location context. Review it before including it in a diagnostic export.
-Core logs do not include the device credential.
+The export uses a field allowlist and creates a new mode-0600 file. The full
+local status snapshot from pixovuectl status --json can contain private data.
+Keep that snapshot on the device. Doctor reports the service manager state
+and the Core view of UI and Alert connectivity. If the socket cannot be
+reached, use systemctl and the journal directly.
+
+Run pixovuectl maintenance on to stop the desktop and audio together.
+Resume them with pixovuectl maintenance off in the authorized physical session.
+The user timer checks failed units every five minutes and the Core timer runs
+each minute. After a failed unit reaches its start limit the fallback timer
+allows one attempt per unit per 15 minutes. A manual stop leaves a service
+inactive. Recovery only retries failed units. For a persistent disable, mask
+the appropriate user unit and confirm the operator understands the effect on
+audio or display.
 
 | Symptom | Check |
 | --- | --- |

@@ -10,6 +10,7 @@ class ThemeController final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
+    Q_PROPERTY(QVariantMap interval READ interval NOTIFY changed)
     Q_PROPERTY(QString method READ method NOTIFY changed)
     Q_PROPERTY(QString lightStart READ lightStart NOTIFY changed)
     Q_PROPERTY(QString darkStart READ darkStart NOTIFY changed)
@@ -22,6 +23,7 @@ class ThemeController final : public QObject {
 public:
     explicit ThemeController(bool persist, QObject *parent = nullptr);
     QVariantMap colors() const;
+    QVariantMap interval() const;
     QString mode() const;
     QString method() const;
     QString lightStart() const;

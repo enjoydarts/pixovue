@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry failed physical Pixovue services
+PartOf=pixovue-display.target
+
+[Timer]
+OnActiveSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=pixovue-user-recovery.service

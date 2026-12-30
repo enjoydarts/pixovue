@@ -12,6 +12,8 @@ if [ "$1" = configure ]; then
   chown root:pixovue /etc/pixovue/pixovue.conf
   chmod 0640 /etc/pixovue/pixovue.conf
   systemctl daemon-reload || true
-  systemctl enable pixovue-core.service pixovue-recovery.timer || true
+  if [ -z "$2" ]; then
+    systemctl enable pixovue-core.service pixovue-recovery.timer || true
+  fi
 fi
 exit 0

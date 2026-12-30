@@ -1,0 +1,100 @@
+{
+  "earth": {
+    "source": "NASA EONET（合成）",
+    "payload": {
+      "events": [
+        {"id":"synthetic-1","title":"合成の火災事象","category":"wildfires","latitude":41.1,"longitude":-120.6,"observed_at":"2026-12-27T10:30:00Z"},
+        {"id":"synthetic-2","title":"合成の火山事象","category":"volcanoes","latitude":32.6,"longitude":130.8,"observed_at":"2026-12-27T11:00:00Z"},
+        {"id":"synthetic-3","title":"合成の暴風雨事象","category":"severeStorms","latitude":-16.0,"longitude":153.1,"observed_at":"2026-12-27T11:50:00Z"},
+        {"id":"synthetic-4","title":"位置が未取得の合成事象","category":"floods","latitude":null,"longitude":null,"observed_at":null}
+      ],
+      "total":4,
+      "category_counts":[{"category":"wildfires","count":1},{"category":"volcanoes","count":1},{"category":"severeStorms","count":1},{"category":"floods","count":1}],
+      "satellite":{"status":"unavailable","observed_at":null,"fetched_at":"2026-12-27T12:50:00Z","attribution":"衛星画像（合成 fixture）"}
+    }
+  },
+  "space-weather": {
+    "source":"NOAA SWPC（合成）",
+    "payload":{
+      "kp":{"status":"fresh","value":5.0,"kind":"estimated","history":[
+        {"time":"2026-12-26T03:00:00Z","value":1.8,"kind":"observed"},
+        {"time":"2026-12-26T12:00:00Z","value":3,"kind":"observed"},
+        {"time":"2026-12-26T18:00:00Z","value":2.2,"kind":"observed"},
+        {"time":"2026-12-27T00:00:00Z","value":3.8,"kind":"observed"},
+        {"time":"2026-12-27T06:00:00Z","value":4.2,"kind":"observed"},
+        {"time":"2026-12-27T12:00:00Z","value":5.0,"kind":"estimated"}],
+        "forecast":[{"time":"2026-12-27T15:00:00Z","value":3.9,"kind":"forecast"},{"time":"2026-12-27T18:00:00Z","value":2.8,"kind":"forecast"}]},
+      "xray":{"class":"C2.4","flux_w_m2":0.0000024,"observed_at":"2026-12-27T12:50:00Z",
+        "history":[{"time":"2026-12-27T08:00:00Z","flux_w_m2":0.0000008},{"time":"2026-12-27T10:00:00Z","flux_w_m2":0.0000022},{"time":"2026-12-27T12:50:00Z","flux_w_m2":0.0000024}]},
+      "solar_wind":{"speed_km_s":485,"observed_at":"2026-12-27T12:48:00Z"},
+      "magnetic_field":{"bz_nt":-5.8,"observed_at":"2026-12-27T12:48:00Z"},
+      "proton":{"observedAt":1798375500,"pfu":2.1,"history":[
+        {"at":1798365600,"pfu":0.3},{"at":1798369200,"pfu":1.2},{"at":1798372800,"pfu":1.6},{"at":1798375500,"pfu":2.1}]},
+      "nict":{"stations":[
+        {"station":"合成局 A","quality":"fresh","observedAt":"2026-12-27T11:55:00Z","foF2MHz":6.2,"points":[]},
+        {"station":"合成局 B","quality":"unavailable","observedAt":null,"foF2MHz":null,"points":[]}]},
+      "aurora":{"model_at":"2026-12-27T12:48:00Z","forecast_at":"2026-12-27T13:20:00Z",
+        "grid":{"south":-90,"north":90,"west":-180,"east":180,"rows":6,"columns":8,"values":[
+          0,5,28,45,61,48,8,0, 0,1,16,10,2,0,0,0, 0,0,0,0,0,0,0,0,
+          0,0,0,0,0,0,0,0, 0,0,0,5,8,0,0,0, 34,22,12,6,13,28,44,38]}}
+    }
+  },
+  "markets": {"source":"市場データ（合成）","payload":{"quotes":[
+    {"ticker":"EXAMPLE","name":"合成指数","price_e4":389250340,"change_bp":123,"day":"2026-12-25","quality":"official"},
+    {"ticker":"XYZ","name":"合成銘柄 XYZ","price_e4":719230,"change_bp":-42,"day":"2026-12-25","quality":"official"}]}},
+  "indoor": {"source":"室内センサー（合成）","payload":{
+    "temperatureC":21.3,"humidityPct":41,"history":[
+      {"at":"2026-12-27T10:30:00Z","temperatureC":20.2},{"at":"2026-12-27T11:20:00Z","temperatureC":20.7},
+      {"at":"2026-12-27T12:15:00Z","temperatureC":21.0},{"at":"2026-12-27T12:55:00Z","temperatureC":21.3}]}},
+  "news": {"source":"Sifto（合成）","payload":{"items":[{"id":"3d133af9-b4a3-4b51-b680-98ccc8553074",
+    "title":"地域の記録を公開する新しい試み","summary":"展示に合わせて、地域の古い写真と資料を公開する計画です。公開する範囲と利用条件の確認が進みます。\n\n画面の表示を確かめるために作成した合成記事です。",
+    "publisher":"開発用合成記事","publishedAt":"2026-12-27T10:00:00Z"}]}},
+  "astronomy": {"source":"天文計算（合成）","payload":{"date":"2026-12-27","sunrise":"2026-12-26T21:49:00Z","sunset":"2026-12-27T07:33:00Z","moonAge":11.2}},
+  "traffic": {"source":"道路交通（合成）","payload":{"items":[
+    {"road_number":"合成道路 A","category":"roadworks","from":"区間 A","to":"区間 B"},
+    {"road_number":"合成道路 B","category":"congestion","from":"入口","to":"出口"}]}},
+  "transit": {"source":"運行情報（合成）","payload":{"nationwide":{"events":[
+    {"routeName":"合成鉄道路線 A","status":"partial","section":"駅 A ～ 駅 B","summary":"一部列車に遅れ"},
+    {"routeName":"合成鉄道路線 B","status":"partial","section":"駅 C ～ 駅 D","summary":"運転見合わせ"},
+    {"routeName":"合成鉄道路線 C","status":"partial","section":"駅 E ～ 駅 F","summary":"運転再開"},
+    {"routeName":"合成鉄道路線 D","status":"partial","section":"駅 G ～ 駅 H","summary":"運転区間変更"}]}}},
+  "fuel-prices": {"source":"週次燃料価格（合成）","payload":{
+    "prefecture":{"label":"合成地域"},"comparisonProduct":"regular",
+    "products":[{"product":"regular","label":"レギュラー","value":161.3,"unit":"円/L"},
+                {"product":"kerosene","label":"灯油","value":2138,"unit":"円/18L"}],
+    "history":[{"periodEnd":"2026-12-07","value":168},{"periodEnd":"2026-12-14","value":165.5},{"periodEnd":"2026-12-21","value":161.3}]}},
+  "cost-of-living": {"source":"物価統計（合成）","payload":{
+    "cards":[{"itemLabel":"総合 CPI","value":113.2,"unit":"指数","periodEnd":"2026-11-30"},
+             {"itemLabel":"キャベツ","value":128,"unit":"円/kg","periodEnd":"2026-12-27"}],
+    "selectedSeries":{"definition":{"itemLabel":"総合 CPI","value":113.2,"unit":"指数","periodEnd":"2026-11-30"},
+      "history":[{"periodEnd":"2026-09-30","value":112.6},{"periodEnd":"2026-10-31","value":112.8},{"periodEnd":"2026-11-30","value":113.2}]}}},
+  "outdoor-conditions":{"source":"外出環境モデル（合成）","payload":{
+    "weather":{"current":{"apparentTemperatureC":5.8,"humidityPct":49,"uvIndex":0},"hourly":[
+      {"time":"2026-12-27T13:00:00Z","apparentTemperatureC":5.0},
+      {"time":"2026-12-27T14:00:00Z","apparentTemperatureC":4.7},
+      {"time":"2026-12-27T15:00:00Z","apparentTemperatureC":4.1}]},
+    "wbgt":{"observed":{"value":null,"location":null}}}},
+  "air-quality":{"source":"CAMS Global モデル（合成）","payload":{
+    "aqi_us":23,"aqi_category":"良好","pollutants":{"pm2_5":4.1,"pm10":9.4,"ozone":49.3},"hourly":[
+      {"time":"2026-12-27T13:00:00Z","aqi_us":23,"pm2_5":4.1,"pm10":9.4,"ozone":49.3},
+      {"time":"2026-12-27T14:00:00Z","aqi_us":22,"pm2_5":3.9,"pm10":8.2,"ozone":49.8},
+      {"time":"2026-12-27T15:00:00Z","aqi_us":21,"pm2_5":3.7,"pm10":7.7,"ozone":48.3}]}},
+  "cost":{"source":"Sifto 費用推定（合成）","payload":{
+    "todayUsd":0.072,"monthUsd":2.354,"todayCalls":47,
+    "days":[{"date":"2026-12-25","usd":0.15},{"date":"2026-12-26","usd":0.12},{"date":"2026-12-27","usd":0.072}],
+    "providers":[{"provider":"合成の提供元 A","usd":0.052,"calls":30},{"provider":"合成の提供元 B","usd":0.02,"calls":17}]}},
+  "infra":{"source":"サービス公式情報（合成）","payload":{"services":[
+    {"name":"合成サービス A","status":"degraded","reason":"性能低下を確認"},{"name":"合成サービス B","status":"unknown","reason":"取得を確認中"}]}},
+  "my-infra":{"source":"サービス監視（合成）","payload":{"services":[
+    {"name":"合成サービス A","state":"degraded","reasonCode":"latency"},{"name":"合成サービス B","state":"unknown","reasonCode":"expired"}]}},
+  "infra-world":{"source":"障害情報（合成）","payload":{"events":[
+    {"title":"合成の地域障害 A","severity":"major_outage","countries":["GB"]},
+    {"title":"合成の地域障害 B","severity":"degraded","countries":["JP"]}]}},
+  "internet-health":{"source":"RIPE Atlas（合成）","payload":{
+    "windowEnd":"2026-12-27T12:50:00Z",
+    "countries":[
+      {"cc":"JP","v4":{"q":1,"s":1,"r":0,"b":true,"roots":[[1009,10,10,5,120,114,12.0,null,1,0]]},"v6":null},
+      {"cc":"AU","v4":null,"v6":{"q":2,"s":1,"r":0,"b":true,"roots":[[2009,9,9,5,90,82,21.1,null,2,0]]}},
+      {"cc":"US","v4":{"q":2,"s":0,"r":0,"b":false,"roots":[]},"v6":null}]
+  }}
+}

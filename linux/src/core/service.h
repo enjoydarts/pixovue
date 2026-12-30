@@ -2,7 +2,9 @@
 
 #include "../ipc/protocol.h"
 
+#include <QElapsedTimer>
 #include <QHash>
+#include <QPointer>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -30,11 +32,19 @@ public:
     bool ingestWeather(const QJsonObject &envelope, QString *error = nullptr);
     void setSceneModel(const QString &sceneId, QJsonObject model);
     void setNetworkStatus(const QString &status);
+    void dispatchAlert(QJsonObject message);
+    void cancelAlert(const QString &key);
     QJsonObject snapshotState() const { return state_; }
+    QString databasePath() const { return databasePath_; }
     QString generation() const { return generation_; }
     quint64 revision() const { return revision_; }
 
 signals:
+    void settingsChanged(const QJsonObject &settings);
+    void alertAvailable(bool available);
+    void alertMuted(const QString &eventKey);
+    void alertStatus(const QJsonObject &status);
+    void spaceWeatherReceived(const QJsonObject &snapshot);
     void sceneSelected(const QString &sceneId);
 
 private slots:
@@ -48,6 +58,8 @@ private:
         ipc::FrameDecoder decoder;
         QString role;
         bool welcomed = false;
+        QElapsedTimer window;
+        int messages = 0;
     };
     bool initializeDatabase(QString *error);
     bool processMessage(QLocalSocket *socket, Client &client,
@@ -56,6 +68,10 @@ private:
     void sendMessage(QLocalSocket *socket, const QJsonObject &message);
     void publishState();
     void persistState();
+    QJsonObject stateFor(const QString &role) const;
+    void updatePeers();
+    bool storeSettings(const QJsonObject &settings);
+    void updateDisplay();
     bool replayDisaster(const QJsonObject& fixture, QString* error);
     QJsonObject normalizedWeather(const QJsonObject &fixture,
                                   QString *error) const;
@@ -71,6 +87,7 @@ private:
     std::unique_ptr<QLockFile> socketLock_;
     std::unique_ptr<disaster::Ledger> fixtureLedger_;
     QHash<QLocalSocket *, Client> clients_;
+    QPointer<QLocalSocket> alert_;
     QSqlDatabase database_;
     QTimer clockTimer_;
 };

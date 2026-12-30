@@ -1,44 +1,44 @@
 id,title,layout,origin,theme_override,back,target_ids
-clock,時計,Ambient clock / weather horizon,既存fixture,,,
-weather,天気,Weather / large current conditions + full-width forecast ribbon,既存fixture,,,forecast
-forecast,週間予報,Seven-day calendar strip / range bars,既存fixture,,,
-markets,マーケット,Market / quote board + large price chart,既存fixture,,,
+clock,時計,Ambient panorama / oversized clock and open forecast ribbon,既存fixture,,,
+weather,天気,Weather instrument / current conditions and continuous forecast graph,既存fixture,,,forecast
+forecast,週間予報,Open seven-day almanac / range bars and hairlines,既存fixture,,,
+markets,マーケット,Market terminal / oversized quote and open chart,既存fixture,,,
 indoor,室内環境,Home comfort / paired readings + wide history,既存fixture,,,
 news,ニュース,Editorial / reading spread,既存fixture,,,news-long;news-long-last
 journey,今日の移動,Navigation / large map with route status strip,既存fixture,,,journey-map-detail;journey-history-detail;journey-logger-detail;journey-altitude-detail
 traffic,道路交通,Status board / summary strip + readable event table,既存fixture,,,traffic-detail
 astronomy,月と太陽,Planetarium / lunar disc + solar daylight track,既存fixture,,,
 cost,Sifto 利用コスト,Service economics / spend hero + weekly trend + KPI ribbon,既存fixture,,,cost-history-detail;cost-providers-detail;cost-evaluation-detail
-night,夜間時計,Ambient clock / weather horizon,既存fixture,夜間時計専用,,
+night,夜間時計,Ambient panorama / oversized clock and open forecast ribbon,既存fixture,夜間時計専用,,
 infra,サービス稼働状況,Status board / summary strip + readable event table,既存fixture,,,infra-services-detail;infra-aws-detail;infra-event-detail;infra-failure-detail
-infra-world,世界の通信障害,Full canvas atlas / geographic focus + bottom status ribbon,既存fixture,,,infra-world-detail
-internet-health,Internet Health,Full canvas atlas / geographic focus + bottom status ribbon,既存fixture,,,internet-health-detail
-earth,Earth Monitor,Full canvas atlas / geographic focus + bottom status ribbon,既存fixture,,,earth-detail
+infra-world,世界の通信障害,Panoramic atlas / near edge-to-edge event geography,既存fixture,,,infra-world-detail
+internet-health,Internet Health,Panoramic atlas / near edge-to-edge event geography,既存fixture,,,internet-health-detail
+earth,Earth Monitor,Panoramic atlas / near edge-to-edge event geography,既存fixture,,,earth-detail
 air-quality,大気質,Air quality / large status scale and observation graph,既存fixture,,,air-quality-detail-1;air-quality-detail-2;air-quality-detail-3
-space-weather,Space Weather,Space observatory / Kp timeline + dark telemetry strip,既存fixture,,,space-weather-detail;space-detail-observation-1;space-detail-observation-2;space-detail-observation-3;space-weather-nict-detail;space-weather-aurora-detail;space-weather-alert-detail;space-weather-history-detail
+space-weather,Space Weather,"Space observatory / instrument reading, timeline and telemetry",既存fixture,,,space-weather-detail;space-detail-observation-1;space-detail-observation-2;space-detail-observation-3;space-weather-nict-detail;space-weather-aurora-detail;space-weather-alert-detail;space-weather-history-detail
 transit,全国の鉄道運行,Status board / summary strip + readable event table,既存fixture,,,transit-detail-1;transit-detail-2;transit-detail-3;transit-detail-4
 fuel-prices,燃料価格,Fuel / pump price board + weekly trend,既存fixture,,,fuel-prices-detail-1;fuel-prices-detail-2
 cost-of-living,生活物価,Consumer prices / editorial index + everyday prices,既存fixture,,,cost-of-living-detail-1;cost-of-living-detail-2;cost-of-living-detail-3
 outdoor-conditions,外出環境,Outdoor comfort / three conditions + temperature forecast,既存fixture,,,outdoor-conditions-detail-1;outdoor-conditions-detail-2;outdoor-conditions-detail-3;outdoor-conditions-detail-4
-satellite,衛星画像,Full canvas atlas / geographic focus + bottom status ribbon,既存fixture,,,
-day-night,世界の昼夜,Full canvas atlas / geographic focus + bottom status ribbon,既存fixture,,,
-gallery,Gallery,Museum / mat + wall label,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites;gallery-exhibitions
+satellite,衛星画像,Panoramic atlas / near edge-to-edge event geography,既存fixture,,,
+day-night,世界の昼夜,Panoramic atlas / near edge-to-edge event geography,既存fixture,,,
+gallery,Gallery,Continuous museum wall / artwork-first,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites;gallery-exhibitions
 my-infra,自分のサービス,Status board / summary strip + readable event table,既存fixture,,,my-infra-service-detail;my-infra-list-detail
-clock-dark,時計,Ambient clock / weather horizon,既存fixture,,,
-clock-unsynced,時計,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
-weather-dark,天気,Weather / large current conditions + full-width forecast ribbon,既存fixture,,,forecast
+clock-dark,時計,Ambient panorama / oversized clock and open forecast ribbon,既存fixture,,,
+clock-unsynced,時計,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
+weather-dark,天気,Weather instrument / current conditions and continuous forecast graph,既存fixture,,,forecast
 weather-expired,天気,Status focus / large reading + next action,既存fixture,,,linux-connectivity
 weather-freezing,天気,Data detail / main chart with metric strip or summary rail,既存fixture,,,
-forecast-dark,週間予報,Seven-day calendar strip / range bars,既存fixture,,,
-markets-dark,マーケット,Market / quote board + large price chart,既存fixture,,,
-markets-unavailable,マーケット,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
-market-large,マーケット,Market / quote board + large price chart,既存fixture,,,
+forecast-dark,週間予報,Open seven-day almanac / range bars and hairlines,既存fixture,,,
+markets-dark,マーケット,Market terminal / oversized quote and open chart,既存fixture,,,
+markets-unavailable,マーケット,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
+market-large,マーケット,Market terminal / oversized quote and open chart,既存fixture,,,
 indoor-dark,室内環境,Home comfort / paired readings + wide history,既存fixture,,,
 indoor-collecting,室内環境,Status focus / large reading + next action,既存fixture,,,
 indoor-hourly,室内環境,Data detail / main chart with metric strip or summary rail,既存fixture,,,
 news-dark,ニュース,Editorial / reading spread,既存fixture,,,news-long;news-long-last
-news-empty,ニュース,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
-news-unavailable,ニュース,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
+news-empty,ニュース,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
+news-unavailable,ニュース,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
 news-long,ニュース,Editorial / reading spread,既存fixture,,,news-long;news-long-last
 news-long-last,ニュース,Editorial / reading spread,既存fixture,,,news-long;news-long-last
 news-multipart,ニュース,Editorial / reading spread,既存fixture,,,news-long;news-long-last
@@ -46,12 +46,12 @@ traffic-dark,道路交通,Status board / summary strip + readable event table,�
 traffic-detail,道路交通の詳細,Evidence board / independent tables,既存fixture,,traffic,
 astronomy-dark,月と太陽,Planetarium / lunar disc + solar daylight track,既存fixture,,,
 earth-detail,自然現象の詳細,Atlas detail / full-width map plus compact observation ledger,既存fixture,,earth,earth-detail;earth
-satellite-awaiting,衛星画像,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
+satellite-awaiting,衛星画像,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
 satellite-expired,衛星画像,Detail / dominant visualization and evidence rail,既存fixture,,,
 air-quality-detail-1,US AQIの詳細,Data detail / main chart with metric strip or summary rail,既存fixture,,air-quality,air-quality-detail-1;air-quality-detail-2;air-quality-detail-3
 air-quality-detail-2,PM2.5の詳細,Data detail / main chart with metric strip or summary rail,既存fixture,,air-quality,air-quality-detail-1;air-quality-detail-2;air-quality-detail-3
 air-quality-detail-3,PM10の詳細,Data detail / main chart with metric strip or summary rail,既存fixture,,air-quality,air-quality-detail-1;air-quality-detail-2;air-quality-detail-3
-air-quality-unavailable,大気質,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
+air-quality-unavailable,大気質,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
 space-weather-detail,地磁気活動 Kp,Data detail / main chart with metric strip or summary rail,既存fixture,,space-weather,space-weather-detail;space-detail-observation-1;space-detail-observation-2;space-detail-observation-3;space-weather-aurora-detail;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
 space-detail-observation-1,GOES X線,Data detail / main chart with metric strip or summary rail,既存fixture,,space-weather,space-weather-detail;space-detail-observation-1;space-detail-observation-2;space-detail-observation-3;space-weather-aurora-detail;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
 space-detail-observation-2,太陽風,Data detail / main chart with metric strip or summary rail,既存fixture,,space-weather,space-weather-detail;space-detail-observation-1;space-detail-observation-2;space-detail-observation-3;space-weather-aurora-detail;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
@@ -60,7 +60,7 @@ space-weather-alert-detail,宇宙天気速報,List focus / full-width or context
 space-weather-history-detail,宇宙天気速報履歴,Evidence board / independent tables,既存fixture,,space-weather,space-weather-aurora-detail;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
 space-weather-aurora-detail,オーロラ予報,Polar observatory / auroral oval schematic,既存fixture,,space-weather,space-weather-aurora-detail;space-weather-aurora-south;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
 space-weather-nict-detail,NICT 電離圏観測,Data detail / main chart with metric strip or summary rail,既存fixture,,space-weather,space-weather-aurora-detail;space-weather-nict-detail;space-weather-alert-detail;space-weather-history-detail
-space-weather-interrupt,宇宙天気速報,Emergency / safety message + large regional map or published details,既存fixture,,space-weather,space-weather-history-detail;space-weather;weather-alert;quake;tsunami-warning;typhoon
+space-weather-interrupt,宇宙天気速報,"Emergency priority / safety rail, map and published details",既存fixture,,space-weather,space-weather-history-detail;space-weather;weather-alert;quake;tsunami-warning;typhoon
 journey-map-detail,移動軌跡,Detail / dominant visualization and evidence rail,既存fixture,,journey,journey-map-detail;journey-history-detail;journey-logger-detail;journey-altitude-detail
 journey-history-detail,移動履歴,Data detail / main chart with metric strip or summary rail,既存fixture,,journey,journey-map-detail;journey-history-detail;journey-logger-detail;journey-altitude-detail
 journey-logger-detail,ロガー状態,Evidence table / headline + structured facts,既存fixture,,journey,journey-map-detail;journey-history-detail;journey-logger-detail;journey-altitude-detail
@@ -94,110 +94,110 @@ infra-loading-detail,障害の詳細,Quiet state / explicit recovery,既存fixtu
 infra-failure-detail,障害の詳細,Status focus / large reading + next action,既存fixture,,infra,linux-health;linux-connectivity
 infra-stale,サービス稼働状況,Status board / summary strip + readable event table,既存fixture,,,
 internet-health-detail,国別通信実測,Evidence table / headline + structured facts,既存fixture,,internet-health,internet-health-detail;internet-health
-gallery-detail,作品詳細,Gallery / artwork plus editorial interpretation,既存fixture,,gallery,gallery-long-1;gallery-pinned;gallery-filtered
-gallery-long-1,作品解説,Gallery / artwork plus editorial interpretation,既存fixture,,gallery-detail,gallery-long-1;gallery-long-2
-gallery-long-2,作品解説,Gallery / artwork plus editorial interpretation,既存fixture,,gallery-detail,gallery-long-1;gallery-long-3
-gallery-long-3,作品解説,Gallery / artwork plus editorial interpretation,既存fixture,,gallery-detail,gallery-long-2;gallery-long-4
-gallery-long-4,作品解説,Gallery / artwork plus editorial interpretation,既存fixture,,gallery-detail,gallery-long-3;gallery-long-4
+gallery-detail,作品詳細,Gallery / editorial artwork spread,既存fixture,,gallery,gallery-long-1;gallery-pinned;gallery-filtered
+gallery-long-1,作品解説,Gallery / editorial artwork spread,既存fixture,,gallery-detail,gallery-long-1;gallery-long-2
+gallery-long-2,作品解説,Gallery / editorial artwork spread,既存fixture,,gallery-detail,gallery-long-1;gallery-long-3
+gallery-long-3,作品解説,Gallery / editorial artwork spread,既存fixture,,gallery-detail,gallery-long-2;gallery-long-4
+gallery-long-4,作品解説,Gallery / editorial artwork spread,既存fixture,,gallery-detail,gallery-long-3;gallery-long-4
 gallery-immersive,Gallery,"Gallery full bleed (contain, rights preserved)",既存fixture,,,
-gallery-historical,Gallery,Museum / mat + wall label,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
-gallery-curator,Gallery,Museum / mat + wall label,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
-gallery-loading,Gallery,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
-gallery-unavailable,Gallery,Appliance status / intentionally calm recovery focus,既存fixture,,,linux-health;linux-connectivity
+gallery-historical,Gallery,Continuous museum wall / artwork-first,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
+gallery-curator,Gallery,Continuous museum wall / artwork-first,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
+gallery-loading,Gallery,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
+gallery-unavailable,Gallery,Quiet appliance / status glyph and precise recovery message,既存fixture,,,linux-health;linux-connectivity
 gallery-rights,作品の権利情報,Detail / dominant visualization and evidence rail,既存fixture,,gallery,gallery
-gallery-square,Gallery,Museum / mat + wall label,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
-gallery-vertical,Gallery,Museum / mat + wall label,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
+gallery-square,Gallery,Continuous museum wall / artwork-first,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
+gallery-vertical,Gallery,Continuous museum wall / artwork-first,既存fixture,,,gallery-detail;gallery-square;gallery-vertical;gallery-favorites
 gallery-filtered,Gallery フィルター,Evidence board / independent tables,既存fixture,,gallery,gallery
-settings-0,巡回シーン,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-0;settings-11;settings-12;settings-discard;settings-saved
-settings-1,画面と夜間,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,linux-display;theme-dark;settings-3;settings-reset;settings-12;settings-discard;settings-saved
-settings-2,描画品質,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,diagnostic-1;diagnostic-2;diagnostic-3;settings-12;settings-discard;settings-saved
-settings-3,毎時チャイム,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,linux-audio;linux-audio-test;settings-12;settings-discard;settings-saved
-settings-4,防災通知,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-16;settings-5;settings-6;settings-12;settings-discard;settings-saved
-settings-5,地震速報音,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,linux-audio-test;settings-12;settings-discard;settings-saved
-settings-6,津波通知音,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,linux-audio-test;linux-audio;settings-12;settings-discard;settings-saved
-settings-7,アプリ更新,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-ota-confirm;settings-ota-rollback;linux-health;linux-release-channel;settings-12;settings-discard;settings-saved
-settings-8,Smart Rotation,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-profile;settings-12;settings-discard;settings-saved
-settings-9,優先判定ルール,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-12;settings-discard;settings-saved
-settings-10,日常モニター,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-16;settings-12;settings-discard;settings-saved
-settings-11,巡回シーン,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-11;settings-0;settings-12;settings-discard;settings-saved
-settings-12,設定,Settings / navigation sidebar + grouped controls,既存fixture,,clock,settings-1;settings-0;settings-8;settings-9;settings-10;settings-13;settings-14;settings-3;settings-4;settings-5;settings-6;settings-15;settings-16;settings-2;settings-7;linux-health;linux-maintenance;clock
-settings-13,Gallery設定,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,gallery-exhibitions;settings-12;settings-discard;settings-saved
-settings-14,宇宙天気速報,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-12;settings-discard;settings-saved
-settings-15,通信とデータ,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-wifi-list;linux-connectivity;settings-cellular-status;settings-12;settings-discard;settings-saved
-settings-16,位置情報,Settings / navigation sidebar + grouped controls,既存fixture,,settings-12,settings-12;settings-discard;settings-saved
-settings-profile,Smartプロファイル,Settings / navigation sidebar + grouped controls,既存fixture,,settings-8,settings-12;settings-discard;settings-saved
-settings-wifi-list,ネットワーク状態,Settings / navigation sidebar + grouped controls,既存fixture,,settings-15,settings-wifi-keyboard;settings-12;settings-discard;settings-saved
-settings-wifi-no-networks,ネットワーク未取得,Settings / navigation sidebar + grouped controls,既存fixture,,settings-15,settings-wifi-list;settings-12;settings-discard;settings-saved
-settings-wifi-keyboard,Wi-Fi認証をOSへ委譲,Settings / navigation sidebar + grouped controls,既存fixture,,settings-wifi-list,settings-wifi-list;settings-12;settings-discard;settings-saved
-settings-wifi-symbols,Wi-Fi認証をOSへ委譲,Settings / navigation sidebar + grouped controls,既存fixture,,settings-wifi-list,settings-wifi-list;settings-12;settings-discard;settings-saved
-settings-wifi-connecting,ネットワーク接続中,Settings / navigation sidebar + grouped controls,既存fixture,,settings-wifi-list,linux-connectivity;settings-12;settings-discard;settings-saved
-settings-cellular-status,通信状態・利用量,Settings / navigation sidebar + grouped controls,既存fixture,,settings-15,settings-12;settings-discard;settings-saved
-settings-ota-confirm,アプリ更新の確認,Settings / navigation sidebar + grouped controls,既存fixture,,settings-7,settings-7;settings-ota-install
-settings-ota-rollback,ロールバックの確認,Settings / navigation sidebar + grouped controls,既存fixture,,settings-7,settings-7;settings-ota-install
-settings-ota-install,アプリ更新中,Settings / navigation sidebar + grouped controls,既存fixture,,settings-7,linux-update-failed
-settings-ota-verify,更新後の健全性確認,Settings / navigation sidebar + grouped controls,既存fixture,,settings-7,linux-update-failed
+settings-0,巡回シーン,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-0;settings-11;settings-12;settings-discard;settings-saved
+settings-1,画面と夜間,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,linux-display;theme-dark;settings-3;settings-reset;settings-12;settings-discard;settings-saved
+settings-2,描画品質,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,diagnostic-1;diagnostic-2;diagnostic-3;settings-12;settings-discard;settings-saved
+settings-3,毎時チャイム,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,linux-audio;linux-audio-test;settings-12;settings-discard;settings-saved
+settings-4,防災通知,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-16;settings-5;settings-6;settings-12;settings-discard;settings-saved
+settings-5,地震速報音,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,linux-audio-test;settings-12;settings-discard;settings-saved
+settings-6,津波通知音,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,linux-audio-test;linux-audio;settings-12;settings-discard;settings-saved
+settings-7,アプリ更新,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-ota-confirm;settings-ota-rollback;linux-health;linux-release-channel;settings-12;settings-discard;settings-saved
+settings-8,Smart Rotation,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-profile;settings-12;settings-discard;settings-saved
+settings-9,優先判定ルール,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-12;settings-discard;settings-saved
+settings-10,日常モニター,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-16;settings-12;settings-discard;settings-saved
+settings-11,巡回シーン,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-11;settings-0;settings-12;settings-discard;settings-saved
+settings-12,設定,"Control console / one surface, open rows and hairlines",既存fixture,,clock,settings-1;settings-0;settings-8;settings-9;settings-10;settings-13;settings-14;settings-3;settings-4;settings-5;settings-6;settings-15;settings-16;settings-2;settings-7;linux-health;linux-maintenance;clock
+settings-13,Gallery設定,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,gallery-exhibitions;settings-12;settings-discard;settings-saved
+settings-14,宇宙天気速報,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-12;settings-discard;settings-saved
+settings-15,通信とデータ,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-wifi-list;linux-connectivity;settings-cellular-status;settings-12;settings-discard;settings-saved
+settings-16,位置情報,"Control console / one surface, open rows and hairlines",既存fixture,,settings-12,settings-12;settings-discard;settings-saved
+settings-profile,Smartプロファイル,"Control console / one surface, open rows and hairlines",既存fixture,,settings-8,settings-12;settings-discard;settings-saved
+settings-wifi-list,ネットワーク状態,"Control console / one surface, open rows and hairlines",既存fixture,,settings-15,settings-wifi-keyboard;settings-12;settings-discard;settings-saved
+settings-wifi-no-networks,ネットワーク未取得,"Control console / one surface, open rows and hairlines",既存fixture,,settings-15,settings-wifi-list;settings-12;settings-discard;settings-saved
+settings-wifi-keyboard,Wi-Fi認証をOSへ委譲,"Control console / one surface, open rows and hairlines",既存fixture,,settings-wifi-list,settings-wifi-list;settings-12;settings-discard;settings-saved
+settings-wifi-symbols,Wi-Fi認証をOSへ委譲,"Control console / one surface, open rows and hairlines",既存fixture,,settings-wifi-list,settings-wifi-list;settings-12;settings-discard;settings-saved
+settings-wifi-connecting,ネットワーク接続中,"Control console / one surface, open rows and hairlines",既存fixture,,settings-wifi-list,linux-connectivity;settings-12;settings-discard;settings-saved
+settings-cellular-status,通信状態・利用量,"Control console / one surface, open rows and hairlines",既存fixture,,settings-15,settings-12;settings-discard;settings-saved
+settings-ota-confirm,アプリ更新の確認,"Control console / one surface, open rows and hairlines",既存fixture,,settings-7,settings-7;settings-ota-install
+settings-ota-rollback,ロールバックの確認,"Control console / one surface, open rows and hairlines",既存fixture,,settings-7,settings-7;settings-ota-install
+settings-ota-install,アプリ更新中,"Control console / one surface, open rows and hairlines",既存fixture,,settings-7,linux-update-failed
+settings-ota-verify,更新後の健全性確認,"Control console / one surface, open rows and hairlines",既存fixture,,settings-7,linux-update-failed
 diagnostic-1,描画とフォント,"Display calibration / typography, swatches and diagnostics",既存fixture,,settings-2,diagnostic-1;diagnostic-2;diagnostic-3
-diagnostic-2,描画ベンチマーク,Settings / navigation sidebar + grouped controls,既存fixture,,settings-2,diagnostic-1;diagnostic-2;diagnostic-3
-diagnostic-3,データ表示診断,Settings / navigation sidebar + grouped controls,既存fixture,,settings-2,diagnostic-1;diagnostic-2;diagnostic-3
-clock-banner,時計,Ambient clock / weather horizon,既存fixture,,,earthquake-warning
-weather-banner-long,天気,Weather / large current conditions + full-width forecast ribbon,既存fixture,,,forecast;weather-alert
-forecast-banner-disconnected,週間予報,Seven-day calendar strip / range bars,既存fixture,,,linux-connectivity
-weather-alert,気象警報,Emergency / safety message + large regional map or published details,既存fixture,,clock,weather-map;weather-alert;quake;tsunami-warning;typhoon
-weather-map,気象警報 区域地図,Emergency / safety message + large regional map or published details,既存fixture,,weather-alert,weather-alert;quake;tsunami-warning;typhoon
-earthquake-warning,緊急地震速報（警報）,Emergency / safety message + large regional map or published details,既存fixture,,clock,earthquake-muted;earthquake-next;clock-banner;weather-alert;quake;tsunami-warning;typhoon
-earthquake-cancel,緊急地震速報 取消,Emergency / safety message + large regional map or published details,既存fixture,,clock,clock;weather-alert;quake;tsunami-warning;typhoon
-quake,地震情報（観測）,Emergency / safety message + large regional map or published details,既存fixture,,clock,quake-history;weather-alert;quake;tsunami-warning;typhoon
-quake-history,地震履歴,Emergency / safety message + large regional map or published details,既存fixture,,quake,quake;weather-alert;tsunami-warning;typhoon
-tsunami-warning,津波警報,Emergency / safety message + large regional map or published details,既存fixture,,clock,tsunami-areas;tsunami-history;weather-alert;quake;tsunami-warning;typhoon
-tsunami-areas,津波予報区一覧,Emergency / safety message + large regional map or published details,既存fixture,,tsunami-warning,tsunami-warning;tsunami-history;weather-alert;quake;typhoon
-tsunami-history,津波情報履歴,Emergency / safety message + large regional map or published details,既存fixture,,tsunami-warning,tsunami-areas;tsunami-warning;weather-alert;quake;typhoon
-typhoon,台風情報,Emergency / safety message + large regional map or published details,既存fixture,,clock,typhoon-map;weather-alert;quake;tsunami-warning;typhoon
-typhoon-map,台風予報地図,Emergency / safety message + large regional map or published details,既存fixture,,typhoon,typhoon;weather-alert;quake;tsunami-warning
+diagnostic-2,描画ベンチマーク,"Control console / one surface, open rows and hairlines",既存fixture,,settings-2,diagnostic-1;diagnostic-2;diagnostic-3
+diagnostic-3,データ表示診断,"Control console / one surface, open rows and hairlines",既存fixture,,settings-2,diagnostic-1;diagnostic-2;diagnostic-3
+clock-banner,時計,Ambient panorama / oversized clock and open forecast ribbon,既存fixture,,,earthquake-warning
+weather-banner-long,天気,Weather instrument / current conditions and continuous forecast graph,既存fixture,,,forecast;weather-alert
+forecast-banner-disconnected,週間予報,Open seven-day almanac / range bars and hairlines,既存fixture,,,linux-connectivity
+weather-alert,気象警報,"Emergency priority / safety rail, map and published details",既存fixture,,clock,weather-map;weather-alert;quake;tsunami-warning;typhoon
+weather-map,気象警報 区域地図,"Emergency priority / safety rail, map and published details",既存fixture,,weather-alert,weather-alert;quake;tsunami-warning;typhoon
+earthquake-warning,緊急地震速報（警報）,"Emergency priority / safety rail, map and published details",既存fixture,,clock,earthquake-muted;earthquake-next;clock-banner;weather-alert;quake;tsunami-warning;typhoon
+earthquake-cancel,緊急地震速報 取消,"Emergency priority / safety rail, map and published details",既存fixture,,clock,clock;weather-alert;quake;tsunami-warning;typhoon
+quake,地震情報（観測）,"Emergency priority / safety rail, map and published details",既存fixture,,clock,quake-history;weather-alert;quake;tsunami-warning;typhoon
+quake-history,地震履歴,"Emergency priority / safety rail, map and published details",既存fixture,,quake,quake;weather-alert;tsunami-warning;typhoon
+tsunami-warning,津波警報,"Emergency priority / safety rail, map and published details",既存fixture,,clock,tsunami-areas;tsunami-history;weather-alert;quake;tsunami-warning;typhoon
+tsunami-areas,津波予報区一覧,"Emergency priority / safety rail, map and published details",既存fixture,,tsunami-warning,tsunami-warning;tsunami-history;weather-alert;quake;typhoon
+tsunami-history,津波情報履歴,"Emergency priority / safety rail, map and published details",既存fixture,,tsunami-warning,tsunami-areas;tsunami-warning;weather-alert;quake;typhoon
+typhoon,台風情報,"Emergency priority / safety rail, map and published details",既存fixture,,clock,typhoon-map;weather-alert;quake;tsunami-warning;typhoon
+typhoon-map,台風予報地図,"Emergency priority / safety rail, map and published details",既存fixture,,typhoon,typhoon;weather-alert;quake;tsunami-warning
 startup-initial,Pixovueを設定,Quiet state / explicit recovery,既存fixture,,clock,linux-auth
 startup-saved,Pixovue 起動中,Quiet state / explicit recovery,既存fixture,,clock,linux-health
 startup-time,時刻同期を確認中,Quiet state / explicit recovery,既存fixture,,clock,clock-unsynced
 status-charging,時計,Ambient clock / endpoint state,既存fixture,,,linux-connectivity
 status-capped,時計,Ambient clock / endpoint state,既存fixture,,,linux-connectivity
 cellular-status-home,時計,Ambient clock / endpoint state,既存fixture,,,linux-connectivity
-linux-health,稼働診断,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-connectivity;linux-audio;linux-ledger;linux-recovery
-linux-connectivity,受信と通信,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,
-linux-audio,音声出力状態,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-audio-test;linux-ledger
-linux-audio-test,音声テスト,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-audio
-linux-ledger,通知台帳,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,
-linux-recovery,障害と自動復旧,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-maintenance
-linux-maintenance,メンテナンス,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-export;linux-health
-linux-export,診断情報の出力,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-maintenance
-linux-display,ディスプレイ,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-display;settings-1
-linux-update-failed,更新の失敗と復旧,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,settings-ota-rollback
-linux-auth,端末認証の設定,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-connectivity
-linux-degraded,Coreに接続できません,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,linux-health
-settings-reset,初期設定に戻す,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,settings-1;settings-saved
-settings-discard,変更を破棄しますか,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,settings-12
-settings-saved,設定を保存,Settings / navigation sidebar + grouped controls,Linux V2追加,,settings-12,settings-12
+linux-health,稼働診断,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-connectivity;linux-audio;linux-ledger;linux-recovery
+linux-connectivity,受信と通信,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,
+linux-audio,音声出力状態,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-audio-test;linux-ledger
+linux-audio-test,音声テスト,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-audio
+linux-ledger,通知台帳,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,
+linux-recovery,障害と自動復旧,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-maintenance
+linux-maintenance,メンテナンス,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-export;linux-health
+linux-export,診断情報の出力,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-maintenance
+linux-display,ディスプレイ,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-display;settings-1
+linux-update-failed,更新の失敗と復旧,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,settings-ota-rollback
+linux-auth,端末認証の設定,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-connectivity
+linux-degraded,Coreに接続できません,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,linux-health
+settings-reset,初期設定に戻す,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,settings-1;settings-saved
+settings-discard,変更を破棄しますか,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,settings-12
+settings-saved,設定を保存,"Control console / one surface, open rows and hairlines",Linux V2追加,,settings-12,settings-12
 gallery-favorites,お気に入り,Detail / dominant visualization and evidence rail,Linux V2追加,,gallery,gallery-detail;gallery-history;gallery
 gallery-pinned,作品固定,Detail / dominant visualization and evidence rail,Linux V2追加,,gallery,gallery-detail;gallery-history;gallery
 gallery-history,閲覧履歴,Detail / dominant visualization and evidence rail,Linux V2追加,,gallery,gallery-detail;gallery-history;gallery
-earthquake-muted,緊急地震速報（警報）,Emergency / safety message + large regional map or published details,Linux V2追加,,earthquake-warning,earthquake-next;clock-banner;weather-alert;quake;tsunami-warning;typhoon
-earthquake-next,緊急地震速報（別イベント）,Emergency / safety message + large regional map or published details,Linux V2追加,,earthquake-warning,earthquake-warning;clock-banner;weather-alert;quake;tsunami-warning;typhoon
-eew-forecast,緊急地震速報（予報）,Emergency / safety message + large regional map or published details,Linux V2追加,,clock,weather-alert;quake;tsunami-warning;typhoon
-tsunami-partial,津波情報 復旧中,Emergency / safety message + large regional map or published details,Linux V2追加,,tsunami-warning,weather-alert;quake;tsunami-warning;typhoon
+earthquake-muted,緊急地震速報（警報）,"Emergency priority / safety rail, map and published details",Linux V2追加,,earthquake-warning,earthquake-next;clock-banner;weather-alert;quake;tsunami-warning;typhoon
+earthquake-next,緊急地震速報（別イベント）,"Emergency priority / safety rail, map and published details",Linux V2追加,,earthquake-warning,earthquake-warning;clock-banner;weather-alert;quake;tsunami-warning;typhoon
+eew-forecast,緊急地震速報（予報）,"Emergency priority / safety rail, map and published details",Linux V2追加,,clock,weather-alert;quake;tsunami-warning;typhoon
+tsunami-partial,津波情報 復旧中,"Emergency priority / safety rail, map and published details",Linux V2追加,,tsunami-warning,weather-alert;quake;tsunami-warning;typhoon
 space-weather-aurora-south,オーロラ予報,Polar observatory / auroral oval schematic,Linux V2追加,,space-weather,space-weather-aurora-detail;space-weather-aurora-south
 infra-services-detail-page2,サービス一覧,List focus / full-width or contextual rail,v2.16.7追加fixture,,infra,infra-services-detail
 infra-aws-detail-page2,AWS 地域稼働,List focus / full-width or contextual rail,v2.16.7追加fixture,,infra,infra-aws-detail
 infra-event-detail-page2,障害の詳細,List focus / full-width or contextual rail,v2.16.7追加fixture,,infra,infra-event-detail
 cost-update-wait,Sifto 利用コスト,Evidence table / headline + structured facts,v2.16.7追加fixture,,,
-theme-dark,ダーク固定,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-light,ライト固定,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-day,自動・昼の表示,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-night,自動・夜の表示,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-schedule,自動・指定時刻,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-fallback,自動・位置情報なし,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-unsynced,自動・時刻未同期,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-auto-alert,自動・警報中の切替保留,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-theme-night-override,夜間時計の優先,Theme settings / three mode choices + scheduling and effective status,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
-gallery-exhibitions,展示の選択,Settings / navigation sidebar + grouped controls,V4追加,,settings-13,gallery-masterpieces;gallery-masterpieces-restricted;gallery-masterpieces-empty
-gallery-masterpieces,世界の名画,Museum / mat + wall label,V4追加,,gallery-exhibitions,gallery-masterpieces-detail;gallery-square;gallery-vertical;gallery-exhibitions
-gallery-masterpieces-detail,世界の名画・作品詳細,Gallery / artwork plus editorial interpretation,V4追加,,gallery-masterpieces,gallery-rights;gallery-masterpieces
+theme-dark,ダーク固定,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-light,ライト固定,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-day,自動・昼の表示,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-night,自動・夜の表示,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-schedule,自動・指定時刻,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-fallback,自動・位置情報なし,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-unsynced,自動・時刻未同期,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-auto-alert,自動・警報中の切替保留,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+theme-night-override,夜間時計の優先,Appearance / segmented selector and single continuous control surface,V3外観追加,実効モード固定例,settings-1,theme-dark;theme-light;theme-auto-day;theme-auto-night;theme-auto-schedule;theme-auto-fallback;theme-auto-unsynced;theme-auto-alert;theme-night-override;settings-1;settings-saved;settings-discard
+gallery-exhibitions,展示の選択,"Control console / one surface, open rows and hairlines",V4追加,,settings-13,gallery-masterpieces;gallery-masterpieces-restricted;gallery-masterpieces-empty
+gallery-masterpieces,世界の名画,Continuous museum wall / artwork-first,V4追加,,gallery-exhibitions,gallery-masterpieces-detail;gallery-square;gallery-vertical;gallery-exhibitions
+gallery-masterpieces-detail,世界の名画・作品詳細,Gallery / editorial artwork spread,V4追加,,gallery-masterpieces,gallery-rights;gallery-masterpieces
 gallery-masterpieces-empty,世界の名画,Evidence table / headline + structured facts,V4追加,,gallery-exhibitions,gallery-exhibitions;gallery
-gallery-masterpieces-restricted,世界の名画の提供条件,Settings / navigation sidebar + grouped controls,V4追加,,gallery-exhibitions,settings-13;gallery-exhibitions
-linux-release-channel,Linux版の更新情報,Settings / navigation sidebar + grouped controls,V4追加,,settings-7,settings-ota-confirm;linux-update-failed
+gallery-masterpieces-restricted,名画テーマと提供元,"Control console / one surface, open rows and hairlines",V4追加,,gallery-exhibitions,settings-13;gallery-exhibitions
+linux-release-channel,Linux版の更新情報,"Control console / one surface, open rows and hairlines",V4追加,,settings-7,settings-ota-confirm;linux-update-failed

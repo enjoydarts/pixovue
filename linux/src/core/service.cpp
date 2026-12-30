@@ -1,5 +1,8 @@
 #include "service.h"
 #include "ledger.h"
+#include "settings.h"
+#include <QTimeZone>
+#include <QFileInfo>
 
 #include <QCryptographicHash>
 #include <QPointer>
@@ -95,6 +98,9 @@ Service::Service(QString socketPath, QString databasePath, bool fixtureOnly,
     connect(&server_, &QLocalServer::newConnection, this, &Service::acceptConnections);
     server_.setSocketOptions(QLocalServer::UserAccessOption | QLocalServer::GroupAccessOption);
     state_.insert(QStringLiteral("selectedScene"), QStringLiteral("clock_weather"));
+    state_["settings"] = defaultSettings();
+    state_["disasters"] = QJsonObject{{"phase", "disabled"}, {"active", QJsonValue::Null}};
+    state_["audio"] = QJsonObject{{"connected", false}, {"available", false}};
     clockTimer_.setInterval(1000);
     connect(&clockTimer_, &QTimer::timeout, this, &Service::tickClock);
 }
@@ -102,6 +108,11 @@ Service::Service(QString socketPath, QString databasePath, bool fixtureOnly,
 Service::~Service() {
     clockTimer_.stop();
     server_.close();
+    for (auto *peer : clients_.keys()) {
+        disconnect(peer, nullptr, this, nullptr);
+        peer->abort();
+    }
+    clients_.clear();
     if (database_.isValid()) {
         const QString connectionName = database_.connectionName();
         database_.close();
@@ -159,15 +170,28 @@ bool Service::start(QString *error) {
             const QJsonObject restored = doc.object();
             if (fixtureOnly_ && restored.value(QStringLiteral("core")).toObject().value(QStringLiteral("fixtureMode")) == true &&
                 restored.contains(QStringLiteral("clock")) && restored.contains(QStringLiteral("weather"))) {
-                state_ = restored;
+                state_["clock"] = restored["clock"];
+                state_["weather"] = restored["weather"];
+                state_["core"] = restored["core"];
                 state_.insert(QStringLiteral("selectedScene"), QStringLiteral("clock_weather"));
-                            revision_ = qMax<quint64>(1, stored.value(1).toULongLong());
+                revision_ = qMax<quint64>(1, stored.value(1).toULongLong());
                 QJsonObject core = state_.value(QStringLiteral("core")).toObject();
                 core.insert(QStringLiteral("ready"), true);
                 state_.insert(QStringLiteral("core"), core);
             }
         }
     }
+    QJsonObject settings = defaultSettings();
+    stored.prepare("SELECT value FROM meta WHERE key=?");
+    stored.addBindValue(fixtureOnly_ ? "settings.fixture.v1" : "settings.live.v1");
+    if (!stored.exec()) {
+        if (error) *error = "settings_query_failed";
+        return false;
+    }
+    if (stored.next() && !applySettings(settings, QJsonDocument::fromJson(stored.value(0).toByteArray()).object()))
+        state_["settingsError"] = "invalid_stored_settings";
+    state_["settings"] = settings;
+    stored.finish();
     const auto socketBytes = QFile::encodeName(socketPath_);
     struct stat existing {};
     if (::lstat(socketBytes.constData(), &existing) == 0 && S_ISSOCK(existing.st_mode) &&
@@ -185,8 +209,16 @@ bool Service::start(QString *error) {
     QJsonObject core = state_.value(QStringLiteral("core")).toObject();
     core.insert(QStringLiteral("ready"), true);
     core.insert(QStringLiteral("fixtureMode"), fixtureOnly_);
+    core["version"] = PIXOVUE_LINUX_VERSION;
+    core["commit"] = PIXOVUE_LINUX_COMMIT;
+    core["ipc"] = ipc::kVersion;
+    core["schema"] = 1;
+    core["database"] = "ready";
+    core["uiConnected"] = false;
+    core["alertConnected"] = false;
     state_.insert(QStringLiteral("core"), core);
     ++revision_;
+    updateDisplay();
     tickClock();
     persistState();
 #ifdef PIXOVUE_HAS_RUNTIME_WATCHDOG
@@ -202,8 +234,8 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
         if (error) *error = QStringLiteral("weather_fixture_missing_status");
         return {};
     }
-    const QString status = payload.value(QStringLiteral("status")).toString(
-        fixture.value(QStringLiteral("status")).toString());
+    const auto sourceStatus = fixture.value("status").toString();
+    const auto status = sourceStatus == "ok" ? payload.value("status").toString(sourceStatus) : sourceStatus;
     if (status != QStringLiteral("ok") && status != QStringLiteral("partial") &&
         status != QStringLiteral("stale") && status != QStringLiteral("unavailable")) {
         if (error) *error = QStringLiteral("weather_fixture_invalid_status");
@@ -218,6 +250,13 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
         {QStringLiteral("temperatureC"), numberOrNull(current, QStringLiteral("temperature_c"))},
         {QStringLiteral("humidityPercent"), numberOrNull(current, QStringLiteral("humidity_pct"))},
         {QStringLiteral("weatherCode"), numberOrNull(current, QStringLiteral("weather_code"))}};
+    const auto metrics = payload["metrics"].toObject()["current"].toObject();
+    currentView["apparentTemperatureC"] = numberOrNull(metrics, "feels_like_c");
+    if (qAbs(currentView["apparentTemperatureC"].toDouble()) > 120.0)
+        currentView["apparentTemperatureC"] = QJsonValue::Null;
+    currentView["windMps"] = metrics["wind_mps_x10"].isDouble()
+        && metrics["wind_mps_x10"].toDouble() >= 0 && metrics["wind_mps_x10"].toDouble() <= 1500
+        ? QJsonValue(metrics["wind_mps_x10"].toDouble() / 10.0) : QJsonValue(QJsonValue::Null);
     const QJsonValue currentCode = currentView.value(QStringLiteral("weatherCode"));
     currentView.insert(QStringLiteral("condition"), currentCode.isNull()
         ? QJsonValue(QJsonValue::Null) : QJsonValue(conditionForCode(currentCode)));
@@ -272,6 +311,8 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
                 {QStringLiteral("observedAt"), fixture.value(QStringLiteral("observedAt"))},
                 {QStringLiteral("fetchedAt"), fixture.value(QStringLiteral("fetchedAt"))},
                 {QStringLiteral("expiresAt"), fixture.value(QStringLiteral("expiresAt"))}}},
+            {"location", QJsonObject{{"label", payload["location"].toObject()["label"].toString().left(120)},
+                                      {"siteId", payload["location"].toObject()["site_id"].toString().left(16)}}},
             {QStringLiteral("current"), currentView},
             {QStringLiteral("forecast"), forecast},
             {QStringLiteral("daily"), daily}};
@@ -299,12 +340,33 @@ bool Service::ingestWeather(const QJsonObject &envelope, QString *error) {
 }
 
 void Service::setSceneModel(const QString &sceneId, QJsonObject model) {
-    static const QStringList supported{"weather", "gallery", "journey", "disasters"};
+    static const QStringList supported{
+        "weather", "gallery", "journey", "disasters", "indoor", "markets", "news", "astronomy",
+        "earth", "outdoor-conditions", "air-quality", "space-weather", "traffic", "transit",
+        "fuel-prices", "cost-of-living", "cost", "my-infra", "internet-health", "infra",
+        "infra-regions", "infra-event", "journey-elevation", "infra-world", "internet-health-world", "satellite", "day-night",
+        "weather-alert", "typhoon", "quake-history", "tsunami-history", "space-weather-alert", "reports", "rotationSignals"
+    };
     if (!supported.contains(sceneId) || model.size() > 128 || state_.value(sceneId) == model)
         return;
-    state_.insert(sceneId, std::move(model));
+    // An oversized provider response may not evict an alert or disconnect every UI client.
+    auto candidate = state_;
+    candidate.insert(sceneId, model);
+    if (QJsonDocument(candidate).toJson(QJsonDocument::Compact).size() > ipc::kMaxFrameBytes - 32768) {
+        for (const auto &key : {"gallery", "earth", "satellite"}) {
+            if (sceneId == key) continue;
+            auto prior = candidate.value(key).toObject();
+            if (!prior.isEmpty()) candidate[key] = QJsonObject{{"status","unavailable"},{"reasonCode","memory_limit"}};
+        }
+        if (sceneId != "disasters" &&
+            QJsonDocument(candidate).toJson(QJsonDocument::Compact).size() > ipc::kMaxFrameBytes - 32768)
+            candidate[sceneId] = QJsonObject{{"status","unavailable"},{"reasonCode","ipc_limit"}};
+    }
+    state_ = candidate;
     ++revision_;
     publishState();
+    if (sceneId == "space-weather-alert")
+        emit spaceWeatherReceived(candidate[sceneId].toObject()["payload"].toObject());
 }
 
 void Service::setNetworkStatus(const QString &status) {
@@ -364,7 +426,12 @@ void Service::readClient() {
         return;
     }
     for (const QJsonObject &message : client.decoder.takeFrames()) {
-        if (!processMessage(socket, client, message)) {
+        if (!clients_.contains(socket)) break;
+        if (!client.window.isValid() || client.window.elapsed() >= 1000) {
+            client.window.start();
+            client.messages = 0;
+        }
+        if (++client.messages > 64 || !processMessage(socket, client, message)) {
             socket->disconnectFromServer();
             return;
         }
@@ -383,22 +450,94 @@ bool Service::processMessage(QLocalSocket *socket, Client &client,
             (role != QStringLiteral("ui") && role != QStringLiteral("alert") &&
              role != QStringLiteral("cli")))
             return false;
+        if (role == "alert" && alert_ && alert_ != socket) return false;
+        if (role == "alert") alert_ = socket;
         client.role = role;
         client.welcomed = true;
-        sendMessage(socket, ipc::makeSnapshot(generation_, revision_, state_));
+        if (role != "cli") QTimer::singleShot(0, this, &Service::updatePeers);
+        sendMessage(socket, ipc::makeSnapshot(generation_, revision_, stateFor(client.role)));
         return true;
     }
     if (type == QStringLiteral("snapshot")) {
-        sendMessage(socket, ipc::makeSnapshot(generation_, revision_, state_));
+        sendMessage(socket, ipc::makeSnapshot(generation_, revision_, stateFor(client.role)));
+        return true;
+    }
+    if (type == "settings.update" && client.role == "ui") {
+        const auto patch = message["data"].toObject()["patch"].toObject();
+        auto next = state_["settings"].toObject();
+        const bool reset = patch.size() == 1 && patch.value("reset") == true;
+        if (reset) next = defaultSettings();
+        const bool valid = reset || applySettings(next, patch);
+        const bool saved = valid && storeSettings(next);
+        if (saved) {
+            state_["settings"] = next;
+            state_.remove("settingsError");
+            if (!next["journeyConsent"].toBool()) {
+                state_.remove("journey");
+                state_.remove("journey-elevation");
+            }
+            updateDisplay();
+            ++revision_;
+            publishState();
+            emit settingsChanged(next);
+        }
+        sendMessage(socket, {{"v", ipc::kVersion}, {"type", "settings.result"}, {"ok", saved},
+            {"code", saved ? "saved" : valid ? "storage_failed" : "invalid_settings"}});
+        return true;
+    }
+    if (type == "alert.mute" && client.role == "ui") {
+        auto disaster = state_["disasters"].toObject();
+        auto active = disaster["active"].toObject();
+        const auto key = message["eventKey"].toString();
+        if (!fixtureOnly_) {
+            for (const auto &event : disaster["events"].toArray()) {
+                if (!key.isEmpty() && key == event.toObject()["eventKey"].toString()) {
+                    emit alertMuted(key);
+                    break;
+                }
+            }
+        } else if (!key.isEmpty() && key == active["eventKey"].toString()) {
+            active["muted"] = true;
+            disaster["active"] = active;
+            setSceneModel("disasters", disaster);
+        }
+        return true;
+    }
+    if ((type == "alert.status" || type == "alert.ready") && socket == alert_ && !fixtureOnly_) {
+        if (QJsonDocument(message).toJson(QJsonDocument::Compact).size() > 4096) return false;
+        auto audio = state_["audio"].toObject();
+        if (type == "alert.ready") {
+            const auto sounds = message["sounds"].toArray();
+            audio["chimeReady"] = sounds.contains("chime");
+            audio["available"] = sounds.size() > (sounds.contains("chime") ? 1 : 0);
+            audio["connected"] = true;
+            emit alertAvailable(audio["available"].toBool());
+        } else {
+            audio["lastDelivery"] = message["state"].toString().left(24);
+        }
+        state_["audio"] = audio;
+        ++revision_;
+        publishState();
+        emit alertStatus(message);
         return true;
     }
     if (type == QStringLiteral("scene.select")) {
         if (client.role != QStringLiteral("ui")) return false;
         const QString sceneId = message.value(QStringLiteral("sceneId")).toString();
         static const QRegularExpression safeId(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
-        const bool galleryDetail = sceneId.startsWith(QStringLiteral("gallery-detail:")) &&
-            QRegularExpression(QStringLiteral("^gallery-detail:[0-9a-f]{64}$")).match(sceneId).hasMatch();
-        if (!safeId.match(sceneId).hasMatch() && !galleryDetail) return false;
+        const bool galleryDetail = QRegularExpression(QStringLiteral("^gallery-(?:detail|artwork):[0-9a-f]{64}$")).match(sceneId).hasMatch();
+        static const QRegularExpression newsPart("^news-part:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(?:0|[1-9][0-9]{0,9}):[a-f0-9]{64}$");
+        static const QRegularExpression elevation("^journey-elevation:[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+        static const QRegularExpression infraEvent("^infra-event:[A-Za-z0-9:_-]{1,190}(?:~[A-Za-z0-9_-]{1,192})?$");
+        static const QRegularExpression favorite("^market-favorite:[A-Z0-9][A-Z0-9._-]{0,31}\\.[A-Z0-9]{2,8}$");
+        if (!favorite.match(sceneId).hasMatch() && !infraEvent.match(sceneId).hasMatch() &&
+            !safeId.match(sceneId).hasMatch() && !galleryDetail &&
+            !newsPart.match(sceneId).hasMatch() && !elevation.match(sceneId).hasMatch()) return false;
+        if (sceneId == "quake-history-next" || sceneId == "tsunami-history-next" ||
+            sceneId.startsWith("gallery-artwork:") || sceneId.startsWith("market-favorite:")) {
+            emit sceneSelected(sceneId);
+            return true;
+        }
         state_.insert(QStringLiteral("selectedScene"), sceneId);
         ++revision_;
         publishState();
@@ -491,7 +630,71 @@ bool Service::replayDisaster(const QJsonObject& fixture, QString* error)
     return true;
 }
 
+QJsonObject Service::stateFor(const QString &role) const
+{
+    // Audio never receives a photo, location trace or arbitrary news text.
+    if (role == "alert") return {{"core", state_.value("core")}, {"clock", state_.value("clock")}};
+    return state_;
+}
+
+bool Service::storeSettings(const QJsonObject &settings)
+{
+    QSqlQuery query(database_);
+    query.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    query.addBindValue(fixtureOnly_ ? "settings.fixture.v1" : "settings.live.v1");
+    query.addBindValue(QJsonDocument(settings).toJson(QJsonDocument::Compact));
+    return query.exec();
+}
+
+void Service::updateDisplay()
+{
+    const bool trusted = state_["clock"].toObject()["ntpSynced"].toBool();
+    const auto now = QDateTime::currentDateTimeUtc().toTimeZone(QTimeZone("Asia/Tokyo"));
+    state_["display"] = QJsonObject{{"night", trusted && nightAt(state_["settings"].toObject(), now.time())}};
+    auto core = state_["core"].toObject();
+    core["maintenance"] = QFileInfo::exists("/etc/pixovue/maintenance");
+    QFile phase("/var/lib/pixovue-update/status");
+    if (phase.open(QIODevice::ReadOnly)) {
+        const auto value = QString::fromLatin1(phase.read(40)).trimmed();
+        if (QStringList{"installing","verifying","complete","failed","rollback","rolled_back"}.contains(value))
+            core["updatePhase"] = value;
+    }
+    state_["core"] = core;
+}
+
+void Service::updatePeers()
+{
+    auto core = state_["core"].toObject();
+    core["uiConnected"] = std::any_of(clients_.cbegin(), clients_.cend(), [](const Client &c) {
+        return c.welcomed && c.role == "ui";
+    });
+    core["alertConnected"] = !alert_.isNull();
+    if (core == state_["core"]) return;
+    state_["core"] = core;
+    auto audio = state_["audio"].toObject();
+    audio["connected"] = !alert_.isNull();
+    if (!alert_) audio["available"] = false;
+    state_["audio"] = audio;
+    ++revision_;
+    publishState();
+}
+
+void Service::dispatchAlert(QJsonObject message)
+{
+    if (fixtureOnly_ || !alert_ || message["eventKey"].toString().isEmpty()) return;
+    message["type"] = "alert.play";
+    message["v"] = ipc::kVersion;
+    sendMessage(alert_, message);
+}
+
+void Service::cancelAlert(const QString &key)
+{
+    if (!fixtureOnly_ && alert_ && !key.isEmpty())
+        sendMessage(alert_, {{"v", ipc::kVersion}, {"type", "alert.cancel"}, {"eventKey", key}});
+}
+
 void Service::sendMessage(QLocalSocket *socket, const QJsonObject &message) {
+    if (!socket || !clients_.contains(socket)) return;
     const QByteArray frame = ipc::encodeFrame(message);
     if (frame.isEmpty() || socket->bytesToWrite() > ipc::kMaxFrameBytes) {
         socket->abort();
@@ -509,8 +712,14 @@ void Service::publishState() {
                             {QStringLiteral("state"), state_}};
     const auto peers = clients_.keys();
     for (auto* peer : peers) {
-        if (clients_.value(peer).welcomed)
+        if (!clients_.value(peer).welcomed) continue;
+        if (peer == alert_) {
+            auto compact = delta;
+            compact["state"] = stateFor("alert");
+            sendMessage(peer, compact);
+        } else {
             sendMessage(peer, delta);
+        }
     }
 }
 
@@ -522,7 +731,7 @@ void Service::tickClock() {
     auto disaster = state_.value("disasters").toObject();
     const auto active = disaster["active"].toObject();
     const auto expires = QDateTime::fromString(active["expiresAt"].toString(), Qt::ISODateWithMs);
-    const bool expired = expires.isValid() && now >= expires;
+    const bool expired = fixtureOnly_ && expires.isValid() && now >= expires;
     if (expired) {
         if (fixtureLedger_)
             fixtureLedger_->expire(now);
@@ -531,15 +740,37 @@ void Service::tickClock() {
     }
     if (!expired && clock["utc"].toString().left(16) == utc.left(16) && clock["ntpSynced"] == trusted)
         return;
+    // A chime is optional and is never caught up after a clock jump or restart.
+    const auto previous = QDateTime::fromString(clock["utc"].toString(), Qt::ISODateWithMs);
+    const auto local = now.toTimeZone(QTimeZone("Asia/Tokyo"));
+    const auto settings = state_["settings"].toObject();
+    const auto start = QTime::fromString(settings["chimeStart"].toString(), "HH:mm");
+    const auto end = QTime::fromString(settings["chimeEnd"].toString(), "HH:mm");
+    const bool allowed = start < end ? local.time() >= start && local.time() < end
+                                     : local.time() >= start || local.time() < end;
+    if (!fixtureOnly_ && trusted && clock["ntpSynced"] == true && previous.isValid() &&
+        previous.secsTo(now) >= 55 && previous.secsTo(now) <= 65 && allowed &&
+        local.time().minute() == 0 && local.time().second() < 2 && settings["chimeEnabled"] == true &&
+        settings["chimeVolume"].toInt() > 0 && !active.contains("eventKey") && alert_ &&
+        !nightAt(settings, local.time()) && state_["audio"].toObject()["chimeReady"] == true) {
+        const auto hour = local.toString("yyyyMMddHH");
+        QSqlQuery marker(database_);
+        marker.prepare("INSERT INTO meta(key,value) VALUES('lastChime',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<excluded.value");
+        marker.addBindValue(hour);
+        if (marker.exec() && marker.numRowsAffected() == 1)
+            dispatchAlert({{"eventKey", "chime/" + hour}, {"sound","chime"}, {"volume",settings["chimeVolume"]},
+                           {"expiresUtc",now.addMSecs(950).toString(Qt::ISODateWithMs)}});
+    }
     clock["utc"] = utc;
     clock["ntpSynced"] = trusted;
     state_["clock"] = clock;
+    updateDisplay();
     ++revision_;
     publishState();
 }
 
 void Service::persistState() {
-    if (!database_.isOpen()) return;
+    if (!fixtureOnly_ || !database_.isOpen()) return;
     QSqlQuery query(database_);
     query.prepare(QStringLiteral("INSERT INTO state(id,json,revision) VALUES(1,?,?) "
                                  "ON CONFLICT(id) DO UPDATE SET json=excluded.json,revision=excluded.revision"));
@@ -554,7 +785,13 @@ void Service::persistState() {
 void Service::closeClient() {
     auto *socket = qobject_cast<QLocalSocket *>(sender());
     if (!socket) return;
+    const bool track = clients_.value(socket).welcomed && clients_.value(socket).role != "cli";
     clients_.remove(socket);
+    if (alert_ == socket) {
+        alert_.clear();
+        emit alertAvailable(false);
+    }
+    if (track) QTimer::singleShot(0, this, &Service::updatePeers);
     socket->deleteLater();
 }
 

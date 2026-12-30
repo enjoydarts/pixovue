@@ -1,5 +1,6 @@
 #include "SceneContracts.hpp"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
@@ -151,6 +152,401 @@ QJsonArray routeSegments(QJsonValue input, bool& valid)
 
 } // namespace
 
+WorkerScene workerScene(const QString& sceneId, const QDateTime& now)
+{
+    constexpr qint64 minute = 60'000;
+    constexpr qint64 hour = 60 * minute;
+    static const WorkerScene routes[] = {
+        {"indoor", "/v1/pixovue/scenes/indoor", {}, 5 * minute, true},
+        {"news", "/v1/pixovue/scenes/news?paged=1", {}, 15 * minute, true},
+        {"markets", "/v1/board", {}, 5 * minute},
+        {"astronomy", "/v1/pixovue/scenes/astronomy", {}, 15 * minute},
+        {"earth", "/v1/pixovue/scenes/earth", {}, 30 * minute},
+        {"air-quality", "/v1/pixovue/scenes/air_quality", {}, 30 * minute},
+        {"space-weather", "/v1/pixovue/scenes/space_weather", {}, 5 * minute},
+        {"space-weather-alert", "/v1/pixovue/space-weather/alerts", {}, 5 * minute},
+        {"outdoor-conditions", "/v2/pixovue/scenes/outdoor_conditions", "/v1/pixovue/scenes/outdoor_conditions", 30 * minute},
+        {"traffic", "/v2/pixovue/traffic/nearby", "/v1/pixovue/traffic/nearby", hour, true},
+        {"transit", "/v1/pixovue/scenes/transit", {}, 15 * minute},
+        {"fuel-prices", "/v1/pixovue/scenes/fuel_prices", {}, 10 * minute},
+        {"cost-of-living", "/v1/pixovue/scenes/cost_of_living", {}, 24 * hour},
+        {"cost", "/v2/pixovue/scenes/cost", {}, 5 * minute, true},
+        {"my-infra", "/v2/pixovue/scenes/my_infra", {}, 5 * minute, true},
+        {"infra", "/v1/pixovue/infra/summary", {}, minute},
+        {"infra-world", "/v1/pixovue/infra/world", {}, minute},
+        {"infra-regions", "/v1/pixovue/infra/regions?service=aws", {}, minute},
+        {"internet-health", "/v1/pixovue/internet-health", {}, 15 * minute},
+        {"internet-health-world", "/v1/pixovue/internet-health/world", {}, 15 * minute},
+        {"journey-elevation", "/v2/pixovue/scenes/journey_elevation", {}, 5 * minute, true},
+        {"weather-alert", "/v1/pixovue/weather-alerts", {}, 5 * minute, true},
+        {"typhoon", "/v1/pixovue/typhoons", {}, 15 * minute},
+        {"quake-history", "/v1/pixovue/seismic-history?kind=earthquake&days=1", {}, 15 * minute, true},
+        {"tsunami-history", "/v1/pixovue/seismic-history?kind=tsunami&days=1", {}, 15 * minute, true},
+    };
+    static const QHash<QString, QString> aliases = {
+        {"clock_markets", "markets"}, {"clock_indoor", "indoor"}, {"outdoor", "outdoor-conditions"},
+        {"satellite", "earth"}, {"day-night", "astronomy"}, {"sky", "astronomy"},
+        {"space", "space-weather"}, {"typhoon-map", "typhoon"}, {"forecast", "weather"},
+        {"eew-history", "quake-history"}, {"earthquake-history", "quake-history"},
+        {"quake", "quake-history"}, {"tsunami", "tsunami-history"},
+        {"weather-warning", "weather-alert"}, {"weather-map", "weather-alert"}, {"infra-aws", "infra-regions"},
+        {"infra-aws-detail-page2", "infra-regions"},
+    };
+    static const QRegularExpression infraEvent("^infra-event:([A-Za-z0-9:_-]{1,190})(?:~([A-Za-z0-9_-]{1,192}))?$");
+    const auto event = infraEvent.match(sceneId);
+    if (event.hasMatch()) {
+        QString path = "/v1/pixovue/infra/events/" + event.captured(1);
+        if (!event.captured(2).isEmpty())
+            path += "?cursor=" + event.captured(2);
+        return {"infra-event", path, {}, minute, false, true};
+    }
+    static const QRegularExpression newsPart(
+        "^news-part:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):(0|[1-9][0-9]{0,9}):([a-f0-9]{64})$");
+    const auto part = newsPart.match(sceneId);
+    if (part.hasMatch() && part.captured(2).toULongLong() <= 0xffffffffu) {
+        return {"news", "/v1/pixovue/scenes/news?paged=1&id=" + part.captured(1) +
+                "&part=" + part.captured(2) + "&revision=" + part.captured(3), {}, 15 * minute, true, true};
+    }
+    static const QRegularExpression elevationDate("^journey-elevation:([0-9]{4}-[0-9]{2}-[0-9]{2})$");
+    const auto elevation = elevationDate.match(sceneId);
+    if (elevation.hasMatch()) {
+        const auto date = QDate::fromString(elevation.captured(1), Qt::ISODate);
+        const auto today = now.toTimeZone(QTimeZone("Asia/Tokyo")).date();
+        if (date.isValid() && date <= today && date >= today.addDays(-6))
+            return {"journey-elevation", "/v2/pixovue/scenes/journey_elevation?date=" + elevation.captured(1),
+                    {}, 5 * minute, true, true};
+        return {};
+    }
+    auto key = aliases.value(sceneId, sceneId);
+    if (key.startsWith("space-weather-") && key != "space-weather-alert" && key != "space-weather-alert-detail")
+        key = "space-weather";
+    if (key.endsWith("-detail"))
+        key.chop(7);
+    key = aliases.value(key, key);
+    for (const auto& route : routes)
+        if (route.key == key)
+            return route;
+    return {};
+}
+
+QJsonObject normalizeWorkerScene(const WorkerScene& scene, const QJsonObject& response, const QDateTime& now)
+{
+    const QJsonObject invalid{{"status", "invalid"}};
+    auto envelope = response;
+    if (scene.key == "traffic") {
+        const auto fetched = wireTime(response["fetched_at"]);
+        const auto until = wireTime(response["display_until"]);
+        const auto status = response["status"].toString();
+        const auto items = response["items"].toArray();
+        const auto roads = response["roads"].toArray();
+        if (response["source"] != "tomtom" || response["mode"] != "live" ||
+            (status != "ok" && status != "partial") || !(response["version"] == 1 || response["version"] == 2) ||
+            !response["items"].isArray() || items.size() > 32 || roads.size() > 32 ||
+            !fetched.isValid() || !until.isValid() || fetched.secsTo(until) > 30 * 60 || until <= fetched)
+            return invalid;
+        QJsonArray roadDetails;
+        for (const auto& value : roads) {
+            auto road = value.toObject();
+            QJsonArray ids;
+            const auto mask = road["item_mask"].toInteger(-1);
+            if (mask >= 0 && mask <= 0xffffffffLL) {
+                for (qsizetype index = 0; index < items.size(); ++index) {
+                    const auto id = items[index].toObject()["id"].toString();
+                    if (!id.isEmpty() && (static_cast<quint64>(mask) & (quint64{1} << index)))
+                        ids.append(id);
+                }
+            }
+            road["itemIds"] = ids;
+            roadDetails.append(road);
+        }
+        auto payload = response;
+        if (response["roads"].isArray())
+            payload["roads"] = roadDetails;
+        envelope = {{"status", status}, {"source", "tomtom"}, {"fetchedAt", response["fetched_at"]},
+                    {"observedAt", response["fetched_at"]}, {"expiresAt", response["display_until"]},
+                    {"payload", payload}};
+    } else if (scene.key == "markets") {
+        const auto at = wireTime(response["generated_at"]);
+        const auto poll = response.value("poll_s");
+        const auto quotes = response["quotes"].toArray();
+        if (response["version"] != 1 || response["mode"] != "live" || !response["quotes"].isArray() ||
+            quotes.isEmpty() || quotes.size() > 10 || !at.isValid() ||
+            (poll != 30 && poll != 60 && poll != 300))
+            return invalid;
+        // The device keeps the existing five-minute minimum request interval.
+        // Market generation time and each quote's as_of / quality stay intact.
+        envelope = {{"status", "ok"}, {"source", "miruba"}, {"fetchedAt", timestamp(at)}, {"observedAt", timestamp(at)},
+                    {"expiresAt", timestamp(at.addSecs(600))}, {"payload", response}};
+    } else if (scene.key == "internet-health-world") {
+        if (response["schemaVersion"] != 2 || !response["countries"].isArray() ||
+            !number(response["fetchedAt"], 1, now.toSecsSinceEpoch()))
+            return invalid;
+        const auto at = QDateTime::fromSecsSinceEpoch(response["fetchedAt"].toInteger(), QTimeZone::utc());
+        envelope = {{"status", "ok"}, {"source", response["sourceLabel"]}, {"fetchedAt", timestamp(at)},
+                    {"observedAt", timestamp(at)}, {"expiresAt", timestamp(at.addSecs(7200))}, {"payload", response}};
+    } else if (scene.key == "space-weather-alert") {
+        const auto coverage = response["coverage"].toString();
+        if (response["schemaVersion"] != 1 || !response["active"].isArray() || !response["recent"].isArray() ||
+            !response["sourceHealth"].isArray() || !response["synthetic"].isBool() ||
+            !number(response["snapshotAt"], 1, now.toSecsSinceEpoch()))
+            return invalid;
+        if (coverage == "disabled")
+            return {{"status", "unavailable"}, {"source", "noaa-swpc"}, {"reasonCode", "disabled"}};
+        const auto at = QDateTime::fromSecsSinceEpoch(response["snapshotAt"].toInteger(), QTimeZone::utc());
+        const auto expiry = at.addSecs(300);
+        const auto state = coverage == "fresh" ? "ok" : coverage == "partial" ? "partial" : "unavailable";
+        // The timestamp and coverage are from the source snapshot, never from a 304.
+        return {{"status", expiry > now ? state : "expired"}, {"source", "noaa-swpc"},
+                {"fetchedAt", timestamp(at)}, {"expiresAt", timestamp(expiry)},
+                {"payload", expiry > now ? QJsonValue(response) : QJsonValue(QJsonValue::Null)}};
+    } else if (scene.key == "journey-elevation") {
+        return normalizeJourneyElevation(envelope, now);
+    }
+    if (scene.key == "weather-alert" || scene.key == "typhoon" ||
+        scene.key == "quake-history" || scene.key == "tsunami-history") {
+        const bool history = scene.key == "quake-history" || scene.key == "tsunami-history";
+        if (response["source"] != (history ? "dmdata" : "jma"))
+            return invalid;
+        const auto payload = response["payload"].toObject();
+        if (!payload.isEmpty()) {
+            const auto coverage = payload["coverage"].toString();
+            if (payload["version"] != 1 || (coverage != "complete" && coverage != "partial" &&
+                                             !(history && coverage == "unknown")))
+                return invalid;
+            if (scene.key == "weather-alert") {
+                const auto alerts = payload["alerts"].toArray();
+                const auto area = payload["area"].toObject();
+                static const QRegularExpression areaCode("^[0-9]{7}$");
+                if (!payload["alerts"].isArray() || alerts.size() > 32 ||
+                    !wholeNumber(payload["totalActive"], static_cast<int>(alerts.size()), 256) ||
+                    !areaCode.match(area["code"].toString()).hasMatch() || text(area["name"], 160).isEmpty())
+                    return invalid;
+                for (const auto& value : alerts) {
+                    const auto alert = value.toObject();
+                    if (alert["targetCode"] != area["code"] || text(alert["targetName"], 160).isEmpty() ||
+                        text(alert["name"], 160).isEmpty() ||
+                        (!alert["issuedAt"].isNull() && !wireTime(alert["issuedAt"]).isValid()))
+                        return invalid;
+                }
+            } else if (scene.key == "typhoon") {
+                const auto storms = payload["storms"].toArray();
+                if (!payload["storms"].isArray() || !wholeNumber(payload["activeCount"], static_cast<int>(storms.size()), 16) ||
+                    !wireTime(payload["checkedAt"]).isValid())
+                    return invalid;
+                for (const auto& value : storms) {
+                    const auto storm = value.toObject();
+                    const auto points = storm["points"].toArray();
+                    if (!wireTime(storm["reportedAt"]).isValid() || points.isEmpty() || points.size() > 16)
+                        return invalid;
+                }
+            } else if (history) {
+                const bool tsunami = scene.key == "tsunami-history";
+                const auto items = payload["items"].toArray();
+                if (payload["kind"] != (tsunami ? "tsunami" : "earthquake") || !payload["items"].isArray() ||
+                    items.size() > (tsunami ? 10 : 20) || !wireTime(payload["asOf"]).isValid())
+                    return invalid;
+            }
+        } else if (response["status"] != "unavailable") {
+            return invalid;
+        }
+    }
+    if (scene.key == "infra-event" && response["payload"].isObject()) {
+        const auto payload = response["payload"].toObject();
+        const auto expected = QUrl(scene.path).path().section('/', -1);
+        if (response["source"] != "infra" || payload["version"] != 1 ||
+            payload["event"].toObject()["id"] != expected || !payload["updates"].isArray() ||
+            payload["updates"].toArray().size() > 3)
+            return invalid;
+    }
+    if (scene.key == "news" && (response["status"] == "ok" || response["status"] == "partial" ||
+                                response["status"] == "stale")) {
+        const auto payload = response["payload"].toObject();
+        const auto items = payload["items"].toArray();
+        const QUrlQuery query{QUrl(scene.path)};
+        if (response["source"] != "sifto" || !payload["items"].isArray() || items.size() > 10 ||
+            (scene.selectionOnly && items.size() != 1))
+            return invalid;
+        for (const auto& value : items) {
+            const auto item = value.toObject();
+            const auto summary = item["summary"].toString();
+            const auto chars = summary.toUcs4().size();
+            const bool paged = item.contains("part") || item.contains("parts") || item.contains("revision");
+            const auto part = item["part"].toInteger(-1);
+            const auto parts = item["parts"].toInteger(0);
+            const auto id = item["id"].toString();
+            const auto revision = item["revision"].toString();
+            if (id.isEmpty() || !wireTime(item["ingestedAt"]).isValid() || chars < 1 || chars > 2048 ||
+                summary.toUtf8().size() > 8192 || (scene.selectionOnly && !paged))
+                return invalid;
+            if (!paged)
+                continue;
+            if (!uuid.match(id).hasMatch() || !digest.match(revision).hasMatch() ||
+                part < 0 || parts <= part || parts > 0xffffffffLL ||
+                (part < parts - 1 && chars != 2048))
+                return invalid;
+            if (scene.selectionOnly) {
+                if (id != query.queryItemValue("id") || QString::number(part) != query.queryItemValue("part") ||
+                    revision != query.queryItemValue("revision"))
+                    return invalid;
+            } else if (part != 0) {
+                return invalid;
+            }
+        }
+    }
+    if (scene.key == "indoor" && response["payload"].isObject()) {
+        auto payload = response["payload"].toObject();
+        const auto history = payload["history"].toArray();
+        if (response["source"] != "vistink" || history.size() > 24 ||
+            (payload.contains("history") && !payload["history"].isArray()))
+            return invalid;
+        const auto observed = wireTime(response["observedAt"]);
+        const auto validateReading = [](QJsonValue value, double min, double max) {
+            return number(value, min, max) || value.isNull();
+        };
+        if (!observed.isValid() || !validateReading(payload["temperatureC"], -45, 80) ||
+            !validateReading(payload["humidityPct"], 0, 100))
+            return invalid;
+        QDateTime previous;
+        QJsonArray points;
+        for (const auto& value : history) {
+            auto point = value.toObject();
+            const auto at = wireTime(point["at"]);
+            if (!at.isValid() || (previous.isValid() && previous >= at) || at > observed ||
+                at.secsTo(now) > 6 * 60 * 60 || !validateReading(point["temperatureC"], -45, 80))
+                return invalid;
+            point["breakBefore"] = !previous.isValid() || previous.secsTo(at) > 3600;
+            points.append(point);
+            previous = at;
+        }
+        if (!previous.isValid() || previous < observed) {
+            if (points.size() == 24)
+                points.removeFirst();
+            points.append(QJsonObject{{"at", timestamp(observed)}, {"temperatureC", payload["temperatureC"]},
+                                      {"breakBefore", !previous.isValid() || previous.secsTo(observed) > 3600}});
+        }
+        payload["history"] = points;
+        envelope["payload"] = payload;
+    }
+    const auto source = text(envelope["source"], 160);
+    if (source.isEmpty())
+        return invalid;
+    auto model = metadata(envelope, now, source);
+    if (model["status"] == "invalid")
+        return invalid;
+    if (hasPayload(model)) {
+        model["payload"] = envelope["payload"];
+        if (scene.key == "space-weather" && envelope["nictReport"].isObject())
+            model["nictReport"] = envelope["nictReport"];
+    }
+    const auto reason = text(envelope["reason"], 96);
+    if (!reason.isEmpty())
+        model["reasonCode"] = reason;
+    return model;
+}
+
+QString marketFavoriteTicker(const QString& sceneId)
+{
+    static const QRegularExpression favorite("^market-favorite:([A-Z0-9][A-Z0-9._-]{0,31}\\.[A-Z0-9]{2,8})$");
+    return favorite.match(sceneId).captured(1);
+}
+
+bool normalizeMarketFavorites(const QJsonObject& response, const QDateTime& now, QJsonArray& result)
+{
+    const auto values = response["items"].toArray();
+    if (!response["items"].isArray() || values.size() > 32)
+        return false;
+    static const QRegularExpression tickerPattern("^[A-Z0-9._^\\-]{1,31}$");
+    static const QStringList kinds{"daily", "delayed", "missing"};
+    static const QStringList qualities{"ok", "stale", "missing"};
+    QSet<QString> seen;
+    QJsonArray normalized;
+    for (const auto& value : values) {
+        const auto row = value.toObject();
+        const auto ticker = row["ticker"].toString();
+        const auto name = text(row["name"], 120);
+        const auto price = row.value("price_e4");
+        const auto change = row.value("change_bp");
+        const auto at = wireTime(row["as_of"]);
+        if (name.isEmpty() || !tickerPattern.match(ticker).hasMatch() || seen.contains(ticker) ||
+            (!price.isNull() && (!number(price, 1, 999999999999.0) || price.toInteger(-1) < 0)) ||
+            (!change.isNull() && (change.toInteger(2147483648LL) < -2147483648LL ||
+                                  change.toInteger(2147483648LL) > 2147483647LL)) ||
+            (!row["as_of"].isNull() && (!at.isValid() || at > now)) ||
+            (!row["day"].isNull() && !QDate::fromString(row["day"].toString(), Qt::ISODate).isValid()) ||
+            !kinds.contains(row["kind"].toString()) || !qualities.contains(row["quality"].toString()))
+            return false;
+        seen.insert(ticker);
+        normalized.append(QJsonObject{{"ticker", ticker}, {"name", name}, {"price_e4", price}, {"change_bp", change},
+            {"as_of", row["as_of"]}, {"day", row["day"]}, {"kind", row["kind"]}, {"quality", row["quality"]},
+            {"chartAvailable", !marketFavoriteTicker("market-favorite:" + ticker).isEmpty()}});
+    }
+    result = normalized;
+    return true;
+}
+
+QJsonObject normalizeMarketFavoriteQuote(const QJsonObject& response, const QString& ticker, const QDateTime& now)
+{
+    const auto quote = response["quote"].toObject();
+    const auto fetched = wireTime(quote["fetched_at"]);
+    const auto asOf = wireTime(quote["as_of"]);
+    const auto day = QDate::fromString(quote["day"].toString(), Qt::ISODate);
+    const auto series = quote["series"].toArray();
+    if (response["ticker"] != ticker || quote["id"] != ticker || !day.isValid() || !fetched.isValid() ||
+        fetched > now || (asOf.isValid() && asOf > now) || !quote["series"].isArray() || series.size() > 120 ||
+        (quote["source"] != "eodhd" && quote["source"] != "jquants"))
+        return {};
+    QDate previous;
+    for (const auto& value : series) {
+        const auto point = value.toObject();
+        const auto date = QDate::fromString(point["d"].toString(), Qt::ISODate);
+        const auto price = point.value("c");
+        if (!date.isValid() || date > day || (previous.isValid() && date <= previous) ||
+            !number(price, 1, 999999999999.0) || price.toInteger(-1) < 0)
+            return {};
+        previous = date;
+    }
+    return {{"ticker", ticker}, {"day", quote["day"]}, {"series", series}, {"fetched_at", quote["fetched_at"]}};
+}
+
+QJsonObject indoorComparison(const QJsonObject& indoor, const QJsonObject& weather,
+                             const QJsonObject& settings, const QDateTime& now)
+{
+    auto result = QJsonObject{{"status", "unconfirmed"}, {"deltaC", QJsonValue(QJsonValue::Null)},
+                              {"outsideC", QJsonValue(QJsonValue::Null)}};
+    if (settings["indoorSensorConfirmed"] != true)
+        return result;
+    const auto location = weather["location"].toObject();
+    const auto pinned = settings["indoorSiteId"].toString();
+    const auto site = location["siteId"].toString();
+    const bool legacy = weather["wireVersion"] == 1;
+    if ((!pinned.isEmpty() && site != pinned) ||
+        (pinned.isEmpty() && (!legacy || location["label"].toString().isEmpty()))) {
+        result["status"] = "site_changed";
+        return result;
+    }
+    const auto indoorAt = wireTime(indoor["observedAt"]);
+    const auto modelAt = wireTime(weather["source"].toObject()["observedAt"]);
+    const auto fixAt = wireTime(location["observedAt"]);
+    const auto indoorUntil = wireTime(indoor["expiresAt"]);
+    const auto modelUntil = wireTime(weather["expiresAt"]);
+    const auto current = [](const auto& value) { return value["status"] == "ok" || value["status"] == "partial"; };
+    if (!current(indoor) || !current(weather) || !indoorAt.isValid() || !modelAt.isValid() ||
+        !fixAt.isValid() || !indoorUntil.isValid() || !modelUntil.isValid() || now >= indoorUntil ||
+        now >= modelUntil || indoorAt > now || modelAt > now || fixAt > now || indoorAt.secsTo(now) >= 900 ||
+        modelAt.secsTo(now) > 3600 || fixAt.secsTo(now) > 1800 || std::abs(indoorAt.secsTo(modelAt)) > 1800) {
+        result["status"] = "unavailable";
+        return result;
+    }
+    const auto indoors = indoor["payload"].toObject().value("temperatureC");
+    const auto outdoors = weather["current"].toObject().value("temperatureC");
+    if (!number(indoors, -45, 80) || !wholeNumber(outdoors, -100, 100)) {
+        result["status"] = "unavailable";
+        return result;
+    }
+    return {{"status", "ok"}, {"deltaC", indoors.toDouble() - outdoors.toDouble()}, {"outsideC", outdoors},
+            {"outsideObservedAt", timestamp(modelAt)}, {"indoorObservedAt", timestamp(indoorAt)}};
+}
+
 const QStringList& galleryProviders()
 {
     static const QStringList providers = {
@@ -167,9 +563,10 @@ QString galleryPath(QString theme, const QStringList& providers, QString exhibit
         (!artwork.isEmpty() && !digest.match(artwork).hasMatch()) ||
         (!artwork.isEmpty() && !exhibition.isEmpty()))
         return {};
-    const bool all = providers.isEmpty() || providers.size() == galleryProviders().size();
-    if (exhibition == "masterpieces" && (theme != "fine-art" || !all))
-        return {};
+    const auto effectiveProviders = exhibition == "masterpieces" ? galleryProviders() : providers;
+    if (exhibition == "masterpieces")
+        theme = "fine-art";
+    const bool all = effectiveProviders.isEmpty() || effectiveProviders.size() == galleryProviders().size();
     const bool commons = all && (exhibition == "masterpieces" || !artwork.isEmpty());
     QUrlQuery query;
     query.addQueryItem("theme", theme);
@@ -184,8 +581,8 @@ QString galleryPath(QString theme, const QStringList& providers, QString exhibit
     }
     if (commons)
         query.addQueryItem("wikimedia", "1");
-    if (commons || !providers.isEmpty())
-        query.addQueryItem("providers", (providers.isEmpty() ? galleryProviders() : providers).join(','));
+    if (commons || !effectiveProviders.isEmpty())
+        query.addQueryItem("providers", (effectiveProviders.isEmpty() ? galleryProviders() : effectiveProviders).join(','));
     return "/v2/pixovue/scenes/gallery?" + query.toString(QUrl::FullyEncoded);
 }
 
@@ -258,8 +655,12 @@ QJsonObject normalizeJourney(const QJsonObject& envelope, const QDateTime& now)
     result["locationConsent"] = consent;
     for (auto key : {"movingSeconds", "stoppedSeconds", "averageSpeedMps", "maxSpeedMps", "validPoints"})
         result[key] = number(extras[key], 0, 1e7) ? extras[key] : QJsonValue(QJsonValue::Null);
+    if (extras["days"].isArray())
+        result["history"] = extras["days"];
     if (consent != "granted")
         return result;
+    if (extras["logger"].isObject())
+        result["logger"] = extras["logger"];
     const auto routeStatus = payload["routeStatus"].toString();
     if (routeStatus != "available" && routeStatus != "insufficient" && routeStatus != "unavailable" &&
         !routeStatus.isEmpty())
@@ -304,8 +705,8 @@ QJsonObject normalizeJourneyElevation(const QJsonObject& envelope, const QDateTi
     for (const auto& value : points) {
         const auto point = value.toObject();
         const auto observed = wireTime(point["observedAt"]);
-        const auto altitude = point["altitudeM"];
-        const auto terrain = point["terrainElevationM"];
+        const auto altitude = point.value("altitudeM");
+        const auto terrain = point.value("terrainElevationM");
         const auto reference = point["altitudeReference"].toString();
         if (!observed.isValid() || observed > now ||
             observed.toTimeZone(QTimeZone("Asia/Tokyo")).date() != date ||

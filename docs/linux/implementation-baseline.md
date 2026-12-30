@@ -1,11 +1,11 @@
-# Linux V4 implementation baseline
+# Linux V5 implementation baseline
 
-The design bundle names D1001 `v2.17.0` at `a85f8b82fb35e80c43d151fc966ad9c63decfcd1`.
+The V5 implementation continues the V4 worktree at `3d3b186b9fb2660c11ef4575647c5f50b8d3e128`.
 The implementation starts at the newer `origin/main` commit
 `cebca27fae238d6d8bd65b5124d2a63df5accf85`, D1001 `v2.17.2`. That commit
 includes the device Gallery settings entry, Masterpieces delivery interoperability,
 and the larger D1001 artwork layout. The original local checkout contains other
-in-progress changes. V4 uses the separate `feature/linux-monorepo-v4` worktree.
+in-progress changes. V5 uses the separate `feature/linux-monorepo-v4` worktree.
 
 | Baseline | Result |
 | --- | --- |
@@ -19,6 +19,6 @@ in-progress changes. V4 uses the separate `feature/linux-monorepo-v4` worktree.
 
 The bundle includes 202 screen descriptions and 395 render references. Its
 Theme acceptance table references the previous inventory count in one row. Use
-202/395 as the V4 verification denominator. The source screenshots contain
+202/395 as the V5 verification denominator. The source screenshots contain
 synthetic data and serve as comparison references. The native client renders
 from QML and view models.
