@@ -15,6 +15,7 @@ def apply(case, state):
         active.update(kind="tsunami" if wave else "eew", eventKey="training/02" if second else "training/01",
                       title="津波警報" if wave else "緊急地震速報（予報）" if forecast else "緊急地震速報（警報）",
                       intensity="4" if forecast else "6弱" if second else "5弱", revision=2 if second else 1,
+                      receivedAt="06:49:01 JST" if case == "theme-auto-alert" else "21:59:20 JST" if second else "21:58:09 JST",
                       reportedAt="06:49:00 JST" if case == "theme-auto-alert" else "21:59:19 JST" if second else "21:58:08 JST",
                       area="訓練地域 B" if second else "訓練地域 A", hypocenter="訓練沖 B" if second else "訓練沖 A")
         if second:

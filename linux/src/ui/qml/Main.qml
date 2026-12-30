@@ -10,6 +10,15 @@ ApplicationWindow {
     visibility: isWindowed ? Window.Windowed : Window.FullScreen
     title: "Pixovue"
     color: paletteTokens.background
+    palette.window: paletteTokens.background
+    palette.windowText: paletteTokens.ink
+    palette.base: paletteTokens.surface
+    palette.text: paletteTokens.ink
+    palette.placeholderText: paletteTokens.muted
+    palette.button: paletteTokens.surface
+    palette.buttonText: paletteTokens.ink
+    palette.highlight: paletteTokens.settings
+    palette.highlightedText: paletteTokens.onAccent
 
     property string currentScene: startScene
     property string returnScene: "clock"

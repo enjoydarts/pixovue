@@ -54,10 +54,10 @@
     {"road_number":"合成道路 A","category":"roadworks","from":"区間 A","to":"区間 B"},
     {"road_number":"合成道路 B","category":"congestion","from":"入口","to":"出口"}]}},
   "transit": {"source":"運行情報（合成）","payload":{"nationwide":{"events":[
-    {"routeName":"合成鉄道路線 A","status":"partial","section":"駅 A ～ 駅 B","summary":"一部列車に遅れ"},
-    {"routeName":"合成鉄道路線 B","status":"partial","section":"駅 C ～ 駅 D","summary":"運転見合わせ"},
-    {"routeName":"合成鉄道路線 C","status":"partial","section":"駅 E ～ 駅 F","summary":"運転再開"},
-    {"routeName":"合成鉄道路線 D","status":"partial","section":"駅 G ～ 駅 H","summary":"運転区間変更"}]}}},
+    {"routeName":"合成鉄道路線 A","kind":"delay","status":"disruption_reported","section":"駅 A ～ 駅 B","summary":"一部列車に遅れ"},
+    {"routeName":"合成鉄道路線 B","kind":"suspended","status":"disruption_reported","section":"駅 C ～ 駅 D","summary":"運転見合わせ"},
+    {"routeName":"合成鉄道路線 C","kind":"resumed","status":"disruption_reported","section":"駅 E ～ 駅 F","summary":"運転再開"},
+    {"routeName":"合成鉄道路線 D","kind":"partial_service","status":"disruption_reported","section":"駅 G ～ 駅 H","summary":"運転区間変更"}]}}},
   "fuel-prices": {"source":"週次燃料価格（合成）","payload":{
     "prefecture":{"label":"合成地域"},"comparisonProduct":"regular",
     "products":[{"product":"regular","label":"レギュラー","value":161.3,"unit":"円/L"},
