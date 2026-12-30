@@ -1,0 +1,41 @@
+{
+  "fixtureVersion": 1,
+  "linuxIpcVersion": 1,
+  "worker": {
+    "weather": {
+      "method": "GET",
+      "preferred": "/v2/pixovue/scenes/weather",
+      "legacy": "/v1/pixovue/scenes/weather",
+      "fallback": { "http": 404, "error": "not_found" },
+      "preferredLimits": { "hourly": 12, "daily": 7 },
+      "legacyLimits": { "hourly": 8, "daily": 5 }
+    },
+    "seismicSnapshot": {
+      "method": "GET",
+      "preferred": "/v2/pixovue/seismic-snapshot",
+      "legacy": "/v1/pixovue/seismic-snapshot"
+    },
+    "seismicSocketTicket": { "method": "POST", "path": "/v1/pixovue/dmdata/socket" },
+    "spaceWeatherAlerts": { "method": "GET", "path": "/v1/pixovue/space-weather/alerts" },
+    "gallery": {
+      "method": "GET",
+      "path": "/v2/pixovue/scenes/gallery",
+      "capability": "masterpieces-v1",
+      "exhibition": "masterpieces",
+      "providerIds": ["europeana", "aic", "met", "cleveland", "smithsonian", "japan-search", "ndl", "rijksmuseum"]
+    },
+    "journey": {
+      "method": "GET",
+      "path": "/v2/pixovue/scenes/journey",
+      "timeZone": "Asia/Tokyo",
+      "maxSelectedPoints": 128,
+      "elevationPath": "/v2/pixovue/scenes/journey_elevation"
+    }
+  },
+  "release": {
+    "d1001TagPrefix": "v",
+    "d1001OtaIndex": "pixovue-d1001-ota.json",
+    "linuxTagPrefix": "linux-v",
+    "linuxMakeLatest": false
+  }
+}

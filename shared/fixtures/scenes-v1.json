@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "provenance": "Synthetic expectations. Weather payloads are already consumed by tests/home_contract_test.cpp.",
+  "weather": [
+    {
+      "caseId": "legacy-weather",
+      "fixture": "tests/fixtures/home-contract/weather-v1.json",
+      "version": 1,
+      "hourly": 8,
+      "daily": 5,
+      "temperatureC": 14
+    },
+    {
+      "caseId": "expanded-weather",
+      "fixture": "tests/fixtures/home-contract/weather-v2.json",
+      "version": 2,
+      "hourly": 12,
+      "daily": 7,
+      "temperatureC": 14,
+      "localHour": "2026-12-20T20:00",
+      "probabilityPercent": 80,
+      "daylight": false
+    }
+  ],
+  "gallery": [
+    { "caseId": "legacy-stays-compatible", "rotation": false, "query": "theme=fine-art", "accepted": true },
+    { "caseId": "legacy-rejects-capability", "rotation": false, "query": "theme=fine-art&exhibition=masterpieces&caps=masterpieces-v1", "accepted": false },
+    { "caseId": "unknown-capability", "rotation": true, "query": "caps=masterpieces-v2", "accepted": false },
+    { "caseId": "no-commons-with-filtered-providers", "rotation": true, "query": "theme=fine-art&exhibition=masterpieces&caps=masterpieces-v1&providers=met&wikimedia=1", "accepted": false },
+    { "caseId": "no-commons-without-exhibition", "rotation": true, "query": "caps=masterpieces-v1&wikimedia=1&providers={allProviders}", "accepted": false },
+    { "caseId": "exhibition-with-commons", "rotation": true, "query": "theme=fine-art&exhibition=masterpieces&caps=masterpieces-v1&wikimedia=1&providers={allProviders}", "accepted": true, "wikimedia": true },
+    { "caseId": "detail-with-commons", "rotation": true, "query": "artwork={syntheticArtwork}&detail=1&ai=0&caps=masterpieces-v1&wikimedia=1&providers={allProviders}", "accepted": true, "wikimedia": true }
+  ],
+  "journey": {
+    "caseId": "segmented-whole-day",
+    "segmentLengths": [331, 27, 340],
+    "expectedFirst": [0, 331, 358],
+    "expectedLast": [330, 357, 697]
+  }
+}
