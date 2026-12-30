@@ -113,7 +113,8 @@ int main() {
     for(bool detail:{false,true}){
       GalleryCanvas c;c.portrait=true;
       gallery::render(c,&data,0,sample,GalleryViewMode::Museum,true,"13:41",false,false,true,detail);
-      assert(c.imageDrawn&&c.image.x>=36&&c.image.y>=0&&c.image.x+c.image.w<=764&&c.image.y+c.image.h<=1170);
+      const int inset=detail?36:24;
+      assert(c.imageDrawn&&c.image.x>=inset&&c.image.y>=0&&c.image.x+c.image.w<=800-inset&&c.image.y+c.image.h<=1170);
       assert(std::abs(c.image.w*sample->height-c.image.h*sample->width)<=std::max(sample->width,sample->height));
       assert(hasText(c,"Example Museum")&&hasText(c,"Public Domain"));
       if(detail){
@@ -134,9 +135,20 @@ int main() {
                        GalleryViewMode::Curator,GalleryViewMode::Historical}){
     GalleryCanvas portraitMode;portraitMode.portrait=true;
     gallery::render(portraitMode,&data,0,&landscape,mode,true,"12:34");
-    assert(portraitMode.imageDrawn&&portraitMode.image.x>=36&&portraitMode.image.x+portraitMode.image.w<=764);
+    assert(portraitMode.imageDrawn&&portraitMode.image.x==24&&portraitMode.image.w==752);
     assert(std::abs(portraitMode.image.w*landscape.height-portraitMode.image.h*landscape.width)<=std::max(landscape.width,landscape.height));
     assert(hasText(portraitMode,"Public Domain")&&hasText(portraitMode,"Example Museum"));
+    assert(hasText(portraitMode,"1 / 1")&&!hasText(portraitMode,"タップで作品解説と操作を表示"));
+    GalleryCanvas portraitTall;portraitTall.portrait=true;
+    gallery::render(portraitTall,&data,0,&portrait,mode,true,"12:34");
+    const int expectedHeight=mode==GalleryViewMode::Curator?604:mode==GalleryViewMode::Historical?700:875;
+    assert(portraitTall.imageDrawn&&portraitTall.image.y==110&&portraitTall.image.h==expectedHeight);
+    assert(std::abs(portraitTall.image.w*portrait.height-portraitTall.image.h*portrait.width)<=portrait.height);
+    for(const auto& text:portraitTall.texts){
+      if(text.x==48&&text.px>=35)assert(portraitTall.image.y+portraitTall.image.h<=text.y-text.px);
+      if(text.text=="12:34")assert(text.y<portraitTall.image.y);
+      assert(text.y<1220);
+    }
     if(mode==GalleryViewMode::Curator)assert(hasText(portraitMode,"AI生成の解説"));
     if(mode==GalleryViewMode::Historical)assert(hasText(portraitMode,"France"));
     for(const auto& control:gallery::portraitButtons)
@@ -147,16 +159,21 @@ int main() {
     assert(std::abs(double(canvas.image.w)/canvas.image.h-double(canvas.image.sourceW)/canvas.image.sourceH)<0.01);
     assert(canvas.image.x>=0&&canvas.image.y>=0&&canvas.image.x+canvas.image.w<=1280&&canvas.image.y+canvas.image.h<=800);
     assert(canvas.rectCount>=1&&!canvas.texts.empty());
+    assert(!hasText(canvas,"タップで作品解説と操作を表示"));
     assert(!hasText(canvas,"Gallery")&&!hasText(canvas,"Museum View")&&!hasText(canvas,"Immersive View")&&
            !hasText(canvas,"Curator View")&&!hasText(canvas,"Historical View"));
     for(const auto& text:canvas.texts)assert(text.y>=48||text.text=="12:34");
     assert(!hasText(canvas,"お気に入り")&&!hasText(canvas,"履歴")&&!hasText(canvas,"企画展")&&
            !hasText(canvas,"作品を固定")&&!hasText(canvas,"今後非表示")&&!hasText(canvas,"前の作品")&&
            !hasText(canvas,"次の作品")&&!hasText(canvas,"作品詳細"));
-    if(mode==GalleryViewMode::Curator)
+    if(mode==GalleryViewMode::Curator){
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="AI生成の解説";}));
-    if(mode==GalleryViewMode::Historical)
+      assert(canvas.image.w==708);
+    }
+    if(mode==GalleryViewMode::Historical){
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="1899";}));
+      assert(canvas.image.w==828);
+    }
   }
 
   const auto square=makeImage(work.imageId,640,640);
