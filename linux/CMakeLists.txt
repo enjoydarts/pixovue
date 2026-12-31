@@ -47,6 +47,8 @@ install(DIRECTORY "${PIXOVUE_REPOSITORY_ROOT}/shared/contracts/"
 
 if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME linux.seat-autostart COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/seat_autostart_test.py")
     add_test(NAME linux.management
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/management.py"
             $<TARGET_FILE:pixovue-core> $<TARGET_FILE:pixovuectl>)
