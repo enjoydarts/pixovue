@@ -52,6 +52,7 @@ export default defineConfig(({mode})=>{
     env:{
       DB:bindings.d1({id:live?databaseId!:fixtureDb}),MODE:bindings.text(live?'live':'fixture'),
       PIXOVUE_DEVICE_TOKEN_HASHES:bindings.secret(),
+      PIXOVUE_LINUX_OWNER_TOKEN_HASH:live&&process.env.PIXOVUE_LINUX_OWNER_ENABLED==='true'?bindings.secret():undefined,
       MIRUBA_DEVICE_TOKEN:enabled('miruba')?bindings.secret():undefined,
       SIFTO_NEWS_READ_TOKEN:enabled('news')?bindings.secret():undefined,
       SIFTO_COST_READ_TOKEN:enabled('cost')?bindings.secret():undefined,

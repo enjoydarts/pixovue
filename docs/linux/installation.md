@@ -24,6 +24,18 @@ On the approved desktop, first [verify the manifest and package](update-and-roll
 Replace the example origin and user with the approved Worker and desktop account.
 The token prompt requires a controlling terminal. Use a dedicated Linux token.
 
+For a single owner-authorized display, generate a private 32-byte random value
+and encode it as 43 unpadded base64url characters. Give the device this token,
+and provision only its lowercase SHA-256 hex digest (over the encoded token
+without a newline) as the Worker secret `PIXOVUE_LINUX_OWNER_TOKEN_HASH`.
+Use `PIXOVUE_LINUX_OWNER_ENABLED=true` to declare the binding on a live build.
+This grants access to ordinary data and private disaster information including
+the DMDATA socket endpoint. It does not grant infrastructure administration.
+Keep the original device and DMDATA allowlists unchanged. To revoke the display,
+remove or replace the secret on the Worker and verify that its old credential
+receives HTTP 401. The build flag controls the binding declaration only. An
+inherited secret remains active until revoked.
+
 ```sh
 sudo apt install ./pixovue-linux_0.1.0_amd64.deb
 sudo pixovue-setup --user display-user --origin https://worker.example --grant-display-access

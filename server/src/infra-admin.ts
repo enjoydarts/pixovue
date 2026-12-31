@@ -5,7 +5,8 @@ import {testInfraSource} from './infra.ts';
 
 export type InfraAdminEnv={
  DB?:D1Database; INFRA_ENABLED?:string; INFRA_LOGOS?:R2Bucket; INFRA_RADAR_TOKEN?:string;
- INFRA_ADMIN_TOKEN_HASH?:string; PIXOVUE_DEVICE_TOKEN_HASHES?:string; LOGO_DEV_SECRET_KEY?:string; INFRA_LOGO_BUDGET?:string;
+ INFRA_ADMIN_TOKEN_HASH?:string; PIXOVUE_DEVICE_TOKEN_HASHES?:string; PIXOVUE_LINUX_OWNER_TOKEN_HASH?:string;
+ LOGO_DEV_SECRET_KEY?:string; INFRA_LOGO_BUDGET?:string;
 };
 const maxImage=1024*1024;
 const hashPattern=/^[a-f0-9]{64}$/;
@@ -20,7 +21,7 @@ async function adminAuthorized(request:Request,env:InfraAdminEnv){
  if(!hashPattern.test(expected)||!raw.startsWith('Bearer ')||raw.length<39||raw.length>257)return false;
  const actual=await hashBytes(new TextEncoder().encode(raw.slice(7)));let difference=0;
  for(let i=0;i<actual.length;i++)difference|=actual.charCodeAt(i)^expected.charCodeAt(i);
- return difference===0&&!(env.PIXOVUE_DEVICE_TOKEN_HASHES??"").split(",").map(x=>x.trim()).includes(actual);
+ return difference===0&&actual!==env.PIXOVUE_LINUX_OWNER_TOKEN_HASH&&!(env.PIXOVUE_DEVICE_TOKEN_HASHES??"").split(",").map(x=>x.trim()).includes(actual);
 }
 function validOrigin(request:Request,url:URL){return request.headers.get('origin')===url.origin&&request.headers.get('sec-fetch-site')!=='cross-site'}
 async function limited(response:Response|Request,max:number){

@@ -143,7 +143,8 @@ async function permitted(request: Request, env: Env): Promise<boolean> {
   const hashes = (env.PIXOVUE_DEVICE_TOKEN_HASHES ?? '').split(',')
     .map(hash => hash.trim()).filter(hash => digestPattern.test(hash));
   const actual = await hashToken(raw.slice(7));
-  let matched = false;
+  const linuxOwnerHash = env.PIXOVUE_LINUX_OWNER_TOKEN_HASH ?? '';
+  let matched = digestPattern.test(linuxOwnerHash) && constantTimeEqual(actual, linuxOwnerHash);
   for (const digest of hashes) matched = constantTimeEqual(actual, digest) || matched;
   return matched;
 }
