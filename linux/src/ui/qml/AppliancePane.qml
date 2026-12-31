@@ -36,8 +36,25 @@ Item {
     })).filter(item => typeof item.longitude === "number" && typeof item.latitude === "number"
         && Number.isFinite(item.longitude) && Number.isFinite(item.latitude)
         && item.longitude >= -180 && item.longitude <= 180 && item.latitude >= -85 && item.latitude <= 85)
+    readonly property string emptyTitle: {
+        if (view.emptyTitle) return view.emptyTitle
+        if (view.hasPayload || view.content === "astronomy" || view.content === "satellite") return ""
+        if (!connected) return "Core に接続できません"
+        if (view.status === "expired") return "データの有効期限が切れました"
+        if (view.status !== "unavailable") return ""
+        switch (view.reasonCode) {
+        case "refresh_pending": return "次の更新を待っています"
+        case "rate_limited": return "取得回数の上限に達しました"
+        case "authentication": return "認証を確認してください"
+        case "article_expired": return "記事の有効期限が切れました"
+        default: return "データを取得できません"
+        }
+    }
     readonly property string freshness: {
+        if (emptyTitle) return ""
         if (!connected) return "Core に接続できません · 最後に確認した情報"
+        if (view.reasonCode === "refresh_pending") return "次の更新を待っています"
+        if (view.reasonCode === "rate_limited") return "取得回数の上限に達しました · 再試行を待っています"
         switch (view.status) {
         case "ok": case "ready": case "fresh": return ""
         case "stale": case "expired": return "期限切れ · 最後に確認した情報"
@@ -110,6 +127,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             sourceComponent: {
+                if (pane.emptyTitle) return emptyState
                 switch (pane.view.content) {
                 case "map": return atlas
                 case "satellite": return satellite
@@ -124,7 +142,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: pane.view.info.length > 0
+            visible: !pane.emptyTitle && pane.view.info.length > 0
             spacing: 14
             Repeater {
                 model: pane.view.info
@@ -306,6 +324,35 @@ Item {
     }
 
     Component {
+        id: emptyState
+        ColumnLayout {
+            spacing: 20
+            Item { Layout.fillHeight: true }
+            Phrase {
+                Layout.fillWidth: true
+                text: pane.emptyTitle
+                font.pixelSize: 52
+                color: pane.colors.ink
+            }
+            Phrase {
+                Layout.fillWidth: true
+                font.pixelSize: 25
+                color: pane.colors.muted
+                text: {
+                    if (!pane.connected) return "接続の復旧を待っています"
+                    if (pane.view.emptyTitle) return "配信元から監視対象の一覧が届いていません"
+                    if (pane.view.reasonCode === "authentication") return "設定の「稼働診断」で接続状態を確認できます"
+                    if (pane.view.reasonCode === "article_expired") return "ニュース一覧に戻ってください"
+                    if (pane.view.reasonCode === "rate_limited" || pane.view.reasonCode === "refresh_pending")
+                        return "取得可能な時刻になったら、この画面の表示中に自動で更新します"
+                    return "次の取得までお待ちください"
+                }
+            }
+            Item { Layout.fillHeight: true }
+        }
+    }
+
+    Component {
         id: instrument
         ColumnLayout {
             spacing: 16
@@ -401,7 +448,6 @@ Item {
                 }
             }
             RowLayout {
-                readonly property var article: pane.view.article || ({})
                 Link {
                     text: "前の記事"
                     enabled: pane.selection > 0
@@ -414,13 +460,13 @@ Item {
                 }
                 Link {
                     text: "前のページ"
-                    enabled: (parent.article.part || 1) > 1 && !!parent.article.revision
-                    onClicked: pane.sourceSelected("news-part:" + parent.article.id + ":" + (parent.article.part - 1) + ":" + parent.article.revision)
+                    enabled: !!pane.view.previousPage
+                    onClicked: pane.sourceSelected(pane.view.previousPage)
                 }
                 Link {
                     text: "次のページ"
-                    enabled: (parent.article.part || 1) < (parent.article.parts || 1) && !!parent.article.revision
-                    onClicked: pane.sourceSelected("news-part:" + parent.article.id + ":" + ((parent.article.part || 1) + 1) + ":" + parent.article.revision)
+                    enabled: !!pane.view.nextPage
+                    onClicked: pane.sourceSelected(pane.view.nextPage)
                 }
             }
         }
@@ -429,50 +475,163 @@ Item {
     Component {
         id: observatory
         RowLayout {
+            id: astronomy
+            spacing: Math.min(54, width * 0.045)
+
+            readonly property real lunation: 29.530588853
+            readonly property var age: pane.view.moonAge
+            readonly property bool ageAvailable: typeof age === "number" && Number.isFinite(age)
+                                                 && age >= 0 && age <= lunation
+            readonly property string phaseName: {
+                if (!ageAvailable) return ""
+                if (age < 0.5 || age >= lunation - 0.5) return "新月"
+                if (age < 2) return "満ち始め"
+                if (age < 4) return "三日月"
+                if (age < lunation / 4 - 0.5) return "上弦前"
+                if (age < lunation / 4 + 0.5) return "上弦"
+                if (age < lunation / 2 - 0.5) return "上弦過ぎ"
+                if (age < lunation / 2 + 0.5) return "満月"
+                if (age < lunation * 3 / 4 - 0.5) return "下弦前"
+                if (age < lunation * 3 / 4 + 0.5) return "下弦"
+                return "下弦過ぎ"
+            }
+            readonly property string sunrise: timeLabel(pane.view.sunrise)
+            readonly property string sunset: timeLabel(pane.view.sunset)
+            readonly property int daylightMinutes: {
+                if (sunrise === "—" || sunset === "—") return -1
+                const duration = Date.parse(pane.view.sunset) - Date.parse(pane.view.sunrise)
+                return duration > 0 && duration <= 86400000 ? Math.round(duration / 60000) : -1
+            }
+            readonly property real scale: Math.min(1, Math.max(0.58, width / 1300), Math.max(0.5, height / 545))
+
+            function timeLabel(timestamp) {
+                return typeof timestamp === "string" ? sceneState.localLabel(timestamp) : "—"
+            }
+
             Item {
-                Layout.fillHeight: true
+                id: moonArea
                 Layout.fillWidth: true
-                Canvas {
+                Layout.fillHeight: true
+                Layout.preferredWidth: 1
+
+                ColumnLayout {
+                    width: parent.width
                     anchors.centerIn: parent
-                    width: Math.min(parent.width, parent.height) * 0.84
-                    height: width
-                    property var age: pane.view.moonAge
-                    property color moonColor: pane.accent
-                    property color shadow: pane.colors.surface
-                    onAgeChanged: requestPaint()
-                    onMoonColorChanged: requestPaint()
-                    onShadowChanged: requestPaint()
-                    onWidthChanged: requestPaint()
-                    onPaint: {
-                        const ctx = getContext("2d")
-                        ctx.reset()
-                        if (typeof age !== "number" || !Number.isFinite(age)) return
-                        const radius = width / 2 - 1, phase = age / 29.530588853 * Math.PI * 2
-                        const waxing = Math.sin(phase) >= 0
-                        ctx.fillStyle = shadow
-                        ctx.beginPath(); ctx.arc(width / 2, height / 2, radius, 0, Math.PI * 2); ctx.fill()
-                        ctx.fillStyle = moonColor
-                        ctx.beginPath()
-                        for (let step = 0; step <= 100; ++step) {
-                            const latitude = step / 100 * Math.PI
-                            const x = width / 2 + (waxing ? 1 : -1) * Math.sin(latitude) * radius
-                            const y = height / 2 - Math.cos(latitude) * radius
-                            if (step === 0) ctx.moveTo(x, y)
-                            else ctx.lineTo(x, y)
-                        }
-                        for (let step = 100; step >= 0; --step) {
-                            const latitude = step / 100 * Math.PI
-                            ctx.lineTo(width / 2 + (waxing ? 1 : -1) * Math.cos(phase) * Math.sin(latitude) * radius,
-                                       height / 2 - Math.cos(latitude) * radius)
-                        }
-                        ctx.closePath(); ctx.fill()
+                    spacing: 12
+                    Image {
+                        id: moon
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: Math.max(0, Math.min(moonArea.width,
+                            moonArea.height - illustration.implicitHeight - 12) * 0.95)
+                        Layout.preferredHeight: Layout.preferredWidth
+                        sourceSize.width: 640
+                        sourceSize.height: 640
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: !freezeRotation
+                        source: astronomy.ageAvailable ? "image://lunar/" + astronomy.age : ""
+                        visible: astronomy.ageAvailable && status !== Image.Error
+                    }
+                    Phrase {
+                        id: illustration
+                        Layout.fillWidth: true
+                        font.pixelSize: 17
+                        color: pane.colors.muted
+                        horizontalAlignment: Text.AlignHCenter
+                        text: !astronomy.ageAvailable ? "月齢を取得できません" :
+                              moon.status === Image.Error ? "月相を描画できません" :
+                              "月相の計算イメージ · 地形は模式図"
                     }
                 }
             }
+
             ColumnLayout {
-                Layout.preferredWidth: 440
-                Phrase { text: pane.view.label; color: pane.colors.muted; font.pixelSize: 26 }
-                Phrase { text: pane.view.main; color: pane.accent; font.pixelSize: 115 }
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 9 * astronomy.scale
+
+                Phrase {
+                    Layout.fillWidth: true
+                    text: "月齢"
+                    color: pane.colors.muted
+                    font.pixelSize: Math.round(26 * astronomy.scale)
+                }
+                RowLayout {
+                    spacing: 12
+                    Phrase {
+                        Layout.alignment: Qt.AlignBaseline
+                        text: astronomy.ageAvailable ? astronomy.age.toFixed(1) : "—"
+                        font.pixelSize: Math.round(132 * astronomy.scale)
+                        font.bold: true
+                    }
+                    Phrase {
+                        Layout.alignment: Qt.AlignBaseline
+                        text: "日"
+                        visible: astronomy.ageAvailable
+                        color: pane.colors.muted
+                        font.pixelSize: Math.round(36 * astronomy.scale)
+                    }
+                }
+                Phrase {
+                    Layout.fillWidth: true
+                    visible: astronomy.ageAvailable
+                    text: astronomy.phaseName
+                    font.pixelSize: Math.round(34 * astronomy.scale)
+                    font.bold: true
+                }
+
+                RowLayout {
+                    Layout.topMargin: 25 * astronomy.scale
+                    Layout.fillWidth: true
+                    spacing: 18
+                    Repeater {
+                        model: [
+                            { title: "日の出", time: astronomy.sunrise },
+                            { title: "日の入り", time: astronomy.sunset }
+                        ]
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Phrase {
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                color: pane.colors.muted
+                                font.pixelSize: Math.round(23 * astronomy.scale)
+                            }
+                            Phrase {
+                                Layout.fillWidth: true
+                                text: modelData.time
+                                font.pixelSize: Math.round(48 * astronomy.scale)
+                                minimumPixelSize: 14
+                                fontSizeMode: Text.HorizontalFit
+                                wrapMode: Text.NoWrap
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12 * astronomy.scale
+                    Layout.preferredHeight: Math.max(6, 14 * astronomy.scale)
+                    color: pane.colors.rule
+                    radius: height / 2
+                    visible: astronomy.daylightMinutes >= 0
+                    Rectangle {
+                        width: parent.width * Math.max(0, astronomy.daylightMinutes) / 1440
+                        height: parent.height
+                        radius: height / 2
+                        color: pane.colors.gold
+                    }
+                }
+                Phrase {
+                    Layout.fillWidth: true
+                    text: astronomy.daylightMinutes < 0 ? "昼の長さ  —" :
+                        "昼の長さ  " + Math.floor(astronomy.daylightMinutes / 60) + "時間"
+                        + astronomy.daylightMinutes % 60 + "分"
+                    color: pane.colors.muted
+                    font.pixelSize: Math.round(25 * astronomy.scale)
+                }
             }
         }
     }

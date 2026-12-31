@@ -7,7 +7,8 @@ ColumnLayout {
     required property string caseId
     required property var snapshot
     required property var paletteTokens
-    signal opened(string target)
+    required property Item keyboard
+    signal opened(string target, Item origin)
     readonly property var core: snapshot.core || ({})
     readonly property var clock: snapshot.clock || ({})
     readonly property var audio: snapshot.audio || ({})
@@ -93,6 +94,9 @@ ColumnLayout {
     }
     component Command: Button {
         id: button
+        readonly property string settingsKey: "button"
+        activeFocusOnTab: true
+        Keys.onPressed: event => pane.keyboard.handleKey(event, button)
         padding: 12
         contentItem: LabelText { text: button.text; font.pixelSize: 21; color: button.enabled ? pane.paletteTokens.settings : pane.paletteTokens.muted }
         background: Rectangle { color: button.activeFocus || button.down ? pane.paletteTokens.surface : "transparent"
@@ -105,6 +109,19 @@ ColumnLayout {
         font.pixelSize: 22
     }
     ListView {
+        id: factList
+        objectName: "operations.facts"
+        readonly property string settingsKey: "facts"
+        activeFocusOnTab: true
+        keyNavigationEnabled: false
+        Keys.onPressed: event => pane.keyboard.handleKey(event, factList)
+        function scrollFacts(direction) {
+            const end = Math.max(originY, originY + contentHeight - height)
+            const next = Math.max(originY, Math.min(end, contentY + direction * 70))
+            if (next === contentY) return false
+            contentY = next
+            return true
+        }
         Layout.fillHeight: true
         Layout.fillWidth: true
         clip: true
@@ -118,6 +135,14 @@ ColumnLayout {
             LabelText { id: reading; x: parent.width * 0.33; width: parent.width - x; anchors.verticalCenter: parent.verticalCenter; text: modelData[1] }
         }
         ScrollBar.vertical: ScrollBar {}
+        Rectangle {
+            parent: factList
+            anchors.fill: parent
+            z: 1
+            color: "transparent"
+            border.width: factList.activeFocus ? 2 : 0
+            border.color: pane.paletteTokens.settings
+        }
     }
     Flow {
         Layout.fillWidth: true
@@ -125,29 +150,37 @@ ColumnLayout {
         Repeater {
             model: pane.links
             Command {
+                id: link
                 required property string modelData
+                objectName: "operations.link." + modelData
                 text: screenRoutes[modelData].title
-                onClicked: pane.opened(modelData)
+                onClicked: pane.opened(modelData, link)
             }
         }
     }
     LabelText { Layout.fillWidth: true; visible: !training && text.length > 0; text: operations.result; color: paletteTokens.muted; font.pixelSize: 19 }
     Command {
+        id: commandButton
+        objectName: "operations.command"
         visible: pane.caseId !== "settings-12"
         enabled: !training && !operations.busy && (pane.command === "doctor" || (ready && !alerting))
         text: ({"doctor":"状態を更新", "maintenance":"画面と音声を停止…", "export":"診断情報を書き出す", "test":"テスト音を再生…"})[pane.command]
         onClicked: {
-            if (pane.command === "maintenance" || pane.command === "test") confirmation.open()
+            if (pane.command === "maintenance" || pane.command === "test") confirmation.ask(commandButton)
             else operations.run(pane.command)
         }
     }
-    Dialog {
+    function closeConfirmation() {
+        if (confirmation && confirmation.visible) confirmation.reject()
+    }
+
+    SettingsConfirmation {
         id: confirmation
+        objectName: "operations.confirmation"
         width: 680
-        modal: true
-        anchors.centerIn: parent
+        paletteTokens: pane.paletteTokens
         title: pane.command === "test" ? "専用テスト音を再生しますか" : "受信を維持し、画面と音声を停止しますか"
-        standardButtons: Dialog.Yes | Dialog.No
-        onAccepted: if (pane.ready && !pane.alerting) operations.run(pane.command)
+        confirmText: pane.command === "test" ? "テスト音を再生" : "画面と音声を停止"
+        onAccepted: if (!pane.training && !operations.busy && pane.ready && !pane.alerting) operations.run(pane.command)
     }
 }

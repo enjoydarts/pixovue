@@ -5,13 +5,25 @@ import QtQuick.Layouts
 Item {
     id: panel
     required property var paletteTokens
-    signal dismissed()
+    required property Item keyboard
+    signal dismissed(Item origin)
     signal saved()
     property bool hasSaved: false
+    property bool previewDirty: false
+
+    function discard() {
+        themeController.discard()
+        previewDirty = false
+        hasSaved = false
+    }
 
     function apply(mode, method, day, night) {
         hasSaved = false
-        return themeController.preview(mode, method, day, night)
+        const changed = mode !== themeController.mode || method !== themeController.method
+            || day !== themeController.lightStart || night !== themeController.darkStart
+        const applied = themeController.preview(mode, method, day, night)
+        previewDirty = previewDirty || changed
+        return applied
     }
 
     function commit() {
@@ -20,6 +32,7 @@ Item {
             if (!freezeRotation && sceneState.connected)
                 sceneState.updateSettings({themeMode: themeController.mode})
             hasSaved = true
+            previewDirty = false
             saved()
         }
     }
@@ -34,6 +47,9 @@ Item {
 
     component SettingButton: Button {
         id: settingButton
+        readonly property string settingsKey: "button"
+        activeFocusOnTab: true
+        Keys.onPressed: event => panel.keyboard.handleKey(event, settingButton)
         implicitWidth: 160
         implicitHeight: 46
         background: Rectangle {
@@ -50,6 +66,13 @@ Item {
     }
 
     component TimeField: TextField {
+        id: control
+        readonly property string settingsKey: "text"
+        required property string settingsText
+        text: settingsText
+        readOnly: panel.keyboard.editingControl !== control
+        Keys.onPressed: event => panel.keyboard.handleKey(event, control)
+        onPressed: panel.keyboard.beginText(control, false)
         color: panel.paletteTokens.ink
         font.pixelSize: 23
         font.family: "Manrope"
@@ -58,8 +81,9 @@ Item {
         background: Rectangle {
             radius: 6
             color: panel.paletteTokens.surface
-            border.width: parent.activeFocus ? 2 : 1
-            border.color: parent.activeFocus ? panel.paletteTokens.settings : panel.paletteTokens.control
+            border.width: panel.keyboard.editingControl === control ? 3 : parent.activeFocus ? 2 : 1
+            border.color: panel.keyboard.editingControl === control ? panel.paletteTokens.accent :
+                parent.activeFocus ? panel.paletteTokens.settings : panel.paletteTokens.control
         }
     }
 
@@ -80,11 +104,14 @@ Item {
                 Button {
                     id: option
                     required property var modelData
+                    readonly property string settingsKey: "button"
+                    readonly property bool selected: themeController.mode === modelData.mode
+                    objectName: "theme.mode." + modelData.mode
+                    activeFocusOnTab: true
+                    Keys.onPressed: event => panel.keyboard.handleKey(event, option)
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Accessible.name: modelData.label
-                    checkable: true
-                    checked: themeController.mode === modelData.mode
                     background: Rectangle {
                         color: option.down ? panel.paletteTokens.surface : "transparent"
                         border.width: option.activeFocus ? 2 : 0
@@ -92,14 +119,14 @@ Item {
                         Rectangle {
                             anchors.bottom: parent.bottom
                             width: parent.width
-                            height: option.checked ? 3 : 1
-                            color: option.checked ? panel.paletteTokens.settings : panel.paletteTokens.rule
+                            height: option.selected ? 3 : 1
+                            color: option.selected ? panel.paletteTokens.settings : panel.paletteTokens.rule
                         }
                     }
                     contentItem: Caption {
                         text: option.modelData.label
                         font.pixelSize: 29
-                        color: option.checked ? panel.paletteTokens.settings : panel.paletteTokens.ink
+                        color: option.selected ? panel.paletteTokens.settings : panel.paletteTokens.ink
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -124,6 +151,13 @@ Item {
                 }
                 ComboBox {
                     id: methodPicker
+                    objectName: "theme.method"
+                    readonly property string settingsKey: "choice"
+                    Keys.onPressed: event => panel.keyboard.handleKey(event, methodPicker)
+                    displayText: panel.keyboard.editingControl === methodPicker
+                        ? textAt(panel.keyboard.choiceDraft) : currentText
+                    onActiveFocusChanged: if (!activeFocus && panel.keyboard.editingControl === methodPicker)
+                        panel.keyboard.editingControl = null
                     Layout.fillWidth: true
                     Layout.preferredHeight: 48
                     enabled: themeController.mode === "auto"
@@ -137,11 +171,12 @@ Item {
                     background: Rectangle {
                         radius: 7
                         color: panel.paletteTokens.surface
-                        border.width: methodPicker.activeFocus ? 2 : 1
-                        border.color: methodPicker.activeFocus ? panel.paletteTokens.settings : panel.paletteTokens.control
+                        border.width: panel.keyboard.editingControl === methodPicker ? 3 : methodPicker.activeFocus ? 2 : 1
+                        border.color: panel.keyboard.editingControl === methodPicker ? panel.paletteTokens.accent :
+                            methodPicker.activeFocus ? panel.paletteTokens.settings : panel.paletteTokens.control
                     }
-                    onActivated: panel.apply(themeController.mode, currentIndex === 1 ? "schedule" : "solar",
-                                              dayField.text, nightField.text)
+                    onActivated: index => panel.apply(themeController.mode, index === 1 ? "schedule" : "solar",
+                                                       dayField.text, nightField.text)
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -153,10 +188,15 @@ Item {
                             id: dayField
                             Layout.fillWidth: true
                             Layout.preferredHeight: 43
-                            text: themeController.lightStart
+                            objectName: "theme.lightStart"
+                            settingsText: themeController.lightStart
                             enabled: themeController.mode === "auto"
                             Accessible.name: "昼開始"
-                            onEditingFinished: panel.apply(themeController.mode, themeController.method, text, nightField.text)
+                            onEditingFinished: {
+                                if (panel.keyboard.editingControl !== dayField) return
+                                panel.apply(themeController.mode, themeController.method, text, nightField.text)
+                                panel.keyboard.finishText(dayField)
+                            }
                         }
                     }
                     ColumnLayout {
@@ -166,10 +206,15 @@ Item {
                             id: nightField
                             Layout.fillWidth: true
                             Layout.preferredHeight: 43
-                            text: themeController.darkStart
+                            objectName: "theme.darkStart"
+                            settingsText: themeController.darkStart
                             enabled: themeController.mode === "auto"
                             Accessible.name: "夜開始"
-                            onEditingFinished: panel.apply(themeController.mode, themeController.method, dayField.text, text)
+                            onEditingFinished: {
+                                if (panel.keyboard.editingControl !== nightField) return
+                                panel.apply(themeController.mode, themeController.method, dayField.text, text)
+                                panel.keyboard.finishText(nightField)
+                            }
                         }
                     }
                 }
@@ -264,8 +309,18 @@ Item {
             color: panel.paletteTokens.settings
         }
         RowLayout {
-            SettingButton { text: "変更を保存"; onClicked: panel.commit() }
-            SettingButton { text: "破棄して戻る"; onClicked: panel.dismissed() }
+            SettingButton {
+                objectName: "theme.save"
+                text: "変更を保存"
+                enabled: !panel.keyboard.pending
+                onClicked: panel.commit()
+            }
+            SettingButton {
+                id: cancelTheme
+                objectName: "theme.cancel"
+                text: "破棄して戻る"
+                onClicked: panel.dismissed(cancelTheme)
+            }
         }
     }
 }

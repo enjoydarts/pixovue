@@ -18,6 +18,14 @@ private:
             ? document.object() : QJsonObject{};
     }
 
+    QJsonObject ingest(const QJsonObject &fixture) const {
+        pixovue::core::Service service(QStringLiteral("unused-socket"), QStringLiteral(":memory:"), true);
+        QString error;
+        if (!service.ingestWeather(fixture, &error))
+            QTest::qFail(qPrintable(error), __FILE__, __LINE__);
+        return service.snapshotState().value(QStringLiteral("weather")).toObject();
+    }
+
 private slots:
     void v2PreservesZeroAndForecastValues() {
         pixovue::core::Service service(QStringLiteral("unused-socket"),
@@ -55,6 +63,58 @@ private slots:
         QVERIFY(current.value(QStringLiteral("weatherCode")).isDouble());
         QCOMPARE(current.value(QStringLiteral("weatherCode")).toInt(), 0);
         QVERIFY(current.value(QStringLiteral("temperatureC")).isDouble());
+    }
+
+    void coreWeatherLabelsMatchFirmwareAndClassifications() {
+        QJsonObject fixture = loadFixture(QStringLiteral("weather-v2.json"));
+        QJsonObject payload = fixture.value(QStringLiteral("payload")).toObject();
+        QJsonObject current = payload.value(QStringLiteral("current")).toObject();
+        current.insert(QStringLiteral("weather_code"), 1);
+        payload.insert(QStringLiteral("current"), current);
+        payload.insert(QStringLiteral("hourly"), QJsonArray{
+            QJsonObject{{"time", "2026-12-20T05:00"}, {"weather_code", 80}},
+            QJsonObject{{"time", "2026-12-20T06:00"}, {"weather_code", 85}},
+            QJsonObject{{"time", "2026-12-20T07:00"}, {"weather_code", 3}},
+            QJsonObject{{"time", "2026-12-20T08:00"}, {"weather_code", 95}},
+            QJsonObject{{"time", "2026-12-20T09:00"}, {"weather_code", 1234}},
+            QJsonObject{{"time", "2026-12-20T10:00"}}
+        });
+        payload.insert(QStringLiteral("daily"), QJsonArray{
+            QJsonObject{{"date", "2026-12-20"}, {"weather_code", 82}},
+            QJsonObject{{"date", "2026-12-21"}, {"weather_code", 86}},
+            QJsonObject{{"date", "2026-12-22"}, {"weather_code", 1}},
+            QJsonObject{{"date", "2026-12-23"}, {"weather_code", 9876}},
+            QJsonObject{{"date", "2026-12-24"}}
+        });
+        fixture.insert(QStringLiteral("payload"), payload);
+        const QJsonObject weather = ingest(fixture);
+        const QJsonObject currentOut = weather.value(QStringLiteral("current")).toObject();
+        QCOMPARE(currentOut.value(QStringLiteral("condition")).toString(), QStringLiteral("clear"));
+        QCOMPARE(currentOut.value(QStringLiteral("conditionLabel")).toString(), QStringLiteral("晴れ"));
+        const QJsonArray forecast = weather.value(QStringLiteral("forecast")).toArray();
+        const QStringList expectedConditions{QStringLiteral("rain"), QStringLiteral("snow"),
+            QStringLiteral("cloudy"), QStringLiteral("thunderstorm"), QStringLiteral("unknown")};
+        const QStringList expectedLabels{QStringLiteral("弱いにわか雨"), QStringLiteral("にわか雪"),
+            QStringLiteral("くもり"), QStringLiteral("雷雨"), QStringLiteral("天候不明")};
+        QCOMPARE(forecast.size(), 6);
+        for (qsizetype i = 0; i < expectedConditions.size(); ++i) {
+            QCOMPARE(forecast.at(i).toObject().value(QStringLiteral("condition")).toString(), expectedConditions.at(i));
+            QCOMPARE(forecast.at(i).toObject().value(QStringLiteral("conditionLabel")).toString(), expectedLabels.at(i));
+        }
+        QVERIFY(forecast.at(5).toObject().value(QStringLiteral("condition")).isNull());
+        QVERIFY(forecast.at(5).toObject().value(QStringLiteral("conditionLabel")).isNull());
+        const QJsonArray daily = weather.value(QStringLiteral("daily")).toArray();
+        const QStringList dailyConditions{QStringLiteral("rain"), QStringLiteral("snow"),
+            QStringLiteral("clear"), QStringLiteral("unknown")};
+        const QStringList dailyLabels{QStringLiteral("激しいにわか雨"), QStringLiteral("強いにわか雪"),
+            QStringLiteral("晴れ"), QStringLiteral("天候不明")};
+        QCOMPARE(daily.size(), 5);
+        for (qsizetype i = 0; i < dailyConditions.size(); ++i) {
+            QCOMPARE(daily.at(i).toObject().value(QStringLiteral("condition")).toString(), dailyConditions.at(i));
+            QCOMPARE(daily.at(i).toObject().value(QStringLiteral("conditionLabel")).toString(), dailyLabels.at(i));
+        }
+        QVERIFY(daily.at(4).toObject().value(QStringLiteral("condition")).isNull());
+        QVERIFY(daily.at(4).toObject().value(QStringLiteral("conditionLabel")).isNull());
     }
 
     void unavailableWeatherDoesNotInventValues() {

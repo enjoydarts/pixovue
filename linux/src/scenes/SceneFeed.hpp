@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SceneContracts.hpp"
+#include "SceneSchedule.hpp"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -38,11 +39,7 @@ private:
         QString marketTicker;
         QString historyCursor;
     };
-    struct Schedule {
-        qint64 due = 0;
-        int failures = 0;
-        int quickRetries = 0;
-    };
+    using Schedule = SceneSchedule;
 
     struct WorkerState {
         Schedule refresh;

@@ -50,7 +50,8 @@ function scaled(raw, divisor, digits, suffix) {
 function point(row, key, timeKey) {
     const time = row[timeKey || "time"]
     const timestamp = typeof time === "string" && /^\d{4}-\d\d-\d\d$/.test(time) ? time + "T00:00:00Z" : time
-    return {time: timestamp, value: row[key], forecast: row.kind === "forecast" || row.forecast === true}
+    return {time: timestamp, calendarDate: timestamp !== time, value: row[key],
+            forecast: row.kind === "forecast" || row.forecast === true}
 }
 function metric(name, value, detail) { return {name, value, detail: detail || ""} }
 function line(name, value, detail) { return {name: name || "—", value: value || "—", detail: detail || ""} }
@@ -69,7 +70,9 @@ function present(family, caseId, snapshot, selection) {
     const firstIndex = Math.max(0, chooseIndex(caseId, selection))
     const model = {label: "", main: "", note: "", info: [], rows: [], points: [], map: [],
                    overview: null,
-                   status: scene.status || "", source: p.attribution || scene.source || "",
+                   status: scene.status || "", reasonCode: scene.reasonCode || "",
+                   hasPayload: !!scene.payload,
+                   source: p.attribution || scene.source || "",
                    observed: scene.observedAt || "", fetched: scene.fetchedAt || "",
                    unit: "", gap: 0, log: false, content: "monitor", title: ""}
     const index = chooseIndex(caseId, selection)
@@ -276,31 +279,107 @@ function present(family, caseId, snapshot, selection) {
             model.rows = quotes.map(row => Object.assign(line(row.name || row.ticker || row.id, scaled(row.price_e4, 10000, 4),
                                                 scaled(row.change_bp, 100, 2, "%")), {ticker: row.ticker}))
         } else if (family === "fuel-prices") {
-            const products = array(p.products)
-            const product = object(products[Math.max(0, index)])
+            const regional = array(p.products)
+            const national = array(object(p.national).products)
+            const prefecture = object(p.prefecture)
+            const history = array(p.history)
+            const comparison = caseId === "fuel-prices-detail-2"
+            const hasRegional = regional.some(row => number(row.value)) ||
+                (!!prefecture.label && history.some(row => number(row.value)))
+            const useNational = comparison || (!hasRegional && national.some(row => number(row.value)))
+            const products = useNational && national.length ? national : regional
+            const selected = products.find(row => row.product === p.comparisonProduct)
+            const product = object(comparison ? selected :
+                (selection >= 0 ? products[selection] : selected || products[0]))
+            const nationalProduct = object(national.find(row => row.product === product.product))
+            const unit = product.unit || ""
+            const suffix = unit ? " " + unit : ""
             model.label = product.label || "燃料価格"
-            model.main = value(product.value, " " + (product.unit || ""))
-            model.note = object(p.prefecture).label || ""
-            model.unit = product.unit || ""
-            model.points = product.product === p.comparisonProduct
-                ? array(p.history).map(row => point(row, "value", "periodEnd")) : []
-            model.title = model.points.length ? "同一品目の価格推移" : ""
-            model.rows = products.map(row => line(row.label, value(row.value, " " + row.unit)))
+            model.main = value(product.value, suffix)
+            model.unit = unit
+            model.note = [useNational && national.length ? "全国平均" : prefecture.label,
+                          object(p.meta).periodEnd].filter(Boolean).join("  ·  ")
+            model.points = !useNational && !!product.product && product.product === p.comparisonProduct
+                ? history.map(row => point(row, "value", "periodEnd")) : []
+            model.title = model.points.length ? "週次の価格推移" : ""
+            model.rows = products.map(row => line(row.label, value(row.value, row.unit ? " " + row.unit : "")))
+            if (comparison) {
+                model.main = value(nationalProduct.value, suffix)
+                model.rows = selected ? array(p.prefectureComparison).map(row => {
+                    const difference = number(row.value) && number(nationalProduct.value)
+                        ? Math.round((row.value - nationalProduct.value) * 10) / 10 : null
+                    const detail = difference === null ? "" :
+                        "全国差 " + (difference > 0 ? "+" : "") + difference.toFixed(1) + suffix
+                    return line(row.label, value(row.value, suffix), detail)
+                }) : []
+                model.title = model.rows.length ? "同じ調査週の地域別価格" : ""
+                if (!model.rows.length) model.note = "都道府県別の比較データを取得できません"
+            }
         } else if (family === "cost-of-living") {
-            const catalog = array(p.seriesCatalog)
             const cpi = object(p.cpi)
+            const selectedPrice = object(p.selectedSeries)
+            const cards = array(p.cards)
+            const hasAmount = row => number(object(row).value) && typeof row.itemLabel === "string"
+            const isLegacyCpi = row => row && (row.unit === "指数" || /CPI|消費者物価指数/i.test(row.itemLabel || ""))
+            const prices = cards.filter(row => !isLegacyCpi(row))
+            const legacyCpi = isLegacyCpi(selectedPrice.definition) ? selectedPrice : null
             const cpiSeries = array(cpi.series)
-            const selected = object(caseId.includes("-detail-") ?
-                catalog[index] || {definition: cpiSeries[index] || array(p.cards)[index], history: cpi.history} : p.selectedSeries)
+            const indexData = cpiSeries.length
+                ? cpiSeries.map(definition => ({
+                    definition,
+                    history: cpi.selectedSeriesId && definition.seriesId === cpi.selectedSeriesId ? cpi.history : [],
+                    cpi: true
+                }))
+                : legacyCpi ? [{definition: legacyCpi.definition, history: legacyCpi.history, cpi: true}] : []
+            const priceData = prices.map(definition => {
+                const current = selectedPrice.definition
+                const series = array(p.seriesCatalog).find(entry => definition.seriesId
+                    ? object(entry.definition).seriesId === definition.seriesId
+                    : object(entry.definition).itemLabel === definition.itemLabel
+                      && object(entry.definition).unit === definition.unit)
+                const matches = current && (definition.seriesId ? current.seriesId === definition.seriesId :
+                    current.itemLabel === definition.itemLabel && current.unit === definition.unit)
+                return {definition, history: matches ? selectedPrice.history : object(series).history}
+            })
+            const defaultPrice = hasAmount(selectedPrice.definition) && !legacyCpi ? selectedPrice : null
+            const defaultCpi = indexData.find(row => cpi.selectedSeriesId
+                && row.definition.seriesId === cpi.selectedSeriesId) || indexData.find(row => hasAmount(row.definition))
+            const retail = entry => /小売/.test(object(entry.definition).surveyMethod || "")
+                                     && !/卸売/.test(object(entry.definition).surveyMethod || "")
+            const priceList = caseId === "cost-of-living-detail-1"
+            const retailHistory = caseId === "cost-of-living-detail-2"
+            const cpiDetail = caseId === "cost-of-living-detail-3"
+            const choices = cpiDetail ? indexData : retailHistory ? priceData.filter(retail) :
+                priceList ? priceData : priceData.concat(indexData)
+            const selected = object(selection >= 0 && choices[selection] ? choices[selection] :
+                cpiDetail ? defaultCpi :
+                retailHistory ? (defaultPrice && retail(defaultPrice) ? defaultPrice : choices[0]) :
+                priceList ? defaultPrice || choices[0] : defaultPrice || defaultCpi || priceData[0])
             const definition = object(selected.definition)
-            model.label = definition.itemLabel || "調査品目"
+            const metadata = object(definition.meta)
+            const indexLabel = row => /CPI|消費者物価指数/i.test(row.itemLabel || "")
+                ? row.itemLabel : "CPI " + row.itemLabel
+            const geographyAndDate = row => [row.geographyLabel, row.periodEnd].filter(Boolean).join("  ·  ")
+            const amount = row => value(row.value, row.unit ? " " + row.unit : "")
+            model.label = definition.itemLabel ? (selected.cpi ? indexLabel(definition) : definition.itemLabel) :
+                cpiDetail ? "消費者物価指数" : retailHistory ? "小売価格履歴" : "調査品目"
             model.unit = definition.unit || ""
-            model.main = value(definition.value, " " + model.unit)
-            model.note = definition.periodEnd || ""
-            model.points = (!selected.definition || selected.history !== cpi.history || definition.seriesId === cpi.selectedSeriesId)
-                ? array(selected.history).map(row => point(row, "value", "periodEnd")) : []
-            model.title = "同一品目の価格推移"
-            model.rows = array(p.cards).map(row => line(row.itemLabel, value(row.value, " " + row.unit), row.periodEnd))
+            model.main = amount(definition)
+            model.note = definition.itemLabel ? geographyAndDate(definition) :
+                cpiDetail ? "CPI を取得できません" :
+                retailHistory ? "小売価格の系列を取得できません" : "品目価格を取得できません"
+            if (selected.cpi && number(definition.yearOverYearPct)) {
+                const percent = definition.yearOverYearPct
+                model.note += (model.note ? "  ·  " : "") + "前年同月比 " + (percent > 0 ? "+" : "") + percent + "%"
+            }
+            model.source = metadata.attribution || model.source
+            if (metadata.status === "stale" && model.status === "ok") model.status = "stale"
+            model.points = array(selected.history).map(row => point(row, "value", "periodEnd"))
+            model.title = model.points.length ? (selected.cpi ? "消費者物価指数の推移" : "同一品目の価格推移") : ""
+            model.rows = choices.map(entry => {
+                const row = entry.definition
+                return line(entry.cpi ? indexLabel(row) : row.itemLabel, amount(row), geographyAndDate(row))
+            })
         } else {
             model.label = "当日の推定費用"
             model.main = value(p.todayUsd, " USD")
@@ -335,12 +414,21 @@ function present(family, caseId, snapshot, selection) {
         const items = array(p.items)
         model.article = object(items[Math.min(index < 0 ? 0 : index, items.length - 1)])
         model.items = items
+        // The wire contract numbers article parts from zero.
+        const article = model.article
+        const part = article.part
+        const page = offset => article.id && article.revision && Number.isInteger(part) &&
+            part + offset >= 0 && part + offset < article.parts
+            ? "news-part:" + article.id + ":" + (part + offset) + ":" + article.revision : ""
+        model.previousPage = page(-1)
+        model.nextPage = page(1)
     } else if (family === "astronomy") {
         model.content = "astronomy"
         model.label = "月齢"
         model.main = value(p.moonAge)
         model.moonAge = p.moonAge
-        model.info = [metric("日の出", p.sunrise || "—"), metric("日の入り", p.sunset || "—")]
+        model.sunrise = p.sunrise
+        model.sunset = p.sunset
     } else {
         if (family === "traffic") {
             const reports = array(p.items || p.incidents)
@@ -410,7 +498,9 @@ function present(family, caseId, snapshot, selection) {
             model.rows = monitored.map(row => Object.assign(line(row.name || row.label || row.title,
                 infraState(row.severity || row.status || row.state), row.reason || dataState(row.reasonCode) || row.summary),
                 {tone: statusTone(row.severity || row.status || row.state)}))
-            if (family === "my-infra" && !caseId.includes("-detail") && (number(p.total) || monitored.length)) {
+            if (family === "my-infra" && p.total === 0 && !monitored.length) {
+                model.emptyTitle = "監視対象のサービスがありません"
+            } else if (family === "my-infra" && !caseId.includes("-detail") && (number(p.total) || monitored.length)) {
                 const impairments = monitored.filter(row => ["outage", "degraded"].includes(row.state)).length
                 const unknown = monitored.filter(row => row.state === "unknown").length
                 model.overview = overview(number(p.attention) ? "要確認と報告されたサービス" : "掲載サービスの障害・性能低下",

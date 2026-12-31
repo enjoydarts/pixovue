@@ -82,6 +82,18 @@ ApplicationWindow {
         return ""
     }
 
+    function weatherConditionText(conditionLabel, condition) {
+        const label = typeof conditionLabel === "string" ? conditionLabel.trim() : ""
+        if (label) return label
+        const raw = typeof condition === "string" ? condition.trim() : ""
+        if (!raw) return "—"
+        if (/[\u3040-\u30ff\u3400-\u9fff]/.test(raw)) return raw
+        // Legacy snapshots use a compact English icon category.
+        const labels = {clear: "晴れ", cloudy: "くもり", fog: "霧", rain: "雨", snow: "雪",
+                        thunderstorm: "雷雨"}
+        return labels[raw.toLowerCase()] || "天候不明"
+    }
+
     function valueText(value, unit) {
         return typeof value === "number" && Number.isFinite(value) ? String(value) + unit : "—"
     }
@@ -114,18 +126,28 @@ ApplicationWindow {
         openScene(index < 0 ? scenes[0] : scenes[(index + direction + scenes.length) % scenes.length])
     }
     function selectCoreScene() {
-        if (settingsScene) return
+        if (settingsScene) {
+            // Leave the previous private feed while the dashboard is hidden.
+            sceneState.select("clock")
+            return
+        }
         if (family === "forecast" || family === "night") sceneState.select(family === "forecast" ? "weather" : "clock")
-        else if (family === "gallery") sceneState.select(currentScene.startsWith("gallery-masterpieces")
-            ? "gallery-masterpieces" : "gallery")
-        else if (family === "disaster") sceneState.select(currentScene)
+        else if (family === "gallery") {
+            // GalleryPane can also queue a library lookup during this transition.
+            // Both paths must select the same artwork, regardless of callback order.
+            if (galleryPane && galleryPane.libraryView && galleryPane.selectedLibraryId && !freezeRotation)
+                sceneState.select("gallery-detail:" + galleryPane.selectedLibraryId)
+            else sceneState.select(currentScene.startsWith("gallery-masterpieces") ? "gallery-masterpieces" : "gallery")
+        } else if (family === "disaster") sceneState.select(currentScene)
         else if (currentScene === "journey-altitude-detail") sceneState.select("journey-elevation")
         else if (currentScene.startsWith("infra-aws-detail")) sceneState.select("infra-regions")
         else if (currentScene.startsWith("infra-event-detail") && appliancePane && appliancePane.infraEventId)
             sceneState.select("infra-event:" + appliancePane.infraEventId)
         else sceneState.select(currentScene.includes("space-weather-") ? currentScene : family)
     }
-    onCurrentSceneChanged: selectCoreScene()
+    // currentScene can change before the derived route and family bindings.
+    // Read them once Qt has applied every binding for the new scene.
+    onCurrentSceneChanged: Qt.callLater(window.selectCoreScene)
     onObservedNoticeChanged: {
         if (!freezeRotation && currentScene === "earthquake-cancel" && !observedNotice.cancelled)
             goBack()
@@ -135,7 +157,8 @@ ApplicationWindow {
     Shortcut { sequence: "Left"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.navigate(-1) }
     Shortcut { sequence: "Right"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.navigate(1) }
     Shortcut { sequence: "Space"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.paused = !window.paused }
-    Shortcut { sequence: "Escape"; enabled: !window.majorVisible; onActivated: window.goBack() }
+    Shortcut { sequence: "S"; enabled: !window.settingsScene && !window.majorVisible; autoRepeat: false; onActivated: window.showSettings() }
+    Shortcut { sequence: "Escape"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.goBack() }
     Timer {
         readonly property bool smart: (snapshot.settings || {}).smartRotation === true
         interval: 1000 * Math.max(smart ? 30 : 5, window.rotationEntry.seconds || 30)
@@ -234,14 +257,16 @@ ApplicationWindow {
                 width: parent.width
                 height: 76
                 visible: !window.quiet && !window.galleryScene
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 3
+                    spacing: 20
                     Reading {
                         text: window.family === "clock" ? sceneState.date : window.route.title
                         font.pixelSize: window.family === "clock" ? 29 : 42
                     }
                     Reading {
+                        Layout.maximumWidth: 540
+                        Layout.fillWidth: true
                         text: weather.location && window.weatherFamily && window.family !== "clock"
                               ? weather.location.label || "" : ""
                         visible: text.length > 0
@@ -260,7 +285,7 @@ ApplicationWindow {
                     visible: window.family !== "clock"
                 }
                 Action { Layout.fillWidth: false; Layout.preferredWidth: 90; Layout.maximumWidth: 90; text: "戻る"; visible: !!window.route.back && !window.settingsScene; onClicked: window.goBack() }
-                Action { Layout.fillWidth: false; Layout.preferredWidth: 90; Layout.maximumWidth: 90; text: "設定"; visible: !window.settingsScene; onClicked: window.showSettings() }
+                Action { Layout.fillWidth: false; Layout.preferredWidth: 112; Layout.maximumWidth: 112; text: "設定 (S)"; visible: !window.settingsScene; onClicked: window.showSettings() }
             }
             Rectangle {
                 anchors.top: header.bottom
@@ -391,7 +416,8 @@ ApplicationWindow {
                         Reading {
                             x: 24; y: 200
                             width: conditions.width - 48
-                            text: (freshWeather || staleWeather ? conditionsNow.condition || "天候不明" : "天候不明") +
+                            text: (freshWeather || staleWeather ?
+                                weatherConditionText(conditionsNow.conditionLabel, conditionsNow.condition) : "天候不明") +
                                 "  ·  体感 " + valueText(freshWeather || staleWeather ? conditionsNow.apparentTemperatureC : undefined, "°C")
                             font.pixelSize: 17
                         }
@@ -470,7 +496,17 @@ ApplicationWindow {
                                             condition: daily.modelData.condition || ""
                                             muted: paletteTokens.muted; accent: window.accent; sunshine: paletteTokens.gold
                                         }
-                                        Reading { Layout.alignment: Qt.AlignHCenter; text: daily.modelData.condition || "—" }
+                                        Reading {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            Layout.fillWidth: true
+                                            text: weatherConditionText(daily.modelData.conditionLabel, daily.modelData.condition)
+                                            horizontalAlignment: Text.AlignHCenter
+                                            fontSizeMode: Text.Fit
+                                            minimumPixelSize: 12
+                                            font.pixelSize: 18
+                                            maximumLineCount: 1
+                                            elide: Text.ElideRight
+                                        }
                                         Item {
                                             id: rangeTrack
                                             Layout.fillWidth: true
@@ -654,7 +690,7 @@ ApplicationWindow {
                 visible: window.quiet
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
-                text: "設定"
+                text: "設定 (S)"
                 onClicked: window.showSettings()
             }
         }

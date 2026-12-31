@@ -21,6 +21,25 @@ Keep that snapshot on the device. Doctor reports the service manager state
 and the Core view of UI and Alert connectivity. If the socket cannot be
 reached, use systemctl and the journal directly.
 
+## Display controls
+
+Press **S** on a scene to open Settings. Use the arrow keys to move
+between categories, rows, and controls. Press **Enter** to activate the
+focused control or start editing. Press **Esc** to cancel an edit or go
+back. Leaving Settings with unsaved changes opens a confirmation. Choose
+whether to keep editing or discard the changes. To apply edits, focus
+**変更を保存** (Save changes), press **Enter**, and wait for the saved
+message.
+
+Core fetches most scene feeds for the selected scene. A missing model for
+a scene that is off screen is expected. Leaving a private scene clears its
+model. An early revisit may show a waiting message while Core observes the
+60-second minimum for replacing an eligible model. Existing retry and
+rate-limit deadlines still apply. Traffic keeps its own scheduled fetch
+time.
+
+## Maintenance and recovery
+
 Run pixovuectl maintenance on to stop the desktop and audio together.
 Resume them with pixovuectl maintenance off in the authorized physical session.
 The user timer checks failed units every five minutes and the Core timer runs

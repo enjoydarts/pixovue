@@ -1,4 +1,5 @@
 #include "service.h"
+#include "WeatherVisual.hpp"
 #include "ledger.h"
 #include "settings.h"
 #include <QTimeZone>
@@ -33,17 +34,41 @@
 namespace pixovue::core {
 namespace {
 
-QString conditionForCode(const QJsonValue &value) {
-    if (value.isNull() || !value.isDouble())
-        return QString();
-    const int code = value.toInt(-1);
-    if (code == 0) return QStringLiteral("clear");
-    if (code >= 1 && code <= 3) return QStringLiteral("cloudy");
-    if (code == 45 || code == 48) return QStringLiteral("fog");
-    if (code >= 51 && code <= 67) return QStringLiteral("rain");
-    if (code >= 71 && code <= 86) return QStringLiteral("snow");
-    if (code >= 95) return QStringLiteral("thunderstorm");
+// Keep the compact icon category separate from the localized label. The WMO
+// code distinguishes conditions such as partly cloudy and overcast.
+QString iconCategory(WeatherKind kind) {
+    using K = WeatherKind;
+    switch (kind) {
+    case K::Clear:
+    case K::MostlyClear: return QStringLiteral("clear");
+    case K::PartlyCloudy:
+    case K::Overcast: return QStringLiteral("cloudy");
+    case K::Fog:
+    case K::IceFog: return QStringLiteral("fog");
+    case K::Drizzle:
+    case K::FreezingDrizzle:
+    case K::Rain:
+    case K::FreezingRain:
+    case K::RainShower: return QStringLiteral("rain");
+    case K::Snow:
+    case K::SnowGrains:
+    case K::SnowShower: return QStringLiteral("snow");
+    case K::Thunder:
+    case K::Hail: return QStringLiteral("thunderstorm");
+    case K::Unknown: return QStringLiteral("unknown");
+    }
     return QStringLiteral("unknown");
+}
+
+void setCondition(QJsonObject &item, const QJsonValue &code) {
+    if (!code.isDouble()) {
+        item["condition"] = QJsonValue::Null;
+        item["conditionLabel"] = QJsonValue::Null;
+        return;
+    }
+    const auto visual = weatherVisual(code.toInt(-1));
+    item["condition"] = iconCategory(visual.kind);
+    item["conditionLabel"] = QString::fromUtf8(visual.label);
 }
 
 QJsonValue numberOrNull(const QJsonObject &object, const QString &key) {
@@ -91,7 +116,8 @@ Service::Service(QString socketPath, QString databasePath, bool fixtureOnly,
                       {QStringLiteral("temperatureC"), QJsonValue(QJsonValue::Null)},
                       {QStringLiteral("humidityPercent"), QJsonValue(QJsonValue::Null)},
                       {QStringLiteral("weatherCode"), QJsonValue(QJsonValue::Null)},
-                      {QStringLiteral("condition"), QJsonValue(QJsonValue::Null)}}},
+                      {QStringLiteral("condition"), QJsonValue(QJsonValue::Null)},
+                      {QStringLiteral("conditionLabel"), QJsonValue(QJsonValue::Null)}}},
                   {QStringLiteral("forecast"), QJsonArray{}},
                   {QStringLiteral("daily"), QJsonArray{}}}}};
 
@@ -257,9 +283,7 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
     currentView["windMps"] = metrics["wind_mps_x10"].isDouble()
         && metrics["wind_mps_x10"].toDouble() >= 0 && metrics["wind_mps_x10"].toDouble() <= 1500
         ? QJsonValue(metrics["wind_mps_x10"].toDouble() / 10.0) : QJsonValue(QJsonValue::Null);
-    const QJsonValue currentCode = currentView.value(QStringLiteral("weatherCode"));
-    currentView.insert(QStringLiteral("condition"), currentCode.isNull()
-        ? QJsonValue(QJsonValue::Null) : QJsonValue(conditionForCode(currentCode)));
+    setCondition(currentView, currentView.value(QStringLiteral("weatherCode")));
 
     QJsonArray forecast;
     const QJsonArray hourly = payload.value(QStringLiteral("hourly")).toArray();
@@ -273,14 +297,14 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
         const QJsonValue code = numberOrNull(row, QStringLiteral("weather_code"));
         const QString timestamp = row.value(QStringLiteral("time")).toString();
         if (timestamp.isEmpty()) continue;
-        forecast.append(QJsonObject{
+        QJsonObject item{
             {QStringLiteral("date"), timestamp.left(10)},
             {QStringLiteral("time"), timestamp},
-            {QStringLiteral("condition"), code.isNull() ? QJsonValue(QJsonValue::Null)
-                                                        : QJsonValue(conditionForCode(code))},
             {QStringLiteral("conditionCode"), code},
             {QStringLiteral("temperatureC"), numberOrNull(row, QStringLiteral("temperature_c"))},
-            {QStringLiteral("rainChancePercent"), numberOrNull(row, QStringLiteral("precipitation_pct"))}});
+            {QStringLiteral("rainChancePercent"), numberOrNull(row, QStringLiteral("precipitation_pct"))}};
+        setCondition(item, code);
+        forecast.append(item);
     }
 
     QJsonArray daily;
@@ -295,14 +319,14 @@ QJsonObject Service::normalizedWeather(const QJsonObject &fixture, QString *erro
         const QString date = row.value(QStringLiteral("date")).toString();
         if (date.isEmpty()) continue;
         const QJsonValue code = numberOrNull(row, QStringLiteral("weather_code"));
-        daily.append(QJsonObject{
+        QJsonObject item{
             {QStringLiteral("date"), date},
-            {QStringLiteral("condition"), code.isNull() ? QJsonValue(QJsonValue::Null)
-                                                        : QJsonValue(conditionForCode(code))},
             {QStringLiteral("conditionCode"), code},
             {QStringLiteral("minTemperatureC"), numberOrNull(row, QStringLiteral("min_c"))},
             {QStringLiteral("maxTemperatureC"), numberOrNull(row, QStringLiteral("max_c"))},
-            {QStringLiteral("rainChancePercent"), numberOrNull(row, QStringLiteral("precipitation_pct"))}});
+            {QStringLiteral("rainChancePercent"), numberOrNull(row, QStringLiteral("precipitation_pct"))}};
+        setCondition(item, code);
+        daily.append(item);
     }
 
     return {{QStringLiteral("status"), status},

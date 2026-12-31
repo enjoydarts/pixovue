@@ -2,8 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Item {
+FocusScope {
     id: pane
+    objectName: "settingsPane"
     required property string caseId
     required property var paletteTokens
     required property var snapshot
@@ -13,8 +14,8 @@ Item {
     signal dismissed()
 
     property var edits: ({})
-    property bool saveRequested: false
-    property bool closeAfterDiscard: false
+    property bool awaitingSettingsSave: false
+    property string saveResult: ""
     readonly property var saved: snapshot.settings || ({})
     readonly property bool available: sceneState.connected && Object.keys(saved).length > 0
     readonly property bool pending: sceneState.settingsResult === "saving"
@@ -27,7 +28,8 @@ Item {
         ["settings-1", "画面と外観"], ["settings-0", "表示と巡回"], ["settings-8", "Smart Rotation"],
         ["settings-9", "優先判定ルール"], ["settings-10", "日常モニター"], ["settings-13", "Gallery"], ["settings-14", "宇宙天気速報"],
         ["settings-3", "毎時チャイム"], ["settings-4", "音と防災"], ["settings-15", "通信とデータ"], ["settings-16", "位置情報"],
-        ["linux-display", "ディスプレイ"], ["linux-release-channel", "アプリ更新"], ["linux-health", "稼働診断"]
+        ["linux-display", "ディスプレイ"], ["settings-7", "アプリ更新"], ["linux-health", "稼働診断"],
+        ["settings-2", "描画品質"], ["linux-maintenance", "メンテナンス"]
     ]
     readonly property var rotation: read("rotation") || []
     readonly property var controls: {
@@ -81,6 +83,252 @@ Item {
     readonly property var providers: ["Europeana", "Art Institute of Chicago", "The Met",
         "Cleveland Museum of Art", "Smithsonian", "Japan Search", "National Diet Library", "Rijksmuseum"]
 
+    readonly property bool hasChanges: dirty || themePanel.previewDirty
+    property var pageHistory: []
+    property var category: null
+    property var editingControl: null
+    property int numberDraft: 0
+    property int choiceDraft: 0
+    property string textBeforeEdit: ""
+    property var afterDiscard: null
+
+    function targets(root) {
+        if (!root || !root.enabled || !root.visible) return []
+        if (root.settingsKey !== undefined) return [root]
+        return root.children.reduce((items, child) => items.concat(targets(child)), [])
+    }
+    function contains(parent, item) {
+        for (let current = item; current; current = current.parent) {
+            if (current === parent) return true
+        }
+        return false
+    }
+    function reveal(view, item) {
+        if (!view || !contains(view.contentItem, item)) return
+        const y = item.mapToItem(view.contentItem, 0, 0).y
+        const margin = 4
+        if (y < view.contentY + margin)
+            view.contentY = Math.max(view.originY, y - margin)
+        else if (y + item.height > view.contentY + view.height - margin)
+            view.contentY = Math.min(view.originY + Math.max(0, view.contentHeight - view.height),
+                                     y + item.height - view.height + margin)
+    }
+    function focusItem(item) {
+        const target = item === rotationList ? rotationCursor : item
+        if (target) target.forceActiveFocus(Qt.OtherFocusReason)
+    }
+    Connections {
+        target: pane.Window.window
+        function onActiveFocusItemChanged() {
+            const item = pane.Window.window.activeFocusItem
+            if (!item || !pane.visible || !pane.enabled || !pane.contains(pane, item)) return
+            pane.reveal(categoryScroll, item)
+            pane.reveal(generalScroll, item)
+            if (!pane.contains(rotationList, item)) return
+            for (let ancestor = item; ancestor !== rotationList; ancestor = ancestor.parent) {
+                if (ancestor.rotationRowIndex !== undefined) {
+                    pane.selectRotation(ancestor.rotationRowIndex)
+                    break
+                }
+            }
+        }
+    }
+    function focusCategory() {
+        if (!visible || !enabled) return
+        const options = targets(navigation)
+        category = options.find(item => item.objectName === categoryName(caseId))
+            || (options.includes(category) ? category : options[0])
+        focusItem(category)
+    }
+    function categoryName(target) {
+        return "settingsNavigation." + (appearance ? "settings-1" : target)
+    }
+    function focusContent(objectName = "") {
+        if (!visible || !enabled) return
+        const options = targets(content)
+        focusItem(options.find(item => item.objectName === objectName) || options[0] || category)
+    }
+    function enterCategory(button, target) {
+        category = button
+        pageHistory = []
+        if (caseId !== target) opened(target)
+        Qt.callLater(focusContent)
+    }
+    function enterPage(target, origin) {
+        if (target === caseId || !routes[target]) return
+        if (!["settings", "theme", "linux", "startup", "diagnostic", "status"].includes(routes[target].family)
+                || target === "theme-night-override") {
+            exitWithConfirmation(() => opened(target), origin)
+            return
+        }
+        pageHistory = pageHistory.concat({page: caseId, control: origin.objectName})
+        opened(target)
+        Qt.callLater(focusContent)
+    }
+    function goUp(control) {
+        if (control && control.settingsKey === "category") {
+            leave(control)
+        } else if (control && contains(rotationList, control) && control !== rotationList) {
+            focusItem(rotationList)
+        } else if (pageHistory.length) {
+            const previous = pageHistory[pageHistory.length - 1]
+            pageHistory = pageHistory.slice(0, -1)
+            opened(previous.page)
+            Qt.callLater(focusContent, previous.control)
+        } else {
+            focusCategory()
+        }
+    }
+    function beginText(control, selectText) {
+        if (editingControl === control) return
+        editingControl = control
+        textBeforeEdit = control.text
+        if (selectText) control.selectAll()
+    }
+    function finishText(control) {
+        if (editingControl === control) editingControl = null
+        control.deselect()
+    }
+    function backFromEdit(control) {
+        editingControl = null
+        if (control.settingsKey === "text") {
+            control.text = textBeforeEdit
+            control.text = Qt.binding(() => control.settingsText)
+            control.deselect()
+        }
+    }
+    function handleKey(event, control) {
+        let key = event.key
+        const enter = key === Qt.Key_Return || key === Qt.Key_Enter
+        const up = key === Qt.Key_Up
+        const down = key === Qt.Key_Down
+        const left = key === Qt.Key_Left
+        const right = key === Qt.Key_Right
+        const direction = (up || left) ? -1 : (down || right) ? 1 : 0
+        const kind = control ? control.settingsKey : ""
+        if (kind === "choice" && control.popup.visible) {
+            if (key === Qt.Key_Escape) {
+                event.accepted = true
+                if (!event.isAutoRepeat) {
+                    control.popup.close()
+                    control.forceActiveFocus()
+                }
+            } else {
+                // The ComboBox handles highlighting and activation in its popup.
+                event.accepted = enter && event.isAutoRepeat
+            }
+            return
+        }
+        event.accepted = true
+        if (key === Qt.Key_Escape) {
+            if (event.isAutoRepeat) return
+            if (editingControl) backFromEdit(editingControl)
+            else goUp(control)
+            return
+        }
+        if (control && editingControl === control) {
+            if (enter) {
+                if (!event.isAutoRepeat) {
+                    if (kind === "number") {
+                        editingControl = null
+                        control.settingsSet(numberDraft)
+                    } else if (kind === "choice") {
+                        editingControl = null
+                        control.activated(choiceDraft)
+                    } else {
+                        control.editingFinished()
+                    }
+                }
+            } else if (kind === "number" && direction) {
+                const step = (up || right) ? control.stepSize : -control.stepSize
+                numberDraft = Math.max(control.from, Math.min(control.to, numberDraft + step))
+            } else if (kind === "choice" && direction) {
+                choiceDraft = Math.max(0, Math.min(control.count - 1, choiceDraft + direction))
+            } else {
+                event.accepted = false
+            }
+            return
+        }
+        if (enter) {
+            if (event.isAutoRepeat) return
+            if (!control) focusCategory()
+            else if (kind === "number") {
+                numberDraft = control.value
+                editingControl = control
+            } else if (kind === "choice" && control.count > 0) {
+                choiceDraft = Math.max(0, control.currentIndex)
+                editingControl = control
+            } else if (kind === "text") beginText(control, true)
+            else if (kind === "switch") control.settingsSet(!control.checked)
+            else if (kind === "rotation") focusItem(targets(rotationList.currentItem)[0])
+            else if (kind !== "choice" && kind !== "facts") control.clicked()
+            return
+        }
+        if (!direction) {
+            event.accepted = false
+            return
+        }
+        if (!control) {
+            focusCategory()
+            return
+        }
+        if (kind === "category") {
+            if (right) control.clicked()
+            else if (!left) moveFocus(targets(navigation), control, direction)
+        } else if (kind === "rotation") {
+            if (left) focusCategory()
+            else if (right || (down && control.currentIndex === control.count - 1))
+                moveFocus(targets(content), control, 1)
+            else if (control.count > 0)
+                selectRotation(Math.max(0, Math.min(control.count - 1, control.currentIndex + direction)))
+        } else if (contains(rotationList, control)) {
+            if (up || down) selectRotation(rotationList.currentIndex + direction, control.settingsKeyId)
+            else moveFocus(targets(rotationList.currentItem), control, direction)
+        } else if (kind !== "facts" || left || right || !control.scrollFacts(direction)) {
+            moveFocus(targets(content), control, direction)
+        }
+    }
+    function moveFocus(options, control, direction) {
+        focusItem(options[options.indexOf(control) + direction])
+    }
+    function selectRotation(index, settingsKeyId = "") {
+        if (index < 0 || index >= rotationList.count) return
+        rotationList.currentIndex = index
+        rotationList.positionViewAtIndex(index, ListView.Contain)
+        if (settingsKeyId) {
+            const row = targets(rotationList.currentItem)
+            focusItem(row.find(item => item.settingsKeyId === settingsKeyId) || row[0] || rotationList)
+        }
+    }
+    function restoreRotation(index, settingsKeyId) {
+        Qt.callLater(() => {
+            if (!rotationList.visible) return
+            rotationList.forceLayout()
+            selectRotation(index, settingsKeyId)
+        })
+    }
+
+    Keys.onPressed: event => handleKey(event, null)
+
+    function suspendKeyboard() {
+        if (editingControl) backFromEdit(editingControl)
+        if (resetPrompt && resetPrompt.visible) resetPrompt.reject()
+        if (discardPrompt && discardPrompt.visible) discardPrompt.reject()
+        if (operationPane) operationPane.closeConfirmation()
+    }
+
+    onVisibleChanged: {
+        if (visible) Qt.callLater(focusCategory)
+        else {
+            pageHistory = []
+            suspendKeyboard()
+        }
+    }
+    onEnabledChanged: {
+        if (enabled) Qt.callLater(focusCategory)
+        else suspendKeyboard()
+    }
+
     function read(key) {
         return Object.prototype.hasOwnProperty.call(edits, key) ? edits[key] : saved[key]
     }
@@ -89,36 +337,63 @@ Item {
         if (JSON.stringify(saved[key]) === JSON.stringify(value)) delete next[key]
         else next[key] = value
         edits = next
+        if (!awaitingSettingsSave) saveResult = ""
     }
-    function changeRotation(index, key, value) {
+    function changeRotation(index, key, value, control) {
         const next = rotation.map(row => Object.assign({}, row))
+        if (!next[index]) return
         next[index][key] = value
+        const focusedKey = control.activeFocus ? control.settingsKeyId : ""
         change("rotation", next)
+        if (focusedKey) restoreRotation(index, focusedKey)
     }
-    function moveRotation(index, shift) {
+    function moveRotation(index, shift, control) {
         const next = rotation.slice()
         const other = index + shift
         if (other < 0 || other >= next.length) return
         const row = next[index]
         next[index] = next[other]
         next[other] = row
+        const focusedKey = control.activeFocus ? control.settingsKeyId : ""
         change("rotation", next)
+        if (focusedKey) restoreRotation(other, focusedKey)
     }
     function persist() {
-        if (dirty && sceneState.updateSettings(edits)) saveRequested = true
+        if (dirty) requestSettingsSave(edits)
     }
-    function leave() {
-        if (dirty) {
-            closeAfterDiscard = true
-            discardPrompt.open()
-        } else {
-            dismissed()
+    function requestSettingsSave(patch) {
+        if (pending || !available) return false
+        awaitingSettingsSave = true
+        if (sceneState.updateSettings(patch)) return true
+        awaitingSettingsSave = false
+        return false
+    }
+    function leave(origin = null) {
+        exitWithConfirmation(() => dismissed(), origin)
+    }
+    function exitWithConfirmation(action, origin = null) {
+        if (pending) return
+        if (!hasChanges) {
+            action()
+            return
         }
+        afterDiscard = action
+        discardPrompt.ask(origin || pane.Window.window.activeFocusItem)
+    }
+    function discardChanges() {
+        pane.edits = ({})
+        pane.saveResult = ""
+        themePanel.discard()
     }
     Connections {
         target: sceneState
         function onSettingsResultChanged() {
-            if (pane.saveRequested && sceneState.settingsResult === "saved") pane.edits = ({})
+            if (!pane.awaitingSettingsSave) return
+            pane.saveResult = sceneState.settingsResult
+            if (pane.saveResult !== "saving") {
+                pane.awaitingSettingsSave = false
+                if (pane.saveResult === "saved") pane.edits = ({})
+            }
         }
     }
 
@@ -134,9 +409,65 @@ Item {
         height: 1
         color: pane.paletteTokens.rule
     }
+    component FocusOutline: Rectangle {
+        property bool editing: false
+        anchors.fill: parent
+        z: 1
+        color: "transparent"
+        radius: 4
+        border.color: editing ? pane.paletteTokens.accent : pane.paletteTokens.settings
+        border.width: editing ? 3 : 2
+        visible: parent.activeFocus
+    }
+    component SettingSwitch: Switch {
+        id: control
+        readonly property string settingsKey: "switch"
+        property string settingsKeyId: ""
+        signal settingsSet(bool value)
+        onToggled: settingsSet(checked)
+        activeFocusOnTab: true
+        Keys.onPressed: event => pane.handleKey(event, control)
+        FocusOutline {}
+    }
+    component SettingNumber: SpinBox {
+        id: control
+        readonly property string settingsKey: "number"
+        property string settingsKeyId: ""
+        required property int settingsValue
+        signal settingsSet(int value)
+        value: pane.editingControl === control ? pane.numberDraft : settingsValue
+        onValueModified: settingsSet(value)
+        onActiveFocusChanged: if (!activeFocus && pane.editingControl === control) pane.editingControl = null
+        activeFocusOnTab: true
+        Keys.onPressed: event => pane.handleKey(event, control)
+        FocusOutline { editing: pane.editingControl === control }
+    }
+    component SettingText: TextField {
+        id: control
+        readonly property string settingsKey: "text"
+        required property string settingsText
+        text: settingsText
+        readOnly: pane.editingControl !== control
+        Keys.onPressed: event => pane.handleKey(event, control)
+        onPressed: pane.beginText(control, false)
+        onEditingFinished: pane.finishText(control)
+        FocusOutline { editing: pane.editingControl === control }
+    }
+    component SettingChoice: ComboBox {
+        id: control
+        readonly property string settingsKey: "choice"
+        displayText: pane.editingControl === control ? textAt(pane.choiceDraft) : currentText
+        onActiveFocusChanged: if (!activeFocus && pane.editingControl === control) pane.editingControl = null
+        Keys.onPressed: event => pane.handleKey(event, control)
+        FocusOutline { editing: pane.editingControl === control }
+    }
+
     component Action: Button {
         id: button
         property bool selected: false
+        property string settingsKey: "button"
+        property string settingsKeyId: ""
+        Keys.onPressed: event => pane.handleKey(event, button)
         padding: 9
         activeFocusOnTab: true
         contentItem: Caption {
@@ -163,54 +494,92 @@ Item {
         spacing: 27
 
         ColumnLayout {
+            id: navigation
             Layout.fillHeight: true
             Layout.preferredWidth: 295
             Layout.maximumWidth: 310
-            spacing: 4
-            Caption { text: "設定"; font.pixelSize: 30; font.bold: true; bottomPadding: 11 }
-            Repeater {
-                model: pane.categories
-                Action {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    text: modelData[1]
-                    selected: pane.caseId === modelData[0] || (pane.appearance && modelData[0] === "settings-1")
-                    onClicked: pane.opened(modelData[0])
+            spacing: 6
+            Caption { text: "設定"; font.pixelSize: 30; font.bold: true; bottomPadding: 8 }
+            Caption {
+                Layout.fillWidth: true
+                text: pane.editingControl ? (pane.editingControl.settingsKey === "text" ? "Enter で確定 · Esc で取り消す" :
+                    "矢印で変更 · Enter で確定\nEsc で取り消す") :
+                    rotationList.activeFocus ? "↑↓ で行を選択 · Enter で編集\n→ で保存・破棄へ" :
+                    "矢印で移動 · Enter で決定\nEsc で一段戻る"
+                color: pane.paletteTokens.muted
+                font.pixelSize: 16
+            }
+            Flickable {
+                id: categoryScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: categoryRows.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: categoryRows
+                    width: categoryScroll.width - 10
+                    spacing: 4
+                    Repeater {
+                        model: pane.categories
+                        Action {
+                            id: categoryButton
+                            required property var modelData
+                            objectName: "settingsNavigation." + modelData[0]
+                            settingsKey: "category"
+                            Layout.fillWidth: true
+                            text: modelData[1]
+                            selected: objectName === pane.categoryName(pane.caseId)
+                            onClicked: pane.enterCategory(categoryButton, modelData[0])
+                        }
+                    }
                 }
             }
-            Item { Layout.fillHeight: true }
-            Action { text: "ダッシュボードに戻る"; onClicked: pane.leave() }
+            Action {
+                id: returnButton
+                objectName: "settingsNavigation.return"
+                settingsKey: "category"
+                text: "ダッシュボードに戻る"
+                onClicked: pane.leave(returnButton)
+            }
         }
         Rectangle { Layout.fillHeight: true; width: 1; color: pane.paletteTokens.rule }
         ColumnLayout {
+            id: content
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumWidth: 820
             spacing: 10
 
             ThemePanel {
+                id: themePanel
+                keyboard: pane
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: pane.appearance
                 paletteTokens: pane.paletteTokens
-                onDismissed: pane.leave()
+                onDismissed: origin => pane.leave(origin)
             }
             RowLayout {
                 Layout.fillWidth: true
                 visible: pane.appearance
                 Caption { text: "夜間時計" }
-                Switch {
+                SettingSwitch {
+                    objectName: "setting.nightEnabled"
                     checked: pane.read("nightEnabled") === true
                     enabled: pane.available && !pane.pending
                     Accessible.name: "夜間時計"
-                    onToggled: pane.change("nightEnabled", checked)
+                    onSettingsSet: value => pane.change("nightEnabled", value)
                 }
                 Repeater {
                     model: [["nightStart", "夜間開始"], ["nightEnd", "夜間終了"]]
-                    TextField {
+                    SettingText {
                         required property var modelData
+                        objectName: "setting." + modelData[0]
                         Layout.preferredWidth: 100
-                        text: pane.read(modelData[0]) || ""
+                        settingsText: pane.read(modelData[0]) || ""
                         enabled: pane.available && !pane.pending && pane.read("nightEnabled") === true
                         maximumLength: 5
                         placeholderText: modelData[1]
@@ -218,13 +587,37 @@ Item {
                         onEditingFinished: pane.change(modelData[0], text)
                     }
                 }
-                Action { text: "夜間設定を保存"; enabled: pane.dirty && !pane.pending; onClicked: pane.persist() }
-                Action { text: "初期設定に戻す"; enabled: pane.available && !pane.pending; onClicked: resetPrompt.open() }
-                Action { text: "ディスプレイ"; onClicked: pane.opened("linux-display") }
+                Action {
+                    objectName: "settings.night.save"
+                    text: "夜間設定を保存"
+                    enabled: pane.dirty && pane.available && !pane.pending
+                    onClicked: pane.persist()
+                }
+                Action {
+                    id: resetButton
+                    objectName: "settings.reset"
+                    text: "初期設定に戻す"
+                    enabled: pane.available && !pane.pending
+                    onClicked: resetPrompt.ask(resetButton)
+                }
+                Action {
+                    id: displayButton
+                    objectName: "settings.display"
+                    text: "ディスプレイ"
+                    onClicked: pane.enterPage("linux-display", displayButton)
+                }
             }
 
             ListView {
                 id: rotationList
+                objectName: "rotationList"
+                readonly property string settingsKey: "rotation"
+                Accessible.name: "巡回シーン"
+                activeFocusOnTab: true
+                keyNavigationEnabled: false
+                Keys.onPressed: event => pane.handleKey(event, rotationList)
+                Item { id: rotationCursor; parent: rotationList }
+                ScrollBar.vertical: ScrollBar {}
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: pane.rotationPage
@@ -234,37 +627,58 @@ Item {
                     id: entry
                     required property var modelData
                     required property int index
+                    readonly property int rotationRowIndex: index
                     width: rotationList.width
                     height: 59
+                    Rectangle {
+                        anchors.fill: parent
+                        color: "transparent"
+                        border.color: pane.paletteTokens.settings
+                        border.width: 2
+                        visible: entry.ListView.isCurrentItem && rotationList.activeFocus
+                    }
                     RowLayout {
                         anchors.fill: parent
                         Caption {
                             Layout.fillWidth: true
-                            text: pane.routes[entry.modelData.sceneId].title
+                            text: pane.routes[entry.modelData.sceneId]?.title || entry.modelData.sceneId
                         }
-                        Switch {
-                            Accessible.name: pane.routes[entry.modelData.sceneId].title
+                        SettingSwitch {
+                            id: rotationEnabled
+                            settingsKeyId: "enabled"
+                            objectName: "rotation.enabled." + entry.modelData.sceneId
+                            Accessible.name: pane.routes[entry.modelData.sceneId]?.title || entry.modelData.sceneId
                             enabled: pane.available && !pane.pending
                             checked: entry.modelData.enabled === true
-                            onToggled: pane.changeRotation(entry.index, "enabled", checked)
+                            onSettingsSet: value => pane.changeRotation(entry.index, "enabled", value, rotationEnabled)
                         }
-                        SpinBox {
+                        SettingNumber {
+                            id: rotationSeconds
+                            settingsKeyId: "seconds"
+                            objectName: "rotation.seconds." + entry.modelData.sceneId
+                            Accessible.name: "表示秒数"
                             from: 5; to: 86400; stepSize: 5
-                            value: entry.modelData.seconds || 30
+                            settingsValue: entry.modelData.seconds || 30
                             enabled: pane.available && !pane.pending
-                            onValueModified: pane.changeRotation(entry.index, "seconds", value)
+                            onSettingsSet: value => pane.changeRotation(entry.index, "seconds", value, rotationSeconds)
                         }
                         Caption { text: "秒"; color: pane.paletteTokens.muted }
                         Action {
+                            id: rotationUp
+                            settingsKeyId: "up"
+                            objectName: "rotation.up." + entry.modelData.sceneId
                             text: "↑"
                             enabled: pane.available && !pane.pending && entry.index > 0
-                            onClicked: pane.moveRotation(entry.index, -1)
+                            onClicked: pane.moveRotation(entry.index, -1, rotationUp)
                             Accessible.name: "上へ移動"
                         }
                         Action {
+                            id: rotationDown
+                            settingsKeyId: "down"
+                            objectName: "rotation.down." + entry.modelData.sceneId
                             text: "↓"
                             enabled: pane.available && !pane.pending && entry.index + 1 < pane.rotation.length
-                            onClicked: pane.moveRotation(entry.index, 1)
+                            onClicked: pane.moveRotation(entry.index, 1, rotationDown)
                             Accessible.name: "下へ移動"
                         }
                     }
@@ -273,22 +687,30 @@ Item {
             }
 
             OperationPane {
+                id: operationPane
+                keyboard: pane
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: pane.operation
                 caseId: pane.caseId
                 snapshot: pane.snapshot
                 paletteTokens: pane.paletteTokens
-                onOpened: target => pane.opened(target)
+                onOpened: (target, origin) => pane.enterPage(target, origin)
             }
-            ScrollView {
+            Flickable {
+                id: generalScroll
+                objectName: "settings.general.scroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: !pane.appearance && !pane.rotationPage && !pane.operation
-                contentWidth: availableWidth
+                contentWidth: width
+                contentHeight: generalRows.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
                 clip: true
+                ScrollBar.vertical: ScrollBar {}
                 ColumnLayout {
-                    width: parent.width
+                    id: generalRows
+                    width: generalScroll.width - 10
                     spacing: 9
                     Repeater {
                         model: pane.controls
@@ -305,39 +727,43 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.minimumHeight: 48
                                 Caption { Layout.fillWidth: true; text: field.modelData[1] }
-                                Switch {
+                                SettingSwitch {
+                                    objectName: "setting." + field.key
                                     visible: field.type === "bool"
                                     enabled: field.canEdit
                                     checked: field.value === true
-                                    onToggled: pane.change(field.key, checked)
+                                    onSettingsSet: value => pane.change(field.key, value)
                                     Accessible.name: field.modelData[1]
                                 }
-                                SpinBox {
+                                SettingNumber {
+                                    objectName: "setting." + field.key
                                     visible: field.type === "volume" || field.type === "threshold" || field.type === "range"
                                     enabled: field.canEdit
                                     from: field.type === "range" ? field.modelData[3][0] : 0
                                     to: field.type === "threshold" ? 9 : field.type === "range" ? field.modelData[3][1] : 100
                                     textFromValue: function(value) { return field.type === "threshold" ? ["使用しない", "1", "2", "3", "4", "5弱", "5強", "6弱", "6強", "7"][value] : String(value) }
-                                    value: typeof field.value === "number" ? field.value : 0
-                                    onValueModified: pane.change(field.key, value)
+                                    settingsValue: typeof field.value === "number" ? field.value : 0
+                                    onSettingsSet: value => pane.change(field.key, value)
                                     Accessible.name: field.modelData[1]
                                 }
-                                TextField {
+                                SettingText {
+                                    objectName: "setting." + field.key
                                     Layout.preferredWidth: 260
                                     visible: field.type === "text"
                                     enabled: field.canEdit
-                                    text: typeof field.value === "string" ? field.value : ""
+                                    settingsText: typeof field.value === "string" ? field.value : ""
                                     onEditingFinished: pane.change(field.key, text)
                                     Accessible.name: field.modelData[1]
                                 }
-                                ComboBox {
+                                SettingChoice {
                                     id: choices
+                                    objectName: "setting." + field.key
                                     Layout.preferredWidth: 270
                                     visible: field.type === "choice"
                                     enabled: field.canEdit
                                     model: (field.modelData[3] || []).map(option => option[1])
                                     currentIndex: (field.modelData[3] || []).findIndex(option => option[0] === field.value)
-                                    onActivated: pane.change(field.key, field.modelData[3][currentIndex][0])
+                                    onActivated: index => pane.change(field.key, field.modelData[3][index][0])
                                     Accessible.name: field.modelData[1]
                                 }
                             }
@@ -346,17 +772,18 @@ Item {
                     }
                     Repeater {
                         model: pane.caseId === "settings-13" ? pane.providers : []
-                        Switch {
+                        SettingSwitch {
                             required property int index
                             required property string modelData
+                            objectName: "setting.galleryProviders." + index
                             text: modelData
                             enabled: pane.available && !pane.pending && typeof pane.read("galleryProviders") === "number"
                             checked: typeof pane.read("galleryProviders") === "number" &&
                                 (pane.read("galleryProviders") & (1 << index)) !== 0
-                            onToggled: {
+                            onSettingsSet: value => {
                                 const mask = pane.read("galleryProviders")
                                 const flag = 1 << index
-                                pane.change("galleryProviders", checked ? mask | flag : mask & ~flag)
+                                pane.change("galleryProviders", value ? mask | flag : mask & ~flag)
                             }
                         }
                     }
@@ -399,12 +826,14 @@ Item {
                     }
                     Repeater {
                         model: ((pane.routes[pane.caseId] || {}).targets || []).filter(target =>
-                            !["settings-saved", "settings-discard"].includes(target))
+                            !["settings-saved", "settings-discard", pane.caseId].includes(target))
                         Action {
+                            id: linkedAction
                             required property string modelData
+                            objectName: "settings.link." + modelData
                             visible: !!pane.routes[modelData]
                             text: pane.routes[modelData] ? pane.routes[modelData].title : ""
-                            onClicked: pane.opened(modelData)
+                            onClicked: pane.enterPage(modelData, linkedAction)
                         }
                     }
                 }
@@ -417,10 +846,10 @@ Item {
                 color: pane.paletteTokens.gold
             }
             Caption {
-                readonly property string result: pane.saveRequested ? sceneState.settingsResult :
-                    freezeRotation && pane.caseId === "settings-saved" ? (pane.snapshot.fixtureSettingsResult || "") : ""
+                readonly property string result: pane.saveResult ||
+                    (freezeRotation && pane.caseId === "settings-saved" ? (pane.snapshot.fixtureSettingsResult || "") : "")
                 Layout.fillWidth: true
-                visible: !pane.operation && text.length > 0
+                visible: text.length > 0
                 text: ({
                     saving:"保存中", saved:"変更を保存しました", storage_failed:"設定を保存できませんでした",
                     invalid_settings:"設定値を確認してください", disconnected:"Core との接続が切断されました"
@@ -430,8 +859,22 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 visible: !pane.appearance && !pane.operation
-                Action { text: "変更を破棄"; enabled: pane.dirty && !pane.pending; onClicked: { pane.closeAfterDiscard = false; discardPrompt.open() } }
-                Action { text: "変更を保存"; enabled: pane.dirty && pane.available && !pane.pending; onClicked: pane.persist() }
+                Action {
+                    id: discardButton
+                    objectName: "settings.discard"
+                    text: "変更を破棄"
+                    enabled: pane.dirty && !pane.pending
+                    onClicked: {
+                        pane.afterDiscard = () => pane.focusContent()
+                        discardPrompt.ask(discardButton)
+                    }
+                }
+                Action {
+                    objectName: "settings.save"
+                    text: "変更を保存"
+                    enabled: pane.dirty && pane.available && !pane.pending
+                    onClicked: pane.persist()
+                }
             }
         }
     }
@@ -481,39 +924,44 @@ Item {
         }
     }
 
-    onCaseIdChanged: {
-        if (caseId === "settings-reset") resetPrompt.open()
-        if (caseId === "settings-discard") discardPrompt.open()
+    function showCasePrompt() {
+        if (!visible || !enabled) return
+        if (caseId === "settings-reset") resetPrompt.ask(pane.Window.window.activeFocusItem)
+        if (caseId === "settings-discard") discardPrompt.ask(pane.Window.window.activeFocusItem)
     }
+
+    onCaseIdChanged: Qt.callLater(showCasePrompt)
     Component.onCompleted: {
-        if (caseId === "settings-reset") resetPrompt.open()
-        if (caseId === "settings-discard") discardPrompt.open()
+        if (visible) {
+            Qt.callLater(focusCategory)
+            Qt.callLater(showCasePrompt)
+        }
     }
-    Dialog {
+    SettingsConfirmation {
         id: resetPrompt
+        objectName: "settings.resetPrompt"
         title: "初期設定に戻しますか"
-        modal: true
-        width: 520
-        implicitWidth: 520
-        anchors.centerIn: parent
-        standardButtons: Dialog.Yes | Dialog.No
-        contentItem: Caption { text: "表示・巡回・通知の設定を初期値に戻します。"; color: pane.paletteTokens.ink }
+        detail: "表示・巡回・通知の設定を初期値に戻します。"
+        confirmText: "初期設定に戻す"
+        paletteTokens: pane.paletteTokens
         onAccepted: {
-            if (sceneState.updateSettings({reset: true})) pane.saveRequested = true
+            if (pane.requestSettingsSave({reset: true})) {
+                themePanel.discard()
+                pane.focusContent()
+            }
         }
     }
-    Dialog {
+    SettingsConfirmation {
         id: discardPrompt
+        objectName: "settings.discardPrompt"
         title: "変更を破棄しますか"
-        modal: true
-        width: 520
-        implicitWidth: 520
-        anchors.centerIn: parent
-        standardButtons: Dialog.Yes | Dialog.No
+        confirmText: "変更を破棄"
+        paletteTokens: pane.paletteTokens
         onAccepted: {
-            pane.edits = ({})
-            pane.saveRequested = false
-            if (pane.closeAfterDiscard) pane.dismissed()
+            pane.discardChanges()
+            if (pane.afterDiscard) pane.afterDiscard()
+            pane.afterDiscard = null
         }
+        onRejected: pane.afterDiscard = null
     }
 }

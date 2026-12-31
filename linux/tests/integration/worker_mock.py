@@ -96,6 +96,26 @@ def main():
     allow_second_page = threading.Event()
     history_as_of = wire(now)
     device = "a" * 43
+    journey_path = "/v2/pixovue/scenes/journey"
+    elevation_path = "/v2/pixovue/scenes/journey_elevation"
+    japan_time = timezone(timedelta(hours=9))
+    elevation_sample = (now.astimezone(japan_time) - timedelta(days=1)).replace(
+        hour=12, minute=0, second=0, microsecond=0)
+    elevation_date = elevation_sample.date().isoformat()
+    cost_path = "/v2/pixovue/scenes/cost"
+    infra_path = "/v2/pixovue/scenes/my_infra"
+    traffic_paths = ("/v2/pixovue/traffic/nearby", "/v1/pixovue/traffic/nearby")
+    response_gates = {}
+
+    @contextmanager
+    def hold_response(path):
+        release, finished = threading.Event(), threading.Event()
+        response_gates[path] = release, finished
+        try:
+            yield release, finished
+        finally:
+            release.set()
+            del response_gates[path]
 
     def history_cursor(kind, key, seconds):
         fields = {"v": 1, "kind": kind, "days": 1, "local": False, "minimum": 1, "id": key,
@@ -134,11 +154,29 @@ def main():
 
         def do_GET(self):
             path = urlsplit(self.path)
+            gate = response_gates.get(path.path)
             requests.append(path.path)
             request_etags.append((path.path, self.headers.get("If-None-Match")))
             if self.headers.get("Authorization") != "Bearer " + device:
                 self.respond(403, {"error": "unauthorized"})
-            elif path.path == "/v2/pixovue/scenes/weather":
+                return
+            if gate is None:
+                self.serve_route(path)
+                return
+            release, finished = gate
+            try:
+                if release.wait(timeout=12):
+                    self.serve_route(path)
+                else:
+                    self.respond(503, {"error": "test_response_wait_timed_out"})
+            except OSError:
+                # A client which has left the scene can close the pending TLS request.
+                pass
+            finally:
+                finished.set()
+
+        def serve_route(self, path):
+            if path.path == "/v2/pixovue/scenes/weather":
                 if initial_code == 200:
                     self.respond(200, weather_v2, headers={"Cache-Control": "private, no-store, no-transform"})
                 else:
@@ -186,6 +224,23 @@ def main():
                     "temperatureC": 0, "humidityPct": None,
                     "history": [{"at": wire(now - timedelta(hours=2)), "temperatureC": None}],
                 }})
+            elif path.path == journey_path:
+                local_date = datetime.now(japan_time).date().isoformat()
+                self.respond(200, {"status": "ok", "source": "geologkit", **new_times, "payload": {
+                    "version": 2, "date": local_date, "distanceKm": 1.25, "locationConsent": "granted",
+                    "routeStatus": "available", "points": [{"x": 100, "y": 50}, {"x": 200, "y": 60}],
+                    "locality": "合成ルート",
+                }}, headers={"Cache-Control": "private, no-store, no-transform"})
+            elif path.path == elevation_path:
+                if parse_qs(path.query) != {"date": [elevation_date]}:
+                    self.respond(400, {"error": "bad_query"})
+                    return
+                self.respond(200, {"status": "ok", "source": "geologkit", **new_times, "payload": {
+                    "version": 2, "date": elevation_date, "consent": "granted", "points": [{
+                        "observedAt": wire(elevation_sample.astimezone(timezone.utc)), "altitudeM": 36,
+                        "altitudeReference": "orthometric",
+                    }],
+                }}, headers={"Cache-Control": "private, no-store, no-transform"})
             elif path.path == "/v1/pixovue/scenes/news":
                 query = parse_qs(path.query)
                 part = query.get("part", ["0"])[0]
@@ -272,10 +327,12 @@ def main():
                 self.respond(200, {"schemaVersion": 2, "synthetic": True, "sourceLabel": "Internet Health",
                                    "sourceUrl": "https://example.test", "fetchedAt": int(now.timestamp()),
                                    "countries": [["JP", [1, 2, 0, True, int(now.timestamp()), 1], None]]})
-            elif path.path == "/v2/pixovue/scenes/cost":
+            elif path.path == cost_path:
                 self.respond(200, {"status": "partial", "source": "sifto", **new_times,
                                    "payload": {"version": 2, "estimatedUsd": 0, "coverage": "partial"}},
                              headers={"Cache-Control": "private, no-store, no-transform"})
+            elif path.path == infra_path:
+                self.respond(429, {"error": "rate_limited"}, headers={"Retry-After": "120"})
             else:
                 self.respond(404, {"error": "unexpected_route"})
 
@@ -315,6 +372,31 @@ def main():
             body = json.dumps(data).encode()
             sock.sendall(struct.pack(">I", len(body)) + body)
 
+        def choose(ui, scene):
+            selected(ui, {"v": 1, "type": "scene.select", "sceneId": scene})
+
+        def change_settings(ui, **patch):
+            selected(ui, {"v": 1, "type": "settings.update", "data": {"patch": patch}})
+
+        def scene_model(current, scene, key):
+            value = status(ctl, current)
+            state = value["state"] if value else {}
+            return state.get(key, {}) if state.get("selectedScene") == scene else None
+
+        def assert_revisit(ui, current, scene, key, paths, reasons=("refresh_pending",)):
+            expected_counts = [requests.count(path) for path in paths]
+            assert expected_counts == [1] * len(paths), (scene, expected_counts)
+            expected_models = [{"status": "unavailable", "reasonCode": reason} for reason in reasons]
+            for _ in range(3):
+                choose(ui, "clock")
+                wait_for(lambda: scene_model(current, "clock", key) == {},
+                         f"Leaving {scene} retained its model", 5)
+                choose(ui, scene)
+                wait_for(lambda: scene_model(current, scene, key) in expected_models,
+                         f"Revisiting {scene} did not publish a payload-free waiting state", 5)
+            actual_counts = [requests.count(path) for path in paths]
+            assert actual_counts == expected_counts, (scene, expected_counts, actual_counts)
+
         process, live = launch("v1-fallback")
         def has_weather():
             value = status(ctl, live)
@@ -330,6 +412,7 @@ def main():
         assert requests[:2] == ["/v2/pixovue/scenes/weather", "/v1/pixovue/scenes/weather"]
         with ui_connection(live["PIXOVUE_SOCKET"]) as ui:
             selected(ui, {"v": 1, "type": "hello", "role": "ui", "clientId": "worker-mock"})
+
             selected(ui, {"v": 1, "type": "scene.select", "sceneId": "gallery-masterpieces"})
             def has_image():
                 value = status(ctl, live)
@@ -379,6 +462,9 @@ def main():
                     wait_for(chart, "Market favorite did not load the authorized chart", 8)
                 if scene == "traffic":
                     assert value["state"]["traffic"]["payload"]["roads"][0]["itemIds"] == ["second"]
+                    assert_revisit(ui, live, scene, scene, traffic_paths)
+                if scene == "cost":
+                    assert_revisit(ui, live, scene, scene, (cost_path,))
                 if scene == "indoor":
                     points = value["state"]["indoor"]["payload"]["history"]
                     assert [row["temperatureC"] for row in points] == [None, 0] and points[-1]["breakBefore"]
@@ -411,6 +497,31 @@ def main():
                 return value and not value["state"].get("space-weather-alert")
             wait_for(stopped_alerts, "disabling background space weather did not invalidate its model", 8)
 
+            choose(ui, "journey")
+            def journey_refused():
+                return scene_model(live, "journey", "journey") == {"status": "unavailable", "reasonCode": "not_enabled"}
+            wait_for(journey_refused, "Journey ignored the missing consent", 5)
+            assert journey_path not in requests
+            selected(ui, {"v": 1, "type": "settings.update", "data": {"patch": {"journeyConsent": True}}})
+
+            def journey_loaded():
+                model = scene_model(live, "journey", "journey") or {}
+                return (model.get("status") == "ok" and model.get("distanceKm") == 1.25 and
+                        model.get("locality") == "合成ルート" and model.get("segments"))
+            wait_for(journey_loaded, "Consenting to Journey did not load the private route", 8)
+            assert_revisit(ui, live, "journey-map-detail", "journey", (journey_path,))
+            change_settings(ui, journeyConsent=False)
+            choose(ui, "clock")
+            choose(ui, "journey")
+            wait_for(journey_refused, "Revisiting Journey after revocation was allowed", 5)
+            assert requests.count(journey_path) == 1
+
+            choose(ui, "my-infra")
+            wait_for(lambda: scene_model(live, "my-infra", "my-infra") == {
+                "status": "unavailable", "reasonCode": "rate_limited"},
+                     "Private Worker 429 did not report rate limiting", 5)
+            assert_revisit(ui, live, "my-infra", "my-infra", (infra_path,), ("rate_limited", "refresh_pending"))
+
         assert "/v1/pixovue/scenes/outdoor_conditions" in requests
         assert "/v1/pixovue/traffic/nearby" in requests
         process.terminate()
@@ -429,6 +540,46 @@ def main():
                 return earth and earth["status"] == "ok" and earth["observedAt"] == new_times["observedAt"]
             wait_for(revalidated, "SQLite cache was not restored through authenticated conditional GET", 12)
         assert ("/v1/pixovue/scenes/earth", etag) in request_etags
+        with ui_connection(reused["PIXOVUE_SOCKET"]) as ui:
+            selected(ui, {"v": 1, "type": "hello", "role": "ui", "clientId": "journey-revocation"})
+            journey_count = requests.count(journey_path)
+            location_disabled = {"status": "unavailable", "reasonCode": "not_enabled"}
+            with hold_response(journey_path) as (release, finished):
+                choose(ui, "journey")
+                change_settings(ui, journeyConsent=True)
+                wait_for(lambda: requests.count(journey_path) > journey_count,
+                         "Journey did not request the held private route", 5)
+                change_settings(ui, journeyConsent=False)
+                wait_for(lambda: scene_model(reused, "journey", "journey") == location_disabled,
+                         "Withdrawing consent did not disable the selected Journey scene", 5)
+                release.set()
+                assert finished.wait(timeout=3), "The held Journey response did not finish"
+                assert scene_model(reused, "journey", "journey") == location_disabled
+
+            elevation_scene = "journey-elevation:" + elevation_date
+            choose(ui, elevation_scene)
+
+            def elevation_disabled(consent):
+                value = status(ctl, reused)
+                state = value["state"] if value else {}
+                return (state.get("selectedScene") == elevation_scene and
+                        state.get("settings", {}).get("journeyConsent") is consent and
+                        state.get("journey-elevation") == location_disabled)
+
+            wait_for(lambda: elevation_disabled(False), "Elevation ignored missing Journey consent", 5)
+            change_settings(ui, journeyConsent=True)
+            wait_for(lambda: elevation_disabled(True), "Elevation ignored its disabled opt-in", 5)
+            assert elevation_path not in requests
+            change_settings(ui, journeyElevation=True)
+
+            def elevation_loaded():
+                model = scene_model(reused, elevation_scene, "journey-elevation") or {}
+                points = model.get("points", [])
+                return model.get("status") == "ok" and len(points) == 1 and points[0].get("altitudeM") == 36
+
+            wait_for(elevation_loaded, "Enabling elevation did not refresh the currently selected scene", 5)
+            assert requests.count(elevation_path) == 1
+            assert requests.count(journey_path) == journey_count + 1
         restarted.terminate()
         restarted.communicate(timeout=5)
 
@@ -447,6 +598,19 @@ def main():
         assert direct_model["forecast"][0]["rainChancePercent"] == 0
         assert direct_model["location"]["siteId"] == "0123456789abcdef"
         assert requests == ["/v2/pixovue/scenes/weather"], requests
+        with ui_connection(direct["PIXOVUE_SOCKET"]) as ui:
+            selected(ui, {"v": 1, "type": "hello", "role": "ui", "clientId": "pending-revisit"})
+            refresh_pending = {"status": "unavailable", "reasonCode": "refresh_pending"}
+            change_settings(ui, journeyConsent=True)
+            for scene, path in [("cost", cost_path), ("journey", journey_path)]:
+                with hold_response(path) as (release, finished):
+                    choose(ui, scene)
+                    wait_for(lambda: path in requests, f"{scene} did not start its held request", 5)
+                    assert_revisit(ui, direct, scene, scene, (path,))
+                    release.set()
+                    assert finished.wait(timeout=3), f"The held {scene} response did not finish"
+                    assert scene_model(direct, scene, scene) == refresh_pending
+                    assert requests.count(path) == 1, (scene, requests.count(path))
         weather_core.terminate()
         weather_core.communicate(timeout=5)
 
@@ -570,7 +734,8 @@ def main():
             return value and value["state"]["core"]["networkState"] == "authentication"
         wait_for(auth_failed, "authorization failure was not surfaced", 12)
         assert requests == ["/v2/pixovue/scenes/weather"], requests
-        print("Authenticated TLS, scene contracts, SQLite revalidation, history pagination and consent verified")
+        print("Authenticated TLS, scene contracts, private scene revisits, SQLite revalidation, "
+              "history pagination and consent verified")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 #include "ThemeController.hpp"
+#include "LunarImageProvider.hpp"
 #include "SmartRotation.hpp"
 #include "Operations.hpp"
 #include "../ipc/protocol.h"
@@ -428,6 +429,7 @@ int main(int argc, char **argv) {
     SmartRotation smartRotation;
     Operations operations(fixtureFile.isEmpty());
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("lunar"), new LunarImageProvider);
     QQmlContext *context = engine.rootContext();
     context->setContextProperty(QStringLiteral("sceneState"), &state);
     context->setContextProperty(QStringLiteral("smartRotation"), &smartRotation);

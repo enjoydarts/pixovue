@@ -27,6 +27,7 @@ add_subdirectory(src/runtime)
 add_subdirectory(src/scenes)
 add_subdirectory(src/disaster)
 add_subdirectory(src/core)
+target_include_directories(pixovue_core PRIVATE "${PIXOVUE_REPOSITORY_ROOT}/shared/domain")
 target_compile_definitions(pixovue_core PRIVATE PIXOVUE_LINUX_COMMIT="${PIXOVUE_LINUX_COMMIT}")
 target_link_libraries(pixovue_core PRIVATE pixovue_disaster)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Network)
@@ -82,6 +83,8 @@ if(BUILD_TESTING)
     # resolves it in its original location. Only the tests use device headers.
     set(device_headers "${PIXOVUE_REPOSITORY_ROOT}/firmware/pixovue")
     set(shared_headers "${PIXOVUE_REPOSITORY_ROOT}/shared/domain")
+    add_test(NAME linux.weather-source-parity COMMAND "${CMAKE_COMMAND}" -E compare_files
+        "${shared_headers}/WeatherVisual.hpp" "${device_headers}/WeatherVisual.hpp")
     add_test(NAME linux.eew-source-parity COMMAND "${CMAKE_COMMAND}" -E compare_files
         "${shared_headers}/EewState.hpp" "${device_headers}/EewState.hpp")
     foreach(header IN ITEMS EewNotification.hpp EewLedger.hpp)

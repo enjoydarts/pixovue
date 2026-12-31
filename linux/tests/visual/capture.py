@@ -169,13 +169,16 @@ def snapshot(case, theme):
     if case in {"news-long", "news-long-last", "news-multipart"}:
         article = core["news"]["payload"]["items"][0]
         article["summary"] *= 8 if case == "news-long" else 3
-        article.update(part=3 if case == "news-long-last" else 1, parts=3, revision="fixture-revision")
+        article.update(part=2 if case == "news-long-last" else 0, parts=3, revision="fixture-revision")
     if case == "journey-history-detail":
         core["journey"]["history"] = [{"date": "2026-12-27", "distanceKm": 8.2}, {"date": "2026-12-26", "distanceKm": 12.1}]
     if case == "journey-logger-detail":
         core["journey"]["logger"] = {"state": "記録中（合成）", "observedAt": "2026-12-27T12:45:00Z"}
     if case == "journey-altitude-detail":
-        core["journey-elevation"] = {"status": "ok", "points": [
+        # Core discards the route when the separate elevation feed is selected.
+        core.pop("journey", None)
+        core["journey-elevation"] = {"status": "ok", "locationConsent": "granted", "source": "合成高度",
+                                     "ascentM": 6.5, "descentM": 11.8, "points": [
             {"observedAt": "2026-12-27T11:00:00Z", "altitudeM": 17.0},
             {"observedAt": "2026-12-27T11:15:00Z", "altitudeM": 23.5},
             {"observedAt": "2026-12-27T11:30:00Z", "altitudeM": 21.8},

@@ -15,6 +15,7 @@ Item {
     readonly property bool loggerView: caseId === "journey-logger-detail"
     readonly property var elevationPoints: {
         const data = []
+        if (elevation.locationConsent !== "granted") return data
         for (const point of elevation.points || []) {
             if (point.breakBefore) data.push({time: null, value: null})
             data.push({time: point.observedAt, value: point.altitudeM})
@@ -22,6 +23,13 @@ Item {
         return data
     }
 
+    readonly property var elevations: elevationPoints.map(point => point.value).filter(Number.isFinite)
+    readonly property var currentFeed: altitudeView ? elevation : journey
+    function metres(value) {
+        return typeof value === "number" && Number.isFinite(value) ? value + " m" : "—"
+    }
+    readonly property bool waiting: currentFeed.reasonCode === "refresh_pending"
+    readonly property bool disabled: currentFeed.reasonCode === "not_enabled"
     readonly property bool permitted: journey.locationConsent === "granted"
     readonly property var segments: permitted ? journey.segments || [] : []
 
@@ -88,7 +96,7 @@ Item {
             }
             TimeSeries {
                 anchors.fill: parent
-                visible: pane.altitudeView && pane.permitted
+                visible: pane.altitudeView && pane.elevations.length > 0
                 points: pane.elevationPoints
                 unit: "m"
                 ink: pane.colors.muted
@@ -97,8 +105,9 @@ Item {
             }
             Label {
                 anchors.centerIn: parent
-                visible: pane.altitudeView && pane.elevationPoints.length === 0
-                text: "利用可能な高度データはありません"
+                visible: pane.altitudeView && pane.elevations.length === 0
+                text: pane.disabled ? "位置利用または高度表示がオフです" :
+                    pane.waiting ? "次の更新を待っています" : "利用可能な高度データはありません"
                 color: pane.colors.muted
             }
             ListView {
@@ -125,7 +134,9 @@ Item {
             Label {
                 anchors.centerIn: parent
                 visible: map.visible && pane.segments.length === 0
-                text: pane.permitted ? "移動軌跡を取得できません" :
+                text: pane.disabled ? "移動シーンの位置利用はオフです" :
+                    pane.waiting ? "次の更新を待っています" :
+                    pane.permitted ? "移動軌跡を取得できません" :
                     pane.journey.locationConsent === "not_granted" ? "位置情報の利用は許可されていません" : "位置情報の利用状態を確認できません"
                 color: colors.muted
             }
@@ -134,22 +145,28 @@ Item {
             Layout.fillHeight: true
             Layout.preferredWidth: 275
             spacing: 14
-            Label { text: "今日の移動距離"; color: colors.muted }
+            Label { text: pane.altitudeView ? "最高高度" : "今日の移動距離"; color: colors.muted }
             Label {
-                text: pane.permitted && typeof pane.journey.distanceKm === "number" ?
+                text: pane.altitudeView ? pane.metres(Math.max(...pane.elevations)) :
+                    pane.permitted && typeof pane.journey.distanceKm === "number" ?
                     pane.journey.distanceKm.toFixed(1) + " km" : "—"
                 font.pixelSize: 55
             }
             Label {
                 Layout.fillWidth: true
-                text: pane.permitted && pane.journey.locality ? pane.journey.locality : ""
+                text: pane.altitudeView ? (pane.elevation.locationConsent === "granted" ?
+                    "上昇 " + pane.metres(pane.elevation.ascentM) + "  ·  下降 " + pane.metres(pane.elevation.descentM) : "") :
+                    pane.permitted && pane.journey.locality ? pane.journey.locality : ""
                 color: colors.muted
             }
             Label {
                 Layout.fillWidth: true
-                text: pane.journey.status === "stale" ? "期限切れ · 最後に確認した移動情報" :
-                    pane.journey.status === "partial" ? "一部の区間を取得できません" :
-                    pane.journey.status === "ok" ? "" : "移動情報を確認できません"
+                text: pane.disabled ? (pane.altitudeView ? "位置利用または高度表示がオフです" : "位置利用はオフです") :
+                    pane.waiting ? "次の更新を待っています" :
+                    pane.currentFeed.reasonCode === "rate_limited" ? "取得上限のため再試行を待っています" :
+                    pane.currentFeed.status === "stale" ? "期限切れ · 最後に確認した移動情報" :
+                    pane.currentFeed.status === "partial" ? "一部の区間を取得できません" :
+                    pane.currentFeed.status === "ok" ? "" : "移動情報を確認できません"
                 color: colors.gold
             }
             Label {
@@ -163,8 +180,8 @@ Item {
             Button { text: "履歴"; onClicked: pane.opened("journey-history-detail") }
             Button { text: "ロガー"; onClicked: pane.opened("journey-logger-detail") }
             Button { text: "高度"; onClicked: pane.opened("journey-altitude-detail") }
-            Label { Layout.fillWidth: true; text: pane.journey.source || ""; color: colors.muted }
-            Label { Layout.fillWidth: true; text: pane.journey.observedAt || ""; color: colors.muted; font.pixelSize: 14 }
+            Label { Layout.fillWidth: true; text: pane.currentFeed.source || ""; color: colors.muted }
+            Label { Layout.fillWidth: true; text: pane.currentFeed.observedAt || ""; color: colors.muted; font.pixelSize: 14 }
         }
     }
 }

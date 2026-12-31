@@ -346,7 +346,7 @@ void SceneFeed::updateSettings(const QJsonObject& settings)
         service_.setSceneModel("journey-elevation", statusModel("unconfirmed"));
         workers_.remove("journey-elevation");
         journey_ = {};
-        if (worker_.key == "journey-elevation") {
+        if (selected_.startsWith("journey")) {
             const auto scene = selected_;
             selected_.clear();
             select(scene);
@@ -459,10 +459,19 @@ void SceneFeed::select(const QString& sceneId)
                     (activeChannel_ == Channel::Worker && next.path != worker_.path))) {
         cancelActive();
     }
+    const auto tick = elapsed_.isValid() ? elapsed_.elapsed() : 0;
+    const auto showWait = [this, tick](const QString& key, const Schedule& refresh) {
+        if (authorized_ && (tick < refresh.due || tick < limitUntil_))
+            service_.setSceneModel(key, statusModel(refresh.rateLimited || tick < limitUntil_
+                ? "rate_limited" : "refresh_pending"));
+    };
     if (previousJourney && !journeySelected()) {
+        journey_.modelDiscarded();
         journeyView_ = {};
         service_.setSceneModel("journey", {});
     }
+    if (!previousJourney && journeySelected() && journeyView_.isEmpty())
+        showWait("journey", journey_);
     if (sceneId.startsWith("journey") && settings_["journeyConsent"] != true)
         service_.setSceneModel("journey", statusModel("not_enabled"));
     if (isGallery(previous) && !isGallery(sceneId))
@@ -494,7 +503,12 @@ void SceneFeed::select(const QString& sceneId)
                 state.model.remove("favoritesReceivedAt");
                 state.model.remove("favoritesStatus");
             }
+            // A requested page's long lifetime must not suppress the normal
+            // feed after leaving it. A failed request still owns its backoff.
+            if (worker_.selectionOnly && !state.refresh.failures)
+                state.refresh.due = tick;
             if (worker_.privateData) {
+                state.refresh.modelDiscarded();
                 state.model = {};
                 state.awaitingValidation = {};
                 state.etag.clear();
@@ -509,11 +523,14 @@ void SceneFeed::select(const QString& sceneId)
                 state.awaitingValidation = {};
                 state.etag.clear();
                 state.validatorPath.clear();
-                state.refresh.due = std::min(state.refresh.due, elapsed_.isValid() ? elapsed_.elapsed() : 0);
+                if (!state.refresh.failures)
+                    state.refresh.due = std::min(state.refresh.due, tick);
             }
             expireWorker(now);
             if (!state.model.isEmpty())
                 service_.setSceneModel(worker_.key, state.model);
+            else
+                showWait(worker_.key, state.refresh);
         }
     }
     work();
@@ -533,8 +550,10 @@ void SceneFeed::work()
         galleryView_ = model;
         service_.setSceneModel("gallery", model);
     }
-    if (expires(journeyView_, now) && !expiredStatus(journeyView_))
+    if (expires(journeyView_, now) && !expiredStatus(journeyView_)) {
+        journey_.modelDiscarded();
         publish(Channel::Journey, {{"status", "expired"}});
+    }
     if (expires(weatherView_, now) && !expiredStatus(weatherView_)) {
         // A failed refresh cannot make an old forecast fresh. Use the existing
         // Worker's three-hour maximum age for the last confirmed model.
@@ -634,11 +653,9 @@ void SceneFeed::workAstronomy(const QDateTime& now)
     const auto fresh = solarModel(state.model, now);
     if (fresh["status"] == "expired" || expires(state.model, now)) {
         if (!expiredStatus(state.model)) {
-            const bool dayChanged = canDisplay(state.model) && fresh["status"] == "expired";
+            state.refresh.modelDiscarded();
             state.model = {{"status", "expired"}};
             service_.setSceneModel(astronomyKey, state.model);
-            if (dayChanged && state.refresh.failures == 0)
-                state.refresh.due = elapsed_.elapsed();
         }
     }
     const auto tick = elapsed_.elapsed();
@@ -765,6 +782,14 @@ void SceneFeed::request(Request step)
     request.setRawHeader("Accept-Encoding", "identity");
     if (!step.validator.isEmpty())
         request.setRawHeader("If-None-Match", step.validator);
+    // A selection change aborts the reply without a completion callback.
+    // Reserve a deadline before dispatch so repeated navigation cannot
+    // continuously restart a slow private request.
+    if (!image && step.historyCursor.isEmpty() && (step.channel == Channel::Journey ||
+        (step.channel == Channel::Worker && step.route.privateData && !step.route.selectionOnly))) {
+        const auto minimum = step.route.key == "traffic" ? step.route.intervalMs : 60'000;
+        schedule(step.channel).started(elapsed_.elapsed(), minimum);
+    }
     QNetworkReply* reply = network_.get(request);
     active_ = reply;
     activeChannel_ = step.channel;
@@ -879,6 +904,8 @@ void SceneFeed::receive(const Request& step, int status, const QByteArray& body,
     if (status != 200 || !successfulTransport || contentType != step.mime) {
         if (!step.historyCursor.isEmpty()) {
             failedHistoryPage(retryAfter);
+        } else if (status == 429 && !step.model.isEmpty()) {
+            failed(step.channel, retryAfter, "rate_limited");
         } else if (!step.model.isEmpty()) {
             auto metadataOnly = step.model;
             metadataOnly["imageStatus"] = status == 404 ? "unavailable" : "unconfirmed";
@@ -1041,9 +1068,9 @@ void SceneFeed::receive(const Request& step, int status, const QByteArray& body,
     }
     if (step.channel == Channel::Journey) {
         const auto asset = model["mapPath"].toString();
-        if (asset.isEmpty())
-            completed(step.channel, journeyInterval);
-        else
+        // The map can still be in flight when the user leaves.
+        completed(step.channel, journeyInterval);
+        if (!asset.isEmpty())
             request({step.channel, asset, false, "image/png", model});
         return;
     }
@@ -1114,6 +1141,7 @@ void SceneFeed::expireWorker(const QDateTime& now)
         return;
     const auto& state = workers_[worker_.key];
     if (expires(state.model, now) && !expiredStatus(state.model)) {
+        workers_[worker_.key].refresh.modelDiscarded();
         auto model = state.model;
         model["status"] = "expired";
         model.remove("payload");
@@ -1573,6 +1601,7 @@ void SceneFeed::publish(Channel channel, QJsonObject model)
 void SceneFeed::failed(Channel channel, const QByteArray& retryAfter, QString reason)
 {
     auto& state = schedule(channel);
+    state.rateLimited = reason == "rate_limited";
     state.failures = std::min(state.failures + 1, 8);
     const auto retry = retrySeconds(retryAfter);
     const auto delaySeconds = retry > 0 ? std::max<qint64>(retry, 30)
@@ -1631,9 +1660,13 @@ void SceneFeed::failed(Channel channel, const QByteArray& retryAfter, QString re
 
 void SceneFeed::completed(Channel channel, qint64 delayMs)
 {
-    auto& state = schedule(channel);
-    state.failures = 0;
-    state.due = elapsed_.elapsed() + delayMs;
+    // Only a successfully displayed feed may be replaced sooner when
+    // discarded or expired. Keep explicit poll, page and denial deadlines.
+    const bool replaceable = channel == Channel::Journey ? canDisplay(journeyView_) :
+        channel == Channel::Astronomy ? canDisplay(workers_[astronomyKey].model) :
+        channel == Channel::Worker && !worker_.selectionOnly && worker_.key != "traffic" &&
+            worker_.key != "markets" && canDisplay(workers_[worker_.key].model);
+    schedule(channel).completed(elapsed_.elapsed(), delayMs, replaceable);
 }
 
 void SceneFeed::clearPersonal()

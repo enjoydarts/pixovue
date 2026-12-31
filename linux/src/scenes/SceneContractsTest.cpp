@@ -1,4 +1,5 @@
 #include "SceneContracts.hpp"
+#include "SceneSchedule.hpp"
 
 #include <QJsonArray>
 #include <QtGlobal>
@@ -13,6 +14,31 @@ void check(bool ok, const char* reason)
 
 int main()
 {
+    SceneSchedule refresh;
+    refresh.completed(1000, 900'000, true);
+    check(refresh.due == 901'000, "Selected scene lost its regular refresh interval");
+    refresh.modelDiscarded();
+    check(refresh.due == 61'000, "Discarding a successful private model lost the one-minute guard");
+    refresh.modelDiscarded();
+    check(refresh.due == 61'000, "Repeated navigation moved the deadline");
+    refresh.completed(55'000, 3'600'000, false);
+    refresh.modelDiscarded();
+    check(refresh.due == 3'655'000, "A restricted route lost its server deadline");
+    refresh.completed(1000, 900'000, true);
+    refresh.failures = 1;
+    refresh.due = 125'000;
+    refresh.modelDiscarded();
+    check(refresh.due == 125'000, "Discarding a model bypassed backoff");
+    refresh.completed(1000, 10'000, true);
+    refresh.modelDiscarded();
+    check(refresh.due == 11'000, "Revisit postponed an earlier scheduled refresh");
+    refresh.started(11'000, 60'000);
+    refresh.modelDiscarded();
+    check(refresh.due == 71'000, "Cancelling a slow response permitted an immediate duplicate");
+    refresh.started(71'000, 3'600'000);
+    refresh.modelDiscarded();
+    check(refresh.due == 3'671'000, "Cancelled traffic request lost its normal polling interval");
+
     const auto now = QDateTime::fromString("2026-12-30T10:00:00Z", Qt::ISODate);
     const QString id(64, 'a');
     const auto path = galleryPath("fine-art", {}, "masterpieces");

@@ -92,6 +92,8 @@ Rectangle {
     }
     readonly property bool needsConsent: !fixture && (weather || history) && !reports.settings?.disasterLocationConsent
     readonly property string emptyText: needsConsent ? "位置情報設定で防災の地域利用を許可してください" :
+        source.reasonCode === "refresh_pending" ? "次の更新を待っています" :
+        source.reasonCode === "rate_limited" ? "取得上限のため再試行を待っています" :
         payload.coverage === "complete" && source.status === "ok" ? "対象の発表はありません" : "情報を取得できていません"
     readonly property string headline: {
         if (cancelled) return "緊急地震速報　取消"

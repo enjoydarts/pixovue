@@ -33,14 +33,15 @@ Canvas {
                 c.lineTo(32 + 28 * Math.cos(a), 32 + 28 * Math.sin(a))
                 c.stroke()
             }
-        } else if (weather.length > 0 && weather !== "—") {
+        } else if (weather.length > 0 && weather !== "—" && weather !== "unknown" && weather !== "天候不明") {
             c.fillStyle = muted
-            c.beginPath()
-            c.arc(21, 33, 9, 0, Math.PI * 2)
-            c.arc(31, 28, 13, 0, Math.PI * 2)
-            c.arc(45, 34, 8, 0, Math.PI * 2)
-            c.rect(19, 32, 29, 10)
-            c.fill()
+            // Separate fills keep overlapping arcs opaque on Qt's raster backend.
+            for (const arc of [[21, 33, 9], [31, 28, 13], [45, 34, 8]]) {
+                c.beginPath()
+                c.arc(arc[0], arc[1], arc[2], 0, Math.PI * 2)
+                c.fill()
+            }
+            c.fillRect(19, 32, 29, 10)
             if (rainy || snow) {
                 c.strokeStyle = accent
                 c.lineWidth = 2.6
