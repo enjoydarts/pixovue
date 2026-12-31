@@ -63,6 +63,10 @@ jobs:
         run: |
           set -euo pipefail
           version="$(tr -d '\r\n' < linux/VERSION)"
+          # The runner owns the checkout, while this container runs as root.
+          SOURCE_DATE_EPOCH="$(git -c safe.directory="$GITHUB_WORKSPACE" show -s --format=%ct "$GITHUB_SHA")"
+          [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]
+          export SOURCE_DATE_EPOCH
           linux/packaging/scripts/build-deb.sh --root build/linux-stage --version "$version" \
             --arch amd64 --output "build/pixovue-linux_${version}_amd64.deb"
           dpkg-deb --contents "build/pixovue-linux_${version}_amd64.deb"
