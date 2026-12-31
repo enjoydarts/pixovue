@@ -6,6 +6,18 @@ exact tag, verifies that the commit is reachable from main, and publishes with
 `--latest=false`. D1001 continues to use its own firmware archive, OTA index
 and root version.
 
+Linux 0.1.0 uses Cosign 3 with a Sigstore bundle in the detached `.json.sig`
+file. Use [Cosign 3](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) for verification.
+The [public key](keys/linux-release.pub) is a reference copy. Confirm its
+DER SubjectPublicKeyInfo SHA-256 fingerprint against an independent record
+from the release operator before trusting the key. For a key rotation,
+confirm the replacement through the same channel before updating the pin.
+Keep the old key for verification of the previous release only.
+
+```sh
+openssl pkey -pubin -in linux-release.pub -outform DER | sha256sum
+```
+
 Before applying an authorized release, verify the manifest with a trusted
 Linux release key obtained through an operator-approved channel. Compare every
 artifact's checksum and package metadata with the signed manifest. A digest

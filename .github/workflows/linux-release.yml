@@ -25,12 +25,10 @@ jobs:
     outputs:
       source_sha: ${{ steps.validate.outputs.source_sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
-      - uses: sigstore/cosign-installer@v3
-      - uses: anchore/sbom-action/download-syft@v0
       - name: Validate Linux tag and successful source run
         id: validate
         env:
@@ -40,6 +38,9 @@ jobs:
           CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$CI_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^linux-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test -s "docs/releases/$RELEASE_TAG.md"
           version="$(tr -d '\r\n' < linux/VERSION)"
           [[ "$RELEASE_TAG" == "linux-v$version" ]]
           source_sha="$(git rev-parse "$RELEASE_TAG^{commit}")"
@@ -60,7 +61,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: gh run download "$CI_RUN_ID" -n "pixovue-linux-ci-${{ steps.validate.outputs.source_sha }}" -D release-input
-      - name: Generate SBOM and signed release metadata
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.58.0
+      - name: Generate SBOM from the exact tag artifact
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#linux-v}"
+          mkdir -p release-assets
+          package="pixovue-linux_${version}_amd64.deb"
+          test -f "release-input/$package"
+          cp "release-input/$package" release-assets/
+          extracted="$(mktemp -d)"
+          dpkg-deb -x "release-assets/$package" "$extracted"
+          "$SYFT" scan "dir:$extracted" -o "spdx-json=release-assets/pixovue-linux-${version}-sbom.spdx.json"
+      - name: Sign and verify Linux release metadata
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.LINUX_COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.LINUX_COSIGN_PASSWORD }}
@@ -72,13 +94,11 @@ jobs:
           test -n "$COSIGN_PRIVATE_KEY" && test -n "$COSIGN_KEY_ID" && test -n "$COSIGN_PUBLIC_KEY"
           tag="$RELEASE_TAG"
           version="${tag#linux-v}"
-          mkdir -p release-assets
           package="pixovue-linux_${version}_amd64.deb"
-          test -f "release-input/$package"
-          cp "release-input/$package" release-assets/
-          extracted="$(mktemp -d)"
-          dpkg-deb -x "release-assets/$package" "$extracted"
-          syft scan "dir:$extracted" -o "spdx-json=release-assets/pixovue-linux-${version}-sbom.spdx.json"
+          printf '%s\n' "$COSIGN_PUBLIC_KEY" > "$RUNNER_TEMP/pixovue-cosign.pub"
+          fingerprint="$(openssl pkey -pubin -in "$RUNNER_TEMP/pixovue-cosign.pub" -outform DER | sha256sum | cut -d' ' -f1)"
+          test "sha256:$fingerprint" = "$COSIGN_KEY_ID"
+          test "$(openssl pkey -pubin -in docs/linux/keys/linux-release.pub -outform DER | sha256sum | cut -d' ' -f1)" = "$fingerprint"
           source_sha="${{ steps.validate.outputs.source_sha }}"
           python3 - "$version" "$tag" "$source_sha" "$COSIGN_KEY_ID" <<'PY'
           import hashlib,json,sys
@@ -89,17 +109,17 @@ jobs:
           for p in sorted(Path('release-assets').glob('*')):
               if p.suffix in ('.deb','.json') and not p.name.endswith('-manifest.json'):
                   b=p.read_bytes(); assets.append({'name':p.name,'size':len(b),'sha256':hashlib.sha256(b).hexdigest()})
-          manifest={'product':'linux','version':version,'tag':tag,'commit':commit,'arch':'amd64','min_os':'Ubuntu 26.04','toolchain':'CMake/Ninja; Qt 6; C++20','assets':assets,'ipc_schema':'shared/contracts/compatibility.json','schemas':{'ipc':1,'state':1,'ledger':1},'api_capabilities':'See shared/contracts/compatibility.json','signature':{'scheme':'Cosign sign-blob','key_id':key_id}}
+          manifest={'product':'linux','version':version,'tag':tag,'commit':commit,'arch':'amd64','min_os':'Ubuntu 26.04','toolchain':'CMake/Ninja; Qt 6; C++20','assets':assets,'ipc_schema':'shared/contracts/compatibility.json','schemas':{'ipc':1,'state':1,'ledger':1},'api_capabilities':'See shared/contracts/compatibility.json','signature':{'scheme':'Cosign sign-blob (Sigstore bundle)','key_id':key_id}}
           now=datetime.now(timezone.utc)
           manifest["createdAt"]=now.isoformat(timespec="seconds")
           manifest["validUntil"]=(now+timedelta(days=180)).isoformat(timespec="seconds")
           Path(f'release-assets/pixovue-linux-{version}-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
           PY
           cosign sign-blob --yes --key env://COSIGN_PRIVATE_KEY \
-            --output-signature "release-assets/pixovue-linux-${version}-manifest.json.sig" \
+            --bundle "release-assets/pixovue-linux-${version}-manifest.json.sig" \
             "release-assets/pixovue-linux-${version}-manifest.json"
-          printf '%s\n' "$COSIGN_PUBLIC_KEY" > /tmp/pixovue-cosign.pub
-          python3 linux/packaging/scripts/verify-release.py --public-key /tmp/pixovue-cosign.pub \
+          unset COSIGN_PRIVATE_KEY COSIGN_PASSWORD
+          python3 linux/packaging/scripts/verify-release.py --public-key "$RUNNER_TEMP/pixovue-cosign.pub" \
             --manifest "release-assets/pixovue-linux-${version}-manifest.json" \
             --signature "release-assets/pixovue-linux-${version}-manifest.json.sig" \
             --package "release-assets/$package" --expected-version "$version"
@@ -125,7 +145,7 @@ jobs:
           }
           check_ota "$RUNNER_TEMP/firmware-before.json"
           [[ "$(git ls-remote origin "refs/tags/$RELEASE_TAG" | cut -f1)" == "$(git rev-parse "refs/tags/$RELEASE_TAG")" ]]
-          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest=false --generate-notes
+          gh release create "$RELEASE_TAG" release-assets/* --verify-tag --latest=false --title "Pixovue Linux ${RELEASE_TAG#linux-v}" --notes-file "docs/releases/$RELEASE_TAG.md"
           after="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
           [[ "$after" == "$latest" ]]
           check_ota "$RUNNER_TEMP/firmware-after.json"

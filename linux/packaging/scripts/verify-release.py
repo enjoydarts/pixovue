@@ -57,7 +57,7 @@ def main():
     try:
         require(options.manifest.stat().st_size <= 1_048_576, "manifest exceeds the size limit")
         subprocess.run(["cosign", "verify-blob", "--key", options.public_key,
-                        "--signature", options.signature, options.manifest], check=True)
+                        "--bundle", options.signature, options.manifest], check=True)
         manifest = json.loads(options.manifest.read_text())
         installed = options.installed_version
         if installed is None:
