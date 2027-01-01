@@ -30,10 +30,10 @@ Item {
     ObservatoryGauge {
         t: indoor.t
         resolution: indoor.resolution
-        x: 70
-        y: 115
-        width: 730
-        height: 460
+        x: 72
+        y: 140
+        width: 728
+        height: 440
         label: "室温"
         unit: "°C"
         value: indoor.temperatureAvailable ? indoor.temperature : null
@@ -47,9 +47,9 @@ Item {
         t: indoor.t
         resolution: indoor.resolution
         x: 800
-        y: 115
-        width: 730
-        height: 460
+        y: 140
+        width: 728
+        height: 440
         label: "湿度"
         unit: "%"
         value: indoor.humidityAvailable ? indoor.humidity : null
@@ -62,10 +62,10 @@ Item {
 
     ObservatoryText {
         t: indoor.t
-        x: 70
-        y: 540
-        width: 730
-        size: 25
+        x: 72
+        y: 568
+        width: 728
+        size: 30
         text: indoor.comparisonText
         color: indoor.t.muted
         align: Text.AlignHCenter
@@ -74,9 +74,9 @@ Item {
     ObservatoryText {
         t: indoor.t
         x: 800
-        y: 540
-        width: 730
-        size: 25
+        y: 568
+        width: 728
+        size: 30
         text: "相対湿度"
         color: indoor.t.muted
         align: Text.AlignHCenter
@@ -88,9 +88,10 @@ Item {
         clockState: indoor.clockState
         resolution: indoor.resolution
         x: 72
-        y: 622
-        width: 700
-        height: 250
+        y: 626
+        width: 710
+        height: 280
+        compact: indoor.app.noticeVisible
         title: "室温  ·  過去6時間"
         points: indoor.temperatureHistory
         valueKey: "temperatureC"
@@ -104,10 +105,11 @@ Item {
         t: indoor.t
         clockState: indoor.clockState
         resolution: indoor.resolution
-        x: 847
-        y: 622
-        width: 700
-        height: 250
+        x: 818
+        y: 626
+        width: 710
+        height: 280
+        compact: indoor.app.noticeVisible
         title: "湿度  ·  過去6時間"
         points: indoor.usable ? indoor.humidityHistory : []
         valueKey: "humidityPct"

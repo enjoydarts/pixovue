@@ -15,6 +15,7 @@ Item {
     required property var geography
     required property real resolution
     property bool selected: true
+    property real noticeWidth: 0
     signal opened(string target)
     signal sourceSelected(string target)
     signal back()
@@ -107,21 +108,21 @@ Item {
     readonly property bool waiting: !view.hasPayload && ["loading","collecting"].includes(view.status)
 
     ObservatoryText {
-        t: pane.t; x: 72; y: 58; width: 1080; size: 34
+        t: pane.t; x: 72; y: 58; width: 950; size: 40
         text: pane.route.title || ""
     }
     ObservatoryText {
-        t: pane.t; x: 72; y: 111; width: 950; size: 23
+        t: pane.t; x: 72; y: 111; width: 950; size: 27
         text: pane.subtitle; color: pane.t.muted
     }
     ObservatoryText {
-        t: pane.t; x: 1068; y: 62; width: 460; size: 24
+        t: pane.t; x: 1068; y: 62; width: 460; size: 28
         text: sceneState.synchronized ? sceneState.time + "  " + sceneState.zone : "時刻未同期"
         color: sceneState.synchronized ? pane.t.muted : pane.t.warn
         numeric: sceneState.synchronized; align: Text.AlignRight
     }
     ObservatoryText {
-        t: pane.t; x: 1034; y: 111; width: 494; size: 23
+        t: pane.t; x: 1034; y: 111; width: 494; size: 27
         text: pane.waiting ? "" : pane.freshness
         color: pane.t.warn; align: Text.AlignRight
     }
@@ -152,11 +153,11 @@ Item {
                 Rectangle { anchors.centerIn: parent; width: 34; height: 3; color: pane.t.accent }
             }
             ObservatoryText {
-                t: pane.t; x: 72; y: 405; width: 1456; size: 60; align: Text.AlignHCenter
+                t: pane.t; x: 72; y: 405; width: 1456; size: 69; align: Text.AlignHCenter
                 text: pane.emptyTitle || "取得中"
             }
             ObservatoryText {
-                t: pane.t; x: 72; y: 535; width: 1456; size: 27
+                t: pane.t; x: 72; y: 535; width: 1456; size: 31
                 align: Text.AlignHCenter; color: pane.t.muted
                 text: {
                     if (!pane.connected) return "接続の復旧を待っています"
@@ -180,7 +181,7 @@ Item {
         width: implicitContentWidth + 44
         activeFocusOnTab: true
         contentItem: Text {
-            text: parent.text; font.pixelSize: 22; textFormat: Text.PlainText
+            text: parent.text; font.pixelSize: 26; textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter
             color: parent.enabled ? pane.t.accent : pane.t.faint
         }
@@ -207,18 +208,18 @@ Item {
                     function onArticleChanged() { Qt.callLater(scroll.resetPosition) }
                 }
                 Text {
-                    id: headline; width: 1420
+                    id: headline; width: scroll.width - 30
                     text: pane.article.title || (pane.view.status === "ok" ? "記事はありません" : "記事を取得できません")
-                    color: pane.t.ink; font.pixelSize: 62; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    color: pane.t.ink; font.pixelSize: 72; wrapMode: Text.Wrap; textFormat: Text.PlainText
                 }
                 Rectangle {
                     id: rule; width: 1456; height: 1; color: pane.t.rule
-                    y: Math.max(202, headline.height + 19)
+                    y: Math.max(182, headline.height + 22)
                 }
                 Text {
-                    id: body; x: 5; y: rule.y + 40; width: 1370
+                    id: body; x: 5; y: rule.y + 38; width: scroll.width - 45
                     text: pane.article.summary || ""; color: pane.t.muted
-                    font.pixelSize: 34; lineHeight: 1.11; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    font.pixelSize: 39; lineHeight: 1.11; wrapMode: Text.Wrap; textFormat: Text.PlainText
                 }
             }
             Row {
@@ -229,7 +230,7 @@ Item {
                     onClicked: pane.selection = Math.max(0, pane.selection) + 1
                 }
                 ObservatoryText {
-                    t: pane.t; y: 30; pin: "center"; size: 23; color: pane.t.muted
+                    t: pane.t; y: 30; pin: "center"; size: 27; color: pane.t.muted
                     text: pane.article.parts > 1 ? (pane.article.part + 1) + " / " + pane.article.parts : ""
                 }
                 Link { text: "前のページ"; visible: !!pane.view.previousPage; onClicked: pane.sourceSelected(pane.view.previousPage) }
@@ -237,18 +238,26 @@ Item {
             }
         }
     }
-    ObservatoryText {
-        t: pane.t; x: 72; y: 956; width: pane.cursor ? 990 : 1190; pin: "bottom"
-        color: pane.t.faint; size: 19
+    // Share the footer with the advisory without moving the instrument or
+    // allowing source and observation times to paint over the navigation.
+    Text {
+        x: 72 + pane.noticeWidth; y: 911; height: 58
+        width: (pane.cursor ? 990 : pane.route.back ? 1190 : 1368) - pane.noticeWidth
+        font.family: "Noto Sans CJK JP"
+        textFormat: Text.PlainText
+        font.pixelSize: 22; minimumPixelSize: 16; fontSizeMode: Text.Fit
+        verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
+        color: pane.t.faint
         text: [pane.view.source, pane.view.observed ? "観測 " + sceneState.localLabel(pane.view.observed) : "",
                pane.view.fetched ? "取得 " + sceneState.localLabel(pane.view.fetched) : ""].filter(Boolean).join("  ·  ")
     }
     Link {
-        x: 1080; y: 916; visible: !!pane.cursor; text: "次の履歴"
+        x: 1080; y: 908; visible: !!pane.cursor; text: "次の履歴"
         onClicked: pane.sourceSelected("infra-event:" + pane.infraEventId + "~" + pane.cursor)
     }
     Link {
-        x: 1470 - width; y: 916; visible: !!pane.route.back
+        x: 1448 - width; y: 908; visible: !!pane.route.back
         text: "戻る   Esc"; onClicked: pane.back()
     }
 }

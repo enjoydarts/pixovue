@@ -164,8 +164,8 @@ Rectangle {
     MouseArea { anchors.fill: parent }
     Item {
         anchors.fill: parent
-        anchors.leftMargin: 72
-        anchors.rightMargin: 72
+        anchors.leftMargin: 32
+        anchors.rightMargin: 32
         Copy { y: 34; height: 58; width: parent.width - 370; text: pane.headline; font.pixelSize: 40 }
         Copy { y: 37; height: 52; anchors.right: parent.right; text: pane.reported; color: pane.muted; font.pixelSize: 24 }
         Copy { y: 96; width: parent.width; text: (history ? "履歴・再通知なし" : issued) +

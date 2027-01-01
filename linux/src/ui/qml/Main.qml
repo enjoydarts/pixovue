@@ -90,6 +90,8 @@ ApplicationWindow {
     readonly property var observedNotice: (snapshot.disasters || {}).notice || ({})
     readonly property string banner: observedNotice.title || observedNotice.message || activeAlert.title ||
                                      warning.name || warning.title || warning.message || ""
+    readonly property bool noticeVisible: !settingsScene && !alertKeys &&
+        !!(banner || receptionIssue || (paused && !freezeRotation && !controls))
     readonly property string bannerTarget: observedNotice.cancelled ? "earthquake-cancel" :
         observedNotice.title || activeAlert.title ? (activeAlert.kind === "tsunami" ? "tsunami-warning" :
         activeAlert.category === "eew-forecast" ? "eew-forecast" : "earthquake-warning") : "weather-alert"
@@ -341,12 +343,13 @@ ApplicationWindow {
             id: observatoryHost
             objectName: "observatoryHost"
             active: window.observatory
-            // Keep the complete 16:10 instrument face below all active notices.
-            readonly property real inset: content.start > 0 ? content.start + 32 : 0
+            // Fit the useful part of the design grid. Leave a small safe edge
+            // around the ink (x 72..1528, y 54..956) and the footer controls.
+            readonly property rect viewport: Qt.rect(48, 36, 1504, 940)
             width: 1600
             height: 1000
-            y: inset + (stage.height - inset - height) / 2
-            scale: Math.min(1, (stage.height - inset) / height)
+            scale: Math.min(stage.width / viewport.width, stage.height / viewport.height)
+            y: (stage.height - height) / 2 + (height / 2 - viewport.y - viewport.height / 2) * scale
             sourceComponent: ObservatoryPane {
                 app: window
                 t: window.paletteTokens.observatory
@@ -360,15 +363,14 @@ ApplicationWindow {
         Item {
             id: content
             anchors.fill: parent
-            anchors.leftMargin: window.mediaControls ? 0 : 56
+            anchors.leftMargin: window.mediaControls ? 0 : 26
             anchors.rightMargin: anchors.leftMargin
-            anchors.topMargin: window.mediaControls ? 0 : 32
-            anchors.bottomMargin: window.mediaControls ? 0 : 36
+            anchors.topMargin: window.mediaControls ? 0 : 20
+            anchors.bottomMargin: window.mediaControls ? 0 : 20
             enabled: !window.majorVisible
             visible: window.family !== "disaster" && !window.majorVisible
             readonly property int contextHeight: window.mediaControls && window.controls && !window.quiet ? 88 : 0
-            readonly property int messageHeight: messages.visible ? messages.height + 8 : 0
-            readonly property int start: contextHeight + messageHeight
+            readonly property int start: contextHeight
 
             MouseArea {
                 objectName: "dashboardDetail"
@@ -479,43 +481,6 @@ ApplicationWindow {
                 onClicked: window.controls ? window.hideControls() : window.revealControls(true)
             }
 
-            RowLayout {
-                id: messages
-                y: content.contextHeight
-                width: parent.width - 88
-                height: window.banner ? 74 : 44
-                z: 6
-                spacing: 24
-                visible: !window.settingsScene && !!(window.banner || window.receptionIssue ||
-                    (window.paused && !freezeRotation && !window.controls))
-                Reading {
-                    visible: !!window.receptionIssue
-                    text: window.receptionIssue
-                    color: window.quiet ? "#A69A85" : paletteTokens.gold
-                    font.pixelSize: type.axis
-                }
-                Action {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 72
-                    visible: !!window.banner
-                    text: window.banner
-                    contentItem: Reading {
-                        text: window.banner
-                        color: paletteTokens.alert
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                    }
-                    onClicked: window.openScene(window.bannerTarget)
-                }
-                Reading {
-                    visible: window.paused && !freezeRotation && !window.controls
-                    text: "巡回停止中"
-                    color: paletteTokens.muted
-                    font.pixelSize: type.axis
-                }
-                Item { Layout.fillWidth: true; visible: !window.banner }
-            }
-
             SettingsPane {
                 id: settingsPane
                 visible: window.settingsScene
@@ -532,6 +497,7 @@ ApplicationWindow {
 
             AppliancePane {
                 id: appliancePane
+                noticeWidth: window.noticeVisible && selected && visible ? notice.width + 20 : 0
                 selected: !window.observatory && !window.weatherFamily && !window.settingsScene && !window.journeyScene && !window.galleryScene
                 visible: selected && !window.quiet
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -558,6 +524,7 @@ ApplicationWindow {
             Loader {
                 anchors.fill: parent
                 anchors.topMargin: content.start
+                anchors.bottomMargin: noticeLayer.reservedHeight
                 active: !window.observatory && !window.quiet && !window.majorVisible && window.family === "clock"
                 sourceComponent: WeatherFace {
                     colors: window.paletteTokens
@@ -574,6 +541,7 @@ ApplicationWindow {
                 visible: window.journeyScene && !window.quiet
                 anchors.fill: parent
                 anchors.topMargin: content.start
+                anchors.bottomMargin: noticeLayer.reservedHeight
                 controlsVisible: window.controls
                 colors: paletteTokens
                 journey: snapshot.journey || ({})
@@ -586,6 +554,7 @@ ApplicationWindow {
                 visible: window.galleryScene && !window.quiet
                 anchors.fill: parent
                 anchors.topMargin: content.start
+                anchors.bottomMargin: noticeLayer.reservedHeight
                 controlsVisible: window.controls
                 colors: paletteTokens
                 gallery: snapshot.gallery || ({})
@@ -629,7 +598,7 @@ ApplicationWindow {
                     color: "#A39884"; align: Text.AlignRight
                 }
                 ObservatoryText {
-                    t: dim.t; x: 100; y: 390; width: 1400; size: 290
+                    t: dim.t; x: 100; y: 390; width: 1400; size: 340
                     text: sceneState.time; color: "#BCA483"
                     numeric: true; pin: "center"; align: Text.AlignHCenter
                 }
@@ -645,11 +614,64 @@ ApplicationWindow {
             }
         }
 
+        // The notice occupies a reserved strip below the readings. A weather
+        // advisory must never change the size of a clock, map or instrument.
+        Item {
+            id: noticeLayer
+            visible: window.noticeVisible
+            z: 21
+            width: observatoryHost.width; height: observatoryHost.height
+            scale: observatoryHost.scale
+            y: observatoryHost.y
+            readonly property bool instrument: window.observatory || window.forecastScene || window.quiet
+            readonly property bool media: window.mediaControls && !window.quiet
+            readonly property real reservedHeight: visible ?
+                (stage.height - (y + height / 2 + (notice.y - height / 2) * scale) + 8) : 0
+            Action {
+                id: notice
+                objectName: "observatoryNotice"
+                x: 72; y: noticeLayer.instrument ? 861 : 908
+                width: noticeLayer.instrument ? 1456 : noticeLayer.media ? 1352 :
+                    Math.min(710, Math.max(340, noticeMetrics.advanceWidth + 52))
+                height: 64
+                enabled: !!window.banner
+                readonly property color tint: window.banner ? paletteTokens.observatory.alert :
+                    window.receptionIssue ? paletteTokens.observatory.warn : paletteTokens.observatory.muted
+                text: [window.receptionIssue, window.banner,
+                       window.paused && !freezeRotation && !window.controls ? "巡回停止中" : ""]
+                    .filter(Boolean).join("  ·  ") + (window.banner ? "　詳細を開く" : "")
+                TextMetrics {
+                    id: noticeMetrics
+                    font.family: type.textFamily
+                    font.pixelSize: 25
+                    text: notice.text
+                }
+                background: Rectangle {
+                    color: Qt.tint(window.color, Qt.rgba(notice.tint.r, notice.tint.g, notice.tint.b,
+                            notice.hovered || notice.activeFocus ? 0.19 : 0.09))
+                    border.width: notice.activeFocus ? 2 : 0
+                    border.color: notice.tint
+                    Rectangle { width: 7; height: parent.height; color: notice.tint }
+                }
+                leftPadding: 24; rightPadding: 14; verticalPadding: 0
+                contentItem: Reading {
+                    text: notice.text
+                    color: notice.tint
+                    font.pixelSize: 25
+                    fontSizeMode: Text.Fit
+                    minimumPixelSize: 17
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                }
+                onClicked: window.openScene(window.bannerTarget)
+            }
+        }
+
         ObservatoryDock {
             id: dock
             app: window; t: window.paletteTokens.observatory
             anchors.fill: parent
-            anchors.topMargin: content.messageHeight ? content.messageHeight + 32 : 0
+            anchors.bottomMargin: noticeLayer.reservedHeight
             visible: window.controls && (!window.mediaControls || window.quiet)
             z: 20
         }

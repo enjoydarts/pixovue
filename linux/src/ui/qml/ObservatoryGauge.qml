@@ -18,8 +18,8 @@ Item {
     property string caption: unit
     property color gaugeColor: t[colorName]
     readonly property real centerX: width / 2
-    readonly property real centerY: large ? 286 : 250
-    readonly property real radius: large ? 223 : 190
+    readonly property real centerY: large ? 286 : 253
+    readonly property real radius: large ? 223 : 212
     readonly property bool hasValue: typeof value === "number" && Number.isFinite(value)
     readonly property real boundedValue: hasValue ? Math.max(minimum, Math.min(maximum, value)) : minimum
 
@@ -39,7 +39,7 @@ Item {
             const end = 395 * Math.PI / 180
             const angle = v => start + (v - gauge.minimum) / (gauge.maximum - gauge.minimum) * (end - start)
 
-            ctx.lineWidth = 5
+            ctx.lineWidth = gauge.large ? 5 : 6
             ctx.strokeStyle = gauge.t.rule
             ctx.beginPath()
             ctx.arc(cx, cy, r, start, end)
@@ -55,7 +55,7 @@ Item {
             for (let i = 0; i <= divisions; i++) {
                 const a = start + (end - start) * i / divisions
                 const major = i % 5 === 0
-                const outer = r + 12, inner = major ? r - 9 : r + 2
+                const outer = r + (gauge.large ? 12 : 14), inner = major ? r - 9 : r + 2
                 ctx.strokeStyle = major ? gauge.t.muted : gauge.t.rule
                 ctx.lineWidth = major ? 1.5 : 1
                 ctx.beginPath()
@@ -64,19 +64,20 @@ Item {
                 ctx.stroke()
             }
 
-            ctx.font = "19px Manrope"
+            ctx.font = gauge.large ? "19px Manrope" : "23px Manrope"
             ctx.fillStyle = gauge.t.muted
             ctx.textAlign = "center"
             ctx.textBaseline = "middle"
+            const labelRadius = r + (gauge.large ? 40 : 44)
             for (const tick of gauge.majorTicks) {
                 const a = angle(tick)
-                ctx.fillText(String(tick), cx + Math.cos(a) * (r + 40), cy + Math.sin(a) * (r + 40))
+                ctx.fillText(String(tick), cx + Math.cos(a) * labelRadius, cy + Math.sin(a) * labelRadius)
             }
             if (gauge.hasValue) {
                 const a = angle(gauge.boundedValue)
                 ctx.fillStyle = gauge.gaugeColor
                 ctx.beginPath()
-                ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 7, 0, Math.PI * 2)
+                ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, gauge.large ? 7 : 8, 0, Math.PI * 2)
                 ctx.fill()
             }
         }
@@ -96,9 +97,9 @@ Item {
     ObservatoryText {
         t: gauge.t
         x: 0
-        y: gauge.large ? 152 : 132
+        y: gauge.large ? 152 : 117
         width: gauge.width
-        size: 27
+        size: gauge.large ? 27 : 32
         text: gauge.label
         color: gauge.t.muted
         align: Text.AlignHCenter
@@ -107,9 +108,9 @@ Item {
     ObservatoryText {
         t: gauge.t
         x: 0
-        y: gauge.large ? 333 : 280
+        y: gauge.large ? 333 : 267
         width: gauge.width
-        size: gauge.large ? 158 : 103
+        size: gauge.large ? 158 : 128
         text: !gauge.hasValue ? "—" : gauge.large ? String(Number(gauge.value.toFixed(gauge.decimals)))
                                                    : gauge.value.toFixed(gauge.decimals)
         color: gauge.t.ink
@@ -120,9 +121,9 @@ Item {
     ObservatoryText {
         t: gauge.t
         x: 0
-        y: gauge.large ? 381 : 306
+        y: gauge.large ? 381 : 294
         width: gauge.width
-        size: gauge.large ? 28 : 34
+        size: gauge.large ? 28 : 40
         text: gauge.caption
         color: gauge.t.muted
         align: Text.AlignHCenter

@@ -16,7 +16,7 @@ Item {
     readonly property bool hasRows: entries.length > 0
     readonly property var entries: market ? host.marketComparisons : v.rows
     readonly property var parts: host.countParts(collecting ? "—" : v.main)
-    readonly property real labelWidth: hasPlot || (!ledger && !market && v.main.length < 18) ? 740 : 1456
+    readonly property real labelWidth: market && hasPlot ? 760 : hasPlot || (!ledger && !market && v.main.length < 18) ? 740 : 1456
     readonly property real ruleY: gauge ? 704 : market ? 550 : ledger ? 456 : hasRows ? 606 : 690
 
     Loader {
@@ -41,24 +41,24 @@ Item {
         width: page.labelWidth
         ObservatoryText {
             t: page.t; width: parent.width; y: page.prices ? 167 : 184
-            size: page.market ? 30 : page.prices ? 25 : 27
+            size: page.market ? 35 : page.prices ? 29 : 31
             text: page.v.label; color: page.t.muted
         }
         ObservatoryText {
-            t: page.t; width: parent.width; y: 207; size: 19
+            t: page.t; width: parent.width; y: 207; size: 22
             text: page.v.indexBase || ""; color: page.t.faint
         }
         ObservatoryReading {
             t: page.t; width: parent.width
             y: page.market ? 412 : page.prices || page.ledger ? 350 : 435
             number: page.parts.number; unit: page.parts.unit
-            size: page.market ? 218 : page.ledger ? 133 : page.prices ? (page.v.indexBase ? 135 : 150) : 174
-            suffixSize: page.prices ? 39 : 48
+            size: page.market ? 249 : page.ledger ? 150 : page.prices ? (page.v.indexBase ? 151 : 169) : 198
+            suffixSize: page.prices ? 45 : 55
         }
         ObservatoryText {
-            t: page.t; width: parent.width; x: 4
+            t: page.t; width: parent.width - x; x: 4
             y: page.market ? 457 : page.prices || page.ledger ? 386 : 478
-            size: page.prices ? 23 : 28
+            size: page.prices ? 27 : 32
             text: page.v.note
             color: page.market ? page.t.secondary : page.ledger ? page.t.accent : page.t.muted
         }
@@ -75,7 +75,7 @@ Item {
         }
     }
     ObservatoryText {
-        t: page.t; x: 850; y: 392; width: 635; size: 26
+        t: page.t; x: 850; y: 392; width: 635; size: 30
         visible: !page.hourly && !page.hasPlot && !page.ledger && !page.market && page.v.main.length > 0 && page.v.main.length < 18
         text: page.prices && page.v.title ? page.v.title : "時系列データは未取得"
         color: page.t.muted; align: Text.AlignHCenter

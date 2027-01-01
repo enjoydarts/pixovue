@@ -17,17 +17,17 @@ Item {
             width: strip.width / Math.max(1, strip.metrics.length)
             x: index * width
             ObservatoryText {
-                t: strip.t; width: parent.width - 22; size: 22
+                t: strip.t; width: parent.width - 22; size: 26
                 text: metric.modelData.name
                 color: strip.t.muted
             }
             ObservatoryText {
-                t: strip.t; y: 44; width: parent.width - 20; size: 43
+                t: strip.t; y: 46; width: parent.width - 20; size: 51
                 text: strip.local(metric.modelData.value) || "—"
                 numeric: !/[ぁ-龥]/.test(text)
             }
             ObservatoryText {
-                t: strip.t; y: 104; width: parent.width - 20; size: 19
+                t: strip.t; y: 108; width: parent.width - 20; size: 22
                 text: strip.local(metric.modelData.detail)
                 color: strip.t.faint
             }

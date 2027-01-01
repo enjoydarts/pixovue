@@ -50,7 +50,7 @@ ListView {
             x: 4; y: list.stacked ? 7 : (row.height - height - base.height) / 2
             width: list.stacked ? row.width - 24 : row.width * list.nameShare
             text: list.label(row.modelData.name) || "—"
-            font.pixelSize: list.stacked ? 26 : list.nameShare > 0.5 ? 22 : 28
+            font.pixelSize: list.stacked ? 28 : list.nameShare > 0.5 ? 25 : 32
         }
         ColumnText {
             id: base
@@ -58,7 +58,7 @@ ListView {
             text: row.modelData.indexBase || ""
             height: text ? implicitHeight : 0
             color: list.t.faint
-            font.pixelSize: 18
+            font.pixelSize: 21
         }
         ColumnText {
             id: detail
@@ -66,7 +66,7 @@ ListView {
             y: list.stacked ? amount.y + amount.height + 3 : (row.height - height) / 2
             width: list.stacked ? title.width : amount.x - x - 24
             text: list.label(row.modelData.detail)
-            font.pixelSize: 21
+            font.pixelSize: list.stacked ? 22 : 25
             color: list.t.muted
         }
         ColumnText {
@@ -76,7 +76,7 @@ ListView {
             y: list.stacked ? title.y + title.height + 2 : (row.height - height) / 2
             horizontalAlignment: list.stacked ? Text.AlignLeft : Text.AlignRight
             text: row.modelData.value || "—"
-            font.pixelSize: 27
+            font.pixelSize: list.stacked ? 29 : 32
             color: row.modelData.tone === "alert" ? list.t.alert : row.modelData.tone === "warning"
                 ? list.t.warn : list.stacked ? list.t.secondary : list.t.ink
         }

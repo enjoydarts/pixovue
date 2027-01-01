@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QImage>
 #include <QElapsedTimer>
+#include <QRectF>
 
 #include <memory>
 
@@ -92,6 +93,17 @@ public:
     Q_INVOKABLE void select(const QString &scene) { selectedScene_ = scene; ++selectCount_; }
     void setNight(bool enabled) {
         snapshot_.insert("display", QVariantMap{{"night", enabled}});
+        emit snapshotChanged();
+    }
+    void setWeatherAdvisory(bool active) {
+        snapshot_.insert("disasters", QVariantMap{{"connection", "receiving"}, {"ledgerHealthy", true}});
+        if (active) {
+            const QVariantList alerts{QVariantMap{{"name", "訓練・乾燥注意報"}}};
+            snapshot_.insert("weather-alert", QVariantMap{{"status", "ok"},
+                {"payload", QVariantMap{{"alerts", alerts}}}});
+        } else {
+            snapshot_.remove("weather-alert");
+        }
         emit snapshotChanged();
     }
     void setRotation(const QVariantList &rotation) {
@@ -306,6 +318,70 @@ private slots:
         QTRY_VERIFY(!window_->property("observatory").toBool());
         window_->setProperty("currentScene", QStringLiteral("theme-night-override"));
         QTRY_VERIFY(!window_->property("observatory").toBool());
+    }
+
+    void observatoryViewportFits16x10And16x9WithoutClipping() {
+        window_->setProperty("paused", false);
+        window_->setProperty("currentScene", QStringLiteral("clock"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *host = window_->findChild<QQuickItem *>(QStringLiteral("observatoryHost"));
+        QVERIFY(host);
+        QTRY_VERIFY(host->property("item").value<QObject *>());
+        auto *pane = qobject_cast<QQuickItem *>(host->property("item").value<QObject *>());
+        QVERIFY(pane);
+
+        auto checkFit = [this, pane](int width, int height, qreal maxContentMargin) {
+            window_->resize(width, height);
+            QTRY_COMPARE(window_->size(), QSize(width, height));
+            QTRY_COMPARE(window_->contentItem()->size(), QSizeF(width, height));
+            QTRY_COMPARE(pane->size(), QSizeF(1600, 1000));
+            // Only the empty outer part of the original grid may extend past the screen.
+            auto contentBounds = [pane] { return pane->mapRectToScene(QRectF(72, 54, 1456, 902)); };
+            QTRY_VERIFY(contentBounds().width() >= width * (1 - 2 * maxContentMargin) - 1);
+            const QRectF ink = contentBounds();
+            const QRectF screen = window_->contentItem()->boundingRect();
+            QVERIFY(screen.contains(ink));
+            QVERIFY2(ink.left() <= width * maxContentMargin + 1 &&
+                     width - ink.right() <= width * maxContentMargin + 1,
+                     "visible clock content leaves too much horizontal margin");
+        };
+
+        checkFit(1536, 960, 0.025); // Quieter 4C at 5/3 scale
+        checkFit(2560, 1600, 0.025);
+        checkFit(1600, 1000, 0.025); // 16:10
+        checkFit(1600, 900, 0.07);   // 16:9
+    }
+
+    void observatoryNoticeStaysBelowClockAndDoesNotShrinkViewport() {
+        window_->setProperty("paused", false);
+        window_->setProperty("currentScene", QStringLiteral("clock"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *host = window_->findChild<QQuickItem *>(QStringLiteral("observatoryHost"));
+        QVERIFY(host);
+        sceneState_->setWeatherAdvisory(false);
+        QTRY_VERIFY(!window_->property("noticeVisible").toBool());
+        const qreal baseScale = host->property("scale").toReal();
+        const QPointF baseOrigin = host->mapToScene(QPointF(0, 0));
+
+        sceneState_->setWeatherAdvisory(true);
+        QTRY_VERIFY(window_->property("banner").toString().length() > 0);
+        auto *notice = window_->findChild<QQuickItem *>(QStringLiteral("observatoryNotice"));
+        QVERIFY(notice);
+        QTRY_VERIFY(notice->isVisible());
+        QCOMPARE(host->property("scale").toReal(), baseScale);
+        QCOMPARE(host->mapToScene(QPointF(0, 0)), baseOrigin);
+
+        const QRectF viewport = window_->contentItem()->boundingRect();
+        const QRectF noticeRect = notice->mapRectToScene(notice->boundingRect());
+        const qreal noticeCenterY = noticeRect.center().y();
+        QVERIFY(noticeCenterY >= viewport.top() + viewport.height() * 0.82);
+        QVERIFY(noticeCenterY <= viewport.top() + viewport.height() * 0.95);
+        QVERIFY(viewport.contains(noticeRect));
+
+        const QPointF center = notice->mapToScene(QPointF(notice->width() / 2, notice->height() / 2));
+        QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        QTRY_COMPARE(page(), QStringLiteral("weather-alert"));
+        QTRY_VERIFY(!notice->isVisible());
     }
 
     void humidityHistoryKeepsObservedQuarterHoursAndResetsOnSourceChanges() {

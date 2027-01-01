@@ -44,20 +44,20 @@ Item {
         return xAt(middle) - xAt(a) > distance && xAt(b) - xAt(middle) > distance ? [a, middle, b] : [a, b]
     }
     ObservatoryText {
-        t: plot.t; y: -64; width: parent.width * 0.66; size: 25
+        t: plot.t; y: -70; width: parent.width * 0.66; size: 29
         text: plot.view.title || "観測履歴"; color: plot.t.muted
     }
     ObservatoryText {
-        t: plot.t; y: -61; x: parent.width * 0.68; width: parent.width * 0.32; size: 20
+        t: plot.t; y: -67; x: parent.width * 0.68; width: parent.width * 0.32; size: 24
         align: Text.AlignRight; color: plot.t.muted
         text: (plot.view.unit || "") + (plot.view.log ? "  ·  対数軸" : "")
     }
     ObservatoryText {
-        t: plot.t; y: -30; width: parent.width; size: 18
+        t: plot.t; y: -35; width: parent.width; size: 21
         visible: plot.prediction; text: "破線  ·  予測"; color: plot.t.faint; align: Text.AlignRight
     }
     ObservatoryText {
-        t: plot.t; y: parent.height / 2; width: parent.width; size: 26
+        t: plot.t; y: parent.height / 2; width: parent.width; size: 30
         visible: !plot.known.length; text: "時系列データは未取得"; align: Text.AlignHCenter
         color: plot.t.muted
     }
@@ -115,7 +115,7 @@ Item {
             t: plot.t
             x: Math.max(0, Math.min(plot.width - width, plot.xAt(modelData) - width / 2))
             y: plot.height + 20
-            width: 144; size: 20; numeric: true
+            width: 144; size: 24; numeric: true
             text: plot.tick(modelData)
             align: plot.xAt(modelData) < 72 ? Text.AlignLeft :
                 plot.xAt(modelData) > plot.width - 72 ? Text.AlignRight : Text.AlignHCenter
@@ -126,7 +126,7 @@ Item {
         model: plot.spaced(plot.known, 165)
         delegate: ObservatoryText {
             required property var modelData
-            t: plot.t; width: 162; size: 22; numeric: true; minimum: 12
+            t: plot.t; width: 162; size: 26; numeric: true; minimum: 16
             x: Math.max(-18, Math.min(plot.width - width + 18, plot.xAt(modelData) - width / 2))
             y: plot.yAt(modelData) - 13; pin: "bottom"
             align: plot.xAt(modelData) < 65 ? Text.AlignLeft :

@@ -7,22 +7,23 @@ Item {
     required property var clockState
     required property bool compact
     readonly property int count: app.hours.length
-    readonly property int headingY: compact ? 682 : 578
+    readonly property bool noticeVisible: app.noticeVisible
+    readonly property int headingY: compact ? (noticeVisible ? 630 : 647) : 576
     Rectangle { visible: !strip.compact; x: 72; y: 545; width: 1456; height: 1; color: strip.t.rule }
     ObservatoryText {
-        t: strip.t; x: 72; y: strip.headingY; width: 670; size: strip.compact ? 22 : 26
+        t: strip.t; x: 72; y: strip.headingY; width: 670; size: strip.compact ? 27 : 31
         text: !strip.count ? "時間別予報" : strip.count === 8 ? "今後8時間" : "時間別予報  ·  " + strip.count + "件"
         color: strip.t.muted
     }
     ObservatoryText {
-        t: strip.t; x: 800; y: strip.headingY; width: 728; size: 22
+        t: strip.t; x: 800; y: strip.headingY; width: 728; size: 27
         align: Text.AlignRight
-        text: "予測気温 / 降水確率"
-        visible: !strip.compact && !!strip.count
+        text: strip.noticeVisible ? "降水確率" : "予測気温 / 降水確率"
+        visible: (!strip.compact || strip.noticeVisible) && !!strip.count
         color: strip.t.muted
     }
     ObservatoryText {
-        t: strip.t; x: 72; y: strip.headingY + 118; width: 1456; size: 27
+        t: strip.t; x: 72; y: strip.headingY + 118; width: 1456; size: 33
         visible: !strip.count
         align: Text.AlignHCenter
         text: "時間別予報を取得できません"
@@ -45,27 +46,27 @@ Item {
                 align: Text.AlignHCenter
                 numeric: true
                 color: strip.t.muted
-                size: strip.compact ? 23 : 22
+                size: strip.compact ? 28 : 27
             }
-            Centered { y: strip.compact ? 735 : 639; text: hour.label }
+            Centered { y: strip.compact ? (strip.noticeVisible ? 682 : 703) : 630; text: hour.label }
             ObservatoryIcon {
                 t: strip.t
                 x: (hour.width - width) / 2
-                y: (strip.compact ? 787 : 695) - height / 2
-                width: strip.compact ? 48 : 43
+                y: (strip.compact ? (strip.noticeVisible ? 738 : 767) : 695) - height / 2
+                width: strip.compact ? 59 : 55
                 height: width
                 kind: hour.modelData.condition || hour.modelData.conditionLabel || ""
                 night: strip.app.darkSky(hour.label)
             }
             Centered {
-                y: strip.compact ? 825 : 731
-                size: strip.compact ? 35 : 38
+                y: strip.compact ? (strip.noticeVisible ? 780 : 813) : 735
+                size: strip.compact ? 43 : 47
                 text: strip.app.valueText(hour.modelData.temperatureC, "°")
                 color: strip.t.ink
             }
             Rectangle {
-                visible: !strip.compact && hour.chance >= 0
-                x: (hour.width - width) / 2; y: 800; width: 40; height: 62
+                visible: !strip.compact && !strip.noticeVisible && hour.chance >= 0
+                x: (hour.width - width) / 2; y: 796; width: 48; height: 71
                 color: strip.t.soft
                 Rectangle {
                     width: parent.width
@@ -75,7 +76,7 @@ Item {
                 }
             }
             Centered {
-                y: strip.compact ? 874 : 881
+                y: strip.noticeVisible ? (strip.compact ? 825 : 800) : (strip.compact ? 878 : 888)
                 text: hour.chance >= 0 ? strip.app.valueText(hour.chance, "%") : "—"
             }
         }

@@ -15,11 +15,13 @@ Item {
     required property real maximum
     required property string observedAt
 
+    property bool compact: false
+
     readonly property color seriesColor: t[colorName]
-    readonly property int plotX: 53
-    readonly property int plotY: 102
-    readonly property int plotWidth: 580
-    readonly property int plotHeight: 105
+    readonly property int plotX: 60
+    readonly property int plotY: compact ? 87 : 96
+    readonly property real plotWidth: width - 2 * plotX
+    readonly property int plotHeight: compact ? 96 : 131
     readonly property int hour: 3600000
     readonly property real endTime: Date.parse(observedAt)
     readonly property real startTime: endTime - 6 * hour
@@ -52,7 +54,7 @@ Item {
             const ctx = getContext("2d")
             ctx.reset()
             ctx.scale(history.resolution, history.resolution)
-            ctx.lineWidth = 3.5
+            ctx.lineWidth = 4
             ctx.strokeStyle = history.seriesColor
             ctx.fillStyle = history.seriesColor
             let previous = null
@@ -69,7 +71,7 @@ Item {
                     ctx.stroke()
                 }
                 ctx.beginPath()
-                ctx.arc(x, y, 4, 0, Math.PI * 2)
+                ctx.arc(x, y, 5, 0, Math.PI * 2)
                 ctx.fill()
                 previous = {x, y, time: row.time}
             }
@@ -77,13 +79,14 @@ Item {
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
     }
+    onCompactChanged: plot.requestPaint()
     onSamplesChanged: plot.requestPaint()
     onSeriesColorChanged: plot.requestPaint()
     onResolutionChanged: plot.requestPaint()
 
     ObservatoryText {
         t: history.t
-        y: 10; width: 700; size: 25
+        y: 10; width: history.width; size: 30
         text: history.title
         color: history.t.muted
     }
@@ -93,15 +96,15 @@ Item {
             const rows = history.readings
             if (!rows.length) return []
             const first = rows[0], last = rows[rows.length - 1]
-            return history.xAt(last.time) - history.xAt(first.time) > 104 ? [first, last] : [last]
+            return history.xAt(last.time) - history.xAt(first.time) > 116 ? [first, last] : [last]
         }
         ObservatoryText {
             required property var modelData
             t: history.t
             x: history.xAt(modelData.time) - width / 2
-            y: history.yAt(modelData.value) - 16
+            y: history.yAt(modelData.value) - 17
             pin: "bottom"
-            width: 104; size: 23
+            width: 116; size: 28
             align: Text.AlignHCenter
             numeric: true
             text: Presentation.formatted(modelData.value, history.unit === "%" ? 0 : 1) + history.unit
@@ -115,8 +118,8 @@ Item {
                 (Math.ceil(history.startTime / history.hour) + index * 2) * history.hour
             t: history.t
             x: history.xAt(tick) - width / 2
-            y: history.plotY + history.plotHeight + 16
-            width: 82; size: 19
+            y: history.plotY + history.plotHeight + 17
+            width: 96; size: 23
             text: history.clockState.localLabel(new Date(tick).toISOString()).split(" ")[0]
             color: history.t.muted
             align: Text.AlignHCenter
@@ -128,7 +131,7 @@ Item {
         x: history.plotX
         y: history.plotY + history.plotHeight / 2
         width: history.plotWidth
-        size: 24
+        size: 29
         text: "蓄積中"
         color: history.t.muted
         align: Text.AlignHCenter

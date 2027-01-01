@@ -69,15 +69,15 @@ Item {
                                    Math.max(1, root.host.view.info.length)
                             height: parent.height
                             ObservatoryText {
-                                t: root.t; width: parent.width - 12; y: 0; size: index === 0 ? 22 : 20
+                                t: root.t; width: parent.width - 12; y: 0; size: index === 0 ? 26 : 24
                                 text: modelData.name; color: root.t.muted
                             }
                             ObservatoryText {
-                                t: root.t; width: parent.width - 12; y: 42; size: index === 0 ? 57 : 43
+                                t: root.t; width: parent.width - 12; y: 42; size: index === 0 ? 66 : 51
                                 text: modelData.value; numeric: true; color: index === 0 ? root.t.ink : root.t.secondary
                             }
                             ObservatoryText {
-                                t: root.t; width: parent.width - 12; y: 107; size: 18
+                                t: root.t; width: parent.width - 12; y: 107; size: 21
                                 text: modelData.detail || ""
                                 color: root.t.faint
                             }
@@ -85,7 +85,7 @@ Item {
                     }
                 }
                 ObservatoryText {
-                    t: root.t; x: parent.width - 470; y: -27; width: 470; size: 18
+                    t: root.t; x: parent.width - 540; y: -29; width: 540; size: 21
                     align: Text.AlignRight
                     visible: root.host.earthUnlocatedCount > 0
                     text: "位置情報未取得 " + root.host.earthUnlocatedCount + " 件は地図に表示しません"
@@ -105,7 +105,7 @@ Item {
                 visible: root.listDetail
                 x: map.width + 66; y: 0; width: Math.max(0, root.width - x); height: root.height
                 ObservatoryText {
-                    t: root.t; width: parent.width; size: 27
+                    t: root.t; width: parent.width; size: 31
                     text: root.host.family === "earth" ? "公開事象" : root.host.family === "internet-health" ? "DNS 観測" : "公表情報"
                 }
                 ObservatoryRows {
@@ -134,7 +134,7 @@ Item {
                 spacing: 12
                 visible: satelliteImage.status !== Image.Ready
                 ObservatoryText {
-                    t: root.t; width: parent.width; size: 30; align: Text.AlignHCenter
+                    t: root.t; width: parent.width; size: 35; align: Text.AlignHCenter
                     text: ({ expired: "衛星画像の有効期限が切れています", loading: "衛星画像を取得中",
                              stale: "最後に確認した衛星画像を表示できません" })[root.host.view.status] || "衛星画像を取得できません"
                     color: root.t.muted
@@ -208,7 +208,7 @@ Item {
                 }
                 ObservatoryText {
                     t: root.t; x: polarFrame.width / 2 - 24; y: polarFrame.height / 2 - 18
-                    width: 48; size: 25; align: Text.AlignHCenter; numeric: true
+                    width: 48; size: 29; align: Text.AlignHCenter; numeric: true
                     text: root.host.view.south ? "S" : "N"
                 }
             }
@@ -216,16 +216,16 @@ Item {
                 x: polarFrame.width + 64; y: 70
                 width: Math.max(0, parent.width - x); spacing: 28
                 ObservatoryText {
-                    t: root.t; width: parent.width; size: 38
+                    t: root.t; width: parent.width; size: 44
                     text: "オーロラ予報"
                 }
                 ObservatoryText {
-                    t: root.t; width: parent.width; size: 24
+                    t: root.t; width: parent.width; size: 28
                     text: "モデル格子の予測値を極座標へ投影"
                     color: root.t.muted
                 }
                 ObservatoryText {
-                    t: root.t; width: parent.width; size: 21
+                    t: root.t; width: parent.width; size: 24
                     text: root.host.view.grid && root.host.view.grid.values
                         ? "現地での目視可能性とは異なります" : "予測格子を取得できません"
                     color: root.t.muted
@@ -236,12 +236,12 @@ Item {
                     delegate: Column {
                         required property var modelData
                         width: parent.width; spacing: 6
-                        ObservatoryText { t: root.t; width: parent.width; size: 20; text: modelData.name; color: root.t.muted }
-                        ObservatoryText { t: root.t; width: parent.width; size: 30; text: root.localTime(modelData.value); numeric: true }
+                        ObservatoryText { t: root.t; width: parent.width; size: 23; text: modelData.name; color: root.t.muted }
+                        ObservatoryText { t: root.t; width: parent.width; size: 35; text: root.localTime(modelData.value); numeric: true }
                     }
                 }
                 Item { width: 1; height: 12 }
-                ObservatoryText { t: root.t; width: parent.width; size: 21; text: "格子値 0 → 100%"; color: root.t.muted }
+                ObservatoryText { t: root.t; width: parent.width; size: 24; text: "格子値 0 → 100%"; color: root.t.muted }
                 Rectangle {
                     width: parent.width; height: 22
                     gradient: Gradient {
@@ -292,20 +292,20 @@ Item {
                 source: moonView.ageAvailable ? "image://lunar/" + moonView.age : ""
             }
             ObservatoryText {
-                t: root.t; x: 36; y: 656; width: 540; size: 19
+                t: root.t; x: 36; y: 656; width: 540; size: 22
                 align: Text.AlignHCenter; color: root.t.faint
                 text: !moonView.ageAvailable ? "月齢を取得できません" :
                     moonImage.status === Image.Error ? "月相画像を取得できません" : "NASA SVS · LROC WAC / LOLA"
             }
             ObservatoryText {
-                t: root.t; x: 763; y: 63; size: 27; text: "月齢"; color: root.t.muted
+                t: root.t; x: 763; y: 52; width: 660; size: 31; text: "月齢"; color: root.t.muted
             }
             ObservatoryText {
-                t: root.t; x: 763; y: 277; width: 660; size: 192; pin: "baseline"; numeric: true
+                t: root.t; x: 763; y: 277; width: 660; size: 218; pin: "baseline"; numeric: true
                 text: moonView.ageAvailable ? moonView.age.toFixed(1) : "—"
             }
             ObservatoryText {
-                t: root.t; x: 763; y: 322; width: 685; size: 24; color: root.t.muted
+                t: root.t; x: 763; y: 322; width: 685; size: 28; color: root.t.muted
                 text: moonView.ageAvailable ? moonView.phaseName + "  ·  月齢に基づく位相表示" : "月齢を取得できません"
             }
             Rectangle { x: 763; y: 428; width: 693; height: 1; color: root.t.rule }
@@ -314,7 +314,7 @@ Item {
                 metrics: [{name: "日の出", value: moonView.sunrise}, {name: "日の入り", value: moonView.sunset}]
             }
             ObservatoryText {
-                t: root.t; x: 763; y: 656; width: 685; size: 22; color: root.t.muted
+                t: root.t; x: 763; y: 656; width: 685; size: 26; color: root.t.muted
                 text: moonView.daylightMinutes < 0 ? "昼の長さ —" :
                     "昼の長さ " + Math.floor(moonView.daylightMinutes / 60) + "時間" + moonView.daylightMinutes % 60 + "分"
             }

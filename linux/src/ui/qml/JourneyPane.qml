@@ -48,18 +48,18 @@ Item {
     Rectangle { anchors.fill: parent; color: pane.t.bg }
 
     ObservatoryText {
-        t: pane.t; x: 72; y: 38; width: 720; size: 34
+        t: pane.t; x: 26; y: 26; width: 720; size: 40
         text: pane.altitudeView ? "移動高度" : pane.historyView ? "移動履歴" :
               pane.loggerView ? "移動ロガー" : "今日の移動"
     }
     ObservatoryText {
-        t: pane.t; x: 72; y: 94; width: 900; size: 22
+        t: pane.t; x: 26; y: 86; width: 900; size: 26
         text: pane.permitted && pane.journey.locality ? pane.journey.locality :
               pane.permitted ? "記録された移動" : "位置情報の利用状態"
         color: pane.t.muted
     }
     ObservatoryText {
-        t: pane.t; x: 1050; y: 42; width: 478; size: 24; align: Text.AlignRight
+        t: pane.t; x: 1096; y: 30; width: 478; size: 28; align: Text.AlignRight
         numeric: sceneState.synchronized
         text: sceneState.synchronized ? sceneState.time + "  " + sceneState.zone : "時刻未同期"
         color: sceneState.synchronized ? pane.t.muted : pane.t.warn
@@ -67,8 +67,8 @@ Item {
 
     Item {
         anchors.fill: parent
-        anchors.leftMargin: 72
-        anchors.rightMargin: 72
+        anchors.leftMargin: 26
+        anchors.rightMargin: 26
         anchors.topMargin: 142
         anchors.bottomMargin: 90
         Item {
@@ -216,7 +216,7 @@ Item {
                     ? (pane.elevations.length ? Presentation.formatted(Math.max(...pane.elevations), 1) : "—")
                     : (pane.permitted && Number.isFinite(pane.journey.distanceKm) ? pane.journey.distanceKm.toFixed(1) : "—")
                 unit: pane.altitudeView ? "m" : "km"
-                size: pane.controlsVisible ? 110 : 134
+                size: pane.controlsVisible ? 110 : 162
                 unitSize: 42
             }
             Label {
@@ -269,13 +269,13 @@ Item {
     }
 
     ObservatoryText {
-        t: pane.t; x: 72; y: pane.height - 54; width: 980; size: 19; pin: "bottom"
+        t: pane.t; x: 26; y: pane.height - 28; width: 980; size: 22; pin: "bottom"
         text: pane.altitudeView ? "移動記録  ·  高度" : pane.historyView ? "保存された移動記録" :
               pane.loggerView ? "ロガー状態" : "記録軌跡  ·  欠測区間は接続しません"
         color: pane.t.faint
     }
     ObservatoryText {
-        t: pane.t; x: 1050; y: pane.height - 54; width: 478; size: 19; pin: "bottom"; align: Text.AlignRight
+        t: pane.t; x: 1096; y: pane.height - 28; width: 478; size: 22; pin: "bottom"; align: Text.AlignRight
         text: pane.currentFeed.status === "stale" ? "期限切れ  ·  最後に確認した移動情報" :
               pane.currentFeed.status === "partial" ? "一部の区間を取得できません" :
               pane.disabled ? "位置利用はオフです" : pane.waiting ? "次の更新を待っています" : ""

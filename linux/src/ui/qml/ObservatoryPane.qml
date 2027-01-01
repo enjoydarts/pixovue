@@ -32,18 +32,18 @@ Item {
     Item {
         visible: !pane.clock
         ObservatoryText {
-            t: pane.t; x: 72; y: 54; width: 650; size: 32
+            t: pane.t; x: 72; y: 54; width: 650; size: 38
             text: pane.indoor ? "室内環境" : "天気"
         }
         ObservatoryText {
-            t: pane.t; x: 72; y: 108; width: 900; size: 22
+            t: pane.t; x: 72; y: 108; width: 900; size: 27
             text: pane.indoor ? "Vistink  ·  室内センサー" :
                 (pane.location ? pane.location + "  ·  " : "") + (pane.app.staleWeather ? "最後の観測" :
                 pane.app.freshWeather ? "現在の観測" : "観測未取得")
             color: pane.t.muted
         }
         ObservatoryText {
-            t: pane.t; x: 1050; y: 58; width: 478; size: 24
+            t: pane.t; x: 1050; y: 58; width: 478; size: 29
             align: Text.AlignRight
             numeric: pane.clockState.synchronized
             text: numeric ? pane.clockState.time + "  " + pane.clockState.zone : "時刻未同期"
@@ -79,15 +79,15 @@ Item {
         }
     }
     ObservatoryText {
-        t: pane.t; x: 72; y: 956; width: 820; size: 19; pin: "bottom"
+        t: pane.t; x: 72; y: 956; width: 820; size: 23; pin: "bottom"
         text: pane.attribution
         color: pane.t.faint
     }
     ObservatoryText {
-        t: pane.t; x: 900; y: 956; width: 628; size: pane.status ? 23 : 19; pin: "bottom"
+        t: pane.t; x: 900; y: 956; width: 628; size: pane.status ? 27 : 23; pin: "bottom"
         align: Text.AlignRight
         text: pane.status || (pane.clock && pane.app.clockHint) || (pane.indoor && instrument.item && instrument.item.comparisonAvailable
-             ? "外気  ·  " + (pane.app.weatherSource.name || "天気情報") : pane.clock ? "降水確率" : "")
+             ? "外気  ·  " + (pane.app.weatherSource.name || "天気情報") : pane.clock && !pane.app.noticeVisible ? "降水確率" : "")
         color: pane.status ? pane.t.warn : pane.t.faint
     }
 }

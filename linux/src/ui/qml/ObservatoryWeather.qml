@@ -26,8 +26,8 @@ Item {
     }
 
     readonly property real rangeStart: 866
-    readonly property real rangeEnd: 1462
-    readonly property real rangeY: 267
+    readonly property real rangeEnd: 1492
+    readonly property real rangeY: 260
     readonly property real rangePosition: {
         if (!hasRange || !hasTemperature) return 0
         const span = today.maxTemperatureC - today.minTemperatureC
@@ -39,10 +39,10 @@ Item {
 
 
     ObservatoryIcon {
-        x: 204 - width / 2
-        y: 248 - height / 2
-        width: 103
-        height: 103
+        x: 175 - width / 2
+        y: 256 - height / 2
+        width: 132
+        height: 132
         t: root.t
         kind: root.current.condition || root.current.conditionLabel || ""
         night: root.app.darkSky(root.clockState.time)
@@ -50,16 +50,16 @@ Item {
 
     ObservatoryReading {
         t: root.t
-        x: 319; y: 329; width: 475; size: 166
+        x: 280; y: 349; width: 522; size: 207
         number: root.app.valueText(root.current.temperatureC, "")
         unit: "°C"
     }
     ObservatoryText {
         t: root.t
-        x: 330
-        y: 365
-        width: 460
-        size: 29
+        x: 293
+        y: 382
+        width: 510
+        size: 35
         text: (root.app.weatherConditionText(root.current.conditionLabel, root.current.condition)) +
             "  ·  体感 " + (typeof root.current.apparentTemperatureC === "number" &&
             Number.isFinite(root.current.apparentTemperatureC)
@@ -72,9 +72,9 @@ Item {
     ObservatoryText {
         t: root.t
         x: 830
-        y: 181
+        y: 170
         width: 420
-        size: 25
+        size: 30
         text: "今日の気温範囲"
         color: root.t.muted
         align: Text.AlignLeft
@@ -83,17 +83,17 @@ Item {
 
     Rectangle {
         x: root.rangeStart
-        y: root.rangeY - 3
+        y: root.rangeY - 3.5
         width: root.rangeEnd - root.rangeStart
-        height: 6
+        height: 7
         color: root.t.rule
     }
     Rectangle {
         visible: root.hasRange && root.hasTemperature
         x: root.rangeStart
-        y: root.rangeY - 2.5
+        y: root.rangeY - 3
         width: Math.max(0, root.markerX - root.rangeStart)
-        height: 5
+        height: 6
         color: root.t.secondary
     }
     Repeater {
@@ -102,28 +102,28 @@ Item {
             required property int index
             x: root.rangeStart + (root.rangeEnd - root.rangeStart) *
                 (root.today.minTemperatureC === root.today.maxTemperatureC ? 0.5 : index / 7) - width / 2
-            y: root.rangeY - 12
+            y: root.rangeY - 14
             width: 1.5
-            height: 24
+            height: 28
             color: root.t.muted
         }
     }
     Rectangle {
         visible: root.hasRange && root.hasTemperature
-        x: root.markerX - 10
-        y: root.rangeY - 10
-        width: 20
-        height: 20
-        radius: 10
+        x: root.markerX - 12
+        y: root.rangeY - 12
+        width: 24
+        height: 24
+        radius: 12
         color: root.t.accent
     }
 
     ObservatoryText {
         t: root.t
         x: root.rangeStart
-        y: 303
+        y: 295
         width: 220
-        size: 43
+        size: 54
         text: root.hasRange ? root.degree(root.today.minTemperatureC) : "—"
         color: root.t.ink
         numeric: true
@@ -133,9 +133,9 @@ Item {
     ObservatoryText {
         t: root.t
         x: root.rangeEnd - 220
-        y: 303
+        y: 295
         width: 220
-        size: 43
+        size: 54
         text: root.hasRange ? root.degree(root.today.maxTemperatureC) : "—"
         color: root.t.ink
         numeric: true
@@ -147,7 +147,7 @@ Item {
         x: root.rangeStart
         y: 359
         width: 220
-        size: 23
+        size: 28
         text: "最低"
         color: root.t.muted
         align: Text.AlignLeft
@@ -158,7 +158,7 @@ Item {
         x: root.rangeEnd - 220
         y: 359
         width: 220
-        size: 23
+        size: 28
         text: "最高"
         color: root.t.muted
         align: Text.AlignRight
@@ -170,7 +170,7 @@ Item {
         x: 830
         y: 418
         width: 260
-        size: 22
+        size: 27
         text: "湿度"
         color: root.t.muted
         align: Text.AlignLeft
@@ -179,9 +179,9 @@ Item {
     ObservatoryText {
         t: root.t
         x: 830
-        y: 452
+        y: 455
         width: 270
-        size: 45
+        size: 55
         text: typeof root.current.humidityPercent === "number" && Number.isFinite(root.current.humidityPercent)
             ? root.numberText(root.current.humidityPercent, 0) + "%" : "—"
         color: root.t.ink
@@ -194,7 +194,7 @@ Item {
         x: 1150
         y: 418
         width: 260
-        size: 22
+        size: 27
         text: "風速"
         color: root.t.muted
         align: Text.AlignLeft
@@ -203,9 +203,9 @@ Item {
     ObservatoryText {
         t: root.t
         x: 1150
-        y: 452
+        y: 455
         width: 300
-        size: 45
+        size: 55
         text: typeof root.current.windMps === "number" && Number.isFinite(root.current.windMps)
             ? root.numberText(root.current.windMps) + " m/s" : "—"
         color: root.t.ink

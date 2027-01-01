@@ -146,10 +146,10 @@ Item {
             id: artwork
             // The caption and action panel must never obscure part of the image.
             anchors.fill: parent
-            anchors.topMargin: pane.immersive && !pane.controlsVisible ? 0 : 34
-            anchors.leftMargin: pane.immersive && !pane.controlsVisible ? 0 : 56
+            anchors.topMargin: pane.controlsVisible ? 24 : 0
+            anchors.leftMargin: pane.controlsVisible ? 26 : 0
             anchors.rightMargin: pane.controlsVisible ? informationBand.width + 20 : anchors.leftMargin
-            anchors.bottomMargin: pane.controlsVisible ? 52 : informationBand.visible ? informationBand.height + 16 : 0
+            anchors.bottomMargin: pane.controlsVisible ? 52 : informationBand.visible ? informationBand.height + 6 : 0
             source: pane.work.imagePath || ""
             fillMode: Image.PreserveAspectFit
             asynchronous: !freezeRotation
@@ -194,7 +194,7 @@ Item {
                 columnSpacing: 36
                 rowSpacing: 20
                 anchors.fill: parent
-                anchors.leftMargin: pane.controlsVisible ? 26 : 72
+                anchors.leftMargin: 26
                 anchors.rightMargin: pane.controlsVisible ? 58 : 94
                 anchors.topMargin: pane.controlsVisible ? 24 : pane.immersive ? 6 : 10
                 anchors.bottomMargin: pane.controlsVisible ? 22 : pane.immersive ? 6 : 10
@@ -395,8 +395,8 @@ Item {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: 72
-        anchors.rightMargin: 72
+        anchors.leftMargin: 26
+        anchors.rightMargin: 26
         anchors.topMargin: 28
         anchors.bottomMargin: 38
         visible: pane.exhibition

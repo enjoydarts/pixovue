@@ -10,7 +10,7 @@ Item {
     required property var t
 
     readonly property real unit: Math.min(width / 1600, height / 1000)
-    readonly property real inset: 72 * unit
+    readonly property real inset: 26 * unit
     readonly property real panelHeight: (panelMode === "scenes" ? 564 : panelMode === "targets" ? 320 : 216) * unit
     property string panelMode: "controls"
 
@@ -61,7 +61,7 @@ Item {
         width: Math.max(0, dock.width - 2 * dock.inset)
         height: dock.panelHeight
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 64 * dock.unit
+        anchors.bottomMargin: 24 * dock.unit
         color: dock.t.soft
         z: 1
 
