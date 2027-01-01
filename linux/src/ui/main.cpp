@@ -1,5 +1,7 @@
 #include "ThemeController.hpp"
 #include "LunarImageProvider.hpp"
+#include "IdleCursor.hpp"
+#include "SignatureDiagnostics.hpp"
 #include "SmartRotation.hpp"
 #include "Operations.hpp"
 #include "../ipc/protocol.h"
@@ -361,6 +363,8 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("pixovue-ui"));
     QCoreApplication::setOrganizationName(QStringLiteral("Pixovue"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // Initialize Qt's system font database before fontconfig sees application fonts.
+    (void)QFontDatabase::families();
     QFontDatabase::addApplicationFont(QStringLiteral(":/pixovue/fonts/Manrope_400Regular.ttf"));
     QFontDatabase::addApplicationFont(QStringLiteral(":/pixovue/fonts/Manrope_700Bold.ttf"));
 
@@ -371,6 +375,8 @@ int main(int argc, char **argv) {
         {"windowed", "Open a regular window"},
         {"fixture", "Load a synthetic Core snapshot instead of connecting to Core", "path"},
         {"capture", "Save a rendered native window as PNG (requires --fixture)", "path"},
+        {"diagnostics", "Write fixture-only runtime text and frame measurements as JSON", "path"},
+        {"clock-serif", "Use a serif clock only in fixture preview"},
         {"scene", "Open a scene or settings page by ID", "scene", "clock"},
         {"theme", "Override dark, light, or auto in fixture mode", "mode"},
         {"size", "Window size in logical pixels in windowed mode", "widthxheight", "1280x800"}
@@ -379,13 +385,17 @@ int main(int argc, char **argv) {
 
     const QString fixtureFile = cli.value(QStringLiteral("fixture"));
     const QString captureFile = cli.value(QStringLiteral("capture"));
+    const QString diagnosticsFile = cli.value(QStringLiteral("diagnostics"));
+    const bool serifClockPreview = cli.isSet(QStringLiteral("clock-serif"));
     const QString scene = cli.value(QStringLiteral("scene"));
     const auto routes = resourceObject(QStringLiteral(":/pixovue/data/screen-routes.json"));
     const QString overrideTheme = cli.value(QStringLiteral("theme"));
     const QRegularExpression sizePattern(QStringLiteral("^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})$"));
     const auto size = sizePattern.match(cli.value(QStringLiteral("size")));
     if (!size.hasMatch() || size.captured(1).toInt() > 4096 || size.captured(2).toInt() > 4096 ||
-        (!captureFile.isEmpty() && fixtureFile.isEmpty()) || (!overrideTheme.isEmpty() && fixtureFile.isEmpty()) ||
+        (!captureFile.isEmpty() && fixtureFile.isEmpty()) || (!diagnosticsFile.isEmpty() && fixtureFile.isEmpty()) ||
+        (!captureFile.isEmpty() && !diagnosticsFile.isEmpty()) ||
+        (serifClockPreview && fixtureFile.isEmpty()) || (!overrideTheme.isEmpty() && fixtureFile.isEmpty()) ||
         !routes.contains(scene)) {
         qCritical("Invalid preview options");
         return 2;
@@ -442,11 +452,16 @@ int main(int argc, char **argv) {
     context->setContextProperty(QStringLiteral("freezeRotation"), !fixtureFile.isEmpty());
     context->setContextProperty(QStringLiteral("previewWidth"), size.captured(1).toInt());
     context->setContextProperty(QStringLiteral("previewHeight"), size.captured(2).toInt());
-    context->setContextProperty(QStringLiteral("isWindowed"), cli.isSet(QStringLiteral("windowed")) || !captureFile.isEmpty());
+    context->setContextProperty(QStringLiteral("isWindowed"), cli.isSet(QStringLiteral("windowed")) || !captureFile.isEmpty() || !diagnosticsFile.isEmpty());
+    context->setContextProperty(QStringLiteral("serifClockPreview"), serifClockPreview);
     engine.load(QUrl(QStringLiteral("qrc:/pixovue/ui/Main.qml")));
     if (engine.rootObjects().isEmpty()) return 3;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     if (!window) return 3;
+    IdleCursor idleCursor(window);
+    std::unique_ptr<pixovue::linuxapp::SignatureDiagnostics> diagnostics;
+    if (!diagnosticsFile.isEmpty())
+        diagnostics = std::make_unique<pixovue::linuxapp::SignatureDiagnostics>(window, diagnosticsFile);
     if (fixtureFile.isEmpty()) {
         QObject::connect(window, &QQuickWindow::frameSwapped, window, [window] {
             pixovue::linuxapp::announceServiceReady(window);

@@ -186,7 +186,7 @@ Rectangle {
             y: 220; height: parent.height - 385; width: parent.width
             visible: !listMode
             Copy { width: 596; text: cancelled || wave ? "発表状態" : observed ? "観測最大震度" : weather ? "発表種別" : storm ? "対象" : "予想最大震度"; font.pixelSize: 23; color: pane.muted }
-            Copy { y: 44; height: 177; width: 585; text: pane.value; font.pixelSize: 130; minimumPixelSize: 42; fontSizeMode: Text.HorizontalFit; color: pane.accent }
+            Copy { y: 37; height: 191; width: 585; text: pane.value; font.pixelSize: 130; minimumPixelSize: 42; fontSizeMode: Text.HorizontalFit; color: pane.accent }
             Copy {
                 width: 580; y: 225; height: 80; maximumLineCount: 2; wrapMode: Text.Wrap; font.pixelSize: 24; color: pane.muted
                 text: cancelled ? "当該速報は取り消されました" : wave ? label(first.name) + "　予想到達 " + stamp(first.arrival) :
@@ -265,7 +265,7 @@ Rectangle {
                         c.fillStyle = pane.accent; c.beginPath(); c.arc(px(lon),py(lat),5,0,Math.PI*2); c.fill()
                     }
                 }
-                Copy { anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 12; font.pixelSize: 16; text: "気象庁 GIS　簡略地図" }
+                Copy { anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 12; font.pixelSize: 19; text: "気象庁 GIS　簡略地図" }
             }
             Repeater {
                 model: pane.detail
@@ -341,7 +341,7 @@ Rectangle {
             }
         }
         Rectangle { y: parent.height - 62; width: parent.width; height: 1; color: pane.rule }
-        Copy { y: parent.height - 51; height: 38; font.pixelSize: 17; color: pane.muted; width: parent.width
+        Copy { y: parent.height - 51; height: 38; font.pixelSize: 19; color: pane.muted; width: parent.width
                text: "気象庁 / DMDATA.JP　" + (training ? "合成・訓練表示" : "公式発表を確認") + "　" + pane.reception }
     }
 }

@@ -6,7 +6,7 @@ exact tag, verifies that the commit is reachable from main, and publishes with
 `--latest=false`. D1001 continues to use its own firmware archive, OTA index
 and root version.
 
-Linux 0.1.0 uses Cosign 3 with a Sigstore bundle in the detached `.json.sig`
+Pixovue Linux uses Cosign 3 with a Sigstore bundle in the detached `.json.sig`
 file. Use [Cosign 3](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) for verification.
 The [public key](keys/linux-release.pub) is a reference copy. Confirm its
 DER SubjectPublicKeyInfo SHA-256 fingerprint against an independent record
@@ -28,9 +28,9 @@ an installed package.
 ```sh
 python3 linux/packaging/scripts/verify-release.py \
   --public-key /path/to/trusted-linux-release.pub \
-  --manifest pixovue-linux-0.1.0-manifest.json \
-  --signature pixovue-linux-0.1.0-manifest.json.sig \
-  --package pixovue-linux_0.1.0_amd64.deb --expected-version 0.1.0
+  --manifest pixovue-linux-0.1.2-manifest.json \
+  --signature pixovue-linux-0.1.2-manifest.json.sig \
+  --package pixovue-linux_0.1.2_amd64.deb --expected-version 0.1.2
 ```
 
 The verifier checks the signed SHA-256 and size, target version, validity
@@ -43,7 +43,7 @@ directories, each with the .deb, signed manifest and detached .sig.
 Use the following command to check the update on an enrolled installation.
 
 ```sh
-sudo pixovue-update --version 0.1.1 --release /srv/pixovue/0.1.1 --previous /srv/pixovue/0.1.0
+sudo pixovue-update --version 0.1.2 --release /srv/pixovue/0.1.2 --previous /srv/pixovue/0.1.1
 ```
 
 Append --apply only during an approved interruption. The script verifies

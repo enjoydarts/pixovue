@@ -37,7 +37,7 @@ receives HTTP 401. The build flag controls the binding declaration only. An
 inherited secret remains active until revoked.
 
 ```sh
-sudo apt install ./pixovue-linux_0.1.0_amd64.deb
+sudo apt install ./pixovue-linux_0.1.2_amd64.deb
 sudo pixovue-setup --user display-user --origin https://worker.example --grant-display-access
 sudo systemctl restart pixovue-core.service
 ```

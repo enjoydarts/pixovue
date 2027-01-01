@@ -18,3 +18,10 @@ warnings, earthquake regions and tsunami forecast areas. The source archive hash
 the display geometry. Alert targeting uses provider codes. The simplified paths are for drawing only.
 
 - [気象庁 地理情報データ](https://www.data.jma.go.jp/developer/gis.html)
+
+The lunar phase illustration uses NASA Scientific Visualization Studio's [CGI Moon Kit](https://science.nasa.gov/svs/cgi-moon-kit/)
+assets `lroc_color_2k.jpg` and `ldem_3_8bit.jpg`. The color map is adapted from the LRO Camera
+Lunar Reconnaissance Orbiter Wide Angle Camera (LROC WAC) natural-color mosaic; the elevation map
+uses Lunar Orbiter Laser Altimeter (LOLA) data. NASA SVS credits the visualization to Ernie Wright
+(USRA) and the science to Noah Petro (NASA/GSFC). The maps are projected onto a sphere and shaded
+locally for the displayed lunar phase.

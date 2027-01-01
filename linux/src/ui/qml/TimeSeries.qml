@@ -8,6 +8,9 @@ Canvas {
     property color rule
     property color accent
     property bool logarithmic: false
+    property bool fixedRange: false
+    property real axisMinimum: 0
+    property real axisMaximum: 1
     property real gapMs: 0
     property string unit: ""
 
@@ -16,6 +19,9 @@ Canvas {
     onRuleChanged: requestPaint()
     onAccentChanged: requestPaint()
     onLogarithmicChanged: requestPaint()
+    onFixedRangeChanged: requestPaint()
+    onAxisMinimumChanged: requestPaint()
+    onAxisMaximumChanged: requestPaint()
     onGapMsChanged: requestPaint()
     onUnitChanged: requestPaint()
     onWidthChanged: requestPaint()
@@ -33,7 +39,9 @@ Canvas {
         if (!known.length || width <= 70 || height <= 50) return
         const values = known.map(p => ordinate(p.value))
         const low = Math.min(...values), high = Math.max(...values)
-        const min = low === high ? low - 1 : low, max = low === high ? high + 1 : high
+        const min = fixedRange ? ordinate(axisMinimum) : (low === high ? low - 1 : low)
+        const max = fixedRange ? ordinate(axisMaximum) : (low === high ? high + 1 : high)
+        if (min === null || max === null || min >= max) return
         const first = Math.min(...known.map(p => Date.parse(p.time)))
         const last = Math.max(...known.map(p => Date.parse(p.time)))
 
@@ -52,14 +60,14 @@ Canvas {
         const tickLabels = tickValues.map(value => logarithmic ? Math.pow(10, value).toExponential(1) :
             decimals > 6 || magnitude >= 1e9 ? value.toExponential(scientificDigits) : value.toFixed(decimals))
 
-        ctx.font = "14px Manrope"
+        ctx.font = "21px Manrope"
         const labelWidth = Math.max(...tickLabels.map(label => ctx.measureText(label).width))
-        const left = Math.max(64, Math.ceil(labelWidth) + 14), right = width - 28
-        const top = unit ? 34 : 16, bottom = height - 38
+        const left = Math.max(78, Math.ceil(labelWidth) + 18), right = width - 34
+        const top = unit ? 42 : 24, bottom = height - 48
         if (left >= right || top >= bottom) return
         const xAt = time => first === last ? (right + left) / 2 : left + (right - left) * (time - first) / (last - first)
         const yAt = value => bottom - (bottom - top) * (value - min) / (max - min)
-        ctx.lineWidth = 1
+        ctx.lineWidth = 1.25
         ctx.strokeStyle = rule
         ctx.fillStyle = ink
         ctx.textAlign = "right"
@@ -72,7 +80,7 @@ Canvas {
             ctx.fillText(tickLabels[step], left - 8, y + 4)
         }
         ctx.textAlign = "left"
-        if (unit) ctx.fillText(unit, 4, 14)
+        if (unit) ctx.fillText(unit, 4, 28)
         const startLabel = timeLabel(first)
         if (first === last) {
             ctx.textAlign = "center"
@@ -87,7 +95,7 @@ Canvas {
         }
 
         let previous = null
-        ctx.lineWidth = 2
+        ctx.lineWidth = 3
         ctx.strokeStyle = accent
         ctx.fillStyle = accent
         for (const sample of points) {
@@ -108,7 +116,7 @@ Canvas {
                 }
             }
             ctx.beginPath()
-            ctx.arc(x, y, 3, 0, Math.PI * 2)
+            ctx.arc(x, y, 4, 0, Math.PI * 2)
             ctx.fill()
             previous = {x, y, time}
         }

@@ -10,7 +10,8 @@ function(pixovue_ui_resources target prefix)
     qt_add_resources(${target} ${prefix}
         PREFIX "/pixovue/ui"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/qml"
-        FILES qml/Main.qml qml/ThemePanel.qml qml/WeatherIcon.qml qml/ForecastChart.qml
+        FILES qml/Main.qml qml/DisplayTokens.qml qml/HeroReading.qml qml/ClockFace.qml qml/WeatherFace.qml
+              qml/ThemePanel.qml qml/WeatherIcon.qml qml/ForecastChart.qml
               qml/JourneyPane.qml qml/GalleryPane.qml qml/AppliancePane.qml
               qml/LandMap.qml qml/TimeSeries.qml qml/ScenePresentation.js qml/SettingsPane.qml
               qml/SettingsConfirmation.qml qml/OperationPane.qml qml/AlertPane.qml qml/Japan.js)
@@ -24,13 +25,22 @@ function(pixovue_ui_resources target prefix)
         FILES ../../assets/fonts/manrope/Manrope_400Regular.ttf
               ../../assets/fonts/manrope/Manrope_700Bold.ttf)
 endfunction()
+
+function(pixovue_lunar_resources target prefix)
+    qt_add_resources(${target} ${prefix}
+        PREFIX "/pixovue/data"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/../../assets"
+        FILES ../../assets/lroc_color_2k.jpg ../../assets/ldem_3_8bit.jpg)
+endfunction()
 pixovue_ui_resources(pixovue-ui pixovue_ui)
+pixovue_lunar_resources(pixovue-ui pixovue_ui_lunar)
 
 if(BUILD_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
     add_executable(pixovue-lunar-test ../../tests/visual/lunar_image_test.cpp)
     target_include_directories(pixovue-lunar-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(pixovue-lunar-test PRIVATE Qt6::Quick)
+    pixovue_lunar_resources(pixovue-lunar-test pixovue_lunar_test)
     add_test(NAME linux-lunar-image COMMAND pixovue-lunar-test)
 
     add_executable(pixovue-presentation-test ../../tests/visual/scene_presentation_test.cpp)

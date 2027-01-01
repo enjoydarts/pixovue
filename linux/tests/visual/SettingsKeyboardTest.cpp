@@ -1,8 +1,10 @@
+#include "IdleCursor.hpp"
 #include "Operations.hpp"
 #include "SmartRotation.hpp"
 #include "ThemeController.hpp"
 
 #include <QFile>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -30,7 +32,7 @@ class KeyboardSceneState final : public QObject {
     Q_PROPERTY(QString utc READ utc CONSTANT)
     Q_PROPERTY(QString zone READ zone CONSTANT)
     Q_PROPERTY(bool synchronized READ synchronized CONSTANT)
-    Q_PROPERTY(bool galleryUsable READ galleryUsable CONSTANT)
+    Q_PROPERTY(bool galleryUsable READ galleryUsable NOTIFY snapshotChanged)
     Q_PROPERTY(QString settingsResult READ settingsResult NOTIFY settingsResultChanged)
     Q_PROPERTY(QVariantMap galleryLibrary READ galleryLibrary CONSTANT)
 
@@ -67,7 +69,7 @@ public:
     QString utc() const { return QStringLiteral("00:00"); }
     QString zone() const { return QStringLiteral("JST"); }
     bool synchronized() const { return true; }
-    bool galleryUsable() const { return false; }
+    bool galleryUsable() const { return galleryUsable_; }
     QString settingsResult() const { return settingsResult_; }
     QVariantMap galleryLibrary() const { return {}; }
 
@@ -76,9 +78,25 @@ public:
         return QStringLiteral("09:00");
     }
     const QString &selectedScene() const { return selectedScene_; }
+    int selectCount() const { return selectCount_; }
     const QList<QVariantMap> &updates() const { return updates_; }
 
-    Q_INVOKABLE void select(const QString &scene) { selectedScene_ = scene; }
+    Q_INVOKABLE void select(const QString &scene) { selectedScene_ = scene; ++selectCount_; }
+    void setGalleryAvailable(bool available) {
+        galleryUsable_ = available;
+        if (available) {
+            const auto id = QString(64, QLatin1Char('a'));
+            const QVariantMap rights{{"identifier", "CC BY 4.0"}, {"attribution", "Pixovue"},
+                                     {"url", "https://example.test/rights"}};
+            const QVariantMap artwork{{"id", id}, {"title", "湖畔の朝"}, {"creator", "Pixovue"},
+                                      {"creationDate", "2026"}, {"institution", "合成作品"},
+                                      {"sourceUrl", "https://example.test/work"}, {"rights", rights}};
+            snapshot_.insert("gallery", QVariantMap{{"status", "ready"}, {"artworks", QVariantList{artwork}}});
+        } else {
+            snapshot_.remove("gallery");
+        }
+        emit snapshotChanged();
+    }
     Q_INVOKABLE bool updateSettings(const QVariantMap &patch) {
         updates_.append(patch);
         settingsResult_ = QStringLiteral("saving");
@@ -95,7 +113,14 @@ public:
         return true;
     }
     Q_INVOKABLE void muteAlert(const QString &) {}
-    Q_INVOKABLE void updateGalleryLibrary(const QString &, const QString &) {}
+    Q_INVOKABLE void updateGalleryLibrary(const QString &action, const QString &id) {
+        libraryActions_.append(action + ":" + id);
+    }
+    QStringList libraryActions() const { return libraryActions_; }
+    Q_INVOKABLE void clearAlert() {
+        majorAlert_ = false;
+        emit snapshotChanged();
+    }
 
 signals:
     void snapshotChanged();
@@ -107,6 +132,9 @@ private:
     QString selectedScene_;
     QString settingsResult_;
     bool majorAlert_ = false;
+    QStringList libraryActions_;
+    bool galleryUsable_ = false;
+    int selectCount_ = 0;
 };
 
 class SettingsKeyboardTest final : public QObject {
@@ -159,9 +187,196 @@ private slots:
             {"satellite", "satellite"}, {"clock", "clock"}
         };
         for (const auto &[page, feed] : cases) {
+            const int previous = sceneState_->selectCount();
             window_->setProperty("currentScene", page);
             QTRY_COMPARE(sceneState_->selectedScene(), feed);
+            QCoreApplication::processEvents();
+            QCOMPARE(sceneState_->selectCount(), previous + 1);
         }
+    }
+
+    void ambientGalleryControlsAndSettingsShortcut() {
+        window_->setProperty("currentScene", "gallery");
+        QTRY_COMPARE(page(), QStringLiteral("gallery"));
+        QTRY_COMPARE(sceneState_->selectedScene(), QStringLiteral("gallery"));
+        const int selected = sceneState_->selectCount();
+        QTest::qWait(20);
+        QCOMPARE(sceneState_->selectCount(), selected);
+
+        auto *toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
+        QVERIFY(toggle);
+        QVERIFY(toggle->isVisible());
+        QVERIFY(!window_->property("controls").toBool());
+        const auto point = toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2)).toPoint();
+        QTest::mouseClick(window_, Qt::LeftButton, {}, point);
+        QTRY_VERIFY(window_->property("controls").toBool());
+
+        press(Qt::Key_S);
+        QTRY_COMPARE(page(), QStringLiteral("settings-1"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("gallery"));
+        QTRY_VERIFY(!window_->property("controls").toBool());
+    }
+
+    void galleryFavoriteDoesNotToggleDetail() {
+        sceneState_->setGalleryAvailable(true);
+        window_->setProperty("currentScene", "gallery");
+        QTRY_COMPARE(sceneState_->selectedScene(), QStringLiteral("gallery"));
+        press(Qt::Key_Down);
+        auto *button = window_->findChild<QQuickItem *>(QStringLiteral("galleryFavorite"));
+        QVERIFY(button);
+        QTRY_VERIFY(button->isVisible() && button->width() > 0);
+        QTest::qWait(35);
+        const auto center = button->mapToScene(QPointF(button->width()/2, button->height()/2));
+        QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        const auto id = QString(64, QLatin1Char('a'));
+        const QStringList expected{"viewed:" + id, "favorite:" + id};
+        QTRY_COMPARE(sceneState_->libraryActions(), expected);
+        QVERIFY(!window_->property("detailPage").toBool());
+        QCOMPARE(page(), QStringLiteral("gallery"));
+    }
+
+    void galleryDetailYieldsToAlertAndReturns() {
+        sceneState_->setGalleryAvailable(true);
+        window_->setProperty("currentScene", "gallery");
+        QTRY_COMPARE(page(), QStringLiteral("gallery"));
+        QTRY_COMPARE(sceneState_->selectedScene(), QStringLiteral("gallery"));
+        press(Qt::Key_Return);
+        QTRY_VERIFY(window_->property("detailPage").toBool());
+
+        auto *toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
+        QVERIFY(toggle);
+        QVERIFY(!toggle->isVisible());
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
+        QVERIFY(!toggle->isVisible());
+        press(Qt::Key_S);
+        QCOMPARE(page(), QStringLiteral("gallery"));
+
+        sceneState_->clearAlert();
+        QTRY_VERIFY(!window_->property("majorVisible").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!window_->property("detailPage").toBool());
+    }
+
+    void alertInterruptsPendingSettingsEdit() {
+        press(Qt::Key_S);
+        moveDown(7);
+        press(Qt::Key_Return);
+        QTRY_COMPARE(focusName(), QStringLiteral("setting.chimeEnabled"));
+        press(Qt::Key_Return);
+        press(Qt::Key_Down);
+        QTRY_COMPARE(focusName(), QStringLiteral("setting.chimeVolume"));
+        press(Qt::Key_Return);
+        press(Qt::Key_Up);
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
+        press(Qt::Key_S);
+        press(Qt::Key_Right);
+        press(Qt::Key_Return); // No alert action has been focused.
+        QVERIFY(window_->property("majorVisible").toBool());
+        QCOMPARE(page(), QStringLiteral("settings-3"));
+        QVERIFY(sceneState_->updates().isEmpty());
+        press(Qt::Key_Escape); // AlertPane's explicit close shortcut.
+        QTRY_VERIFY(!window_->property("majorVisible").toBool());
+        sceneState_->clearAlert();
+        QTRY_COMPARE(focusName(), QStringLiteral("settingsNavigation.settings-3"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(focusName(), QStringLiteral("settings.discardPrompt.cancel"));
+        QVERIFY(sceneState_->updates().isEmpty());
+    }
+
+    void pauseSurvivesBrowsing() {
+        window_->setProperty("paused", false);
+        press(Qt::Key_Space);
+        QVERIFY(window_->property("paused").toBool());
+        press(Qt::Key_Down);
+        QTRY_VERIFY(window_->property("controls").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!window_->property("controls").toBool());
+        QVERIFY(window_->property("paused").toBool());
+        press(Qt::Key_Space);
+        QVERIFY(!window_->property("paused").toBool());
+    }
+
+    void dashboardActions() {
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("weather"));
+        press(Qt::Key_Enter);
+        QTRY_COMPARE(page(), QStringLiteral("forecast"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("weather"));
+        window_->setProperty("currentScene", "traffic");
+        QTRY_COMPARE(sceneState_->selectedScene(), QStringLiteral("traffic"));
+        QTest::mouseClick(window_, Qt::LeftButton, {}, QPoint(610, 350));
+        QTRY_COMPARE(page(), QStringLiteral("traffic-detail"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("traffic"));
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("traffic-detail"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("traffic"));
+        press(Qt::Key_Down);
+        QTRY_COMPARE(focusName(), QStringLiteral("detailAction"));
+        press(Qt::Key_Down);
+        QTRY_COMPARE(focusName(), QStringLiteral("settingsAction"));
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("settings-1"));
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("traffic"));
+        press(Qt::Key_Tab);
+        QTRY_COMPARE(focusName(), QStringLiteral("detailAction"));
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("traffic-detail"));
+    }
+
+    void dashboardDetailRoutes() {
+        const QList<QPair<QString, QString>> routes{
+            {"journey", "journey-map-detail"}, {"indoor", "indoor-hourly"}, {"news", "news-long"},
+            {"infra", "infra-services-detail"}, {"air-quality", "air-quality-detail-1"},
+            {"outdoor-conditions", "outdoor-conditions-detail-1"}, {"space-weather", "space-weather-detail"}
+        };
+        for (const auto &[dashboard, detail] : routes) {
+            window_->setProperty("currentScene", dashboard);
+            press(Qt::Key_Return);
+            QTRY_COMPARE(page(), detail);
+            press(Qt::Key_Escape);
+            QTRY_COMPARE(page(), dashboard);
+        }
+        window_->setProperty("currentScene", "astronomy");
+        press(Qt::Key_Return);
+        QCOMPARE(page(), QStringLiteral("astronomy"));
+    }
+
+    void alertActionsRequireExplicitFocus() {
+        window_->setProperty("currentScene", "quake");
+        press(Qt::Key_Return);
+        QCOMPARE(page(), QStringLiteral("quake"));
+        press(Qt::Key_Down);
+        QTRY_COMPARE(window_->activeFocusItem()->property("text").toString(), QStringLiteral("履歴"));
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("quake-history"));
+    }
+
+    void idleCursorReappearsWithoutSwallowingInput() {
+        QVERIFY(!QGuiApplication::overrideCursor());
+        {
+            IdleCursor cursor(window_, 100);
+            QTRY_VERIFY(QGuiApplication::overrideCursor());
+            QCOMPARE(QGuiApplication::overrideCursor()->shape(), Qt::BlankCursor);
+            QTest::mouseMove(window_, QPoint(340, 240));
+            QVERIFY(!QGuiApplication::overrideCursor());
+            QTRY_VERIFY(QGuiApplication::overrideCursor());
+            press(Qt::Key_Return);
+            QVERIFY(!QGuiApplication::overrideCursor());
+            QTRY_COMPARE(page(), QStringLiteral("weather"));
+            QTRY_VERIFY(QGuiApplication::overrideCursor());
+            QTest::mouseClick(window_, Qt::LeftButton, {}, QPoint(630, 335));
+            QVERIFY(!QGuiApplication::overrideCursor());
+            QTRY_COMPARE(page(), QStringLiteral("forecast"));
+            QTRY_VERIFY(QGuiApplication::overrideCursor());
+        }
+        QVERIFY(!QGuiApplication::overrideCursor());
     }
 
     void scrollEditAndSaveRotation() {
@@ -357,7 +572,10 @@ private slots:
         press(Qt::Key_Return);
         QTRY_COMPARE(sceneState_->settingsResult(), QStringLiteral("saved"));
         QCOMPARE(sceneState_->updates().constLast(), (QVariantMap{{"themeMode", "auto"}}));
-        moveDown(3);
+        QTRY_COMPARE(focusName(), QStringLiteral("theme.cancel"));
+        press(Qt::Key_Down);
+        QTRY_COMPARE(focusName(), QStringLiteral("setting.nightEnabled"));
+        press(Qt::Key_Down);
         QTRY_COMPARE(focusName(), QStringLiteral("settings.reset"));
         press(Qt::Key_Return);
         QTRY_COMPARE(focusName(), QStringLiteral("settings.resetPrompt.cancel"));
@@ -434,6 +652,10 @@ int main(int argc, char **argv) {
     qputenv("QT_QUICK_BACKEND", "software");
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // Initialize Qt's system font database before fontconfig sees application fonts.
+    (void)QFontDatabase::families();
+    QFontDatabase::addApplicationFont(QStringLiteral(":/pixovue/fonts/Manrope_400Regular.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/pixovue/fonts/Manrope_700Bold.ttf"));
     SettingsKeyboardTest test;
     return QTest::qExec(&test, argc, argv);
 }

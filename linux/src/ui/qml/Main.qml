@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ScenePresentation.js" as Presentation
 
 ApplicationWindow {
     id: window
@@ -20,6 +21,32 @@ ApplicationWindow {
     palette.highlight: paletteTokens.settings
     palette.highlightedText: paletteTokens.onAccent
 
+    DisplayTokens { id: type }
+    property bool browsing: false
+    readonly property bool variation: /^(clock|weather|forecast)-(dark|banner.*|freezing|expired|unsynced)$/.test(currentScene)
+        || ["gallery-square", "gallery-vertical", "gallery-immersive", "gallery-loading", "gallery-unavailable"].includes(currentScene)
+    readonly property bool detailPage: (!!route.back && !variation) || (galleryScene && galleryPane.detail)
+    readonly property bool controls: dashboardKeys && (browsing || (detailPage && !quiet))
+    readonly property var reception: snapshot.disasters || ({})
+    readonly property string receptionIssue: {
+        if (!sceneState.connected) return "Core 未接続"
+        if (reception.ledgerHealthy === false) return "防災通知の記録異常"
+        if (reception.eewGap) return "地震情報に受信空白"
+        if (reception.connection === "disabled") return "地震情報の受信停止中"
+        if (reception.connection === "receiving" || (freezeRotation && reception.connection === "fixture")) return ""
+        return "地震情報の受信未確認"
+    }
+    function revealControls(forward) {
+        browsing = true
+        if (forward) {
+            if (detailAction.visible) detailAction.forceActiveFocus(Qt.TabFocusReason)
+            else settingsAction.forceActiveFocus(Qt.TabFocusReason)
+        } else controlToggle.forceActiveFocus(Qt.BacktabFocusReason)
+    }
+    function hideControls() {
+        browsing = false
+        content.forceActiveFocus()
+    }
     property string currentScene: startScene
     property string returnScene: "clock"
     property bool paused: freezeRotation
@@ -95,7 +122,7 @@ ApplicationWindow {
     }
 
     function valueText(value, unit) {
-        return typeof value === "number" && Number.isFinite(value) ? String(value) + unit : "—"
+        return typeof value === "number" && Number.isFinite(value) ? Presentation.formatted(value, unit === "%" ? 0 : 1) + unit : "—"
     }
     function labelledTime(value) {
         if (typeof value !== "string" || value.length < 16) return "—"
@@ -103,6 +130,33 @@ ApplicationWindow {
     }
     function openScene(target) {
         if (screenRoutes[target]) currentScene = target
+    }
+    readonly property bool dashboardKeys: !settingsScene && !majorVisible && family !== "disaster"
+    readonly property string primaryDetail: {
+        if (!dashboardKeys || quiet || route.back || galleryScene) return ""
+        if (family === "clock") return "weather"
+        if (family === "weather") return "forecast"
+        return (route.targets || []).find(target => screenRoutes[target]?.back === currentScene) || ""
+    }
+    readonly property bool buttonFocused: !!activeFocusItem && typeof activeFocusItem.clicked === "function"
+        && activeFocusItem.visible && activeFocusItem.enabled
+    function activateSelection() {
+        const item = activeFocusItem
+        if (buttonFocused) {
+            item.clicked()
+        } else if (dashboardKeys && galleryScene && !quiet && !galleryPane.exhibition) {
+            galleryPane.toggleDetail()
+        } else if (primaryDetail) {
+            openScene(primaryDetail)
+        }
+    }
+    function moveFocus(forward) {
+        if (dashboardKeys && !controls) {
+            revealControls(forward)
+            return
+        }
+        const next = (activeFocusItem || content).nextItemInFocusChain(forward)
+        if (next) next.forceActiveFocus(forward ? Qt.TabFocusReason : Qt.BacktabFocusReason)
     }
     function showSettings() {
         if (!settingsScene) {
@@ -116,7 +170,9 @@ ApplicationWindow {
     }
     function goBack() {
         if (settingsScene) settingsPane.leave()
+        else if (galleryScene && galleryPane.detail) galleryPane.toggleDetail()
         else if (route.back) openScene(route.back)
+        else if (forecastScene) openScene("weather")
         else openScene("clock")
     }
     function navigate(direction = 1) {
@@ -147,22 +203,36 @@ ApplicationWindow {
     }
     // currentScene can change before the derived route and family bindings.
     // Read them once Qt has applied every binding for the new scene.
-    onCurrentSceneChanged: Qt.callLater(window.selectCoreScene)
+    onCurrentSceneChanged: {
+        browsing = false
+        // Do not carry focus on a header button into the next dashboard.
+        if (!majorVisible && screenRoutes[currentScene]?.family !== "disaster"
+                && rotationDefault.includes(screenRoutes[currentScene]?.family))
+            content.forceActiveFocus()
+        Qt.callLater(window.selectCoreScene)
+    }
     onObservedNoticeChanged: {
         if (!freezeRotation && currentScene === "earthquake-cancel" && !observedNotice.cancelled)
             goBack()
     }
     Component.onCompleted: selectCoreScene()
 
+    // Alerts only accept activation of an explicitly focused action.
+    readonly property bool alertKeys: majorVisible || family === "disaster"
+    Shortcut { sequences: ["Return", "Enter"]; enabled: window.dashboardKeys || (window.alertKeys && window.buttonFocused); autoRepeat: false; onActivated: window.activateSelection() }
+    Shortcut { sequences: ["Tab", "Backtab"]; enabled: window.dashboardKeys && !window.controls
+        onActivated: window.revealControls(true) }
+    Shortcut { sequence: "Down"; enabled: window.dashboardKeys || window.alertKeys; onActivated: window.moveFocus(true) }
+    Shortcut { sequence: "Up"; enabled: window.dashboardKeys || window.alertKeys; onActivated: window.moveFocus(false) }
     Shortcut { sequence: "Left"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.navigate(-1) }
     Shortcut { sequence: "Right"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.navigate(1) }
-    Shortcut { sequence: "Space"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.paused = !window.paused }
+    Shortcut { sequence: "Space"; enabled: window.dashboardKeys && !window.buttonFocused; onActivated: window.paused = !window.paused }
     Shortcut { sequence: "S"; enabled: !window.settingsScene && !window.majorVisible; autoRepeat: false; onActivated: window.showSettings() }
-    Shortcut { sequence: "Escape"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.goBack() }
+    Shortcut { sequence: "Escape"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.browsing && !window.detailPage ? window.hideControls() : window.goBack() }
     Timer {
         readonly property bool smart: (snapshot.settings || {}).smartRotation === true
         interval: 1000 * Math.max(smart ? 30 : 5, window.rotationEntry.seconds || 30)
-        running: !window.paused && (snapshot.settings || {}).rotationEnabled !== false && !window.settingsScene && (!window.quiet || window.family === "night") &&
+        running: !window.paused && !window.browsing && (snapshot.settings || {}).rotationEnabled !== false && !window.settingsScene && (!window.quiet || window.family === "night") &&
                  !window.majorVisible && !window.route.back && !(window.galleryScene && galleryPane.detail)
         repeat: true
         onTriggered: {
@@ -173,31 +243,31 @@ ApplicationWindow {
 
     component Reading: Text {
         color: paletteTokens.ink
-        font.family: "Manrope"
-        font.pixelSize: 18
+        font.family: type.textFamily
+        font.pixelSize: type.label
         textFormat: Text.PlainText
         elide: Text.ElideRight
         verticalAlignment: Text.AlignVCenter
     }
-
     component Action: Button {
         id: key
         activeFocusOnTab: true
+        implicitHeight: type.target
+        implicitWidth: Math.max(70, contentItem.implicitWidth + 32)
         background: Rectangle {
-            radius: 6
-            color: key.down ? paletteTokens.rule : "transparent"
+            radius: 5
+            color: key.down || key.hovered ? paletteTokens.surface : "transparent"
             border.width: key.activeFocus ? 2 : 0
             border.color: paletteTokens.settings
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: paletteTokens.rule }
         }
         contentItem: Reading {
+            id: label
             text: key.text
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 15
+            font.pixelSize: type.axis
             color: key.enabled ? paletteTokens.ink : paletteTokens.muted
         }
     }
-
     Item {
         id: stage
         anchors.centerIn: parent
@@ -207,99 +277,204 @@ ApplicationWindow {
         clip: true
 
         Item {
+            id: skyPhoto
+            width: parent.width
+            height: parent.height * 0.65
+            visible: window.family === "clock" && !window.quiet && !window.majorVisible
+            readonly property color bg: paletteTokens.background
+            readonly property color clearBg: Qt.rgba(bg.r,bg.g,bg.b,0)
+            Image {
+                id: panorama
+                anchors.fill: parent
+                source: skyPhoto.visible ? (snapshot.appearance || {}).panorama || "" : ""
+                sourceSize.width: Math.min(3200, Math.round(stage.width * stage.scale * window.screen.devicePixelRatio))
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: !freezeRotation
+                opacity: String(paletteTokens.onAccent) === "#ffffff" ? 0.12 : 0.40
+            }
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: skyPhoto.bg }
+                    GradientStop { position: 0.70; color: skyPhoto.clearBg }
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0.45; color: skyPhoto.clearBg }
+                    GradientStop { position: 1; color: skyPhoto.bg }
+                }
+            }
+        }
+
+        Item {
             id: content
             anchors.fill: parent
-            anchors.margins: 42
-            anchors.topMargin: 28
-            anchors.bottomMargin: 20
+            anchors.leftMargin: window.galleryScene ? 0 : 56
+            anchors.rightMargin: anchors.leftMargin
+            anchors.topMargin: window.galleryScene ? 0 : 32
+            anchors.bottomMargin: window.galleryScene ? 0 : 36
             enabled: !window.majorVisible
             visible: window.family !== "disaster" && !window.majorVisible
+            readonly property int contextHeight: window.quiet || window.settingsScene || window.galleryScene ||
+                (window.family === "clock" && !window.controls) ? 0 : 80
+            readonly property int messageHeight: messages.visible ? messages.height + 8 : 0
+            readonly property int start: contextHeight + messageHeight
 
-            Item {
-                id: panoramaRegion
-                anchors.top: parent.top
-                anchors.topMargin: -28
-                anchors.right: parent.right
-                anchors.rightMargin: -42
-                width: parent.width * 0.82 + 42
-                height: parent.height * 0.63
-                visible: window.family === "clock" && !window.quiet && panorama.status === Image.Ready
-                readonly property color background: paletteTokens.background
-                readonly property color transparentBackground: Qt.rgba(background.r, background.g, background.b, 0)
-                Image {
-                    id: panorama
-                    anchors.fill: parent
-                    source: (snapshot.appearance || {}).panorama || ""
-                    sourceSize.width: 1600
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    opacity: String(paletteTokens.onAccent) === "#ffffff" ? 0.25 : 0.68
-                }
-                Rectangle {
-                    anchors.fill: parent
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: panoramaRegion.background }
-                        GradientStop { position: 0.50; color: panoramaRegion.transparentBackground }
-                    }
-                }
-                Rectangle {
-                    anchors.fill: parent
-                    gradient: Gradient {
-                        GradientStop { position: 0.60; color: panoramaRegion.transparentBackground }
-                        GradientStop { position: 1; color: panoramaRegion.background }
-                    }
-                }
+            MouseArea {
+                objectName: "dashboardDetail"
+                anchors.fill: parent
+                anchors.topMargin: content.start
+                anchors.bottomMargin: 60
+                enabled: !!window.primaryDetail
+                cursorShape: Qt.PointingHandCursor
+                onClicked: window.openScene(window.primaryDetail)
             }
 
             RowLayout {
                 id: header
-                width: parent.width
-                height: 76
-                visible: !window.quiet && !window.galleryScene
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 20
-                    Reading {
-                        text: window.family === "clock" ? sceneState.date : window.route.title
-                        font.pixelSize: window.family === "clock" ? 29 : 42
-                    }
-                    Reading {
-                        Layout.maximumWidth: 540
-                        Layout.fillWidth: true
-                        text: weather.location && window.weatherFamily && window.family !== "clock"
-                              ? weather.location.label || "" : ""
-                        visible: text.length > 0
-                        color: paletteTokens.muted
-                    }
-                }
-                Item { Layout.fillWidth: true }
+                z: 8
+                x: window.galleryScene ? 32 : 0
+                y: window.galleryScene ? 12 : 0
+                width: parent.width - (window.galleryScene ? 136 : 80)
+                height: 64
+                spacing: 12
+                visible: !window.settingsScene && (window.controls || content.contextHeight > 0)
                 Reading {
-                    Layout.preferredWidth: 220
-                    Layout.maximumWidth: 220
-                    Layout.fillWidth: false
-                    horizontalAlignment: Text.AlignRight
-                    text: sceneState.time + "  ·  " + sceneState.zone
-                    color: paletteTokens.muted
-                    font.pixelSize: 24
-                    visible: window.family !== "clock"
+                    Layout.fillWidth: true
+                    font.pixelSize: 34
+                    text: window.galleryScene ? galleryPane.label :
+                          window.family === "clock" || window.quiet ? "" : window.route.title
+                    font.bold: true
                 }
-                Action { Layout.fillWidth: false; Layout.preferredWidth: 90; Layout.maximumWidth: 90; text: "戻る"; visible: !!window.route.back && !window.settingsScene; onClicked: window.goBack() }
-                Action { Layout.fillWidth: false; Layout.preferredWidth: 112; Layout.maximumWidth: 112; text: "設定 (S)"; visible: !window.settingsScene; onClicked: window.showSettings() }
+                Reading {
+                    visible: !window.controls && !window.quiet && !window.galleryScene
+                    font.family: type.numberFamily
+                    color: paletteTokens.muted
+                    text: sceneState.synchronized ? sceneState.time + "  " + sceneState.zone : "時刻未同期"
+                    font.pixelSize: 27
+                }
+                Action {
+                    id: detailAction
+                    objectName: "detailAction"
+                    visible: window.controls && !!window.primaryDetail
+                    text: "詳細  (Enter)"
+                    onClicked: window.openScene(window.primaryDetail)
+                }
+                Action {
+                    id: settingsAction
+                    objectName: "settingsAction"
+                    text: "設定  (S)"
+                    visible: window.controls
+                    onClicked: window.showSettings()
+                }
+                Action {
+                    text: "戻る"
+                    visible: window.controls && (!!window.route.back || window.forecastScene || window.detailPage)
+                    onClicked: window.goBack()
+                }
+                Action {
+                    text: window.paused && !freezeRotation ? "巡回再開" : "一時停止"
+                    visible: window.controls && !window.quiet && !window.detailPage
+                    enabled: !freezeRotation
+                    onClicked: { window.paused = !window.paused; window.hideControls() }
+                }
+                Action {
+                    text: "次のシーン"
+                    visible: window.controls && !window.detailPage && (window.weatherFamily || window.galleryScene || window.journeyScene)
+                    onClicked: window.navigate()
+                }
             }
             Rectangle {
-                anchors.top: header.bottom
+                z: 7
+                anchors.top: parent.top
                 width: parent.width
-                height: 1
-                color: paletteTokens.rule
-                visible: header.visible && window.family !== "clock"
+                height: 88
+                visible: window.galleryScene && window.controls
+                color: paletteTokens.background
+            }
+            Action {
+                id: controlToggle
+                objectName: "sceneControls"
+                z: 10
+                visible: !window.settingsScene && (!window.detailPage || window.quiet)
+                anchors.right: parent.right
+                anchors.rightMargin: window.galleryScene ? 16 : 0
+                y: window.galleryScene && !window.controls && galleryPane.work.id ? parent.height - 134 : (window.galleryScene ? 16 : 0)
+                width: 68
+                height: 64
+                text: window.controls ? "閉じる" : "操作"
+                Accessible.name: text
+                ToolTip.visible: hovered
+                ToolTip.text: window.controls ? "操作を閉じる" : "操作を表示   ·   設定  S"
+                contentItem: Item {
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 6
+                        visible: !window.controls
+                        Repeater {
+                            model: 3
+                            Rectangle {
+                                width: 7; height: 7; radius: 4
+                                color: window.quiet ? "#A69A85" : paletteTokens.muted
+                            }
+                        }
+                    }
+                    Reading { anchors.centerIn: parent; visible: window.controls; text: "×"; font.pixelSize: 38 }
+                }
+                background: Rectangle {
+                    color: controlToggle.hovered ? paletteTokens.surface : "transparent"
+                    radius: window.galleryScene ? 32 : 4
+                    border.color: paletteTokens.settings
+                    border.width: controlToggle.activeFocus ? 2 : 0
+                }
+                onClicked: window.controls ? window.hideControls() : window.revealControls(true)
+            }
+
+            RowLayout {
+                id: messages
+                y: content.contextHeight + (window.galleryScene && window.controls ? 90 : 0)
+                width: parent.width - 88
+                height: window.banner ? 74 : 44
+                z: 6
+                spacing: 24
+                visible: !window.settingsScene && !!(window.banner || window.receptionIssue ||
+                    (window.paused && !freezeRotation && !window.controls))
+                Reading {
+                    visible: !!window.receptionIssue
+                    text: window.receptionIssue
+                    color: window.quiet ? "#A69A85" : paletteTokens.gold
+                    font.pixelSize: type.axis
+                }
+                Action {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 72
+                    visible: !!window.banner
+                    text: window.banner
+                    contentItem: Reading {
+                        text: window.banner
+                        color: paletteTokens.alert
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                    }
+                    onClicked: window.openScene(window.bannerTarget)
+                }
+                Reading {
+                    visible: window.paused && !freezeRotation && !window.controls
+                    text: "巡回停止中"
+                    color: paletteTokens.muted
+                    font.pixelSize: type.axis
+                }
+                Item { Layout.fillWidth: true; visible: !window.banner }
             }
 
             SettingsPane {
                 id: settingsPane
                 visible: window.settingsScene
                 anchors.fill: parent
-                anchors.topMargin: header.height + 20
+                anchors.topMargin: 0
                 caseId: window.currentScene
                 paletteTokens: window.paletteTokens
                 snapshot: window.snapshot
@@ -311,9 +486,11 @@ ApplicationWindow {
 
             AppliancePane {
                 id: appliancePane
-                visible: !window.weatherFamily && !window.settingsScene && !window.journeyScene && !window.galleryScene && !window.quiet
+                selected: !window.weatherFamily && !window.settingsScene && !window.journeyScene && !window.galleryScene
+                visible: selected && !window.quiet
                 anchors.fill: parent
-                anchors.topMargin: header.height + 14
+                anchors.topMargin: content.start
+                controlsVisible: window.controls
                 colors: window.paletteTokens
                 accent: window.accent
                 family: window.family
@@ -323,6 +500,7 @@ ApplicationWindow {
                 snapshot: window.snapshot
                 connected: sceneState.connected
                 geography: landFeatures
+                primaryDetail: window.primaryDetail
                 onOpened: target => window.openScene(target)
                 onSourceSelected: target => sceneState.select(target)
                 onNext: window.navigate()
@@ -330,138 +508,27 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.topMargin: header.height + 20
-                spacing: 10
+                anchors.topMargin: content.start
+                spacing: 16
                 visible: !window.quiet && window.weatherFamily
-                Rectangle {
+                WeatherFace {
+                    Layout.fillHeight: true
                     Layout.fillWidth: true
-                    Layout.preferredHeight: window.banner.length ? 74 : 0
-                    visible: window.banner.length > 0
-                    color: paletteTokens.surface
-                    Rectangle { width: 5; height: parent.height; color: paletteTokens.alert }
-                    Reading {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        text: window.banner
-                        color: paletteTokens.alert
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                    }
-                    TapHandler { onTapped: window.openScene(window.bannerTarget) }
+                    visible: !window.forecastScene
+                    colors: window.paletteTokens
+                    weather: window.weather
+                    days: window.days
+                    hours: window.hours
+                    valid: window.freshWeather || window.staleWeather
+                    isClock: window.family === "clock"
+                    serif: typeof serifClockPreview !== "undefined" && serifClockPreview
+                    sky: valid ? window.weatherConditionText(conditionsNow.conditionLabel, conditionsNow.condition) : "天候不明"
                 }
-                RowLayout {
-                    Layout.preferredHeight: stage.height * (window.forecastScene ? 0.73 : 0.47)
-                    Layout.maximumHeight: stage.height * (window.forecastScene ? 0.73 : 0.47)
-                    Layout.fillHeight: false
-                    Layout.fillWidth: true
-                    spacing: 18
-
-                    Item {
-                        id: clockCard
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 770
-                        visible: !window.weatherScene && !window.forecastScene
-                        Reading {
-                            x: 26; y: 6
-                            width: parent.width - 52
-                            height: parent.height * 0.72
-                            text: sceneState.time
-                            font.family: "Noto Serif CJK JP"
-                            font.pixelSize: 345
-                            fontSizeMode: Text.Fit
-                            minimumPixelSize: 150
-                        }
-                        Reading {
-                            x: 28; anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 40
-                            width: parent.width - 56
-                            text: sceneState.synchronized ?
-                                [weather.location ? weather.location.label : "", sceneState.zone].filter(Boolean).join("  ·  ")
-                                : "時刻未同期"
-                            color: paletteTokens.muted
-                            font.pixelSize: 22
-                        }
-                    }
-
-                    Item {
-                        id: conditions
-                        Layout.fillHeight: true
-                        Layout.fillWidth: !window.weatherScene
-                        Layout.preferredWidth: window.weatherScene ? 380 : 410
-                        visible: !window.forecastScene
-                        WeatherIcon {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 18
-                            y: 24
-                            width: 104; height: width
-                            condition: window.freshWeather || window.staleWeather ? conditionsNow.condition || "" : ""
-                            muted: paletteTokens.muted; accent: window.accent; sunshine: paletteTokens.gold
-                        }
-                        Reading {
-                            x: 24; y: 22
-                            text: "現在の天気"
-                            font.bold: true
-                        }
-                        Reading {
-                            x: 24; y: 70
-                            width: conditions.width - 132
-                            height: 110
-                            text: valueText(freshWeather || staleWeather ? conditionsNow.temperatureC : undefined, "°C")
-                            color: window.accent
-                            font.pixelSize: 88
-                            fontSizeMode: Text.Fit
-                            minimumPixelSize: 43
-                        }
-                        Reading {
-                            x: 24; y: 200
-                            width: conditions.width - 48
-                            text: (freshWeather || staleWeather ?
-                                weatherConditionText(conditionsNow.conditionLabel, conditionsNow.condition) : "天候不明") +
-                                "  ·  体感 " + valueText(freshWeather || staleWeather ? conditionsNow.apparentTemperatureC : undefined, "°C")
-                            font.pixelSize: 17
-                        }
-                        RowLayout {
-                            x: 24
-                            width: conditions.width - 48
-                            anchors.bottom: conditions.bottom
-                            anchors.bottomMargin: 22
-                            spacing: 8
-                            Repeater {
-                                model: [
-                                    {name: "湿度", value: valueText(freshWeather || staleWeather ? conditionsNow.humidityPercent : undefined, "%")},
-                                    {name: "風速", value: valueText(freshWeather || staleWeather ? conditionsNow.windMps : undefined, "m/s")},
-                                    {name: "最高 / 最低", value: valueText(days.length ? days[0].maxTemperatureC : undefined, "°") +
-                                        " / " + valueText(days.length ? days[0].minTemperatureC : undefined, "°")}
-                                ]
-                                ColumnLayout {
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    Reading { text: modelData.name; color: paletteTokens.muted; font.pixelSize: 15 }
-                                    Reading { text: modelData.value; font.pixelSize: 23 }
-                                }
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        visible: window.weatherScene
-                        spacing: 4
-                        Reading { text: "時間別気温"; font.bold: true }
-                        Reading { text: "°C · 破線は予報"; color: paletteTokens.muted; font.pixelSize: 13 }
-                        ForecastChart {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            points: hours; ink: paletteTokens.muted; rule: paletteTokens.rule; accent: window.accent
-                        }
-                    }
-                    ColumnLayout {
+                ColumnLayout {
                         Layout.fillHeight: true
                         Layout.fillWidth: true
                         visible: window.forecastScene
-                        Reading { text: "気温の範囲と降水確率"; color: paletteTokens.muted; font.pixelSize: 21 }
+                        Reading { text: [(weather.location || {}).label, "気温の範囲と降水確率"].filter(Boolean).join("   ·   "); color: paletteTokens.muted; font.pixelSize: 21 }
                         Reading { text: "週間予報を取得できません"; visible: !days.length; color: paletteTokens.muted }
                         RowLayout {
                             Layout.fillWidth: true
@@ -479,7 +546,7 @@ ApplicationWindow {
                                     readonly property bool validRange: typeof modelData.minTemperatureC === "number" &&
                                         typeof modelData.maxTemperatureC === "number" &&
                                         modelData.minTemperatureC <= modelData.maxTemperatureC
-                                    Rectangle { height: parent.height; width: 1; color: paletteTokens.rule; visible: daily.index > 0 }
+
                                     ColumnLayout {
                                         anchors.fill: parent
                                         anchors.margins: 12
@@ -488,7 +555,7 @@ ApplicationWindow {
                                             Layout.alignment: Qt.AlignHCenter
                                             text: daily.modelData.date || "—"
                                             color: paletteTokens.muted
-                                            font.pixelSize: 20
+                                            font.pixelSize: 24
                                         }
                                         WeatherIcon {
                                             Layout.alignment: Qt.AlignHCenter
@@ -502,8 +569,8 @@ ApplicationWindow {
                                             text: weatherConditionText(daily.modelData.conditionLabel, daily.modelData.condition)
                                             horizontalAlignment: Text.AlignHCenter
                                             fontSizeMode: Text.Fit
-                                            minimumPixelSize: 12
-                                            font.pixelSize: 18
+                                            minimumPixelSize: 18
+                                            font.pixelSize: 24
                                             maximumLineCount: 1
                                             elide: Text.ElideRight
                                         }
@@ -511,7 +578,7 @@ ApplicationWindow {
                                             id: rangeTrack
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            Layout.minimumHeight: 100
+                                            Layout.minimumHeight: 64
                                             readonly property real span: height - 8
                                             Rectangle {
                                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -523,7 +590,7 @@ ApplicationWindow {
                                             Rectangle {
                                                 x: (parent.width - width) / 2
                                                 y: 4 + rangeTrack.span - window.positionTemperature(daily.validRange ? daily.modelData.maxTemperatureC : 0, rangeTrack.span)
-                                                width: 7
+                                                width: 12
                                                 radius: 3
                                                 height: daily.validRange ? Math.max(7, window.positionTemperature(daily.modelData.maxTemperatureC, rangeTrack.span)
                                                     - window.positionTemperature(daily.modelData.minTemperatureC, rangeTrack.span)) : 0
@@ -534,7 +601,7 @@ ApplicationWindow {
                                         Reading {
                                             Layout.alignment: Qt.AlignHCenter
                                             text: valueText(daily.modelData.maxTemperatureC, "°") + " / " + valueText(daily.modelData.minTemperatureC, "°")
-                                            font.pixelSize: 24
+                                            font.pixelSize: 32
                                         }
                                         Reading {
                                             Layout.alignment: Qt.AlignHCenter
@@ -546,107 +613,46 @@ ApplicationWindow {
                             }
                         }
                     }
-                }
-
-                Reading {
-                    text: "今後8時間"
-                    font.bold: true
-                    color: paletteTokens.muted
-                    visible: !window.forecastScene
-                }
                 RowLayout {
-                    id: hourly
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.minimumHeight: hours.length > 0 ? 158 : 36
-                    visible: !window.forecastScene
-                    spacing: 8
-                    Repeater {
-                        model: hours
-                        Item {
-                            required property int index
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Rectangle {
-                                width: 1
-                                height: parent.height
-                                color: paletteTokens.rule
-                                visible: index > 0
-                            }
-                            ColumnLayout {
-                                anchors.top: parent.top
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                spacing: 5
-                                Reading {
-                                    text: labelledTime(modelData.time || modelData.observedAtUtc)
-                                    color: paletteTokens.muted
-                                    Layout.alignment: Qt.AlignHCenter
-                                    font.pixelSize: 14
-                                }
-                                WeatherIcon {
-                                    Layout.preferredWidth: 50; Layout.preferredHeight: 50
-                                    Layout.alignment: Qt.AlignHCenter
-                                    condition: modelData.condition || ""
-                                    muted: paletteTokens.muted; accent: window.accent; sunshine: paletteTokens.gold
-                                }
-                                Reading {
-                                    text: valueText(modelData.temperatureC, "°")
-                                    Layout.alignment: Qt.AlignHCenter
-                                    font.pixelSize: 28
-                                }
-                                Reading {
-                                    text: valueText(modelData.rainChancePercent, "%")
-                                    color: paletteTokens.muted
-                                    Layout.alignment: Qt.AlignHCenter
-                                    font.pixelSize: 15
-                                }
-                            }
-                        }
+                    spacing: 24
+                    Reading {
+                        id: statusText
+                        text: !sceneState.connected ? "最後に確認した情報" : displayedWeatherStatus
+                        visible: text.length > 0
+                        color: paletteTokens.gold
+                        font.pixelSize: type.axis
                     }
-                    Reading { visible: hours.length === 0; text: "時間別予報を取得できません"; color: paletteTokens.muted }
-                }
-                Item { Layout.fillHeight: true; visible: window.forecastScene }
-                Reading {
-                    Layout.fillWidth: true
-                    text: !sceneState.connected ? "Core に接続できません · 最後に確認した情報" : displayedWeatherStatus
-                    visible: text.length > 0
-                    color: paletteTokens.gold
-                    font.pixelSize: 15
-                }
-                Rectangle { Layout.fillWidth: true; height: 1; color: paletteTokens.rule }
-                RowLayout {
-                    Layout.fillWidth: true
                     Reading {
                         Layout.fillWidth: true
                         text: (weatherSource.name || "天気情報") + (weatherSource.observedAt ?
-                            "  ·  観測 " + labelledTime(weatherSource.observedAt) : "")
+                            "   ·   観測 " + labelledTime(weatherSource.observedAt) : "")
                         color: paletteTokens.muted
-                        font.pixelSize: 14
+                        font.pixelSize: type.note
                     }
                     Action {
+                        visible: window.controls
                         text: window.forecastScene ? "天気に戻る" : "週間予報"
-                        onClicked: window.currentScene = window.forecastScene ? "weather" : "forecast"
+                        onClicked: window.openScene(window.forecastScene ? "weather" : "forecast")
                     }
                     Action {
+                        visible: window.controls
                         text: "気象警報"
                         onClicked: window.openScene("weather-alert")
                     }
                     Action {
-                        visible: window.family === "clock"
+                        visible: window.controls && window.family === "clock"
                         text: "地震・津波"
                         onClicked: window.openScene("quake")
                     }
-                    Action { text: window.paused ? "巡回再開" : "一時停止"; enabled: !freezeRotation; onClicked: window.paused = !window.paused }
-                    Action { text: "次のシーン"; enabled: !window.forecastScene; onClicked: window.navigate() }
                 }
             }
 
             JourneyPane {
                 visible: window.journeyScene && !window.quiet
                 anchors.fill: parent
-                anchors.topMargin: header.height + 16
-                anchors.bottomMargin: 52
+                anchors.topMargin: content.start
+                controlsVisible: window.controls
                 colors: paletteTokens
                 journey: snapshot.journey || ({})
                 elevation: snapshot["journey-elevation"] || ({})
@@ -657,8 +663,8 @@ ApplicationWindow {
                 id: galleryPane
                 visible: window.galleryScene && !window.quiet
                 anchors.fill: parent
-                anchors.topMargin: 0
-                anchors.bottomMargin: 52
+                anchors.topMargin: content.messageHeight + (window.controls ? 88 : 0)
+                controlsVisible: window.controls
                 colors: paletteTokens
                 gallery: snapshot.gallery || ({})
                 usable: sceneState.galleryUsable
@@ -671,27 +677,17 @@ ApplicationWindow {
                 onOpened: target => window.openScene(target)
                 onSettings: window.showSettings()
             }
-            Action {
-                visible: (window.journeyScene || window.galleryScene) && !window.quiet
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                text: "次のシーン"
-                onClicked: window.navigate()
-            }
-
             Column {
                 anchors.centerIn: parent
                 visible: window.quiet
-                spacing: 10
-                Reading { text: sceneState.time; color: "#C3AC8D"; font.family: "Noto Serif CJK JP"; font.pixelSize: 268 }
-                Reading { text: sceneState.date; color: "#A69A85"; font.pixelSize: 25; anchors.horizontalCenter: parent.horizontalCenter }
-            }
-            Action {
-                visible: window.quiet
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                text: "設定 (S)"
-                onClicked: window.showSettings()
+                spacing: 12
+                ClockFace { time: sceneState.time; ink: "#C3AC8D"; size: 300 }
+                Reading {
+                    text: sceneState.synchronized ? sceneState.date : "時刻未同期"
+                    color: "#A69A85"
+                    font.pixelSize: 30
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
             }
         }
 

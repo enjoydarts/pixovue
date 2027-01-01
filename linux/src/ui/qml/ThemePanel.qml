@@ -39,7 +39,7 @@ Item {
 
     component Caption: Text {
         color: panel.paletteTokens.ink
-        font.family: "Manrope"
+        font.family: "Noto Sans CJK JP"
         font.pixelSize: 18
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
@@ -47,19 +47,23 @@ Item {
 
     component SettingButton: Button {
         id: settingButton
+        property bool primary: false
         readonly property string settingsKey: "button"
         activeFocusOnTab: true
         Keys.onPressed: event => panel.keyboard.handleKey(event, settingButton)
-        implicitWidth: 160
+        implicitWidth: primary ? 182 : 164
         implicitHeight: 46
         background: Rectangle {
-            radius: 7
-            color: settingButton.down ? panel.paletteTokens.rule : panel.paletteTokens.surface
-            border.width: settingButton.activeFocus ? 2 : 1
+            radius: 9
+            color: settingButton.primary && settingButton.enabled ? panel.paletteTokens.settings :
+                settingButton.down ? panel.paletteTokens.rule : panel.paletteTokens.surface
+            border.width: settingButton.activeFocus || !settingButton.primary ? 2 : 1
             border.color: settingButton.activeFocus ? panel.paletteTokens.settings : panel.paletteTokens.control
         }
         contentItem: Caption {
             text: settingButton.text
+            color: settingButton.primary ? (settingButton.enabled ? panel.paletteTokens.onAccent : panel.paletteTokens.muted) : panel.paletteTokens.ink
+            font.bold: settingButton.primary
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -89,12 +93,28 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 20
+        spacing: 12
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 3
+            Caption {
+                text: "画面と外観"
+                font.pixelSize: 29
+                font.bold: true
+            }
+            Caption {
+                text: "テーマ、切替時刻、夜間時計を設定します"
+                color: panel.paletteTokens.muted
+                font.pixelSize: 19
+            }
+        }
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 88
-            spacing: 14
+            Layout.preferredHeight: 72
+            Layout.maximumHeight: 72
+            spacing: 10
             Repeater {
                 model: [
                     {mode: "dark", label: "ダーク"},
@@ -111,9 +131,10 @@ Item {
                     Keys.onPressed: event => panel.keyboard.handleKey(event, option)
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Accessible.name: modelData.label
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: 1
                     background: Rectangle {
-                        color: option.down ? panel.paletteTokens.surface : "transparent"
+                        color: option.selected || option.down ? panel.paletteTokens.surface : "transparent"
                         border.width: option.activeFocus ? 2 : 0
                         border.color: panel.paletteTokens.settings
                         Rectangle {
@@ -124,12 +145,13 @@ Item {
                         }
                     }
                     contentItem: Caption {
-                        text: option.modelData.label
-                        font.pixelSize: 29
+                        text: (option.selected ? "✓  " : "") + option.modelData.label
+                        font.pixelSize: 24
                         color: option.selected ? panel.paletteTokens.settings : panel.paletteTokens.ink
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
+                    Accessible.name: modelData.label + (selected ? "、選択中" : "")
                     onClicked: panel.apply(modelData.mode, themeController.method, dayField.text, nightField.text)
                 }
             }
@@ -138,16 +160,24 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 25
+            spacing: 18
 
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 550
-                spacing: 14
+                spacing: 10
                 Caption {
-                    text: themeController.mode === "auto" ? "自動切替の方法" : "自動切替の方法（固定中は無効）"
+                    text: "自動切替の方法"
                     font.bold: true
+                }
+                Caption {
+                    Layout.fillWidth: true
+                    visible: themeController.mode !== "auto"
+                    text: "時間帯でテーマを切り替える場合は「自動」を選びます。現在は「" +
+                        (themeController.mode === "dark" ? "ダーク" : "ライト") + "」を終日表示します。"
+                    color: panel.paletteTokens.muted
+                    font.pixelSize: 20
                 }
                 ComboBox {
                     id: methodPicker
@@ -160,7 +190,7 @@ Item {
                         panel.keyboard.editingControl = null
                     Layout.fillWidth: true
                     Layout.preferredHeight: 48
-                    enabled: themeController.mode === "auto"
+                    visible: themeController.mode === "auto"
                     model: ["日の出・日の入り", "指定時刻"]
                     currentIndex: themeController.method === "schedule" ? 1 : 0
                     contentItem: Caption {
@@ -180,10 +210,11 @@ Item {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: themeController.mode === "auto"
                     spacing: 14
                     ColumnLayout {
                         Layout.fillWidth: true
-                        Caption { text: "昼開始"; color: panel.paletteTokens.muted }
+                        Caption { text: "昼開始"; color: panel.paletteTokens.ink; font.pixelSize: 19; font.bold: true }
                         TimeField {
                             id: dayField
                             Layout.fillWidth: true
@@ -201,7 +232,7 @@ Item {
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        Caption { text: "夜開始"; color: panel.paletteTokens.muted }
+                        Caption { text: "夜開始"; color: panel.paletteTokens.ink; font.pixelSize: 19; font.bold: true }
                         TimeField {
                             id: nightField
                             Layout.fillWidth: true
@@ -219,9 +250,10 @@ Item {
                     }
                 }
                 Caption {
-                    text: "時刻の基準 · " + themeController.zone
-                    color: panel.paletteTokens.muted
-                    font.pixelSize: 16
+                    text: (themeController.mode === "auto" ? "時刻の基準 · " : "現在の時刻 · ") + themeController.zone
+                    color: panel.paletteTokens.ink
+                    font.pixelSize: 19
+                    font.bold: true
                 }
                 Item { Layout.fillHeight: true }
             }
@@ -232,12 +264,12 @@ Item {
                 Layout.preferredWidth: 580
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 26
-                    spacing: 12
-                    Caption { text: "現在の実効表示"; color: panel.paletteTokens.muted }
+                    anchors.margins: 20
+                    spacing: 10
+                    Caption { text: "現在のテーマ"; color: panel.paletteTokens.ink; font.bold: true }
                     Caption {
                         text: themeController.effective
-                        font.pixelSize: 47
+                        font.pixelSize: 40
                         font.bold: true
                     }
                     Caption {
@@ -250,6 +282,39 @@ Item {
                         text: "次の切替 · " + (themeController.nextChange || "—")
                         color: panel.paletteTokens.muted
                     }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: panel.paletteTokens.rule }
+                    Caption {
+                        text: sceneState.time
+                        color: panel.paletteTokens.ink
+                        font.family: "Manrope"
+                        font.pixelSize: 76
+                        font.weight: Font.Medium
+                        Accessible.name: "現在時刻 " + sceneState.time
+                    }
+                    Caption {
+                        Layout.fillWidth: true
+                        text: sceneState.date + "　·　" + sceneState.zone
+                        color: panel.paletteTokens.muted
+                        font.pixelSize: 21
+                    }
+                    Caption { text: "この画面の文字と色"; color: panel.paletteTokens.muted; font.pixelSize: 18 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 20
+                        Repeater {
+                            model: [
+                                {name: "文字", color: panel.paletteTokens.ink},
+                                {name: "設定", color: panel.paletteTokens.settings},
+                                {name: "注意", color: panel.paletteTokens.alert}
+                            ]
+                            RowLayout {
+                                required property var modelData
+                                spacing: 8
+                                Rectangle { width: 28; height: 5; color: modelData.color }
+                                Caption { text: modelData.name; color: panel.paletteTokens.muted; font.pixelSize: 18 }
+                            }
+                        }
+                    }
                     Item { Layout.fillHeight: true }
                 }
             }
@@ -258,7 +323,7 @@ Item {
         Item {
             id: timeline
             Layout.fillWidth: true
-            Layout.preferredHeight: 85
+            Layout.preferredHeight: 76
             readonly property var interval: themeController.interval
             readonly property bool autoMode: themeController.mode === "auto"
             Caption {
@@ -304,21 +369,29 @@ Item {
         }
         Caption {
             Layout.fillWidth: true
-            visible: panel.hasSaved
-            text: "外観設定を保存しました"
-            color: panel.paletteTokens.settings
+            visible: panel.hasSaved || panel.previewDirty
+            text: panel.previewDirty ? "未保存の変更があります。保存するか、破棄して戻ってください。" :
+                "外観設定を保存しました"
+            color: panel.previewDirty ? panel.paletteTokens.gold : panel.paletteTokens.settings
+            font.pixelSize: 16
+            Accessible.role: Accessible.StatusBar
         }
         RowLayout {
+            spacing: 10
             SettingButton {
                 objectName: "theme.save"
-                text: "変更を保存"
-                enabled: !panel.keyboard.pending
-                onClicked: panel.commit()
+                text: "外観を保存"
+                primary: true
+                enabled: panel.previewDirty && !panel.keyboard.pending
+                onClicked: {
+                    panel.commit()
+                    if (panel.hasSaved) cancelTheme.forceActiveFocus()
+                }
             }
             SettingButton {
                 id: cancelTheme
                 objectName: "theme.cancel"
-                text: "破棄して戻る"
+                text: panel.previewDirty ? "変更を破棄" : "戻る"
                 onClicked: panel.dismissed(cancelTheme)
             }
         }

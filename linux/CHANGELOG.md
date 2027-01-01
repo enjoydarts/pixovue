@@ -1,5 +1,15 @@
 # Pixovue Linux changelog
 
+## 0.1.2 (2027-01-01)
+
+- Redesign the clock, weather, Earth, Gallery, space weather and settings
+  screens. Keep essential readings and alerts visible during rotation.
+- Reveal controls on demand and improve keyboard and pointer interaction.
+- Update lunar imagery and weather, market and monitoring presentations.
+- Preserve saved settings and the existing Core, IPC and ledger schemas.
+- Some scene changes on Intel N150 take longer than in 0.1.1. See the
+  Linux UI verification report for measurements and remaining checks.
+
 ## 0.1.1 (2026-12-31)
 
 - Improve scene selection timing and refresh behavior while preserving consent,

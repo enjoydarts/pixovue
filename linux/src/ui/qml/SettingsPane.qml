@@ -24,12 +24,22 @@ FocusScope {
         || ["settings-7", "settings-12", "settings-15", "settings-cellular-status", "cellular-status-home"].includes(caseId)
     readonly property bool appearance: caseId === "settings" || caseId === "settings-1" || caseId.startsWith("theme-")
     readonly property bool rotationPage: ["settings-0", "settings-11"].includes(caseId)
-    readonly property var categories: [
-        ["settings-1", "画面と外観"], ["settings-0", "表示と巡回"], ["settings-8", "Smart Rotation"],
-        ["settings-9", "優先判定ルール"], ["settings-10", "日常モニター"], ["settings-13", "Gallery"], ["settings-14", "宇宙天気速報"],
-        ["settings-3", "毎時チャイム"], ["settings-4", "音と防災"], ["settings-15", "通信とデータ"], ["settings-16", "位置情報"],
-        ["linux-display", "ディスプレイ"], ["settings-7", "アプリ更新"], ["linux-health", "稼働診断"],
-        ["settings-2", "描画品質"], ["linux-maintenance", "メンテナンス"]
+    readonly property var categoryGroups: [
+        { title: "表示・巡回", items: [
+            ["settings-1", "画面と外観"], ["settings-0", "表示と巡回"], ["settings-8", "Smart Rotation"],
+            ["settings-9", "優先判定ルール"], ["settings-10", "日常モニター"]
+        ]},
+        { title: "コンテンツ", items: [
+            ["settings-13", "Gallery"], ["settings-14", "宇宙天気速報"]
+        ]},
+        { title: "音・防災・プライバシー", items: [
+            ["settings-3", "毎時チャイム"], ["settings-4", "音と防災"],
+            ["settings-15", "通信とデータ"], ["settings-16", "位置情報"]
+        ]},
+        { title: "システム", items: [
+            ["linux-display", "ディスプレイ"], ["settings-7", "アプリ更新"],
+            ["linux-health", "稼働診断"], ["settings-2", "描画品質"], ["linux-maintenance", "メンテナンス"]
+        ]}
     ]
     readonly property var rotation: read("rotation") || []
     readonly property var controls: {
@@ -142,6 +152,12 @@ FocusScope {
     }
     function categoryName(target) {
         return "settingsNavigation." + (appearance ? "settings-1" : target)
+    }
+    function categoryTitle(target) {
+        for (const group of categoryGroups)
+            for (const item of group.items)
+                if (item[0] === target) return item[1]
+        return routes[target]?.title || "設定"
     }
     function focusContent(objectName = "") {
         if (!visible || !enabled) return
@@ -399,7 +415,7 @@ FocusScope {
 
     component Caption: Text {
         color: pane.paletteTokens.ink
-        font.family: "Manrope"
+        font.family: "Noto Sans CJK JP"
         font.pixelSize: 20
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
@@ -421,6 +437,8 @@ FocusScope {
     }
     component SettingSwitch: Switch {
         id: control
+        font.pixelSize: 20
+        font.family: "Manrope"
         readonly property string settingsKey: "switch"
         property string settingsKeyId: ""
         signal settingsSet(bool value)
@@ -431,6 +449,9 @@ FocusScope {
     }
     component SettingNumber: SpinBox {
         id: control
+        font.pixelSize: 20
+        font.family: "Manrope"
+        implicitWidth: 186
         readonly property string settingsKey: "number"
         property string settingsKeyId: ""
         required property int settingsValue
@@ -444,6 +465,14 @@ FocusScope {
     }
     component SettingText: TextField {
         id: control
+        font.pixelSize: 20
+        font.family: "Manrope"
+        background: Rectangle {
+            color: pane.paletteTokens.surface
+            border.color: pane.paletteTokens.control
+            radius: 6
+            implicitHeight: 44
+        }
         readonly property string settingsKey: "text"
         required property string settingsText
         text: settingsText
@@ -455,6 +484,8 @@ FocusScope {
     }
     component SettingChoice: ComboBox {
         id: control
+        font.pixelSize: 20
+        font.family: "Manrope"
         readonly property string settingsKey: "choice"
         displayText: pane.editingControl === control ? textAt(pane.choiceDraft) : currentText
         onActiveFocusChanged: if (!activeFocus && pane.editingControl === control) pane.editingControl = null
@@ -465,25 +496,46 @@ FocusScope {
     component Action: Button {
         id: button
         property bool selected: false
+        property bool primary: false
         property string settingsKey: "button"
         property string settingsKeyId: ""
         Keys.onPressed: event => pane.handleKey(event, button)
-        padding: 9
+        padding: 8
+        implicitHeight: 44
         activeFocusOnTab: true
-        contentItem: Caption {
-            text: button.text
-            color: button.selected ? pane.paletteTokens.settings :
-                button.enabled ? pane.paletteTokens.ink : pane.paletteTokens.muted
-            verticalAlignment: Text.AlignVCenter
-            horizontalAlignment: Text.AlignLeft
+        contentItem: RowLayout {
+            spacing: 10
+            Caption {
+                Layout.fillWidth: true
+                text: button.text
+                color: button.primary ? (button.enabled ? pane.paletteTokens.onAccent : pane.paletteTokens.muted) : button.selected ? pane.paletteTokens.settings :
+                    button.enabled ? pane.paletteTokens.ink : pane.paletteTokens.muted
+                font.pixelSize: 18
+                font.bold: button.selected
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: button.settingsKey === "category" ? Text.AlignLeft : Text.AlignHCenter
+            }
+            Caption {
+                visible: button.selected
+                text: "›"
+                color: pane.paletteTokens.settings
+                font.pixelSize: 23
+                horizontalAlignment: Text.AlignHCenter
+            }
         }
         background: Rectangle {
-            color: button.down ? pane.paletteTokens.surface : "transparent"
-            border.color: pane.paletteTokens.settings
-            border.width: button.activeFocus ? 2 : 0
+            radius: 8
+            color: button.primary ? (button.enabled ? pane.paletteTokens.settings : pane.paletteTokens.surface) :
+                button.down || button.selected ? pane.paletteTokens.surface : "transparent"
+            border.color: button.activeFocus ? pane.paletteTokens.settings :
+                button.primary ? pane.paletteTokens.settings : "transparent"
+            border.width: button.activeFocus || button.primary ? 1 : 0
             Rectangle {
+                x: 1
+                y: 8
                 width: button.selected ? 3 : 0
-                height: parent.height
+                height: parent.height - 16
+                radius: 2
                 color: pane.paletteTokens.settings
             }
         }
@@ -491,15 +543,16 @@ FocusScope {
 
     RowLayout {
         anchors.fill: parent
-        spacing: 27
+        spacing: 24
 
         ColumnLayout {
             id: navigation
             Layout.fillHeight: true
-            Layout.preferredWidth: 295
-            Layout.maximumWidth: 310
-            spacing: 6
-            Caption { text: "設定"; font.pixelSize: 30; font.bold: true; bottomPadding: 8 }
+            Layout.preferredWidth: 248
+            Layout.minimumWidth: 220
+            Layout.maximumWidth: 280
+            spacing: 7
+            Caption { text: "設定"; font.pixelSize: 29; font.bold: true; bottomPadding: 0 }
             Caption {
                 Layout.fillWidth: true
                 text: pane.editingControl ? (pane.editingControl.settingsKey === "text" ? "Enter で確定 · Esc で取り消す" :
@@ -514,25 +567,44 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: width
-                contentHeight: categoryRows.implicitHeight
+                contentHeight: categoryRows.implicitHeight + 8
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn; width: 8 }
                 ColumnLayout {
                     id: categoryRows
                     width: categoryScroll.width - 10
-                    spacing: 4
+                    spacing: 8
                     Repeater {
-                        model: pane.categories
-                        Action {
-                            id: categoryButton
+                        model: pane.categoryGroups
+                        ColumnLayout {
                             required property var modelData
-                            objectName: "settingsNavigation." + modelData[0]
-                            settingsKey: "category"
                             Layout.fillWidth: true
-                            text: modelData[1]
-                            selected: objectName === pane.categoryName(pane.caseId)
-                            onClicked: pane.enterCategory(categoryButton, modelData[0])
+                            spacing: 2
+                            Caption {
+                                Layout.fillWidth: true
+                                text: parent.modelData.title
+                                color: pane.paletteTokens.muted
+                                font.pixelSize: 16
+                                font.bold: true
+                                topPadding: 6
+                                leftPadding: 8
+                            }
+                            Repeater {
+                                model: parent.modelData.items
+                                Action {
+                                    id: categoryButton
+                                    required property var modelData
+                                    objectName: "settingsNavigation." + modelData[0]
+                                    settingsKey: "category"
+                                    Layout.fillWidth: true
+                                    text: modelData[1]
+                                    selected: objectName === pane.categoryName(pane.caseId)
+                                    Accessible.name: modelData[1]
+                                    Accessible.description: selected ? "選択中" : "設定カテゴリ"
+                                    onClicked: pane.enterCategory(categoryButton, modelData[0])
+                                }
+                            }
                         }
                     }
                 }
@@ -541,7 +613,7 @@ FocusScope {
                 id: returnButton
                 objectName: "settingsNavigation.return"
                 settingsKey: "category"
-                text: "ダッシュボードに戻る"
+                text: "ダッシュボードへ戻る"
                 onClicked: pane.leave(returnButton)
             }
         }
@@ -550,8 +622,47 @@ FocusScope {
             id: content
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumWidth: 820
-            spacing: 10
+            Layout.minimumWidth: 0
+            spacing: 14
+
+            RowLayout {
+                id: contentHeader
+                visible: !pane.appearance
+                Layout.fillWidth: true
+                Layout.preferredHeight: 58
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Caption {
+                        text: pane.categoryTitle(pane.caseId)
+                        font.pixelSize: 25
+                        font.bold: true
+                    }
+                    Caption {
+                        text: pane.operation ? "端末の状態と操作" : "設定値は保存後に反映されます"
+                        color: pane.paletteTokens.muted
+                        font.pixelSize: 16
+                    }
+                }
+                Rectangle {
+                    visible: pane.dirty
+                    Layout.preferredHeight: 32
+                    Layout.preferredWidth: dirtyLabel.implicitWidth + 22
+                    radius: 16
+                    color: pane.paletteTokens.surface
+                    border.width: 1
+                    border.color: pane.paletteTokens.settings
+                    Caption {
+                        id: dirtyLabel
+                        anchors.centerIn: parent
+                        text: "未保存 · " + Object.keys(pane.edits).length + "項目"
+                        color: pane.paletteTokens.settings
+                        font.pixelSize: 16
+                        font.bold: true
+                    }
+                }
+            }
 
             ThemePanel {
                 id: themePanel
@@ -562,10 +673,12 @@ FocusScope {
                 paletteTokens: pane.paletteTokens
                 onDismissed: origin => pane.leave(origin)
             }
+            Rule { visible: pane.appearance }
             RowLayout {
                 Layout.fillWidth: true
                 visible: pane.appearance
-                Caption { text: "夜間時計" }
+                spacing: 14
+                Caption { text: "夜間時計"; font.bold: true }
                 SettingSwitch {
                     objectName: "setting.nightEnabled"
                     checked: pane.read("nightEnabled") === true
@@ -573,6 +686,7 @@ FocusScope {
                     Accessible.name: "夜間時計"
                     onSettingsSet: value => pane.change("nightEnabled", value)
                 }
+                Caption { text: "開始 / 終了"; color: pane.paletteTokens.muted; font.pixelSize: 17 }
                 Repeater {
                     model: [["nightStart", "夜間開始"], ["nightEnd", "夜間終了"]]
                     SettingText {
@@ -590,9 +704,17 @@ FocusScope {
                 Action {
                     objectName: "settings.night.save"
                     text: "夜間設定を保存"
+                    primary: true
                     enabled: pane.dirty && pane.available && !pane.pending
                     onClicked: pane.persist()
                 }
+            }
+            Rule { visible: pane.appearance }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: pane.appearance
+                spacing: 16
+                Layout.bottomMargin: 4
                 Action {
                     id: resetButton
                     objectName: "settings.reset"
@@ -617,7 +739,7 @@ FocusScope {
                 keyNavigationEnabled: false
                 Keys.onPressed: event => pane.handleKey(event, rotationList)
                 Item { id: rotationCursor; parent: rotationList }
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; active: true }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: pane.rotationPage
@@ -628,8 +750,8 @@ FocusScope {
                     required property var modelData
                     required property int index
                     readonly property int rotationRowIndex: index
-                    width: rotationList.width
-                    height: 59
+                    width: rotationList.width - 16
+                    height: Math.max(rotationList.height / 11, rowTitle.implicitHeight + 16)
                     Rectangle {
                         anchors.fill: parent
                         color: "transparent"
@@ -640,6 +762,7 @@ FocusScope {
                     RowLayout {
                         anchors.fill: parent
                         Caption {
+                            id: rowTitle
                             Layout.fillWidth: true
                             text: pane.routes[entry.modelData.sceneId]?.title || entry.modelData.sceneId
                         }
@@ -859,6 +982,15 @@ FocusScope {
             RowLayout {
                 Layout.fillWidth: true
                 visible: !pane.appearance && !pane.operation
+                spacing: 12
+                Caption {
+                    Layout.fillWidth: true
+                    text: pane.dirty ? "変更を保存するか、破棄してください" :
+                        pane.saveResult === "saved" ? "保存しました" : "変更はありません"
+                    color: pane.dirty ? pane.paletteTokens.gold : pane.paletteTokens.muted
+                    font.pixelSize: 16
+                    Accessible.role: Accessible.StatusBar
+                }
                 Action {
                     id: discardButton
                     objectName: "settings.discard"
@@ -872,6 +1004,7 @@ FocusScope {
                 Action {
                     objectName: "settings.save"
                     text: "変更を保存"
+                    primary: true
                     enabled: pane.dirty && pane.available && !pane.pending
                     onClicked: pane.persist()
                 }

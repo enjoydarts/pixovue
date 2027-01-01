@@ -14,7 +14,7 @@ Dialog {
     focus: true
     closePolicy: Popup.CloseOnEscape
     anchors.centerIn: parent
-    width: 520
+    width: 620
     enter: Transition {}
     exit: Transition {}
 
@@ -74,9 +74,11 @@ Dialog {
     contentItem: Label {
         text: prompt.detail
         visible: text.length > 0
+        font.family: "Noto Sans CJK JP"
         font.pixelSize: 20
         color: prompt.paletteTokens.ink
         wrapMode: Text.Wrap
+        padding: 8
     }
 
     footer: FocusScope {
@@ -111,6 +113,8 @@ Dialog {
 
     component ActionButton: Button {
         id: action
+        font.family: "Noto Sans CJK JP"
+        font.pixelSize: 19
         Keys.onPressed: event => prompt.handleKey(event, action === confirmButton)
         background: Rectangle {
             implicitWidth: 125

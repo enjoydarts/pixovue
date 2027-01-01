@@ -192,6 +192,12 @@ QJsonObject statusModel(const QString& reason)
     return {{"status", "unavailable"}, {"reasonCode", reason}};
 }
 
+void addRetryAt(QJsonObject& model, const SceneSchedule& state, qint64 tick, qint64 globalDue = 0)
+{
+    const auto remaining = std::max<qint64>(0, std::max(state.due, globalDue) - tick);
+    model["retryAt"] = QDateTime::currentDateTimeUtc().addMSecs(remaining).toString(Qt::ISODateWithMs);
+}
+
 } // namespace
 
 SceneFeed::SceneFeed(core::Service& service, const QUrl& origin, const QString& credentialPath, QObject* parent)
@@ -461,9 +467,13 @@ void SceneFeed::select(const QString& sceneId)
     }
     const auto tick = elapsed_.isValid() ? elapsed_.elapsed() : 0;
     const auto showWait = [this, tick](const QString& key, const Schedule& refresh) {
-        if (authorized_ && (tick < refresh.due || tick < limitUntil_))
-            service_.setSceneModel(key, statusModel(refresh.rateLimited || tick < limitUntil_
-                ? "rate_limited" : "refresh_pending"));
+        if (authorized_ && (tick < refresh.due || tick < limitUntil_)) {
+            auto model = statusModel(refresh.rateLimited || tick < limitUntil_
+                ? "rate_limited" : "refresh_pending");
+            if (key == "traffic" || key == "outdoor-conditions")
+                addRetryAt(model, refresh, tick, limitUntil_);
+            service_.setSceneModel(key, model);
+        }
     };
     if (previousJourney && !journeySelected()) {
         journey_.modelDiscarded();
@@ -916,7 +926,10 @@ void SceneFeed::receive(const Request& step, int status, const QByteArray& body,
             publishWorker(statusModel("article_expired"));
             completed(step.channel, 24 * 60 * 60'000);
         } else {
-            failed(step.channel, retryAfter, status == 429 ? "rate_limited" : "network");
+            const auto reason = status == 429 ? QStringLiteral("rate_limited") :
+                (step.channel == Channel::Worker && step.route.key == "markets" && status == 503
+                    ? QStringLiteral("upstream_unavailable") : QStringLiteral("network"));
+            failed(step.channel, retryAfter, reason);
         }
         return;
     }
@@ -1163,16 +1176,32 @@ void SceneFeed::expireWorker(const QDateTime& now)
     }
 }
 
-void SceneFeed::delayForUnavailable(Schedule& state, const QByteArray& retryAfter, qint64 normalMs)
+void SceneFeed::delayForUnavailable(Schedule& state, const QByteArray& retryAfter, qint64 normalMs,
+                                    bool retryWithoutHeader)
 {
     const auto seconds = retrySeconds(retryAfter);
-    if (seconds <= 0 || state.quickRetries >= 2) {
+    const auto tick = elapsed_.elapsed();
+    if (seconds > 0) {
+        const auto delaySeconds = std::max<qint64>(seconds, 5);
+        if (delaySeconds * 1000 < normalMs && state.quickRetries >= 2) {
+            state.quickRetries = 0;
+            return;
+        }
+        state.quickRetries = delaySeconds * 1000 < normalMs ? state.quickRetries + 1 : 0;
+        state.due = tick + delaySeconds * 1000;
+        return;
+    }
+    if (!retryWithoutHeader || state.quickRetries >= 2) {
         state.quickRetries = 0;
         return;
     }
-    const auto delay = std::max<qint64>(seconds, 5) * 1000;
-    state.quickRetries = delay < normalMs ? state.quickRetries + 1 : 0;
-    state.due = elapsed_.elapsed() + delay;
+    const auto delaySeconds = 30LL << state.quickRetries;
+    if (delaySeconds * 1000 >= normalMs) {
+        state.quickRetries = 0;
+        return;
+    }
+    ++state.quickRetries;
+    state.due = tick + delaySeconds * 1000;
 }
 
 void SceneFeed::receiveWorker(const Request& step, const QJsonObject& response, const QByteArray& etag,
@@ -1230,10 +1259,13 @@ void SceneFeed::receiveWorker(const Request& step, const QJsonObject& response, 
         interval = std::max<qint64>(interval, response["poll_s"].toInt() * 1000LL);
     }
     completed(Channel::Worker, interval);
-    if (step.route.key == "outdoor-conditions" && !step.legacy && model["status"] == "unavailable")
-        delayForUnavailable(state.refresh, retryAfter, interval);
-    else
+    if (step.route.key == "outdoor-conditions" && model["status"] == "unavailable") {
+        delayForUnavailable(state.refresh, retryAfter, interval, true);
+        addRetryAt(state.model, state.refresh, elapsed_.elapsed(), limitUntil_);
+        service_.setSceneModel(worker_.key, state.model);
+    } else {
         state.refresh.quickRetries = 0;
+    }
 
 }
 
@@ -1638,13 +1670,18 @@ void SceneFeed::failed(Channel channel, const QByteArray& retryAfter, QString re
     }
     if (reason == "rate_limited" && !(channel == Channel::Worker && worker_.key == "traffic"))
         limitUntil_ = std::max(limitUntil_, state.due);
-    if (reason == "network" || reason == "rate_limited")
+    const bool trafficRateLimit = reason == "rate_limited" && channel == Channel::Worker && worker_.key == "traffic";
+    if (reason == "network" || (reason == "rate_limited" && !trafficRateLimit))
         service_.setNetworkStatus(reason);
     if (channel == Channel::Worker) {
         auto& current = workers_[worker_.key];
         if (worker_.privateData || current.model.isEmpty() || expires(current.model, QDateTime::currentDateTimeUtc())) {
             current.etag.clear();
-            publishWorker(statusModel(reason));
+            auto model = statusModel(reason);
+            if (worker_.key == "traffic" || worker_.key == "outdoor-conditions" ||
+                (worker_.key == "markets" && reason == "upstream_unavailable"))
+                addRetryAt(model, state, elapsed_.elapsed(), limitUntil_);
+            publishWorker(std::move(model));
         }
         return;
     }

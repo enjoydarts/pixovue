@@ -7,15 +7,16 @@
 #include <QQuickImageProvider>
 #include <QSize>
 #include <QString>
-#include <QVector>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numbers>
 
-// Procedural lunar phase imagery for Qt Quick. This is a deterministic
-// calculated illustration, not an observational photograph.
+// Render the NASA LROC color mosaic and LOLA elevation map onto a north-up,
+// orthographic lunar disc. The maps are spherical longitude/latitude data;
+// the changing solar vector supplies phase and the elevation gradients supply
+// restrained local relief.
 class LunarImageProvider final : public QQuickImageProvider {
 public:
     LunarImageProvider()
@@ -33,8 +34,8 @@ public:
 
         const int requestedSide = std::max(requestedSize.width(), requestedSize.height());
         const int side = std::clamp(requestedSide > 0 ? requestedSide : 480, 128, 1024);
-        // A 1/48-day step is about 30 minutes, or 0.2 degrees of lunar phase.
-        // This avoids regenerating essentially identical frames for live ages.
+        // A bin is about a quarter degree of phase and avoids repeated work for
+        // ages that are visually indistinguishable at the requested size.
         const int phaseBin = static_cast<int>(std::lround(requestedAge * 48.0));
         const QString key = QStringLiteral("%1:%2").arg(side).arg(phaseBin);
         {
@@ -45,9 +46,14 @@ public:
             }
         }
 
+        QImage colorMap;
+        QImage elevationMap;
+        if (!loadMaps(colorMap, elevationMap)) {
+            if (size) *size = QSize();
+            return QImage();
+        }
         const double age = std::min(kSynodicMonth, phaseBin / 48.0);
-        const QImage texture = terrainTexture();
-        QImage image = shade(texture, side, age);
+        QImage image = shade(colorMap, elevationMap, side, age);
         if (size) *size = image.size();
 
         {
@@ -61,200 +67,158 @@ public:
 
 private:
     static constexpr double kSynodicMonth = 29.530588853;
-    static constexpr int kTerrainSide = 480;
+    static constexpr double kTwoPi = 2.0 * std::numbers::pi;
+    static constexpr double kHeightRangeOverRadius = 0.012;
+    static constexpr double kEarthshine = 0.018;
 
-    struct Crater {
-        float x;
-        float y;
-        float radius;
-        float depth;
-    };
+    bool loadMaps(QImage &colorMap, QImage &elevationMap) {
+        QMutexLocker lock(&mutex_);
+        if (!mapsLoaded_) {
+            colorMap_ = QImage(QStringLiteral(":/pixovue/data/lroc_color_2k.jpg"))
+                            .convertToFormat(QImage::Format_RGB32);
+            elevationMap_ = QImage(QStringLiteral(":/pixovue/data/ldem_3_8bit.jpg"))
+                                .convertToFormat(QImage::Format_Grayscale8);
+            mapsLoaded_ = true;
+        }
+        if (colorMap_.isNull() || elevationMap_.isNull()) return false;
+        colorMap = colorMap_;
+        elevationMap = elevationMap_;
+        return true;
+    }
 
-    struct Maria {
-        float x;
-        float y;
-        float rx;
-        float ry;
-        float cosine;
-        float sine;
-        float darkness;
-    };
+    static double mix(double a, double b, double t) {
+        return a + (b - a) * t;
+    }
 
     static double smoothstep(double a, double b, double value) {
         const double t = std::clamp((value - a) / (b - a), 0.0, 1.0);
         return t * t * (3.0 - 2.0 * t);
     }
 
-    static uint32_t hash(uint32_t x, uint32_t y, uint32_t seed) {
-        uint32_t n = x * 0x8da6b343U + y * 0xd8163841U + seed * 0xcb1ab31fU;
-        n ^= n >> 13;
-        n *= 0x85ebca6bU;
-        n ^= n >> 16;
-        return n;
+    static double wrapUnit(double value) {
+        value -= std::floor(value);
+        return value;
     }
 
-    static float unitHash(uint32_t x, uint32_t y, uint32_t seed) {
-        return static_cast<float>(hash(x, y, seed) & 0x00ffffffU) / 16777215.0f;
-    }
-
-    static float valueNoise(float x, float y, int scale, uint32_t seed) {
-        const float px = (x + 1.0f) * scale;
-        const float py = (y + 1.0f) * scale;
-        const int ix = static_cast<int>(std::floor(px));
-        const int iy = static_cast<int>(std::floor(py));
-        const float fx = px - ix;
-        const float fy = py - iy;
-        const float ux = fx * fx * (3.0f - 2.0f * fx);
-        const float uy = fy * fy * (3.0f - 2.0f * fy);
-        const float a = unitHash(ix, iy, seed);
-        const float b = unitHash(ix + 1, iy, seed);
-        const float c = unitHash(ix, iy + 1, seed);
-        const float d = unitHash(ix + 1, iy + 1, seed);
-        const float top = a + (b - a) * ux;
-        const float bottom = c + (d - c) * ux;
-        return top + (bottom - top) * uy;
-    }
-
-    QImage terrainTexture() {
-        QMutexLocker lock(&mutex_);
-        if (terrainCache_.isNull()) terrainCache_ = createTerrainTexture();
-        return terrainCache_;
-    }
-
-    static QImage createTerrainTexture() {
-        QImage texture(kTerrainSide, kTerrainSide, QImage::Format_Grayscale8);
-        texture.fill(0);
-        QVector<Crater> craters;
-        craters.reserve(46);
-        uint32_t state = 0x51a7c0deU;
-        auto random = [&state]() {
-            state = state * 1664525U + 1013904223U;
-            return static_cast<float>(state & 0x00ffffffU) / 16777215.0f;
+    static QRgb sampleColor(const QImage &image, double u, double v) {
+        const double x = wrapUnit(u) * image.width() - 0.5;
+        const int rawX0 = static_cast<int>(std::floor(x));
+        const double fx = x - rawX0;
+        const int x0 = (rawX0 % image.width() + image.width()) % image.width();
+        const int x1 = (x0 + 1) % image.width();
+        const double y = std::clamp(v * image.height() - 0.5, 0.0,
+                                    static_cast<double>(image.height() - 1));
+        const int y0 = static_cast<int>(std::floor(y));
+        const int y1 = std::min(y0 + 1, image.height() - 1);
+        const double fy = y - y0;
+        const auto *top = reinterpret_cast<const QRgb *>(image.constScanLine(y0));
+        const auto *bottom = reinterpret_cast<const QRgb *>(image.constScanLine(y1));
+        const QRgb p00 = top[x0], p10 = top[x1], p01 = bottom[x0], p11 = bottom[x1];
+        const auto channel = [fx, fy](int a, int b, int c, int d) {
+            return static_cast<int>(std::lround(mix(mix(a, b, fx), mix(c, d, fx), fy)));
         };
-        for (int i = 0; i < 46; ++i) {
-            const float angle = random() * 2.0f * std::numbers::pi_v<float>;
-            const float distance = std::sqrt(random()) * 0.92f;
-            const float sizeRoll = random();
-            const float craterRadius = i < 12 ? 0.025f + sizeRoll * 0.045f
-                                              : 0.008f + sizeRoll * 0.022f;
-            craters.push_back({std::cos(angle) * distance, std::sin(angle) * distance,
-                               craterRadius, 0.045f + random() * 0.080f});
-        }
-
-        const auto basin = [](float x, float y, float rx, float ry, float angle, float darkness) {
-            return Maria{x, y, rx, ry, std::cos(angle), std::sin(angle), darkness};
-        };
-        const Maria maria[] = {
-            basin(-0.38f, -0.25f, 0.26f, 0.16f, -0.32f, 0.27f),
-            basin(-0.02f, -0.48f, 0.21f, 0.11f,  0.20f, 0.30f),
-            basin( 0.31f, -0.21f, 0.19f, 0.23f,  0.46f, 0.22f),
-            basin( 0.10f,  0.13f, 0.25f, 0.17f, -0.18f, 0.34f),
-            basin(-0.29f,  0.40f, 0.17f, 0.12f,  0.60f, 0.29f),
-            basin( 0.40f,  0.41f, 0.14f, 0.18f, -0.47f, 0.24f)
-        };
-
-        const float center = kTerrainSide * 0.5f;
-        const float radius = center - 1.0f;
-        for (int y = 0; y < kTerrainSide; ++y) {
-            auto *line = texture.scanLine(y);
-            const float ny = (center - y) / radius;
-            for (int x = 0; x < kTerrainSide; ++x) {
-                const float nx = (x - center) / radius;
-                const float rr = nx * nx + ny * ny;
-                if (rr >= 1.0f) {
-                    line[x] = 220;
-                    continue;
-                }
-
-                const float broad = valueNoise(nx + 0.03f, ny - 0.07f, 5, 11);
-                const float medium = valueNoise(nx - 0.11f, ny + 0.17f, 17, 27);
-                const float fine = valueNoise(nx + 0.19f, ny + 0.23f, 49, 43);
-                float albedo = 0.91f + (broad - 0.5f) * 0.105f +
-                               (medium - 0.5f) * 0.085f + (fine - 0.5f) * 0.045f;
-
-                for (const Maria &m : maria) {
-                    const float dx = nx - m.x;
-                    const float dy = ny - m.y;
-                    const float rx = (dx * m.cosine + dy * m.sine) / m.rx;
-                    const float ry = (-dx * m.sine + dy * m.cosine) / m.ry;
-                    const float distance = std::sqrt(rx * rx + ry * ry);
-                    const float warped = distance + (broad - 0.5f) * 0.20f + (medium - 0.5f) * 0.12f;
-                    const float coverage = 1.0f - static_cast<float>(smoothstep(0.76, 1.18, warped));
-                    albedo *= 1.0f - coverage * m.darkness;
-                }
-
-                // Crater centers are spatially sparse; this low-resolution
-                // relief map is computed once and reused for every phase.
-                for (const Crater &crater : craters) {
-                    const float dx = nx - crater.x;
-                    const float dy = ny - crater.y;
-                    const float distanceSquared = dx * dx + dy * dy;
-                    const float outerRim = crater.radius * 1.30f;
-                    if (distanceSquared >= outerRim * outerRim) continue;
-                    const float scaled = std::sqrt(distanceSquared) / crater.radius;
-                    const float bowl = 1.0f - static_cast<float>(smoothstep(0.42, 0.91, scaled));
-                    const float rimDistance = (scaled - 0.91f) / 0.12f;
-                    const float rim = std::exp(-(rimDistance * rimDistance));
-                    albedo -= bowl * crater.depth;
-                    albedo += rim * crater.depth * 0.56f;
-                }
-
-                const float grain = (unitHash(static_cast<uint32_t>(x),
-                                              static_cast<uint32_t>(y), 91) - 0.5f) * 0.025f;
-                albedo = std::clamp(albedo + grain, 0.45f, 1.0f);
-                line[x] = static_cast<uchar>(std::lround(albedo * 255.0f));
-            }
-        }
-        return texture;
+        return qRgb(channel(qRed(p00), qRed(p10), qRed(p01), qRed(p11)),
+                    channel(qGreen(p00), qGreen(p10), qGreen(p01), qGreen(p11)),
+                    channel(qBlue(p00), qBlue(p10), qBlue(p01), qBlue(p11)));
     }
 
-    static QImage shade(const QImage &terrain, int side, double age) {
+    static double sampleElevation(const QImage &image, double u, double v) {
+        const double x = wrapUnit(u) * image.width() - 0.5;
+        const int rawX0 = static_cast<int>(std::floor(x));
+        const double fx = x - rawX0;
+        const int x0 = (rawX0 % image.width() + image.width()) % image.width();
+        const int x1 = (x0 + 1) % image.width();
+        const double y = std::clamp(v * image.height() - 0.5, 0.0,
+                                    static_cast<double>(image.height() - 1));
+        const int y0 = static_cast<int>(std::floor(y));
+        const int y1 = std::min(y0 + 1, image.height() - 1);
+        const double fy = y - y0;
+        const auto *top = image.constScanLine(y0);
+        const auto *bottom = image.constScanLine(y1);
+        return mix(mix(top[x0], top[x1], fx), mix(bottom[x0], bottom[x1], fx), fy) / 255.0;
+    }
+
+    static double linearChannel(int value) {
+        const double srgb = value / 255.0;
+        return srgb <= 0.04045 ? srgb / 12.92
+                               : std::pow((srgb + 0.055) / 1.055, 2.4);
+    }
+
+    static int srgbChannel(double linear) {
+        linear = std::clamp(linear, 0.0, 1.0);
+        const double srgb = linear <= 0.0031308 ? 12.92 * linear
+                                                 : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
+        return static_cast<int>(std::lround(srgb * 255.0));
+    }
+
+    static QImage shade(const QImage &colorMap, const QImage &elevationMap,
+                        int side, double age) {
         QImage image(side, side, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         const double center = side * 0.5;
         const double radius = center - 1.25;
-        const double phase = age / kSynodicMonth * 2.0 * std::numbers::pi;
-        const double edgeLimit = 1.0 + 0.5 / radius;
+        const double phase = age / kSynodicMonth * kTwoPi;
         const double sunX = std::sin(phase);
         const double sunZ = -std::cos(phase);
-        const double scale = static_cast<double>(terrain.width()) / side;
+        const double longitudeStep = kTwoPi / elevationMap.width();
+        const double latitudeStep = std::numbers::pi / elevationMap.height();
 
         for (int y = 0; y < side; ++y) {
             auto *line = reinterpret_cast<QRgb *>(image.scanLine(y));
-            const double ny = (center - y) / radius;
-            const double tyf = std::clamp((y + 0.5) * scale - 0.5,
-                                          0.0, static_cast<double>(terrain.height() - 1));
-            const int ty0 = static_cast<int>(tyf);
-            const int ty1 = std::min(ty0 + 1, terrain.height() - 1);
-            const double tyMix = tyf - ty0;
-            const auto *terrainLine0 = terrain.constScanLine(ty0);
-            const auto *terrainLine1 = terrain.constScanLine(ty1);
+            const double ny = (center - (y + 0.5)) / radius;
             for (int x = 0; x < side; ++x) {
-                const double nx = (x - center) / radius;
+                const double nx = ((x + 0.5) - center) / radius;
                 const double rr = nx * nx + ny * ny;
-                if (rr >= edgeLimit * edgeLimit) continue;
+                if (rr >= 1.0) continue;
+
                 const double nz = std::sqrt(std::max(0.0, 1.0 - rr));
-                const double dot = nx * sunX + nz * sunZ;
-                const double terminator = smoothstep(-0.032, 0.032, dot);
-                const double diffuse = std::max(0.0, dot);
-                const double limb = 0.84 + 0.16 * nz;
-                // Earthshine remains visible as a restrained blue-gray fill.
-                const double light = (0.105 + 0.895 * terminator *
-                                      (0.23 + 0.77 * diffuse)) * limb;
-                const double txf = std::clamp((x + 0.5) * scale - 0.5,
-                                              0.0, static_cast<double>(terrain.width() - 1));
-                const int tx0 = static_cast<int>(txf);
-                const int tx1 = std::min(tx0 + 1, terrain.width() - 1);
-                const double txMix = txf - tx0;
-                const double top = terrainLine0[tx0] + (terrainLine0[tx1] - terrainLine0[tx0]) * txMix;
-                const double bottom = terrainLine1[tx0] + (terrainLine1[tx1] - terrainLine1[tx0]) * txMix;
-                const double albedo = (top + (bottom - top) * tyMix) / 220.0;
-                const double subtle = (1.0 - nz) * 0.025;
-                const int red = std::clamp(static_cast<int>(std::lround((18.0 + 206.0 * albedo) * light)), 0, 255);
-                const int green = std::clamp(static_cast<int>(std::lround((24.0 + 207.0 * albedo) * light)), 0, 255);
-                const int blue = std::clamp(static_cast<int>(std::lround((35.0 + 211.0 * albedo) * light + subtle * 255.0)), 0, 255);
+                const double latitude = std::asin(std::clamp(ny, -1.0, 1.0));
+                const double longitude = std::atan2(nx, nz);
+                const double u = longitude / kTwoPi + 0.5;
+                const double v = 0.5 - latitude / std::numbers::pi;
+
+                // Estimate the local slope from the matching LOLA height map.
+                // The scale corresponds to the Moon's roughly 20 km global
+                // topographic range over its 1737.4 km reference radius.
+                const double eastCosine = std::max(0.08, std::cos(latitude));
+                const double heightWest = sampleElevation(elevationMap,
+                    u - 1.0 / elevationMap.width(), v);
+                const double heightEast = sampleElevation(elevationMap,
+                    u + 1.0 / elevationMap.width(), v);
+                const double heightSouth = sampleElevation(elevationMap,
+                    u, v + 1.0 / elevationMap.height());
+                const double heightNorth = sampleElevation(elevationMap,
+                    u, v - 1.0 / elevationMap.height());
+                const double slopeEast = (heightEast - heightWest) * kHeightRangeOverRadius /
+                    (2.0 * longitudeStep * eastCosine);
+                const double slopeNorth = (heightNorth - heightSouth) * kHeightRangeOverRadius /
+                    (2.0 * latitudeStep);
+
+                const double sinLon = std::sin(longitude);
+                const double cosLon = std::cos(longitude);
+                const double sinLat = std::sin(latitude);
+                const double cosLat = std::cos(latitude);
+                double normalX = nx - slopeEast * cosLon + slopeNorth * sinLat * sinLon;
+                double normalY = ny - slopeNorth * cosLat;
+                double normalZ = nz + slopeEast * sinLon + slopeNorth * sinLat * cosLon;
+                const double normalLength = std::sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
+                normalX /= normalLength;
+                normalY /= normalLength;
+                normalZ /= normalLength;
+
+                const double incidence = normalX * sunX + normalZ * sunZ;
+                const double terminator = smoothstep(-0.012, 0.012, incidence);
+                const double diffuse = std::max(0.0, incidence);
+                const double limb = 0.88 + 0.12 * nz;
+                const double illumination = (kEarthshine + (1.0 - kEarthshine) *
+                    terminator * diffuse) * limb;
+                const QRgb albedo = sampleColor(colorMap, u, v);
+                const int red = srgbChannel(linearChannel(qRed(albedo)) * illumination);
+                const int green = srgbChannel(linearChannel(qGreen(albedo)) * illumination);
+                const int blue = srgbChannel(linearChannel(qBlue(albedo)) * illumination);
                 const double edgeDistance = (1.0 - std::sqrt(rr)) * radius;
-                const int alpha = std::clamp(static_cast<int>(std::lround(smoothstep(-0.5, 0.5, edgeDistance) * 255.0)), 0, 255);
+                const int alpha = static_cast<int>(std::lround(
+                    smoothstep(-0.5, 0.5, edgeDistance) * 255.0));
                 line[x] = qPremultiply(qRgba(red, green, blue, alpha));
             }
         }
@@ -263,5 +227,7 @@ private:
 
     QMutex mutex_;
     QCache<QString, QImage> imageCache_;
-    QImage terrainCache_;
+    bool mapsLoaded_ = false;
+    QImage colorMap_;
+    QImage elevationMap_;
 };

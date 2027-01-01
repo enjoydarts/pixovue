@@ -54,21 +54,21 @@ QVariantMap ThemeController::colors() const {
     const bool dim = quietNight_ && !majorAlert_;
     const bool useLight = actualLight_ && !quietNight_;
     return {
-        {"background", QColor(dim ? "#080D10" : useLight ? "#F5F2EB" : "#111517")},
-        {"surface", QColor(dim ? "#11161A" : useLight ? "#E8E5DE" : "#222729")},
-        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#242B2C" : "#F0EADF")},
-        {"muted", QColor(dim ? "#A69A85" : useLight ? "#4D5D60" : "#AEB9BA")},
-        {"rule", QColor(useLight ? "#A9ABA5" : "#3B4445")},
-        {"control", QColor(useLight ? "#737C7C" : "#7D8989")},
+        {"background", QColor(dim ? "#080D10" : useLight ? "#F5F2EB" : "#101315")},
+        {"surface", QColor(dim ? "#11161A" : useLight ? "#E8E5DE" : "#191E20")},
+        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#242B2C" : "#F1EEE6")},
+        {"muted", QColor(dim ? "#A69A85" : useLight ? "#4D5D60" : "#BEC4C2")},
+        {"rule", QColor(useLight ? "#A9ABA5" : "#323A3B")},
+        {"control", QColor(useLight ? "#6E7575" : "#7D8989")},
         {"alert", QColor(useLight ? "#9E292F" : "#FFA99F")},
         {"accent", QColor(useLight ? "#246253" : "#B2D3CA")},
         {"weather", QColor(useLight ? "#1E626D" : "#A7CDD7")},
-        {"settings", QColor(useLight ? "#794A25" : "#DEB58F")},
-        {"gold", QColor(useLight ? "#794A25" : "#E0B98E")},
+        {"settings", QColor(useLight ? "#794A25" : "#D8B68F")},
+        {"gold", QColor(useLight ? "#794A25" : "#D8B68F")},
         {"atlas", QColor(useLight ? "#1C6667" : "#90CBC9")},
         {"solar", QColor(useLight ? "#794A25" : "#E9C591")},
         {"olive", QColor(useLight ? "#3B6337" : "#B6CDAF")},
-        {"onAccent", QColor(useLight ? "#FFFFFF" : "#111517")}
+        {"onAccent", QColor(useLight ? "#FFFFFF" : "#101315")}
     };
 }
 

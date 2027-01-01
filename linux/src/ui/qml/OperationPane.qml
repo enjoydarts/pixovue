@@ -88,7 +88,7 @@ ColumnLayout {
     component LabelText: Text {
         color: pane.paletteTokens.ink
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 24
+        font.pixelSize: 23
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
     }
@@ -106,7 +106,7 @@ ColumnLayout {
         Layout.fillWidth: true
         text: training ? "訓練・合成データ" : (!ready ? "Core と未接続　最終取得時の情報です" : "Pixovue Linux")
         color: !ready ? paletteTokens.alert : paletteTokens.settings
-        font.pixelSize: 22
+        font.pixelSize: 26
     }
     ListView {
         id: factList
@@ -129,10 +129,10 @@ ColumnLayout {
         delegate: Item {
             required property var modelData
             width: ListView.view.width
-            height: Math.max(67, reading.implicitHeight + 22)
+            height: Math.max(76, reading.implicitHeight + 24)
             Rectangle { width: parent.width; height: 1; color: paletteTokens.rule }
-            LabelText { width: parent.width * 0.31; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: paletteTokens.muted }
-            LabelText { id: reading; x: parent.width * 0.33; width: parent.width - x; anchors.verticalCenter: parent.verticalCenter; text: modelData[1] }
+            LabelText { width: parent.width * 0.28; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: paletteTokens.muted; font.pixelSize: 20 }
+            LabelText { id: reading; x: parent.width * 0.30; width: parent.width - x; anchors.verticalCenter: parent.verticalCenter; text: modelData[1] }
         }
         ScrollBar.vertical: ScrollBar {}
         Rectangle {

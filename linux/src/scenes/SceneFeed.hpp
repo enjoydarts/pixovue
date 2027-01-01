@@ -79,7 +79,8 @@ private:
     QString modelKey(Channel channel) const;
     void expireWorker(const QDateTime& now);
     void refreshIndoorComparison(const QDateTime& now);
-    void delayForUnavailable(Schedule& state, const QByteArray& retryAfter, qint64 normalMs);
+    void delayForUnavailable(Schedule& state, const QByteArray& retryAfter, qint64 normalMs,
+                             bool retryWithoutHeader = false);
     bool journeySelected() const;
     QStringList effectiveGalleryProviders() const;
     QString selectedExhibition() const;

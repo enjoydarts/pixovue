@@ -43,15 +43,36 @@ function array(value) {
     return value && typeof value !== "string" && typeof value.length === "number" ? Array.from(value) : []
 }
 function number(value) { return typeof value === "number" && Number.isFinite(value) }
-function value(value, suffix) { return number(value) ? String(value) + (suffix || "") : "—" }
+function formatted(value, digits) {
+    if (!number(value)) return "—"
+    const rounded = Number(value.toFixed(digits))
+    return String(rounded === 0 ? 0 : rounded)
+}
+function value(value, suffix, digits) {
+    return number(value) ? (Number.isInteger(digits) ? formatted(value, digits) : String(value)) + (suffix || "") : "—"
+}
 function scaled(raw, divisor, digits, suffix) {
-    return number(raw) ? (raw / divisor).toFixed(digits) + (suffix || "") : "—"
+    return number(raw) ? formatted(raw / divisor, digits) + (suffix || "") : "—"
+}
+function signedScaled(raw, divisor, digits, suffix) {
+    if (!number(raw)) return "—"
+    const amount = raw / divisor
+    return (amount > 0 ? "+" : "") + formatted(amount, digits) + (suffix || "")
 }
 function point(row, key, timeKey) {
     const time = row[timeKey || "time"]
     const timestamp = typeof time === "string" && /^\d{4}-\d\d-\d\d$/.test(time) ? time + "T00:00:00Z" : time
     return {time: timestamp, calendarDate: timestamp !== time, value: row[key],
             forecast: row.kind === "forecast" || row.forecast === true}
+}
+function marketStatus(value) {
+    const code = String(value || "").toLowerCase()
+    if (!code) return ""
+    return ({
+        official: "公式値", estimated: "推定値", realtime: "取引中", regular: "取引中",
+        premarket: "取引前", "pre-market": "取引前", postmarket: "時間外", "post-market": "時間外",
+        closed: "取引終了", delayed: "遅延", stale: "更新遅延", unavailable: "状態不明", unknown: "状態不明"
+    })[code] || "状態確認中"
 }
 function metric(name, value, detail) { return {name, value, detail: detail || ""} }
 function line(name, value, detail) { return {name: name || "—", value: value || "—", detail: detail || ""} }
@@ -158,9 +179,9 @@ function present(family, caseId, snapshot, selection) {
         if (!caseId.endsWith("history-detail"))
             model.points = array(kp.history).concat(array(kp.forecast)).map(row => point(row, "value"))
         model.info = [metric("GOES X線", ray.class || "—", ray.observed_at),
-                      metric("太陽風速度", value(wind.speed_km_s, " km/s"), wind.observed_at),
-                      metric("Bz", value(field.bz_nt, " nT"), field.observed_at),
-                      metric("GOES 陽子束", value(proton.pfu, " pfu"), eventTime(proton.observedAt))]
+                      metric("太陽風速度", value(wind.speed_km_s, " km/s", 1), wind.observed_at),
+                      metric("Bz", value(field.bz_nt, " nT", 1), field.observed_at),
+                      metric("GOES 陽子束", value(proton.pfu, " pfu", 1), eventTime(proton.observedAt))]
         if (caseId === "space-detail-observation-1") {
             model.label = "GOES X線"
             model.main = ray.class || "—"
@@ -171,12 +192,12 @@ function present(family, caseId, snapshot, selection) {
             model.points = array(ray.history).map(row => point(row, "flux_w_m2"))
         } else if (caseId === "space-detail-observation-2") {
             model.label = "太陽風速度"
-            model.main = value(wind.speed_km_s, " km/s")
+            model.main = value(wind.speed_km_s, " km/s", 1)
             model.title = ""
             model.points = []
         } else if (caseId === "space-detail-observation-3") {
             model.label = "GOES 陽子束（10 MeV 以上）"
-            model.main = value(proton.pfu, " pfu")
+            model.main = value(proton.pfu, " pfu", 1)
             model.unit = "pfu"
             model.title = "陽子束の観測履歴"
             model.note = number(proton.pfu) ? "観測" : "観測値を取得できません"
@@ -200,7 +221,7 @@ function present(family, caseId, snapshot, selection) {
                 const stations = array(nict.stations)
                 model.status = stations.length ? scene.status : "unavailable"
                 model.rows = stations.map(row =>
-                    line(row.station, value(row.foF2MHz, " MHz"),
+                    line(row.station, value(row.foF2MHz, " MHz", 1),
                          [row.quality, publicationTime(row.observedAt)].filter(Boolean).join(" · ")))
                 model.note = report.label || "観測局ごとの電離圏観測"
                 model.info = [metric("日報発表", publicationTime(report.issuedAt) || "—"),
@@ -216,17 +237,17 @@ function present(family, caseId, snapshot, selection) {
     } else if (family === "indoor") {
         model.content = "metric"
         model.label = "室温"
-        model.main = value(p.temperatureC, " °C")
+        model.main = value(p.temperatureC, " °C", 1)
         const comparison = object(p.comparison)
-        model.info = [metric("湿度", value(p.humidityPct, " %"))]
-        if (number(comparison.deltaC)) model.info.push(metric("同一地点の室内外差", value(comparison.deltaC, " °C"),
+        model.info = [metric("湿度", value(p.humidityPct, " %", 0))]
+        if (number(comparison.deltaC)) model.info.push(metric("同一地点の室内外差", value(comparison.deltaC, " °C", 1),
             comparison.outsideObservedAt || ""))
         model.points = array(p.history).map(row => point(row, "temperatureC", "at"))
         model.gap = 3600000
         model.title = model.points.length === 1 ? "蓄積中" : "6時間の室温"
         if (caseId === "indoor-hourly") {
             model.title = "室温の観測履歴"
-            model.rows = array(p.history).map(row => line(row.at, value(row.temperatureC, " °C")))
+            model.rows = array(p.history).map(row => line(row.at, value(row.temperatureC, " °C", 1)))
         }
         model.unit = "°C"
     } else if (family === "air-quality" || family === "outdoor-conditions") {
@@ -239,20 +260,20 @@ function present(family, caseId, snapshot, selection) {
             const field = keys[selected]
             model.label = labels[selected]
             model.unit = selected === 0 ? "US AQI" : "µg/m³"
-            model.main = selected === 0 ? value(p.aqi_us) : value(pollutants[field], " " + model.unit)
+            model.main = selected === 0 ? value(p.aqi_us, "", 0) : value(pollutants[field], " " + model.unit, 1)
             model.note = p.aqi_category || ""
             model.title = "モデル予報"
             model.points = array(p.hourly).map(row => point(Object.assign({forecast: true}, row), field))
-            model.info = keys.slice(1).map((key, i) => metric(labels[i + 1], value(pollutants[key], " µg/m³")))
+            model.info = keys.slice(1).map((key, i) => metric(labels[i + 1], value(pollutants[key], " µg/m³", 1)))
         } else {
             const wbgt = object(p.wbgt), measured = object(wbgt.observed)
             model.label = "体感温度"
-            model.main = value(current.apparentTemperatureC, " °C")
+            model.main = value(current.apparentTemperatureC, " °C", 1)
             model.title = "時間別外出予報"
             model.unit = "°C"
             model.points = array(object(p.weather).hourly).map(row => point(Object.assign({forecast: true}, row), "apparentTemperatureC"))
-            model.info = [metric("紫外線指数", value(current.uvIndex)), metric("湿度", value(current.humidityPct, " %")),
-                          metric("実測 WBGT", value(measured.value, " °C"), measured.location)]
+            model.info = [metric("紫外線指数", value(current.uvIndex, "", 1)), metric("湿度", value(current.humidityPct, " %", 0)),
+                          metric("実測 WBGT", value(measured.value, " °C", 1), measured.location)]
             if (caseId.includes("-detail-")) {
                 const fields = ["apparentTemperatureC", "uvIndex", "humidityPct", "value"]
                 const labels = ["体感温度", "紫外線指数", "湿度", "WBGT"]
@@ -260,7 +281,8 @@ function present(family, caseId, snapshot, selection) {
                 model.label = labels[index]
                 model.unit = units[index]
                 const forecast = index === 3 ? array(wbgt.forecast) : array(object(p.weather).hourly)
-                model.main = value(index === 3 ? measured.value : current[fields[index]], model.unit ? " " + model.unit : "")
+                model.main = value(index === 3 ? measured.value : current[fields[index]],
+                                   model.unit ? " " + model.unit : "", index === 2 ? 0 : 1)
                 model.title = index === 3 ? "WBGT モデル予報" : labels[index] + "の時間別予報"
                 model.points = forecast.map(row => point(Object.assign({forecast: true}, row), fields[index]))
             }
@@ -273,11 +295,12 @@ function present(family, caseId, snapshot, selection) {
             model.label = quote.name || quote.ticker || quote.id || "銘柄"
             model.main = scaled(quote.price_e4, 10000, 4)
             const market = object(["N225", "TOPX"].includes(quote.id) ? p.jp : p.us)
-            model.note = [scaled(quote.change_bp, 100, 2, "%"), quote.day, market.phase || quote.quality].filter(Boolean).join("  ·  ")
+            model.note = [signedScaled(quote.change_bp, 100, 2, "%"), quote.day,
+                          marketStatus(market.phase || quote.quality)].filter(Boolean).join("  ·  ")
             model.points = array(quote.series).map(row => point({d: row.d, price: number(row.c) ? row.c / 10000 : null}, "price", "d"))
             model.title = model.points.length ? "同一銘柄の価格履歴" : ""
             model.rows = quotes.map(row => Object.assign(line(row.name || row.ticker || row.id, scaled(row.price_e4, 10000, 4),
-                                                scaled(row.change_bp, 100, 2, "%")), {ticker: row.ticker}))
+                                                signedScaled(row.change_bp, 100, 2, "%")), {ticker: row.ticker}))
         } else if (family === "fuel-prices") {
             const regional = array(p.products)
             const national = array(object(p.national).products)
@@ -295,22 +318,22 @@ function present(family, caseId, snapshot, selection) {
             const unit = product.unit || ""
             const suffix = unit ? " " + unit : ""
             model.label = product.label || "燃料価格"
-            model.main = value(product.value, suffix)
+            model.main = value(product.value, suffix, 1)
             model.unit = unit
             model.note = [useNational && national.length ? "全国平均" : prefecture.label,
                           object(p.meta).periodEnd].filter(Boolean).join("  ·  ")
             model.points = !useNational && !!product.product && product.product === p.comparisonProduct
                 ? history.map(row => point(row, "value", "periodEnd")) : []
             model.title = model.points.length ? "週次の価格推移" : ""
-            model.rows = products.map(row => line(row.label, value(row.value, row.unit ? " " + row.unit : "")))
+            model.rows = products.map(row => line(row.label, value(row.value, row.unit ? " " + row.unit : "", 1)))
             if (comparison) {
-                model.main = value(nationalProduct.value, suffix)
+                model.main = value(nationalProduct.value, suffix, 1)
                 model.rows = selected ? array(p.prefectureComparison).map(row => {
                     const difference = number(row.value) && number(nationalProduct.value)
                         ? Math.round((row.value - nationalProduct.value) * 10) / 10 : null
                     const detail = difference === null ? "" :
                         "全国差 " + (difference > 0 ? "+" : "") + difference.toFixed(1) + suffix
-                    return line(row.label, value(row.value, suffix), detail)
+                    return line(row.label, value(row.value, suffix, 1), detail)
                 }) : []
                 model.title = model.rows.length ? "同じ調査週の地域別価格" : ""
                 if (!model.rows.length) model.note = "都道府県別の比較データを取得できません"
@@ -360,7 +383,7 @@ function present(family, caseId, snapshot, selection) {
             const indexLabel = row => /CPI|消費者物価指数/i.test(row.itemLabel || "")
                 ? row.itemLabel : "CPI " + row.itemLabel
             const geographyAndDate = row => [row.geographyLabel, row.periodEnd].filter(Boolean).join("  ·  ")
-            const amount = row => value(row.value, row.unit ? " " + row.unit : "")
+            const amount = row => value(row.value, row.unit ? " " + row.unit : "", 1)
             model.label = definition.itemLabel ? (selected.cpi ? indexLabel(definition) : definition.itemLabel) :
                 cpiDetail ? "消費者物価指数" : retailHistory ? "小売価格履歴" : "調査品目"
             model.unit = definition.unit || ""
@@ -370,7 +393,7 @@ function present(family, caseId, snapshot, selection) {
                 retailHistory ? "小売価格の系列を取得できません" : "品目価格を取得できません"
             if (selected.cpi && number(definition.yearOverYearPct)) {
                 const percent = definition.yearOverYearPct
-                model.note += (model.note ? "  ·  " : "") + "前年同月比 " + (percent > 0 ? "+" : "") + percent + "%"
+                model.note += (model.note ? "  ·  " : "") + "前年同月比 " + (percent > 0 ? "+" : "") + formatted(percent, 1) + "%"
             }
             model.source = metadata.attribution || model.source
             if (metadata.status === "stale" && model.status === "ok") model.status = "stale"
@@ -382,27 +405,27 @@ function present(family, caseId, snapshot, selection) {
             })
         } else {
             model.label = "当日の推定費用"
-            model.main = value(p.todayUsd, " USD")
+            model.main = value(p.todayUsd, " USD", 2)
             model.unit = "USD"
             model.title = "日別の推定費用"
             model.points = array(p.days || p.recentDays || p.history).map(row => point(row, "usd", "date"))
-            model.info = [metric("月累計推定", value(p.monthUsd, " USD")),
-                          metric("前日同時刻", value(object(p.sameCutoffYesterday).usd, " USD")),
-                          metric("7日平均同時刻", value(object(p.sameCutoff7d).usd, " USD")),
-                          metric("月末推定", value(object(p.monthProjection).usd, " USD"))]
+            model.info = [metric("月累計推定", value(p.monthUsd, " USD", 2)),
+                          metric("前日同時刻", value(object(p.sameCutoffYesterday).usd, " USD", 2)),
+                          metric("7日平均同時刻", value(object(p.sameCutoff7d).usd, " USD", 2)),
+                          metric("月末推定", value(object(p.monthProjection).usd, " USD", 2))]
             if (caseId === "cost-providers-detail") {
                 model.content = "monitor"
-                model.rows = array(p.providers).map(row => line(row.provider, value(row.usd, " USD"), value(row.calls, " 件")))
+                model.rows = array(p.providers).map(row => line(row.provider, value(row.usd, " USD", 2), value(row.calls, " 件", 0)))
             } else if (caseId === "cost-evaluation-detail") {
                 model.content = "monitor"
                 const evaluation = object(p.evaluationDetail)
                 model.rows = [line("評価版", evaluation.judgeVersion, [evaluation.from, evaluation.to].filter(Boolean).join(" ～ ")),
-                    line("評価済み記事", value(evaluation.evaluated, " 件"), value(evaluation.acceptedPct, " %")),
-                    line("記事あたり facts tokens", value(evaluation.factsTokensPerArticle))]
+                    line("評価済み記事", value(evaluation.evaluated, " 件", 0), value(evaluation.acceptedPct, " %", 1)),
+                    line("記事あたり facts tokens", value(evaluation.factsTokensPerArticle, "", 1))]
             } else if (caseId === "cost-update-wait" || caseId === "cost-collecting") {
                 model.content = "monitor"
                 model.note = caseId === "cost-collecting" ? "観測データを蓄積中" : "更新を待っています"
-                model.rows = [line("処理待ち", value(object(p.operations).backlog, " 件"),
+                model.rows = [line("処理待ち", value(object(p.operations).backlog, " 件", 0),
                     object(p.operations).lastSuccessAt || "")]
             } else if (caseId === "cost-observed") {
                 model.note = "観測済みの推定費用"
@@ -425,7 +448,7 @@ function present(family, caseId, snapshot, selection) {
     } else if (family === "astronomy") {
         model.content = "astronomy"
         model.label = "月齢"
-        model.main = value(p.moonAge)
+        model.main = value(p.moonAge, "", 1)
         model.moonAge = p.moonAge
         model.sunrise = p.sunrise
         model.sunset = p.sunset

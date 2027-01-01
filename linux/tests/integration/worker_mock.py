@@ -104,8 +104,8 @@ def main():
     elevation_date = elevation_sample.date().isoformat()
     cost_path = "/v2/pixovue/scenes/cost"
     infra_path = "/v2/pixovue/scenes/my_infra"
-    traffic_paths = ("/v2/pixovue/traffic/nearby", "/v1/pixovue/traffic/nearby")
     response_gates = {}
+    response_scenarios = {"outdoor_unavailable_once": True, "markets_503_next": False}
 
     @contextmanager
     def hold_response(path):
@@ -204,7 +204,13 @@ def main():
             elif path.path == "/v2/pixovue/scenes/outdoor_conditions":
                 self.respond(404, {"error": "not_found"})
             elif path.path == "/v1/pixovue/scenes/outdoor_conditions":
-                self.respond(200, outdoor)
+                if response_scenarios["outdoor_unavailable_once"]:
+                    response_scenarios["outdoor_unavailable_once"] = False
+                    self.respond(200, {"source": "open-meteo-outdoor", **new_times,
+                                       "status": "unavailable", "payload": None},
+                                 headers={"Retry-After": "5"})
+                else:
+                    self.respond(200, outdoor)
             elif path.path == "/v1/pixovue/scenes/air_quality":
                 self.respond(200, air)
             elif path.path == "/v1/pixovue/scenes/earth":
@@ -270,11 +276,15 @@ def main():
                                              {"id": "second", "road_number": "T2"}],
                                    "roads": [{"road_number": "T2", "item_mask": 2}]})
             elif path.path == "/v2/pixovue/traffic/nearby":
-                self.respond(404, {"error": "not_found"})
+                self.respond(429, {"error": "traffic_rate_limited"}, headers={"Retry-After": "5"})
             elif path.path == "/v1/board":
-                market = json.loads((repository / "tests/fixtures/board/weekend.json").read_text())
-                market.update(mode="live", generated_at=new_times["fetchedAt"])
-                self.respond(200, market, headers={"Cache-Control": "private, no-store, no-transform"})
+                if response_scenarios["markets_503_next"]:
+                    response_scenarios["markets_503_next"] = False
+                    self.respond(503, {"error": "upstream_unavailable"}, headers={"Retry-After": "60"})
+                else:
+                    market = json.loads((repository / "tests/fixtures/board/weekend.json").read_text())
+                    market.update(mode="live", generated_at=new_times["fetchedAt"])
+                    self.respond(200, market, headers={"Cache-Control": "private, no-store, no-transform"})
             elif path.path == "/v1/pixovue/weather-alerts":
                 self.respond(200, {"source": "jma", "status": "ok", **new_times, "payload": {
                     "version": 1, "coverage": "complete", "totalActive": 1, "truncated": False,
@@ -387,12 +397,16 @@ def main():
             expected_counts = [requests.count(path) for path in paths]
             assert expected_counts == [1] * len(paths), (scene, expected_counts)
             expected_models = [{"status": "unavailable", "reasonCode": reason} for reason in reasons]
+            def waiting_model():
+                model = scene_model(current, scene, key) or {}
+                return any(all(model.get(field) == expected_value for field, expected_value in expected.items())
+                           and set(model).issubset(set(expected) | {"retryAt"}) for expected in expected_models)
             for _ in range(3):
                 choose(ui, "clock")
                 wait_for(lambda: scene_model(current, "clock", key) == {},
                          f"Leaving {scene} retained its model", 5)
                 choose(ui, scene)
-                wait_for(lambda: scene_model(current, scene, key) in expected_models,
+                wait_for(waiting_model,
                          f"Revisiting {scene} did not publish a payload-free waiting state", 5)
             actual_counts = [requests.count(path) for path in paths]
             assert actual_counts == expected_counts, (scene, expected_counts, actual_counts)
@@ -439,8 +453,8 @@ def main():
             wait_for(background_alerts, "opted-in space weather feed did not run behind Gallery", 8)
 
             for scene, model_status in [
-                ("markets", "ok"), ("air-quality", air["status"]), ("outdoor-conditions", outdoor["status"]),
-                ("traffic", "ok"), ("internet-health-world", "ok"), ("space-weather-alert", "partial"),
+                ("markets", "ok"), ("air-quality", air["status"]), ("outdoor-conditions", "unavailable"),
+                ("traffic", "unavailable"), ("internet-health-world", "ok"), ("space-weather-alert", "partial"),
                 ("cost", "partial"), ("indoor", "partial"), ("infra-regions", "ok"), ("news", "ok"),
             ]:
                 selected(ui, {"v": 1, "type": "scene.select", "sceneId": scene})
@@ -460,9 +474,39 @@ def main():
                         values = favorites()
                         return values and values[0].get("series") == [{"d": "2026-12-29", "c": 2100000}]
                     wait_for(chart, "Market favorite did not load the authorized chart", 8)
+                if scene == "outdoor-conditions":
+                    model = value["state"][scene]
+                    retry_at = model.get("retryAt")
+                    assert retry_at and retry_at.endswith("Z"), model
+                    assert requests.count("/v1/pixovue/scenes/outdoor_conditions") == 1
+                    for _ in range(3):
+                        choose(ui, "clock")
+                        wait_for(lambda: scene_model(live, "clock", scene) == {},
+                                 "Leaving unavailable Outdoor conditions retained its model", 5)
+                        choose(ui, scene)
+                        def outdoor_waiting():
+                            model = scene_model(live, scene, scene) or {}
+                            return model.get("status") == "unavailable" and model.get("retryAt") == retry_at
+                        wait_for(outdoor_waiting,
+                                 "Revisiting Outdoor conditions lost its scheduled retry time", 5)
+                    assert requests.count("/v1/pixovue/scenes/outdoor_conditions") == 1
+                    def outdoor_recovered():
+                        model = scene_model(live, scene, scene) or {}
+                        return model.get("status") == "ok"
+                    wait_for(outdoor_recovered, "Outdoor data did not retry after a temporary null payload", 10)
+                    assert requests.count("/v1/pixovue/scenes/outdoor_conditions") == 2
                 if scene == "traffic":
-                    assert value["state"]["traffic"]["payload"]["roads"][0]["itemIds"] == ["second"]
-                    assert_revisit(ui, live, scene, scene, traffic_paths)
+                    model = value["state"][scene]
+                    retry_at = model.get("retryAt")
+                    assert model.get("reasonCode") == "rate_limited" and retry_at and retry_at.endswith("Z"), model
+                    assert value["state"]["core"].get("networkState") == "online"
+                    assert_revisit(ui, live, scene, scene, ("/v2/pixovue/traffic/nearby",), ("rate_limited",))
+                    revisit = status(ctl, live)["state"][scene]
+                    revisit_retry_at = revisit.get("retryAt", "")
+                    first_retry = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+                    revisit_retry = datetime.fromisoformat(revisit_retry_at.replace("Z", "+00:00"))
+                    assert abs((revisit_retry - first_retry).total_seconds()) <= 1.0, (retry_at, revisit_retry_at)
+                    assert requests.count("/v2/pixovue/traffic/nearby") == 1
                 if scene == "cost":
                     assert_revisit(ui, live, scene, scene, (cost_path,))
                 if scene == "indoor":
@@ -521,9 +565,21 @@ def main():
                 "status": "unavailable", "reasonCode": "rate_limited"},
                      "Private Worker 429 did not report rate limiting", 5)
             assert_revisit(ui, live, "my-infra", "my-infra", (infra_path,), ("rate_limited", "refresh_pending"))
+            choose(ui, "traffic")
+            def traffic_waits_for_global_limit():
+                model = scene_model(live, "traffic", "traffic") or {}
+                return model.get("reasonCode") == "rate_limited" and model.get("retryAt")
+            wait_for(traffic_waits_for_global_limit,
+                     "Traffic did not wait for the longer shared rate limit", 5)
+            global_retry = datetime.fromisoformat(
+                scene_model(live, "traffic", "traffic")["retryAt"].replace("Z", "+00:00"))
+            traffic_retry = datetime.fromisoformat(retry_at.replace("Z", "+00:00"))
+            assert (global_retry - traffic_retry).total_seconds() > 30
+            assert requests.count("/v2/pixovue/traffic/nearby") == 1
 
         assert "/v1/pixovue/scenes/outdoor_conditions" in requests
-        assert "/v1/pixovue/traffic/nearby" in requests
+        assert requests.count("/v2/pixovue/traffic/nearby") == 1
+        assert "/v1/pixovue/traffic/nearby" not in requests
         process.terminate()
         process.communicate(timeout=5)
         with sqlite3.connect(folder / "v1-fallback.sqlite") as database:
@@ -611,6 +667,16 @@ def main():
                     assert finished.wait(timeout=3), f"The held {scene} response did not finish"
                     assert scene_model(direct, scene, scene) == refresh_pending
                     assert requests.count(path) == 1, (scene, requests.count(path))
+            response_scenarios["markets_503_next"] = True
+            choose(ui, "markets")
+            def market_unavailable():
+                value = status(ctl, direct)
+                market = value and value["state"].get("markets", {})
+                return market and market.get("reasonCode") == "upstream_unavailable"
+            wait_for(market_unavailable, "Markets 503 did not report upstream unavailability", 8)
+            market_state = status(ctl, direct)["state"]
+            assert market_state["markets"].get("retryAt", "").endswith("Z"), market_state["markets"]
+            assert market_state["core"].get("networkState") == "online", market_state["core"]
         weather_core.terminate()
         weather_core.communicate(timeout=5)
 

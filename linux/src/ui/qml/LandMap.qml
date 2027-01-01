@@ -23,9 +23,10 @@ Item {
         height: parent.height
         clip: true
         property var features: map.geography || []
-        property color surface: colors.surface
-        property color landColor: Qt.tint(colors.surface, Qt.rgba(accent.r, accent.g, accent.b, 0.16))
-        property color grid: colors.rule
+        property color surface: colors.background
+        // A clear coastline on either background, without a rectangular sea.
+        property color landColor: String(colors.onAccent) === "#ffffff" ? "#748687" : "#4B6669"
+        property color grid: Qt.rgba(colors.rule.r, colors.rule.g, colors.rule.b, 0.22)
         property string utcMinute: map.utc.slice(0, 16)
         onUtcMinuteChanged: requestPaint()
         onFeaturesChanged: requestPaint()
@@ -110,25 +111,59 @@ Item {
                 required property int index
                 readonly property int sourceIndex: typeof modelData.sourceIndex === "number" ? modelData.sourceIndex : index
                 readonly property var point: map.projected(modelData.longitude, modelData.latitude)
-                width: 28
-                height: 28
+                readonly property bool selected: map.selectedIndex === marker.sourceIndex
+                width: 52
+                height: 52
                 x: point.x - width / 2
                 y: point.y - height / 2
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: map.selectedIndex === marker.sourceIndex ? 22 : 15
-                    height: width
-                    radius: width / 2
-                    color: plot.surface
-                    border.color: map.accent
-                    border.width: 2
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 7; height: 7; radius: 4
-                        color: map.accent
+                Canvas {
+                    anchors.fill: parent
+                    property string category: marker.modelData.category || ""
+                    property bool selected: marker.selected
+                    property color surface: map.colors.surface
+                    property color accent: map.accent
+                    onCategoryChanged: requestPaint()
+                    onSelectedChanged: requestPaint()
+                    onSurfaceChanged: requestPaint()
+                    onAccentChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        const center = width / 2
+                        const radius = selected ? 15 : 10
+                        ctx.fillStyle = surface
+                        ctx.strokeStyle = accent
+                        ctx.lineWidth = 3
+                        ctx.beginPath()
+                        if (category === "volcanoes") {
+                            ctx.moveTo(center, center - radius)
+                            ctx.lineTo(center + radius, center + radius * 0.8)
+                            ctx.lineTo(center - radius, center + radius * 0.8)
+                        } else if (category === "severeStorms") {
+                            ctx.moveTo(center, center - radius)
+                            ctx.lineTo(center + radius, center)
+                            ctx.lineTo(center, center + radius)
+                            ctx.lineTo(center - radius, center)
+                        } else if (category === "floods") {
+                            ctx.rect(center - radius * 0.72, center - radius * 0.72, radius * 1.44, radius * 1.44)
+                        } else {
+                            ctx.arc(center, center, radius, 0, Math.PI * 2)
+                        }
+                        ctx.closePath()
+                        ctx.fill()
+                        ctx.strokeStyle = surface
+                        ctx.lineWidth = 7
+                        ctx.stroke()
+                        ctx.strokeStyle = accent
+                        ctx.lineWidth = 3
+                        ctx.stroke()
+                        ctx.fillStyle = accent
+                        ctx.beginPath()
+                        ctx.arc(center, center, 2, 0, Math.PI * 2)
+                        ctx.fill()
                     }
                 }
-                TapHandler { onTapped: map.pointSelected(marker.sourceIndex) }
+                TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: map.pointSelected(marker.sourceIndex) }
             }
         }
     }
@@ -136,9 +171,12 @@ Item {
     Text {
         anchors.left: plot.left
         anchors.bottom: plot.bottom
-        anchors.margins: 8
+        anchors.leftMargin: 8
+        anchors.bottomMargin: plot.height * 0.115
         text: "Natural Earth"
+        style: Text.Outline
+        styleColor: colors.background
         color: colors.muted
-        font.pixelSize: 15
+        font.pixelSize: 20
     }
 }

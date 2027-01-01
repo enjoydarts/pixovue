@@ -150,4 +150,37 @@ int main(int argc, char **argv) {
                && region.value("value").toString() == QStringLiteral("2060 円/18L")
                && region.value("detail").toString() == QStringLiteral("全国差 +10.0 円/18L"),
            "Regional comparison must use measurements and units for the comparison product");
+
+    const auto numeric = json(R"json({
+        "markets":{"payload":{"quotes":[{"id":"N225","name":"指数","price_e4":389250340,"change_bp":123}]}},
+        "indoor":{"payload":{"temperatureC":21.299999999,"humidityPct":41.00000001,
+            "comparison":{"deltaC":-0.04},"history":[]}},
+        "air-quality":{"payload":{"aqi_us":0,"pollutants":{"pm2_5":6.199999999,"pm10":0.4}}},
+        "cost":{"payload":{"todayUsd":1.2,"monthUsd":0,"sameCutoffYesterday":{"usd":null},
+            "sameCutoff7d":{"usd":0.00001},"monthProjection":{"usd":2.345}}},
+        "astronomy":{"payload":{"moonAge":0}}
+    })json");
+    const auto market = present(engine, numeric, QStringLiteral("markets"));
+    expect(market.value("main").toString() == QStringLiteral("38925.034")
+               && market.value("note").toString().contains(QStringLiteral("1.23%")),
+           "Market prices must keep useful precision without trailing decimal zeroes");
+    const auto indoor = present(engine, numeric, QStringLiteral("indoor"));
+    expect(indoor.value("main").toString() == QStringLiteral("21.3 °C")
+               && indoor.value("info").toList().at(0).toMap().value("value").toString() == QStringLiteral("41 %")
+               && indoor.value("info").toList().at(1).toMap().value("value").toString() == QStringLiteral("0 °C"),
+           "Weather values must use field precision and suppress rounded negative zero");
+    const auto air = present(engine, numeric, QStringLiteral("air-quality"));
+    expect(air.value("main").toString() == QStringLiteral("0")
+               && air.value("info").toList().at(0).toMap().value("value").toString() == QStringLiteral("6.2 µg/m³"),
+           "Zero AQI and rounded pollutant values must remain visible");
+    const auto costView = present(engine, numeric, QStringLiteral("cost"));
+    expect(costView.value("main").toString() == QStringLiteral("1.2 USD")
+               && costView.value("info").toList().at(0).toMap().value("value").toString() == QStringLiteral("0 USD")
+               && costView.value("info").toList().at(1).toMap().value("value").toString() == QStringLiteral("—")
+               && costView.value("info").toList().at(2).toMap().value("value").toString() == QStringLiteral("0 USD")
+               && costView.value("info").toList().at(3).toMap().value("value").toString() == QStringLiteral("2.35 USD"),
+           "Currency formatting must round to cents while preserving zero and missing values");
+    const auto astronomy = present(engine, numeric, QStringLiteral("astronomy"));
+    expect(astronomy.value("main").toString() == QStringLiteral("0"),
+           "A zero moon age must remain a valid displayed value");
 }

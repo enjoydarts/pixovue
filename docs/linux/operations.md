@@ -23,6 +23,16 @@ reached, use systemctl and the journal directly.
 
 ## Display controls
 
+Click the dashboard body or press **Enter** to open the main detail view
+where available. On the clock this opens weather, then the forecast.
+Use **Esc** to return. **Up/Down** and **Tab/Shift+Tab** move focus
+between controls. **Enter** activates the focused button. **Left/Right**
+switch scenes. **Space** pauses or resumes rotation when no button has focus.
+
+The pointer hides after five seconds of inactivity in the active window.
+Moving the pointer, clicking, scrolling, touching the screen or pressing a
+key restores it. The first input also performs its usual action.
+
 Press **S** on a scene to open Settings. Use the arrow keys to move
 between categories, rows, and controls. Press **Enter** to activate the
 focused control or start editing. Press **Esc** to cancel an edit or go

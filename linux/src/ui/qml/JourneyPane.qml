@@ -1,9 +1,12 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ScenePresentation.js" as Presentation
 
 Item {
     id: pane
+    property bool controlsVisible: true
+    DisplayTokens { id: type }
     required property var journey
     required property var colors
     required property var elevation
@@ -26,7 +29,7 @@ Item {
     readonly property var elevations: elevationPoints.map(point => point.value).filter(Number.isFinite)
     readonly property var currentFeed: altitudeView ? elevation : journey
     function metres(value) {
-        return typeof value === "number" && Number.isFinite(value) ? value + " m" : "—"
+        return typeof value === "number" && Number.isFinite(value) ? Presentation.formatted(value, 1) + " m" : "—"
     }
     readonly property bool waiting: currentFeed.reasonCode === "refresh_pending"
     readonly property bool disabled: currentFeed.reasonCode === "not_enabled"
@@ -35,15 +38,15 @@ Item {
 
     component Label: Text {
         color: pane.colors.ink
-        font.family: "Manrope"
-        font.pixelSize: 18
+        font.family: type.textFamily
+        font.pixelSize: type.label
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
     }
 
     RowLayout {
         anchors.fill: parent
-        spacing: 24
+        spacing: 56
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -55,7 +58,9 @@ Item {
                 visible: !pane.altitudeView && !pane.historyView && !pane.loggerView
                 source: pane.permitted && pane.journey.mapPath ? pane.journey.mapPath : ""
                 fillMode: Image.PreserveAspectFit
-                asynchronous: true
+                asynchronous: !freezeRotation
+                sourceSize.width: 1800
+                cache: false
             }
             Canvas {
                 id: route
@@ -73,24 +78,34 @@ Item {
                     const c = getContext("2d")
                     c.reset()
                     c.strokeStyle = accent
-                    c.lineWidth = 3
+                    c.lineWidth = 4.5
                     c.lineCap = "round"
                     c.lineJoin = "round"
                     for (const segment of segments) {
                         c.beginPath()
                         let started = false
                         for (const point of segment) {
-                            if (typeof point.x !== "number" || typeof point.y !== "number" ||
+                            if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
                                 point.x < 0 || point.x > 1000 || point.y < 0 || point.y > 1000) {
                                 started = false
                                 continue
                             }
                             const x = point.x * width / 1000, y = point.y * height / 1000
-                            if (started) c.lineTo(x, y)
+                            if (started && !point.breakBefore) c.lineTo(x, y)
                             else c.moveTo(x, y)
                             started = true
                         }
                         c.stroke()
+                        if (segment.length) {
+                            c.fillStyle = pane.colors.gold
+                            for (const end of [segment[0], segment[segment.length-1]]) {
+                                if (!Number.isFinite(end.x) || !Number.isFinite(end.y) ||
+                                    end.x < 0 || end.x > 1000 || end.y < 0 || end.y > 1000) continue
+                                c.beginPath()
+                                c.arc(end.x * width / 1000, end.y * height / 1000, 6, 0, Math.PI * 2)
+                                c.fill()
+                            }
+                        }
                     }
                 }
             }
@@ -133,6 +148,8 @@ Item {
             }
             Label {
                 anchors.centerIn: parent
+                width: parent.width - 80
+                horizontalAlignment: Text.AlignHCenter
                 visible: map.visible && pane.segments.length === 0
                 text: pane.disabled ? "移動シーンの位置利用はオフです" :
                     pane.waiting ? "次の更新を待っています" :
@@ -143,24 +160,33 @@ Item {
         }
         ColumnLayout {
             Layout.fillHeight: true
-            Layout.preferredWidth: 275
-            spacing: 14
-            Label { text: pane.altitudeView ? "最高高度" : "今日の移動距離"; color: colors.muted }
-            Label {
-                text: pane.altitudeView ? pane.metres(Math.max(...pane.elevations)) :
-                    pane.permitted && typeof pane.journey.distanceKm === "number" ?
-                    pane.journey.distanceKm.toFixed(1) + " km" : "—"
-                font.pixelSize: 55
+            Layout.preferredWidth: 430
+            Layout.maximumWidth: 440
+            spacing: 20
+            Item { Layout.fillHeight: true; visible: !pane.controlsVisible }
+            Label { text: pane.altitudeView ? "最高高度" : "今日の移動距離"; color: pane.colors.muted }
+            HeroReading {
+                Layout.fillWidth: true
+                ink: pane.colors.ink
+                unitInk: pane.colors.atlas
+                number: pane.altitudeView
+                    ? (pane.elevations.length ? Presentation.formatted(Math.max(...pane.elevations), 1) : "—")
+                    : (pane.permitted && Number.isFinite(pane.journey.distanceKm) ? pane.journey.distanceKm.toFixed(1) : "—")
+                unit: pane.altitudeView ? "m" : "km"
+                size: pane.controlsVisible ? 110 : 134
+                unitSize: 42
             }
             Label {
                 Layout.fillWidth: true
                 text: pane.altitudeView ? (pane.elevation.locationConsent === "granted" ?
                     "上昇 " + pane.metres(pane.elevation.ascentM) + "  ·  下降 " + pane.metres(pane.elevation.descentM) : "") :
                     pane.permitted && pane.journey.locality ? pane.journey.locality : ""
-                color: colors.muted
+                font.pixelSize: type.subtitle
+                visible: !!text
             }
             Label {
                 Layout.fillWidth: true
+                visible: !!text
                 text: pane.disabled ? (pane.altitudeView ? "位置利用または高度表示がオフです" : "位置利用はオフです") :
                     pane.waiting ? "次の更新を待っています" :
                     pane.currentFeed.reasonCode === "rate_limited" ? "取得上限のため再試行を待っています" :
@@ -176,12 +202,26 @@ Item {
                 color: colors.muted
             }
             Item { Layout.fillHeight: true }
-            Button { text: "地図"; onClicked: pane.opened("journey-map-detail") }
-            Button { text: "履歴"; onClicked: pane.opened("journey-history-detail") }
-            Button { text: "ロガー"; onClicked: pane.opened("journey-logger-detail") }
-            Button { text: "高度"; onClicked: pane.opened("journey-altitude-detail") }
+            GridLayout {
+                visible: pane.controlsVisible
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 12
+                Repeater {
+                    model: [["地図","map"],["履歴","history"],["ロガー","logger"],["高度","altitude"]]
+                    Button {
+                        required property var modelData
+                        text: modelData[0]
+                        font.family: type.textFamily
+                        font.pixelSize: type.label
+                        Layout.preferredWidth: 176
+                        Layout.preferredHeight: type.target
+                        onClicked: pane.opened("journey-" + modelData[1] + "-detail")
+                    }
+                }
+            }
             Label { Layout.fillWidth: true; text: pane.currentFeed.source || ""; color: colors.muted }
-            Label { Layout.fillWidth: true; text: pane.currentFeed.observedAt || ""; color: colors.muted; font.pixelSize: 14 }
+            Label { Layout.fillWidth: true; text: pane.currentFeed.observedAt ? "観測  " + sceneState.localLabel(pane.currentFeed.observedAt) : ""; visible: !!text; color: colors.muted; font.pixelSize: type.note }
         }
     }
 }
