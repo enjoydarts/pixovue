@@ -25,20 +25,29 @@ FocusScope {
     readonly property bool appearance: caseId === "settings" || caseId === "settings-1" || caseId.startsWith("theme-")
     readonly property bool rotationPage: ["settings-0", "settings-11"].includes(caseId)
     readonly property var categoryGroups: [
-        { title: "表示・巡回", items: [
+        { title: "巡回と表示", items: [
             ["settings-1", "画面と外観"], ["settings-0", "表示と巡回"], ["settings-8", "Smart Rotation"],
-            ["settings-9", "優先判定ルール"], ["settings-10", "日常モニター"]
+            ["settings-9", "優先判定ルール"], ["settings-profile", "Smart プロファイル"],
+            ["settings-10", "日常モニター"], ["settings-11", "巡回順"]
         ]},
-        { title: "コンテンツ", items: [
-            ["settings-13", "Gallery"], ["settings-14", "宇宙天気速報"]
-        ]},
-        { title: "音・防災・プライバシー", items: [
+        { title: "防災と音声", items: [
             ["settings-3", "毎時チャイム"], ["settings-4", "音と防災"],
-            ["settings-15", "通信とデータ"], ["settings-16", "位置情報"]
+            ["settings-5", "地震速報音"], ["settings-6", "津波通知音"], ["settings-14", "宇宙天気速報"]
         ]},
+        { title: "データと位置情報", items: [
+            ["settings-15", "通信とデータ"], ["settings-cellular-status", "通信状態・利用量"],
+            ["settings-wifi-list", "ネットワーク状態"], ["settings-16", "位置情報"]
+        ]},
+        { title: "Gallery", items: [["settings-13", "Gallery 設定"]] },
         { title: "システム", items: [
             ["linux-display", "ディスプレイ"], ["settings-7", "アプリ更新"],
-            ["linux-health", "稼働診断"], ["settings-2", "描画品質"], ["linux-maintenance", "メンテナンス"]
+            ["linux-health", "稼働診断"], ["settings-2", "描画品質"], ["settings-12", "設定とシステム"],
+            ["linux-connectivity", "受信と通信"], ["linux-audio", "音声出力状態"],
+            ["linux-ledger", "通知台帳"], ["linux-recovery", "障害と自動復旧"],
+            ["linux-maintenance", "メンテナンス"], ["linux-export", "診断情報の出力"],
+            ["linux-auth", "端末認証"], ["linux-update-failed", "更新の失敗と復旧"],
+            ["diagnostic-1", "描画とフォント"], ["diagnostic-2", "描画ベンチマーク"],
+            ["diagnostic-3", "データ表示診断"]
         ]}
     ]
     // Keep the legacy night slot in saved settings, but never offer it for rotation.
@@ -449,7 +458,7 @@ FocusScope {
     }
     component SettingSwitch: Switch {
         id: control
-        font.pixelSize: 20
+        font.pixelSize: 21
         font.family: "Manrope"
         readonly property string settingsKey: "switch"
         property string settingsKeyId: ""
@@ -457,6 +466,26 @@ FocusScope {
         onToggled: settingsSet(checked)
         activeFocusOnTab: true
         Keys.onPressed: event => pane.handleKey(event, control)
+        spacing: 14
+        indicator: Rectangle {
+            implicitWidth: 48
+            implicitHeight: 28
+            x: control.mirrored ? control.width - width : 0
+            y: (control.height - height) / 2
+            radius: height / 2
+            color: control.checked ? pane.paletteTokens.settings : pane.paletteTokens.surface
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? pane.paletteTokens.settings : pane.paletteTokens.control
+            Rectangle {
+                x: control.checked ? parent.width - width - 3 : 3
+                y: 3
+                width: 20
+                height: 20
+                radius: 10
+                color: control.checked ? pane.paletteTokens.onAccent : pane.paletteTokens.muted
+                Behavior on x { NumberAnimation { duration: 120 } }
+            }
+        }
         FocusOutline {}
     }
     component SettingNumber: SpinBox {
@@ -473,6 +502,12 @@ FocusScope {
         onActiveFocusChanged: if (!activeFocus && pane.editingControl === control) pane.editingControl = null
         activeFocusOnTab: true
         Keys.onPressed: event => pane.handleKey(event, control)
+        background: Rectangle {
+            radius: 3
+            color: pane.paletteTokens.surface
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? pane.paletteTokens.settings : pane.paletteTokens.control
+        }
         FocusOutline { editing: pane.editingControl === control }
     }
     component SettingText: TextField {
@@ -502,6 +537,27 @@ FocusScope {
         displayText: pane.editingControl === control ? textAt(pane.choiceDraft) : currentText
         onActiveFocusChanged: if (!activeFocus && pane.editingControl === control) pane.editingControl = null
         Keys.onPressed: event => pane.handleKey(event, control)
+        implicitHeight: 46
+        contentItem: Caption {
+            leftPadding: 12
+            rightPadding: 32
+            text: control.displayText
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            radius: 3
+            color: pane.paletteTokens.surface
+            border.width: control.activeFocus ? 2 : 1
+            border.color: control.activeFocus ? pane.paletteTokens.settings : pane.paletteTokens.control
+        }
+        indicator: Caption {
+            x: control.width - width - 12
+            y: (control.height - height) / 2
+            text: "⌄"
+            color: control.activeFocus ? pane.paletteTokens.settings : pane.paletteTokens.muted
+            font.pixelSize: 22
+        }
         FocusOutline { editing: pane.editingControl === control }
     }
 
@@ -512,8 +568,8 @@ FocusScope {
         property string settingsKey: "button"
         property string settingsKeyId: ""
         Keys.onPressed: event => pane.handleKey(event, button)
-        padding: 8
-        implicitHeight: 44
+        padding: 12
+        implicitHeight: 60
         activeFocusOnTab: true
         contentItem: RowLayout {
             spacing: 10
@@ -553,18 +609,68 @@ FocusScope {
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
-        spacing: 24
+        spacing: 0
+
+        RowLayout {
+            id: pageHeader
+            Layout.fillWidth: true
+            Layout.preferredHeight: 66
+            Layout.minimumHeight: 58
+            spacing: 18
+            Caption {
+                Layout.fillWidth: true
+                text: pane.routes[pane.caseId]?.title || pane.categoryTitle(pane.caseId)
+                font.pixelSize: 31
+                font.bold: true
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                visible: pane.dirty
+                Layout.preferredHeight: 34
+                Layout.preferredWidth: dirtyHeaderLabel.implicitWidth + 22
+                radius: 2
+                color: pane.paletteTokens.surface
+                border.width: 1
+                border.color: pane.paletteTokens.settings
+                Caption {
+                    id: dirtyHeaderLabel
+                    anchors.centerIn: parent
+                    text: "未保存 · " + Object.keys(pane.edits).length + "項目"
+                    color: pane.paletteTokens.settings
+                    font.pixelSize: 16
+                    font.bold: true
+                }
+            }
+            Caption {
+                text: sceneState.time
+                font.family: "Manrope"
+                font.pixelSize: 27
+                color: pane.paletteTokens.ink
+                Accessible.name: "現在時刻 " + sceneState.time
+            }
+            Caption {
+                text: sceneState.zone
+                font.family: "Manrope"
+                font.pixelSize: 19
+                color: pane.paletteTokens.muted
+            }
+        }
+        Rule {}
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 24
 
         ColumnLayout {
             id: navigation
             Layout.fillHeight: true
-            Layout.preferredWidth: 248
-            Layout.minimumWidth: 220
-            Layout.maximumWidth: 280
-            spacing: 7
-            Caption { text: "設定"; font.pixelSize: 29; font.bold: true; bottomPadding: 0 }
+            Layout.preferredWidth: Math.max(250, Math.min(320, pane.width * 0.21))
+            Layout.minimumWidth: 228
+            Layout.maximumWidth: 330
+            spacing: 10
             Caption {
                 Layout.fillWidth: true
                 text: pane.editingControl ? (pane.editingControl.settingsKey === "text" ? "Enter で確定 · Esc で取り消す" :
@@ -639,7 +745,7 @@ FocusScope {
 
             RowLayout {
                 id: contentHeader
-                visible: !pane.appearance
+                visible: false
                 Layout.fillWidth: true
                 Layout.preferredHeight: 58
                 spacing: 12
@@ -860,8 +966,8 @@ FocusScope {
                                 (!(key === "journeyElevation" || key === "journeyExtras") || pane.read("journeyConsent") === true)
                             RowLayout {
                                 Layout.fillWidth: true
-                                Layout.minimumHeight: 48
-                                Caption { Layout.fillWidth: true; text: field.modelData[1] }
+                            Layout.minimumHeight: 64
+                            Caption { Layout.fillWidth: true; text: field.modelData[1]; font.pixelSize: 22 }
                                 SettingSwitch {
                                     objectName: "setting." + field.key
                                     visible: field.type === "bool"
@@ -952,9 +1058,9 @@ FocusScope {
                             Layout.fillWidth: true
                             RowLayout {
                                 Layout.fillWidth: true
-                                Layout.minimumHeight: 52
-                                Caption { Layout.fillWidth: true; text: modelData[0] }
-                                Caption { Layout.preferredWidth: 490; text: modelData[1]; color: pane.paletteTokens.muted }
+                            Layout.minimumHeight: 68
+                            Caption { Layout.fillWidth: true; text: modelData[0]; font.pixelSize: 22 }
+                            Caption { Layout.preferredWidth: Math.min(490, generalScroll.width * 0.52); text: modelData[1]; color: pane.paletteTokens.muted; font.pixelSize: 21 }
                             }
                             Rule {}
                         }
@@ -1021,6 +1127,7 @@ FocusScope {
                     onClicked: pane.persist()
                 }
             }
+        }
         }
     }
 

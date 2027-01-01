@@ -10,7 +10,7 @@ ApplicationWindow {
     visible: true
     visibility: isWindowed ? Window.Windowed : Window.FullScreen
     title: "Pixovue"
-    color: paletteTokens.background
+    color: quiet ? "#080C0D" : paletteTokens.observatory.bg
     palette.window: paletteTokens.background
     palette.windowText: paletteTokens.ink
     palette.base: paletteTokens.surface
@@ -24,9 +24,11 @@ ApplicationWindow {
     DisplayTokens { id: type }
     property bool browsing: false
     readonly property bool variation: /^(clock|weather|forecast)-(dark|banner.*|freezing|expired|unsynced)$/.test(currentScene)
+        || ["indoor-dark", "indoor-collecting"].includes(currentScene)
         || ["gallery-square", "gallery-vertical", "gallery-immersive", "gallery-loading", "gallery-unavailable"].includes(currentScene)
     readonly property bool detailPage: (!!route.back && !variation) || (galleryScene && galleryPane.detail)
-    readonly property bool controls: dashboardKeys && (browsing || (detailPage && !quiet))
+    readonly property bool mediaControls: galleryScene || journeyScene
+    readonly property bool controls: dashboardKeys && (browsing || (mediaControls && detailPage && !quiet))
     readonly property var reception: snapshot.disasters || ({})
     readonly property string receptionIssue: {
         if (!sceneState.connected) return "Core 未接続"
@@ -38,7 +40,8 @@ ApplicationWindow {
     }
     function revealControls(forward) {
         browsing = true
-        if (forward) {
+        if (!mediaControls || quiet) dock.focusFirst(forward)
+        else if (forward) {
             if (detailAction.visible) detailAction.forceActiveFocus(Qt.TabFocusReason)
             else settingsAction.forceActiveFocus(Qt.TabFocusReason)
         } else controlToggle.forceActiveFocus(Qt.BacktabFocusReason)
@@ -52,7 +55,17 @@ ApplicationWindow {
     property bool paused: freezeRotation
     property string dismissedAlert: ""
     readonly property var route: screenRoutes[currentScene] || screenRoutes.clock
-    readonly property string family: currentScene === "theme-night-override" ? "night" : route.family || "clock"
+    // Theme and endpoint previews show the effect on the running clock.
+    // Normal settings navigation keeps its editor and unsaved draft.
+    readonly property bool clockPreview: freezeRotation && ["status", "theme"].includes(route.family)
+    readonly property string family: currentScene === "theme-night-override" ? "night" :
+                                     clockPreview ? "clock" : route.family || "clock"
+    readonly property string clockHint: {
+        if (!clockPreview) return ""
+        if (route.family === "theme") return (themeController.mode === "auto" ?
+            "自動  ·  " + themeController.reason + "  ·  " : "固定  ·  ") + themeController.effective
+        return (snapshot.core || {}).power || "通信環境  ·  Ubuntu で確認"
+    }
     readonly property var rotationDefault: ["clock", "weather", "forecast", "markets", "indoor", "news",
         "journey", "traffic", "astronomy", "cost", "infra", "infra-world", "internet-health",
         "earth", "air-quality", "space-weather", "transit", "fuel-prices", "cost-of-living",
@@ -86,13 +99,6 @@ ApplicationWindow {
     readonly property bool staleWeather: weather.status === "stale"
     readonly property var hours: (freshWeather || staleWeather) ? (weather.forecast || []).slice(0, 8) : []
     readonly property var days: (freshWeather || staleWeather) ? (weather.daily || []).slice(0, 7) : []
-    readonly property var dayTemperatures: days.reduce((values, day) => values.concat([day.minTemperatureC, day.maxTemperatureC]), [])
-        .filter(value => typeof value === "number" && Number.isFinite(value))
-    readonly property real lowForecast: dayTemperatures.length ? Math.min(...dayTemperatures) : 0
-    readonly property real highForecast: dayTemperatures.length ? Math.max(...dayTemperatures) : 1
-    function positionTemperature(value, width) {
-        return width * (value - lowForecast) / Math.max(1, highForecast - lowForecast)
-    }
     readonly property bool weatherScene: family === "weather"
     readonly property bool forecastScene: family === "forecast"
     readonly property bool journeyScene: family === "journey"
@@ -102,6 +108,28 @@ ApplicationWindow {
         olive: paletteTokens.olive, ink: paletteTokens.accent, alert: paletteTokens.alert})[route.accent]
         || paletteTokens.settings
     readonly property bool quiet: (sceneState.night || family === "night") && !majorVisible && !settingsScene
+    readonly property bool observatory: !quiet && !majorVisible &&
+        (family === "clock" || family === "weather" || (family === "indoor" && !detailPage)) &&
+        !(typeof serifClockPreview !== "undefined" && serifClockPreview && family === "clock")
+    readonly property string indoorStatus: appliancePane.emptyTitle || appliancePane.freshness
+    readonly property var observedWeather: (freshWeather || staleWeather) ? conditionsNow : ({})
+    readonly property var todayWeather: sceneState.synchronized
+        ? days.find(day => day.date === sceneState.localDay) || ({}) : ({})
+    function darkSky(localTime) {
+        if (!/^[0-9]{2}:[0-9]{2}$/.test(localTime)) return false
+        const sky = snapshot.astronomy || {}
+        const ephemeris = sky.payload || sky
+        const start = sceneState.localLabel(ephemeris.sunrise || "").split(" ")[0]
+        const end = sceneState.localLabel(ephemeris.sunset || "").split(" ")[0]
+        return start < end && end <= "23:59" ? localTime < start || localTime >= end
+                                            : localTime < "06:00" || localTime >= "18:00"
+    }
+    HumidityHistory {
+        id: humidity
+        objectName: "observedHumidity"
+        snapshot: window.snapshot
+        connected: sceneState.connected
+    }
     readonly property string displayedWeatherStatus: {
         if (staleWeather) return "期限切れ · 最後に確認した予報"
         if (weather.status === "partial") return "一部の予報を取得できません"
@@ -228,7 +256,7 @@ ApplicationWindow {
     Shortcut { sequence: "Right"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.navigate(1) }
     Shortcut { sequence: "Space"; enabled: window.dashboardKeys && !window.buttonFocused; onActivated: window.paused = !window.paused }
     Shortcut { sequence: "S"; enabled: !window.settingsScene && !window.majorVisible; autoRepeat: false; onActivated: window.showSettings() }
-    Shortcut { sequence: "Escape"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.browsing && !window.detailPage ? window.hideControls() : window.goBack() }
+    Shortcut { sequence: "Escape"; enabled: !window.settingsScene && !window.majorVisible; onActivated: window.browsing ? dock.dismiss() : window.goBack() }
     Timer {
         readonly property bool smart: (snapshot.settings || {}).smartRotation === true
         interval: 1000 * Math.max(smart ? 30 : 5, window.rotationEntry.seconds || 30)
@@ -281,7 +309,7 @@ ApplicationWindow {
             width: parent.width
             height: parent.height * 0.65
             visible: window.family === "clock" && !window.quiet && !window.majorVisible
-            readonly property color bg: paletteTokens.background
+            readonly property color bg: window.color
             readonly property color clearBg: Qt.rgba(bg.r,bg.g,bg.b,0)
             Image {
                 id: panorama
@@ -309,17 +337,36 @@ ApplicationWindow {
             }
         }
 
+        Loader {
+            id: observatoryHost
+            objectName: "observatoryHost"
+            active: window.observatory
+            // Keep the complete 16:10 instrument face below all active notices.
+            readonly property real inset: content.start > 0 ? content.start + 32 : 0
+            width: 1600
+            height: 1000
+            y: inset + (stage.height - inset - height) / 2
+            scale: Math.min(1, (stage.height - inset) / height)
+            sourceComponent: ObservatoryPane {
+                app: window
+                t: window.paletteTokens.observatory
+                clockState: sceneState
+                resolution: Math.max(1, stage.scale * observatoryHost.scale * window.screen.devicePixelRatio)
+                humidityHistory: freezeRotation && window.snapshot.fixtureHumidityHistory !== undefined
+                    ? Presentation.array(window.snapshot.fixtureHumidityHistory) : humidity.samples
+            }
+        }
+
         Item {
             id: content
             anchors.fill: parent
-            anchors.leftMargin: window.galleryScene ? 0 : 56
+            anchors.leftMargin: window.mediaControls ? 0 : 56
             anchors.rightMargin: anchors.leftMargin
-            anchors.topMargin: window.galleryScene ? 0 : 32
-            anchors.bottomMargin: window.galleryScene ? 0 : 36
+            anchors.topMargin: window.mediaControls ? 0 : 32
+            anchors.bottomMargin: window.mediaControls ? 0 : 36
             enabled: !window.majorVisible
             visible: window.family !== "disaster" && !window.majorVisible
-            readonly property int contextHeight: window.quiet || window.settingsScene || window.galleryScene ||
-                (window.family === "clock" && !window.controls) ? 0 : 80
+            readonly property int contextHeight: window.mediaControls && window.controls && !window.quiet ? 88 : 0
             readonly property int messageHeight: messages.visible ? messages.height + 8 : 0
             readonly property int start: contextHeight + messageHeight
 
@@ -341,7 +388,7 @@ ApplicationWindow {
                 width: parent.width - (window.galleryScene ? 136 : 80)
                 height: 64
                 spacing: 12
-                visible: !window.settingsScene && (window.controls || content.contextHeight > 0)
+                visible: content.contextHeight > 0
                 Reading {
                     Layout.fillWidth: true
                     font.pixelSize: 34
@@ -349,23 +396,21 @@ ApplicationWindow {
                           window.family === "clock" || window.quiet ? "" : window.route.title
                     font.bold: true
                 }
-                Reading {
-                    visible: !window.controls && !window.quiet && !window.galleryScene
-                    font.family: type.numberFamily
-                    color: paletteTokens.muted
-                    text: sceneState.synchronized ? sceneState.time + "  " + sceneState.zone : "時刻未同期"
-                    font.pixelSize: 27
-                }
                 Action {
                     id: detailAction
-                    objectName: "detailAction"
+                    objectName: "mediaDetailAction"
                     visible: window.controls && !!window.primaryDetail
                     text: "詳細  (Enter)"
                     onClicked: window.openScene(window.primaryDetail)
                 }
                 Action {
+                    text: "前のシーン"
+                    visible: !window.detailPage
+                    onClicked: window.navigate(-1)
+                }
+                Action {
                     id: settingsAction
-                    objectName: "settingsAction"
+                    objectName: "mediaSettingsAction"
                     text: "設定  (S)"
                     visible: window.controls
                     onClicked: window.showSettings()
@@ -383,7 +428,7 @@ ApplicationWindow {
                 }
                 Action {
                     text: "次のシーン"
-                    visible: window.controls && !window.detailPage && (window.weatherFamily || window.galleryScene || window.journeyScene)
+                    visible: window.controls && !window.detailPage && (window.observatory || window.weatherFamily || window.galleryScene || window.journeyScene)
                     onClicked: window.navigate()
                 }
             }
@@ -392,17 +437,18 @@ ApplicationWindow {
                 anchors.top: parent.top
                 width: parent.width
                 height: 88
-                visible: window.galleryScene && window.controls
-                color: paletteTokens.background
+                visible: content.contextHeight > 0
+                color: window.color
             }
             Action {
                 id: controlToggle
                 objectName: "sceneControls"
                 z: 10
-                visible: !window.settingsScene && (!window.detailPage || window.quiet)
+                visible: !window.settingsScene && (!window.mediaControls || !window.detailPage || window.quiet) && !window.clockPreview
                 anchors.right: parent.right
-                anchors.rightMargin: window.galleryScene ? 16 : 0
-                y: window.galleryScene && !window.controls && galleryPane.work.id ? parent.height - 134 : (window.galleryScene ? 16 : 0)
+                anchors.rightMargin: window.mediaControls ? 16 : 0
+                y: window.galleryScene && !window.quiet ? (!window.controls && galleryPane.work.id ? parent.height - 134 : 16) :
+                    window.journeyScene && !window.quiet ? (window.controls ? 16 : parent.height - 130) : parent.height - 52
                 width: 68
                 height: 64
                 text: window.controls ? "閉じる" : "操作"
@@ -413,7 +459,7 @@ ApplicationWindow {
                     Row {
                         anchors.centerIn: parent
                         spacing: 6
-                        visible: !window.controls
+                        visible: !window.controls && ((!window.observatory && !window.quiet) || controlToggle.hovered || controlToggle.activeFocus)
                         Repeater {
                             model: 3
                             Rectangle {
@@ -435,7 +481,7 @@ ApplicationWindow {
 
             RowLayout {
                 id: messages
-                y: content.contextHeight + (window.galleryScene && window.controls ? 90 : 0)
+                y: content.contextHeight
                 width: parent.width - 88
                 height: window.banner ? 74 : 44
                 z: 6
@@ -486,11 +532,14 @@ ApplicationWindow {
 
             AppliancePane {
                 id: appliancePane
-                selected: !window.weatherFamily && !window.settingsScene && !window.journeyScene && !window.galleryScene
+                selected: !window.observatory && !window.weatherFamily && !window.settingsScene && !window.journeyScene && !window.galleryScene
                 visible: selected && !window.quiet
-                anchors.fill: parent
-                anchors.topMargin: content.start
-                controlsVisible: window.controls
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 1600; height: 1000
+                scale: observatoryHost.scale
+                y: observatoryHost.y - content.y
+                resolution: Math.max(1, stage.scale * scale * window.screen.devicePixelRatio)
+                onBack: window.goBack()
                 colors: window.paletteTokens
                 accent: window.accent
                 family: window.family
@@ -503,151 +552,24 @@ ApplicationWindow {
                 primaryDetail: window.primaryDetail
                 onOpened: target => window.openScene(target)
                 onSourceSelected: target => sceneState.select(target)
-                onNext: window.navigate()
             }
 
-            ColumnLayout {
+            // Keep the optional serif clock preview isolated from the live face.
+            Loader {
                 anchors.fill: parent
                 anchors.topMargin: content.start
-                spacing: 16
-                visible: !window.quiet && window.weatherFamily
-                WeatherFace {
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    visible: !window.forecastScene
+                active: !window.observatory && !window.quiet && !window.majorVisible && window.family === "clock"
+                sourceComponent: WeatherFace {
                     colors: window.paletteTokens
                     weather: window.weather
                     days: window.days
                     hours: window.hours
                     valid: window.freshWeather || window.staleWeather
-                    isClock: window.family === "clock"
-                    serif: typeof serifClockPreview !== "undefined" && serifClockPreview
+                    isClock: true
+                    serif: true
                     sky: valid ? window.weatherConditionText(conditionsNow.conditionLabel, conditionsNow.condition) : "天候不明"
                 }
-                ColumnLayout {
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        visible: window.forecastScene
-                        Reading { text: [(weather.location || {}).label, "気温の範囲と降水確率"].filter(Boolean).join("   ·   "); color: paletteTokens.muted; font.pixelSize: 21 }
-                        Reading { text: "週間予報を取得できません"; visible: !days.length; color: paletteTokens.muted }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            spacing: 18
-                            Repeater {
-                                model: days
-                                Item {
-                                    id: daily
-                                    required property var modelData
-                                    required property int index
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: 1
-                                    readonly property bool validRange: typeof modelData.minTemperatureC === "number" &&
-                                        typeof modelData.maxTemperatureC === "number" &&
-                                        modelData.minTemperatureC <= modelData.maxTemperatureC
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 12
-                                        spacing: 14
-                                        Reading {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            text: daily.modelData.date || "—"
-                                            color: paletteTokens.muted
-                                            font.pixelSize: 24
-                                        }
-                                        WeatherIcon {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            Layout.preferredWidth: 72; Layout.preferredHeight: 72
-                                            condition: daily.modelData.condition || ""
-                                            muted: paletteTokens.muted; accent: window.accent; sunshine: paletteTokens.gold
-                                        }
-                                        Reading {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            Layout.fillWidth: true
-                                            text: weatherConditionText(daily.modelData.conditionLabel, daily.modelData.condition)
-                                            horizontalAlignment: Text.AlignHCenter
-                                            fontSizeMode: Text.Fit
-                                            minimumPixelSize: 18
-                                            font.pixelSize: 24
-                                            maximumLineCount: 1
-                                            elide: Text.ElideRight
-                                        }
-                                        Item {
-                                            id: rangeTrack
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 64
-                                            readonly property real span: height - 8
-                                            Rectangle {
-                                                anchors.horizontalCenter: parent.horizontalCenter
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                width: 2
-                                                height: rangeTrack.span
-                                                color: paletteTokens.rule
-                                            }
-                                            Rectangle {
-                                                x: (parent.width - width) / 2
-                                                y: 4 + rangeTrack.span - window.positionTemperature(daily.validRange ? daily.modelData.maxTemperatureC : 0, rangeTrack.span)
-                                                width: 12
-                                                radius: 3
-                                                height: daily.validRange ? Math.max(7, window.positionTemperature(daily.modelData.maxTemperatureC, rangeTrack.span)
-                                                    - window.positionTemperature(daily.modelData.minTemperatureC, rangeTrack.span)) : 0
-                                                color: window.accent
-                                                visible: daily.validRange
-                                            }
-                                        }
-                                        Reading {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            text: valueText(daily.modelData.maxTemperatureC, "°") + " / " + valueText(daily.modelData.minTemperatureC, "°")
-                                            font.pixelSize: 32
-                                        }
-                                        Reading {
-                                            Layout.alignment: Qt.AlignHCenter
-                                            text: valueText(daily.modelData.rainChancePercent, "%")
-                                            color: paletteTokens.muted
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 24
-                    Reading {
-                        id: statusText
-                        text: !sceneState.connected ? "最後に確認した情報" : displayedWeatherStatus
-                        visible: text.length > 0
-                        color: paletteTokens.gold
-                        font.pixelSize: type.axis
-                    }
-                    Reading {
-                        Layout.fillWidth: true
-                        text: (weatherSource.name || "天気情報") + (weatherSource.observedAt ?
-                            "   ·   観測 " + labelledTime(weatherSource.observedAt) : "")
-                        color: paletteTokens.muted
-                        font.pixelSize: type.note
-                    }
-                    Action {
-                        visible: window.controls
-                        text: window.forecastScene ? "天気に戻る" : "週間予報"
-                        onClicked: window.openScene(window.forecastScene ? "weather" : "forecast")
-                    }
-                    Action {
-                        visible: window.controls
-                        text: "気象警報"
-                        onClicked: window.openScene("weather-alert")
-                    }
-                    Action {
-                        visible: window.controls && window.family === "clock"
-                        text: "地震・津波"
-                        onClicked: window.openScene("quake")
-                    }
-                }
             }
-
             JourneyPane {
                 visible: window.journeyScene && !window.quiet
                 anchors.fill: parent
@@ -663,7 +585,7 @@ ApplicationWindow {
                 id: galleryPane
                 visible: window.galleryScene && !window.quiet
                 anchors.fill: parent
-                anchors.topMargin: content.messageHeight + (window.controls ? 88 : 0)
+                anchors.topMargin: content.start
                 controlsVisible: window.controls
                 colors: paletteTokens
                 gallery: snapshot.gallery || ({})
@@ -677,25 +599,59 @@ ApplicationWindow {
                 onOpened: target => window.openScene(target)
                 onSettings: window.showSettings()
             }
-            Column {
-                anchors.centerIn: parent
-                visible: window.quiet
-                spacing: 12
-                ClockFace { time: sceneState.time; ink: "#C3AC8D"; size: 300 }
-                Reading {
+        }
+
+        Loader {
+            active: (window.quiet || window.forecastScene) && !window.majorVisible
+            width: 1600; height: 1000
+            scale: observatoryHost.scale
+            y: observatoryHost.y
+            sourceComponent: window.quiet ? nightFace : weekly
+        }
+        Component {
+            id: weekly
+            ObservatoryWeek { app: window; t: window.paletteTokens.observatory; clockState: sceneState }
+        }
+        Component {
+            id: nightFace
+            Item {
+                id: dim
+                readonly property var t: window.paletteTokens.observatory
+                ObservatoryText {
+                    t: dim.t; x: 72; y: 60; width: 700; size: 31
                     text: sceneState.synchronized ? sceneState.date : "時刻未同期"
-                    color: "#A69A85"
-                    font.pixelSize: 30
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    color: "#A39884"
+                }
+                ObservatoryText {
+                    t: dim.t; x: 808; y: 64; width: 720; size: 24
+                    text: [(sceneState.zone === "JST" ? "日本標準時" : sceneState.zone),
+                        (window.weather.location || {}).label || ""].filter(Boolean).join("  ·  ")
+                    color: "#A39884"; align: Text.AlignRight
+                }
+                ObservatoryText {
+                    t: dim.t; x: 100; y: 390; width: 1400; size: 290
+                    text: sceneState.time; color: "#BCA483"
+                    numeric: true; pin: "center"; align: Text.AlignHCenter
+                }
+                ObservatoryText {
+                    t: dim.t; x: 72; y: 616; width: 1456; size: 30
+                    text: "夜間時計"; color: "#A39884"; align: Text.AlignHCenter
+                }
+                ObservatoryText {
+                    t: dim.t; x: 72; y: 956; size: 19
+                    text: sceneState.synchronized ? "Pixovue Linux" : "時刻未同期"
+                    color: "#A39884"; pin: "bottom"
                 }
             }
         }
 
-        Rectangle {
+        ObservatoryDock {
+            id: dock
+            app: window; t: window.paletteTokens.observatory
             anchors.fill: parent
-            visible: window.quiet
-            color: "#080D10"
-            z: -1
+            anchors.topMargin: content.messageHeight ? content.messageHeight + 32 : 0
+            visible: window.controls && (!window.mediaControls || window.quiet)
+            z: 20
         }
         AlertPane {
             anchors.fill: parent

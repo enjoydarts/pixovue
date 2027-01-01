@@ -54,21 +54,34 @@ QVariantMap ThemeController::colors() const {
     const bool dim = quietNight_ && !majorAlert_;
     const bool useLight = actualLight_ && !quietNight_;
     return {
-        {"background", QColor(dim ? "#080D10" : useLight ? "#F5F2EB" : "#101315")},
-        {"surface", QColor(dim ? "#11161A" : useLight ? "#E8E5DE" : "#191E20")},
-        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#242B2C" : "#F1EEE6")},
-        {"muted", QColor(dim ? "#A69A85" : useLight ? "#4D5D60" : "#BEC4C2")},
-        {"rule", QColor(useLight ? "#A9ABA5" : "#323A3B")},
+        {"observatory", QVariantMap{
+            {"bg", QColor(useLight ? "#F5F2E9" : "#0B1112")},
+            {"ink", QColor(useLight ? "#162623" : "#F1F0E9")},
+            {"muted", QColor(useLight ? "#415752" : "#BCC7C1")},
+            {"faint", QColor(useLight ? "#516560" : "#9DAAA2")},
+            {"accent", QColor(useLight ? "#805B28" : "#D4B887")},
+            {"secondary", QColor(useLight ? "#266A59" : "#93C0B2")},
+            {"rule", QColor(useLight ? "#B3C0B9" : "#344540")},
+            {"soft", QColor(useLight ? "#E6EAE2" : "#20302B")},
+            {"alert", QColor(useLight ? "#9D2A31" : "#FF9D96")},
+            {"warn", QColor(useLight ? "#805526" : "#E8C18D")},
+            {"ok", QColor(useLight ? "#27634B" : "#A2C5B5")}
+        }},
+        {"background", QColor(dim ? "#080D10" : useLight ? "#F5F2E9" : "#0B1112")},
+        {"surface", QColor(dim ? "#11161A" : useLight ? "#E6EAE2" : "#20302B")},
+        {"ink", QColor(dim ? "#C3AC8D" : useLight ? "#162623" : "#F1F0E9")},
+        {"muted", QColor(dim ? "#A69A85" : useLight ? "#415752" : "#BCC7C1")},
+        {"rule", QColor(useLight ? "#B3C0B9" : "#344540")},
         {"control", QColor(useLight ? "#6E7575" : "#7D8989")},
         {"alert", QColor(useLight ? "#9E292F" : "#FFA99F")},
         {"accent", QColor(useLight ? "#246253" : "#B2D3CA")},
         {"weather", QColor(useLight ? "#1E626D" : "#A7CDD7")},
-        {"settings", QColor(useLight ? "#794A25" : "#D8B68F")},
-        {"gold", QColor(useLight ? "#794A25" : "#D8B68F")},
+        {"settings", QColor(useLight ? "#805B28" : "#D4B887")},
+        {"gold", QColor(useLight ? "#805B28" : "#D4B887")},
         {"atlas", QColor(useLight ? "#1C6667" : "#90CBC9")},
-        {"solar", QColor(useLight ? "#794A25" : "#E9C591")},
+        {"solar", QColor(useLight ? "#805B28" : "#E9C591")},
         {"olive", QColor(useLight ? "#3B6337" : "#B6CDAF")},
-        {"onAccent", QColor(useLight ? "#FFFFFF" : "#101315")}
+        {"onAccent", QColor(useLight ? "#FFFFFF" : "#0B1112")}
     };
 }
 

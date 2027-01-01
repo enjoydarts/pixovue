@@ -69,7 +69,20 @@ function point(row, key, timeKey) {
     const time = row[timeKey || "time"]
     const timestamp = typeof time === "string" && /^\d{4}-\d\d-\d\d$/.test(time) ? time + "T00:00:00Z" : time
     return {time: timestamp, calendarDate: timestamp !== time, value: row[key],
-            forecast: row.kind === "forecast" || row.forecast === true}
+            breakBefore: row.breakBefore === true, forecast: row.kind === "forecast" || row.forecast === true}
+}
+// OVATION cells run north to south. Bounds are cell edges, not samples.
+// Radius is normalized to the equator. Row zero touches the north pole.
+function polarBand(grid, row, south) {
+    if (!(grid.rows > 0) || !number(grid.north) || !number(grid.south) ||
+        grid.north <= grid.south || grid.row_order && grid.row_order !== "north_to_south") return null
+    const step = (grid.north - grid.south) / grid.rows
+    const northEdge = grid.north - row * step
+    const southEdge = northEdge - step
+    const polarEdge = Math.min(90, south ? -southEdge : northEdge)
+    const equatorEdge = Math.max(0, south ? -northEdge : southEdge)
+    if (polarEdge <= equatorEdge) return null
+    return {inner: 1 - polarEdge / 90, outer: 1 - equatorEdge / 90}
 }
 function marketStatus(value) {
     const code = String(value || "").toLowerCase()
@@ -110,6 +123,8 @@ function present(family, caseId, snapshot, selection) {
     if (family === "earth") {
         model.content = "map"
         model.map = array(p.events)
+        if (caseId === "earth-detail")
+            model.rows = model.map.map(row => line(row.title, earthCategory(row.category), row.observed_at))
         if (number(p.total)) model.info = [metric("公開事象", value(p.total, " 件"))]
         model.info = model.info.concat(array(p.category_counts).slice(0, 5)
             .map(item => metric(earthCategory(item.category), value(item.count, " 件"))))
@@ -127,7 +142,7 @@ function present(family, caseId, snapshot, selection) {
             model.note = data.attribution || ""
             model.source = data.attribution || model.source
             model.observed = data.observed_at || ""
-            model.image = scene.imagePath || ""
+            model.image = model.status === "fresh" ? scene.imagePath || "" : ""
             model.content = "satellite"
         }
         if (family === "day-night") {
@@ -176,6 +191,7 @@ function present(family, caseId, snapshot, selection) {
         model.content = "metric"
         const kp = object(p.kp), ray = object(p.xray), wind = object(p.solar_wind), field = object(p.magnetic_field)
         const report = object(scene.nictReport), nict = object(p.nict), proton = object(p.proton)
+        model.gaugeValue = kp.value
         model.label = "地磁気活動 Kp"
         model.main = scaled(kp.value, 1, 1)
         model.unit = "Kp"
@@ -216,7 +232,9 @@ function present(family, caseId, snapshot, selection) {
         } else if (caseId.includes("aurora")) {
             const aurora = object(p.aurora)
             model.content = "aurora"
+            model.note = caseId.endsWith("-south") ? "南半球  ·  モデル予報" : "北半球  ·  モデル予報"
             model.grid = aurora.grid
+            model.status = aurora.status || model.status
             model.south = caseId.endsWith("-south")
             model.info = [metric("モデル時刻", aurora.model_at || "—"),
                           metric("予測時刻", aurora.forecast_at || "—")]
@@ -268,6 +286,7 @@ function present(family, caseId, snapshot, selection) {
             const labels = ["米国 AQI", "PM2.5", "PM10"]
             const selected = caseId.includes("-detail-") ? index : 0
             const field = keys[selected]
+            model.gaugeValue = p.aqi_us
             model.label = labels[selected]
             model.unit = selected === 0 ? "US AQI" : "µg/m³"
             model.main = selected === 0 ? value(p.aqi_us, "", 0) : value(pollutants[field], " " + model.unit, 1)
@@ -285,15 +304,17 @@ function present(family, caseId, snapshot, selection) {
             model.info = [metric("紫外線指数", value(current.uvIndex, "", 1)), metric("湿度", value(current.humidityPct, " %", 0)),
                           metric("実測 WBGT", value(measured.value, " °C", 1), measured.location)]
             if (caseId.includes("-detail-")) {
-                const fields = ["apparentTemperatureC", "uvIndex", "humidityPct", "value"]
-                const labels = ["体感温度", "紫外線指数", "湿度", "WBGT"]
-                const units = ["°C", "", "%", "°C"]
+                const fields = ["apparentTemperatureC", "uvIndex", "value", "humidityPct"]
+                const labels = ["体感温度", "紫外線指数", "WBGT", "相対湿度"]
+                const units = ["°C", "", "°C", "%"]
                 model.label = labels[index]
                 model.unit = units[index]
-                const forecast = index === 3 ? array(wbgt.forecast) : array(object(p.weather).hourly)
-                model.main = value(index === 3 ? measured.value : current[fields[index]],
-                                   model.unit ? " " + model.unit : "", index === 2 ? 0 : 1)
-                model.title = index === 3 ? "WBGT モデル予報" : labels[index] + "の時間別予報"
+                const isWbgt = index === 2
+                const forecast = isWbgt ? array(wbgt.forecast) : array(object(p.weather).hourly)
+                model.main = value(isWbgt ? measured.value : current[fields[index]],
+                                   model.unit ? " " + model.unit : "", index === 3 ? 0 : 1)
+                if (isWbgt) model.note = number(measured.value) ? "実測値" : "実測値は未取得"
+                model.title = isWbgt ? "WBGT モデル予報" : labels[index] + "の時間別予報"
                 model.points = forecast.map(row => point(Object.assign({forecast: true}, row), fields[index]))
             }
         }
@@ -550,7 +571,7 @@ function present(family, caseId, snapshot, selection) {
             }
         }
         if (model.rows.length && (selection >= 0 || (caseId.includes("-detail") && !caseId.startsWith("infra-"))))
-            model.selectedRow = model.rows[firstIndex]
+            model.selectedRow = model.rows[Math.max(0, selection)] || model.rows[0]
     }
     return model
 }

@@ -13,11 +13,12 @@ Rectangle {
     signal nextRequested()
     signal navigate(string target)
     signal closeRequested()
-    color: light ? "#f5f2eb" : "#111517"
-    readonly property color ink: light ? "#242b2c" : "#f0eadf"
-    readonly property color muted: light ? "#4d5d60" : "#aeb9ba"
-    readonly property color rule: light ? "#a9aba5" : "#3b4445"
-    readonly property color accent: cancelled ? muted : light ? "#9e292f" : "#ffa99f"
+    color: light ? "#f5f2e9" : "#0b1112"
+    readonly property color ink: light ? "#162623" : "#f1f0e9"
+    readonly property color muted: light ? "#415752" : "#bcc7c1"
+    readonly property color rule: light ? "#b3c0b9" : "#344540"
+    readonly property color accent: cancelled ? muted : light ? "#9d2a31" : "#ff9d96"
+    readonly property color gold: light ? "#805b28" : "#d4b887"
     readonly property var events: disasters.events || []
     property int eventIndex: 0
     property int page: 0
@@ -145,7 +146,7 @@ Rectangle {
 
     component Copy: Text {
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 27
+        font.pixelSize: 25
         textFormat: Text.PlainText
         color: pane.ink
         maximumLineCount: 1
@@ -158,21 +159,22 @@ Rectangle {
         Copy { width: parent.width; font.pixelSize: 18; color: pane.muted; text: parent.caption }
         Copy { width: parent.width - 10; y: 28; height: 60; font.pixelSize: 39; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 21; text: parent.reading }
     }
+    Rectangle { width: parent.width; height: 8; color: pane.cancelled ? pane.gold : pane.accent }
     // Capture pointer events so the underlying page cannot accept actions.
     MouseArea { anchors.fill: parent }
     Item {
         anchors.fill: parent
-        anchors.leftMargin: 52
-        anchors.rightMargin: 52
-        Copy { y: 16; height: 73; width: parent.width - 370; text: pane.headline; font.pixelSize: 46 }
-        Copy { y: 25; height: 56; anchors.right: parent.right; text: pane.reported; color: pane.muted }
-        Copy { y: 88; width: parent.width; text: (history ? "履歴・再通知なし" : issued) +
+        anchors.leftMargin: 72
+        anchors.rightMargin: 72
+        Copy { y: 34; height: 58; width: parent.width - 370; text: pane.headline; font.pixelSize: 40 }
+        Copy { y: 37; height: 52; anchors.right: parent.right; text: pane.reported; color: pane.muted; font.pixelSize: 24 }
+        Copy { y: 96; width: parent.width; text: (history ? "履歴・再通知なし" : issued) +
                     (active.revision ? "　 第" + active.revision + "報" : "") +
                     (silent ? "　 消音中" : "") + (partial ? "　 一部未確認" : ""); font.pixelSize: 19; color: pane.muted }
-        Rectangle { y: 124; width: parent.width; height: 1; color: pane.rule }
+        Rectangle { y: 132; width: parent.width; height: 1; color: pane.rule }
         Rectangle {
-            y: 142; width: parent.width; height: 55; radius: 8
-            color: Qt.tint(pane.color, Qt.rgba(accent.r,accent.g,accent.b,0.18))
+            y: 151; width: parent.width; height: 52
+            color: Qt.tint(pane.color, Qt.rgba(accent.r,accent.g,accent.b,0.10))
             Copy {
                 x: 17; width: parent.width - 34; height: parent.height; font.pixelSize: 23; color: pane.accent; font.bold: true
                 text: training ? "訓練・合成データ　実際の警報ではありません" :
@@ -183,10 +185,13 @@ Rectangle {
         }
         Item {
             id: body
-            y: 220; height: parent.height - 385; width: parent.width
+            y: 222; height: parent.height - 383; width: parent.width
             visible: !listMode
             Copy { width: 596; text: cancelled || wave ? "発表状態" : observed ? "観測最大震度" : weather ? "発表種別" : storm ? "対象" : "予想最大震度"; font.pixelSize: 23; color: pane.muted }
-            Copy { y: 37; height: 191; width: 585; text: pane.value; font.pixelSize: 130; minimumPixelSize: 42; fontSizeMode: Text.HorizontalFit; color: pane.accent }
+            Copy {
+                y: 38; height: 184; width: 585; text: pane.value
+                font.pixelSize: 144; minimumPixelSize: 42; fontSizeMode: Text.Fit; color: pane.accent
+            }
             Copy {
                 width: 580; y: 225; height: 80; maximumLineCount: 2; wrapMode: Text.Wrap; font.pixelSize: 24; color: pane.muted
                 text: cancelled ? "当該速報は取り消されました" : wave ? label(first.name) + "　予想到達 " + stamp(first.arrival) :
@@ -217,7 +222,6 @@ Rectangle {
                 property var focusRow: pane.first
                 onFocusRowChanged: requestPaint()
                 property bool day: pane.light
-                onDayChanged: requestPaint()
                 onAreasChanged: requestPaint()
                 onSelectedChanged: requestPaint()
                 onVisibleChanged: if (visible) requestPaint()
@@ -295,9 +299,19 @@ Rectangle {
                 }
             }
         }
-        Row {
-            y: parent.height - 133; height: 62; spacing: 12
-            Repeater {
+        Flickable {
+            id: actionStrip
+            y: parent.height - 133; height: 62
+            width: parent.width; clip: true
+            contentWidth: actionRow.implicitWidth
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            Row {
+                id: actionRow
+                height: parent.height
+                spacing: 12
+                Repeater {
                 model: {
                     let choices = []
                     if (!cancelled && !history && !weather && !storm && !observed && !listMode) {
@@ -305,6 +319,7 @@ Rectangle {
                         if (events.length > 1 && active.eventKey) choices.push(["次の速報", "next"])
                     }
                     if (!listMode && (weather || storm || observed) && rows.length > 1) choices.push(["次の発表", "report"])
+                    if (!listMode && wave && rows.length > 1) choices.push(["次の予報区", "report"])
                     if (listMode && rows.length > 5) choices.push(["次のページ", "page"])
                     if (history && payload.nextCursor && !fixture && (page + 1) * 5 >= rows.length)
                         choices.push([source.paginationStatus === "loading" ? "読込中" :
@@ -318,13 +333,17 @@ Rectangle {
                 delegate: Button {
                     required property var modelData
                     height: 58; width: Math.max(100, implicitContentWidth + 40)
+                    onActiveFocusChanged: if (activeFocus) {
+                        actionStrip.contentX = Math.max(0, Math.min(x,
+                            Math.max(actionStrip.contentX, x + width - actionStrip.width)))
+                    }
                     text: modelData[0]; enabled: !(modelData[1] === "mute" && silent) &&
                         !(modelData[1] === "more" && source.paginationStatus === "loading")
                     background: Rectangle {
                         color: parent.activeFocus || parent.down ? Qt.tint(pane.color, "#307f9999") : "transparent"
-                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: pane.rule }
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: parent.activeFocus ? 3 : 1; color: parent.activeFocus ? pane.gold : pane.rule }
                     }
-                    contentItem: Copy { text: parent.text; font.pixelSize: 22; horizontalAlignment: Text.AlignHCenter }
+                    contentItem: Copy { text: parent.text; font.pixelSize: 22; color: parent.activeFocus ? pane.gold : pane.ink; horizontalAlignment: Text.AlignHCenter }
                     onClicked: {
                         const to = modelData[1]
                         if (to === "mute") {
@@ -337,6 +356,7 @@ Rectangle {
                         else if (to === "page") page = (page + 1) % Math.max(1,Math.ceil(rows.length / 5))
                         else pane.navigate(to)
                     }
+                }
                 }
             }
         }

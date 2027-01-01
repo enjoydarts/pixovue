@@ -14,7 +14,13 @@ Dialog {
     focus: true
     closePolicy: Popup.CloseOnEscape
     anchors.centerIn: parent
-    width: 620
+    width: parent ? Math.min(700, Math.max(320, parent.width - 32)) : 620
+    implicitHeight: header.height + Math.max(84, contentItem.implicitHeight) + footer.implicitHeight + bottomPadding
+    padding: 28
+    topPadding: 0
+    bottomPadding: 20
+    leftPadding: 28
+    rightPadding: 28
     enter: Transition {}
     exit: Transition {}
 
@@ -71,18 +77,50 @@ Dialog {
         returnFocus = null
     }
 
+    background: Rectangle {
+        color: prompt.paletteTokens.background
+        border.color: prompt.paletteTokens.rule
+        border.width: 1
+        Rectangle {
+            x: 0
+            y: 0
+            width: 5
+            height: parent.height
+            color: prompt.paletteTokens.settings
+        }
+    }
+
+    header: Label {
+        width: prompt.width
+        height: 78
+        text: prompt.title
+        font.family: "Noto Sans CJK JP"
+        font.pixelSize: 27
+        font.bold: true
+        color: prompt.paletteTokens.ink
+        padding: 0
+        leftPadding: 10
+        topPadding: 20
+        bottomPadding: 14
+        wrapMode: Text.Wrap
+    }
+
     contentItem: Label {
+        width: prompt.availableWidth
         text: prompt.detail
         visible: text.length > 0
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 20
+        font.pixelSize: 21
         color: prompt.paletteTokens.ink
         wrapMode: Text.Wrap
-        padding: 8
+        leftPadding: 10
+        rightPadding: 4
+        topPadding: 8
+        bottomPadding: 14
     }
 
     footer: FocusScope {
-        implicitHeight: buttons.implicitHeight + 16
+        implicitHeight: 68
         focus: true
         Keys.onPressed: event => prompt.handleKey(event, false)
 
@@ -91,19 +129,21 @@ Dialog {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             anchors.rightMargin: 12
-            spacing: 8
+            spacing: 12
 
             ActionButton {
                 id: cancelButton
                 objectName: prompt.objectName + ".cancel"
                 text: "キャンセル"
                 focus: true
+                paletteTokens: prompt.paletteTokens
                 onClicked: prompt.reject()
             }
             ActionButton {
                 id: confirmButton
                 objectName: prompt.objectName + ".confirm"
                 text: prompt.confirmText
+                paletteTokens: prompt.paletteTokens
                 onActiveFocusChanged: if (activeFocus && !prompt.confirmSelected)
                     Qt.callLater(prompt.restoreCancelFocus)
                 onClicked: prompt.accept()
@@ -113,16 +153,28 @@ Dialog {
 
     component ActionButton: Button {
         id: action
+        required property var paletteTokens
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 19
+        font.pixelSize: 20
+        padding: 12
+        implicitHeight: 52
         Keys.onPressed: event => prompt.handleKey(event, action === confirmButton)
         background: Rectangle {
-            implicitWidth: 125
-            implicitHeight: 44
-            radius: 4
-            color: action.down ? prompt.paletteTokens.rule : prompt.paletteTokens.surface
-            border.color: prompt.paletteTokens.settings
-            border.width: action.activeFocus ? 2 : 0
+            implicitWidth: action === confirmButton ? 190 : 148
+            implicitHeight: 52
+            radius: 2
+            color: action === confirmButton ? prompt.paletteTokens.settings :
+                action.down ? prompt.paletteTokens.surface : "transparent"
+            border.color: action.activeFocus ? prompt.paletteTokens.settings : prompt.paletteTokens.rule
+            border.width: action.activeFocus || action === confirmButton ? 1 : 0
+        }
+        contentItem: Label {
+            text: action.text
+            color: action === confirmButton ? prompt.paletteTokens.onAccent : prompt.paletteTokens.ink
+            font: action.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: Text.Wrap
         }
     }
 }

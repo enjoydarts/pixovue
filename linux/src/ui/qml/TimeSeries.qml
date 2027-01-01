@@ -117,7 +117,7 @@ Canvas {
                 continue
             }
             const x = xAt(time), y = yAt(value)
-            if (previous && time > previous.time && (!gapMs || time - previous.time <= gapMs)) {
+            if (previous && !sample.breakBefore && time > previous.time && (!gapMs || time - previous.time <= gapMs)) {
                 const pieces = sample.forecast ? 8 : 1
                 for (let piece = 0; piece < pieces; piece += sample.forecast ? 2 : 1) {
                     const a = piece / pieces, b = (piece + 1) / pieces

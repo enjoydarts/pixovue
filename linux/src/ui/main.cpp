@@ -47,6 +47,7 @@ class SceneState final : public QObject {
     Q_PROPERTY(QVariantMap snapshot READ snapshot NOTIFY snapshotChanged)
     Q_PROPERTY(QString time READ time NOTIFY clockChanged)
     Q_PROPERTY(QString date READ date NOTIFY clockChanged)
+    Q_PROPERTY(QString localDay READ localDay NOTIFY clockChanged)
     Q_PROPERTY(QString utc READ utc NOTIFY clockChanged)
     Q_PROPERTY(QString zone READ zone NOTIFY clockChanged)
     Q_PROPERTY(bool synchronized READ synchronized NOTIFY clockChanged)
@@ -134,6 +135,7 @@ public:
     }
     QString time() const { return synchronized() ? local_.toString(QStringLiteral("HH:mm")) : QStringLiteral("—:—"); }
     QString utc() const { return synchronized() ? local_.toUTC().toString(Qt::ISODate) : QString{}; }
+    QString localDay() const { return local_.date().toString(Qt::ISODate); }
     QString date() const {
         return synchronized() ? QLocale(QLocale::Japanese, QLocale::Japan).toString(local_.date(), QStringLiteral("M月d日 dddd"))
                               : QStringLiteral("時刻同期を確認中");

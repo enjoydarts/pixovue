@@ -11,13 +11,19 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QKeyEvent>
+#include <QQmlComponent>
 #include <QTest>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QDateTime>
+#include <QDir>
+#include <QImage>
+#include <QElapsedTimer>
 
 #include <memory>
 
@@ -29,6 +35,7 @@ class KeyboardSceneState final : public QObject {
     Q_PROPERTY(bool majorAlert READ majorAlert NOTIFY snapshotChanged)
     Q_PROPERTY(QString time READ time CONSTANT)
     Q_PROPERTY(QString date READ date CONSTANT)
+    Q_PROPERTY(QString localDay READ localDay CONSTANT)
     Q_PROPERTY(QString utc READ utc CONSTANT)
     Q_PROPERTY(QString zone READ zone CONSTANT)
     Q_PROPERTY(bool synchronized READ synchronized CONSTANT)
@@ -65,6 +72,7 @@ public:
         emit snapshotChanged();
     }
     QString time() const { return QStringLiteral("09:00"); }
+    QString localDay() const { return QStringLiteral("2026-12-31"); }
     QString date() const { return QStringLiteral("2026年12月31日"); }
     QString utc() const { return QStringLiteral("00:00"); }
     QString zone() const { return QStringLiteral("JST"); }
@@ -229,6 +237,133 @@ private slots:
         QTRY_VERIFY(window_->property("majorVisible").toBool());
     }
 
+    void observatoryRoutesPreserveControlsAndYieldToAlerts() {
+        window_->setProperty("currentScene", QStringLiteral("clock"));
+        QTRY_COMPARE(page(), QStringLiteral("clock"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *host = window_->findChild<QQuickItem *>(QStringLiteral("observatoryHost"));
+        QVERIFY(host);
+        QTRY_VERIFY(host->property("item").value<QObject *>());
+        QObject *clockBody = host->property("item").value<QObject *>();
+
+        press(Qt::Key_Down);
+        QTRY_VERIFY(window_->property("controls").toBool());
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *detail = window_->findChild<QQuickItem *>(QStringLiteral("detailAction"));
+        QVERIFY(detail);
+        QTRY_VERIFY(detail->isVisible());
+        QCOMPARE(host->property("item").value<QObject *>(), clockBody);
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!window_->property("controls").toBool());
+        QTRY_VERIFY(window_->property("observatory").toBool());
+
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("weather"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("forecast"));
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("weather"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+
+        window_->setProperty("paused", false);
+        press(Qt::Key_Space);
+        QTRY_VERIFY(window_->property("paused").toBool());
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        press(Qt::Key_Space);
+        QTRY_VERIFY(!window_->property("paused").toBool());
+
+        press(Qt::Key_S);
+        QTRY_COMPARE(page(), QStringLiteral("settings-1"));
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("weather"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+
+        window_->setProperty("currentScene", QStringLiteral("indoor"));
+        QTRY_COMPARE(page(), QStringLiteral("indoor"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        press(Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("indoor-hourly"));
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("indoor"));
+        QTRY_VERIFY(window_->property("observatory").toBool());
+
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        sceneState_->clearAlert();
+        QTRY_VERIFY(!window_->property("majorVisible").toBool());
+        QTRY_VERIFY(window_->property("observatory").toBool());
+
+        sceneState_->setNight(true);
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        sceneState_->setNight(false);
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        window_->setProperty("currentScene", QStringLiteral("night"));
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+        window_->setProperty("currentScene", QStringLiteral("theme-night-override"));
+        QTRY_VERIFY(!window_->property("observatory").toBool());
+    }
+
+    void humidityHistoryKeepsObservedQuarterHoursAndResetsOnSourceChanges() {
+        QQmlComponent component(engine_.get(), QUrl(QStringLiteral("qrc:/pixovue/ui/HumidityHistory.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> history(component.create());
+        QVERIFY2(history != nullptr, qPrintable(component.errorString()));
+        history->setProperty("connected", true);
+
+        auto publish = [&](const QString &at, const QVariant &humidity, const QString &sensor = "sensor-a",
+                           const QString &status = "ok") {
+            QVariantMap payload{{"sensorId", sensor}};
+            payload.insert("humidityPct", humidity);
+            const QVariantMap indoor{{"status", status}, {"source", "vistink"}, {"observedAt", at},
+                                     {"payload", payload}};
+            history->setProperty("snapshot", QVariantMap{{"indoor", indoor}});
+        };
+        auto samples = [&] { return history->property("samples").toList(); };
+
+        publish(QStringLiteral("2026-12-31T10:01:00Z"), 41);
+        QCOMPARE(samples().size(), 1);
+        QCOMPARE(samples().first().toMap().value("humidityPct").toInt(), 41);
+        publish(QStringLiteral("2026-12-31T10:10:00Z"), 42);
+        QCOMPARE(samples().size(), 1);
+        QCOMPARE(samples().first().toMap().value("humidityPct").toInt(), 42);
+
+        // A missing measurement remains a real null sample in the next UTC slot.
+        QJsonObject missingPayload;
+        missingPayload.insert(QStringLiteral("sensorId"), QStringLiteral("sensor-a"));
+        missingPayload.insert(QStringLiteral("humidityPct"), QJsonValue(QJsonValue::Null));
+        const QVariantMap missingIndoor{{"status", "ok"}, {"source", "vistink"},
+            {"observedAt", "2026-12-31T10:16:00Z"}, {"payload", missingPayload.toVariantMap()}};
+        history->setProperty("snapshot", QVariantMap{{"indoor", missingIndoor}});
+        QCOMPARE(samples().size(), 2);
+        QVERIFY(samples().last().toMap().value("humidityPct").isNull());
+
+        history->setProperty("snapshot", QVariantMap{{"weather", QVariantMap{{"status", "ok"}}}});
+        QCOMPARE(samples().size(), 2); // Scene changes can omit indoor from the snapshot.
+
+        publish(QStringLiteral("2026-12-31T10:31:00Z"), 55, QStringLiteral("sensor-b"));
+        QCOMPARE(samples().size(), 1);
+        QCOMPARE(samples().first().toMap().value("humidityPct").toInt(), 55);
+
+        const QDateTime start = QDateTime::fromString(QStringLiteral("2026-12-31T10:00:00Z"), Qt::ISODate);
+        for (int index = 0; index < 26; ++index) {
+            const QString at = start.addSecs(index * 15 * 60).toString(Qt::ISODate);
+            publish(at, index % 100, QStringLiteral("sensor-c"));
+        }
+        QCOMPARE(samples().size(), 24);
+
+        publish(QStringLiteral("2026-12-31T16:30:00Z"), 50, QStringLiteral("sensor-c"),
+                QStringLiteral("authentication"));
+        QVERIFY(samples().isEmpty());
+
+        history->setProperty("connected", false);
+        QVERIFY(samples().isEmpty());
+    }
+
     void ambientGalleryControlsAndSettingsShortcut() {
         window_->setProperty("currentScene", "gallery");
         QTRY_COMPARE(page(), QStringLiteral("gallery"));
@@ -250,6 +385,75 @@ private slots:
         press(Qt::Key_Escape);
         QTRY_COMPARE(page(), QStringLiteral("gallery"));
         QTRY_VERIFY(!window_->property("controls").toBool());
+    }
+
+    void observatoryDockSupportsTouchSceneAndTargetSelection() {
+        window_->setProperty("currentScene", "clock");
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
+        auto *dock = window_->findChild<QQuickItem *>(QStringLiteral("observatoryDock"));
+        QVERIFY(toggle);
+        QVERIFY(dock);
+        QVERIFY(!dock->isVisible());
+
+        auto clickItem = [this](QQuickItem *item) {
+            const auto center = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+            QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        };
+        clickItem(toggle);
+        QTRY_VERIFY(window_->property("controls").toBool());
+        QTRY_VERIFY(dock->isVisible());
+        QVERIFY(saveDockCapture(QStringLiteral("observatory-dock.png")));
+
+        auto *sceneButton = window_->findChild<QQuickItem *>(QStringLiteral("dock.scenes"));
+        QVERIFY(sceneButton);
+        clickItem(sceneButton);
+        auto *indoorChoice = findVisualItem(window_->contentItem(), QStringLiteral("dock.scene.indoor"));
+        QVERIFY(indoorChoice);
+        QVERIFY(!findVisualItem(window_->contentItem(), QStringLiteral("dock.scene.night")));
+        QVERIFY(saveDockCapture(QStringLiteral("observatory-scenes.png")));
+        clickItem(indoorChoice);
+        QTRY_COMPARE(page(), QStringLiteral("indoor"));
+        QTRY_VERIFY(!window_->property("controls").toBool());
+
+        // Reopen the dock and exercise every declared target through the route list.
+        toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
+        clickItem(toggle);
+        QTRY_VERIFY(window_->property("controls").toBool());
+        auto *targetsButton = window_->findChild<QQuickItem *>(QStringLiteral("dock.targets"));
+        QVERIFY(targetsButton);
+        clickItem(targetsButton);
+        auto *hourly = findVisualItem(window_->contentItem(), QStringLiteral("dock.route.indoor-hourly"));
+        QVERIFY(hourly);
+        QTRY_VERIFY(hourly->isVisible());
+        QVERIFY(saveDockCapture(QStringLiteral("observatory-route-targets.png")));
+        clickItem(hourly);
+        QTRY_COMPARE(page(), QStringLiteral("indoor-hourly"));
+        QTRY_VERIFY(!window_->property("controls").toBool());
+    }
+
+    void observatoryDockDismissesOnBackgroundClickAndYieldsToAlerts() {
+        window_->setProperty("currentScene", "clock");
+        QTRY_VERIFY(window_->property("observatory").toBool());
+        auto *toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
+        auto *dock = window_->findChild<QQuickItem *>(QStringLiteral("observatoryDock"));
+        QVERIFY(toggle);
+        QVERIFY(dock);
+        const auto toggleCenter = toggle->mapToScene(QPointF(toggle->width() / 2, toggle->height() / 2));
+        QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, toggleCenter.toPoint());
+        QTRY_VERIFY(dock->isVisible());
+
+        QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, QPoint(640, 180));
+        QTRY_VERIFY(!window_->property("controls").toBool());
+        QTRY_VERIFY(!dock->isVisible());
+
+        QTest::mouseClick(window_, Qt::LeftButton, Qt::NoModifier, toggleCenter.toPoint());
+        QTRY_VERIFY(window_->property("controls").toBool());
+        QTRY_VERIFY(dock->isVisible());
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
+        QTRY_VERIFY(!window_->property("controls").toBool());
+        QTRY_VERIFY(!dock->isVisible());
     }
 
     void galleryFavoriteDoesNotToggleDetail() {
@@ -567,7 +771,8 @@ private slots:
 
     void selectsGalleryChoicesAndRevealsFocusedFields() {
         press(Qt::Key_S);
-        moveDown(5);
+        moveDown(16);
+        QTRY_COMPARE(focusName(), QStringLiteral("settingsNavigation.settings-13"));
         press(Qt::Key_Return);
         QTRY_COMPARE(focusName(), QStringLiteral("setting.galleryTheme"));
         auto *choice = window_->activeFocusItem();
@@ -636,7 +841,8 @@ private slots:
 
     void operationConfirmationStartsOnCancel() {
         press(Qt::Key_S);
-        moveDown(15);
+        moveDown(26);
+        QTRY_COMPARE(focusName(), QStringLiteral("settingsNavigation.linux-maintenance"));
         press(Qt::Key_Return);
         QTRY_COMPARE(page(), QStringLiteral("linux-maintenance"));
         QTRY_COMPARE(focusName(), QStringLiteral("operations.facts"));
@@ -665,6 +871,41 @@ private slots:
     }
 
 private:
+    bool saveDockCapture(const QString &name) const {
+        const auto directory = qEnvironmentVariable("PIXOVUE_TEST_CAPTURE_DIR");
+        if (directory.isEmpty()) return true;
+        QDir output(directory);
+        if (!output.mkpath(QStringLiteral("."))) return false;
+        QCoreApplication::processEvents();
+        QTest::qWait(25);
+        auto frame = window_->grabWindow();
+        if (frame.isNull()) {
+            auto *dock = findVisualItem(window_->contentItem(), QStringLiteral("observatoryDock"));
+            if (dock) {
+                const auto pending = dock->grabToImage();
+                QElapsedTimer timeout;
+                timeout.start();
+                while (pending && pending->image().isNull() && timeout.elapsed() < 2000) {
+                    QCoreApplication::processEvents();
+                    QTest::qWait(10);
+                }
+                if (pending) frame = pending->image();
+            }
+        }
+        if (frame.isNull()) {
+            qWarning("Qt Quick screenshot unavailable on the current offscreen platform; capture skipped");
+            return true;
+        }
+        return frame.save(output.filePath(name));
+    }
+    QQuickItem *findVisualItem(QQuickItem *root, const QString &objectName) const {
+        if (!root) return nullptr;
+        if (root->objectName() == objectName) return root;
+        for (auto *child : root->childItems()) {
+            if (auto *match = findVisualItem(child, objectName)) return match;
+        }
+        return nullptr;
+    }
     void press(Qt::Key key) { QTest::keyClick(window_, key); }
     void moveDown(int count) {
         for (int i = 0; i < count; ++i) press(Qt::Key_Down);

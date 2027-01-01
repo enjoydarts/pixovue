@@ -28,7 +28,7 @@ ColumnLayout {
     readonly property string command: caseId === "linux-maintenance" ? "maintenance" :
         caseId === "linux-export" ? "export" : caseId === "linux-audio-test" ? "test" : "doctor"
     readonly property var facts: describe()
-    spacing: 14
+    spacing: 18
     function yes(v) { return v === true ? "はい" : v === false ? "いいえ" : "未確認" }
     function unit(k) {
         const item = services[k] || ({})
@@ -98,15 +98,41 @@ ColumnLayout {
         activeFocusOnTab: true
         Keys.onPressed: event => pane.keyboard.handleKey(event, button)
         padding: 12
-        contentItem: LabelText { text: button.text; font.pixelSize: 21; color: button.enabled ? pane.paletteTokens.settings : pane.paletteTokens.muted }
+        implicitHeight: 68
+        contentItem: LabelText {
+            text: button.text
+            font.pixelSize: 21
+            verticalAlignment: Text.AlignVCenter
+            color: button.enabled ? pane.paletteTokens.settings : pane.paletteTokens.muted
+        }
         background: Rectangle { color: button.activeFocus || button.down ? pane.paletteTokens.surface : "transparent"
+            border.width: button.activeFocus ? 2 : 0
+            border.color: pane.paletteTokens.settings
             Rectangle { width: parent.width; height: 1; color: pane.paletteTokens.rule; anchors.bottom: parent.bottom } }
     }
     LabelText {
         Layout.fillWidth: true
         text: training ? "訓練・合成データ" : (!ready ? "Core と未接続　最終取得時の情報です" : "Pixovue Linux")
         color: !ready ? paletteTokens.alert : paletteTokens.settings
-        font.pixelSize: 26
+        font.pixelSize: 24
+        font.bold: true
+        leftPadding: 18
+        Rectangle {
+            width: 4
+            height: parent.height - 4
+            y: 2
+            color: pane.alerting ? pane.paletteTokens.alert : pane.paletteTokens.settings
+        }
+    }
+    LabelText {
+        Layout.fillWidth: true
+        text: caseId.startsWith("settings-wifi-") ? "ネットワーク接続" :
+            caseId.startsWith("settings-ota-") || caseId === "settings-7" ? "アップデート状態" :
+            caseId.startsWith("linux-audio") ? "音声の状態" :
+            caseId.startsWith("linux-") || caseId.startsWith("diagnostic-") ? "稼働状態" : "現在の状態"
+        color: paletteTokens.ink
+        font.pixelSize: 29
+        font.bold: true
     }
     ListView {
         id: factList
@@ -129,10 +155,10 @@ ColumnLayout {
         delegate: Item {
             required property var modelData
             width: ListView.view.width
-            height: Math.max(76, reading.implicitHeight + 24)
+            height: Math.max(82, reading.implicitHeight + 28)
             Rectangle { width: parent.width; height: 1; color: paletteTokens.rule }
-            LabelText { width: parent.width * 0.28; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: paletteTokens.muted; font.pixelSize: 20 }
-            LabelText { id: reading; x: parent.width * 0.30; width: parent.width - x; anchors.verticalCenter: parent.verticalCenter; text: modelData[1] }
+            LabelText { width: parent.width * 0.30; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: paletteTokens.muted; font.pixelSize: 22 }
+            LabelText { id: reading; x: parent.width * 0.32; width: parent.width - x; anchors.verticalCenter: parent.verticalCenter; text: modelData[1]; font.pixelSize: 22 }
         }
         ScrollBar.vertical: ScrollBar {}
         Rectangle {

@@ -6,6 +6,7 @@ Item {
     id: pane
     required property var gallery
     required property var colors
+    readonly property var t: colors.observatory || colors
     required property bool usable
     property var preferences: ({})
     property string caseId: "gallery"
@@ -22,11 +23,12 @@ Item {
     property bool controlsVisible: true
     readonly property bool immersive: caseId === "gallery-immersive" || (caseId === "gallery" && preferences.galleryMode === "immersive")
     readonly property bool historical: caseId === "gallery-historical" || preferences.galleryMode === "historical"
-    readonly property bool editorial: pane.detail || ["gallery-curator", "gallery-rights"].includes(caseId) ||
+    readonly property bool editorial: pane.detail || pane.historical || ["gallery-curator", "gallery-rights"].includes(caseId) ||
         caseId.startsWith("gallery-long-") || preferences.galleryMode === "curator"
     readonly property bool exhibition: caseId === "gallery-exhibitions" || caseId === "gallery-masterpieces-restricted"
     readonly property bool rightsView: caseId === "gallery-rights"
     readonly property string label: ({
+        "gallery-detail": "作品情報", "gallery-exhibitions": "Gallery",
         "gallery-favorites": "お気に入り", "gallery-history": "表示履歴", "gallery-pinned": "固定作品",
         "gallery-filtered": "非表示の作品", "gallery-rights": "作品の利用条件", "gallery-curator": "作品解説",
         "gallery-historical": "歴史資料"
@@ -111,7 +113,7 @@ Item {
     }
 
     component Label: Text {
-        color: pane.colors.ink
+        color: pane.t.ink
         font.family: "Manrope"
         font.pixelSize: 21
         textFormat: Text.PlainText
@@ -122,15 +124,15 @@ Item {
         padding: 6
         activeFocusOnTab: true
         background: Rectangle {
-            color: action.down ? pane.colors.surface : "transparent"
+            color: action.down ? pane.t.soft : "transparent"
             border.width: action.activeFocus ? 2 : 0
-            border.color: pane.colors.settings
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: pane.colors.rule }
+            border.color: pane.t.accent
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: pane.t.rule }
         }
         contentItem: Label {
             text: action.text
-            color: action.enabled ? pane.colors.ink : pane.colors.muted
-            font.pixelSize: 17
+            color: action.enabled ? pane.t.ink : pane.t.muted
+            font.pixelSize: 20
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -139,29 +141,38 @@ Item {
     Item {
         anchors.fill: parent
         visible: !pane.exhibition
-        Rectangle { anchors.fill: parent; color: pane.colors.background }
+        Rectangle { anchors.fill: parent; color: pane.t.bg }
         Image {
             id: artwork
+            // The caption and action panel must never obscure part of the image.
             anchors.fill: parent
+            anchors.topMargin: pane.immersive && !pane.controlsVisible ? 0 : 34
+            anchors.leftMargin: pane.immersive && !pane.controlsVisible ? 0 : 56
+            anchors.rightMargin: pane.controlsVisible ? informationBand.width + 20 : anchors.leftMargin
+            anchors.bottomMargin: pane.controlsVisible ? 52 : informationBand.visible ? informationBand.height + 16 : 0
             source: pane.work.imagePath || ""
             fillMode: Image.PreserveAspectFit
-            asynchronous: true
+            asynchronous: !freezeRotation
             cache: false
         }
         Label {
-            anchors.centerIn: parent
+            anchors.centerIn: artwork
+            width: artwork.width
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 36
             text: artwork.status === Image.Loading || pane.gallery.status === "loading" || pane.libraryLoading
                 ? "作品画像を読み込み中"
                 : pane.libraryView && pane.selectedLibraryId && !pane.work.id
                 ? "保存済みの作品情報を取得できません"
                 : pane.selectionCount === 0 ? (pane.libraryView || pane.usable ? "表示できる作品がありません" : "作品情報を取得できません")
                 : "作品画像を取得できません"
-            color: pane.colors.ink
+            color: pane.t.ink
             visible: artwork.status !== Image.Ready
         }
         Item {
             anchors.fill: parent
-            anchors.bottomMargin: informationBand.visible ? informationBand.height : 0
+            anchors.rightMargin: pane.controlsVisible ? informationBand.width : 0
+            anchors.bottomMargin: !pane.controlsVisible && informationBand.visible ? informationBand.height : 0
             TapHandler {
                 enabled: !!pane.work.id
                 onTapped: pane.immersive && pane.caseId === "gallery-immersive"
@@ -171,22 +182,22 @@ Item {
 
         Rectangle {
             id: informationBand
-            anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: pane.controlsVisible ? Math.min(parent.height * 0.55, 420)
-                 : Math.max(pane.immersive ? 100 : 142, metadata.implicitHeight + (pane.immersive ? 12 : 24))
-            color: Qt.rgba(pane.colors.background.r, pane.colors.background.g,
-                pane.colors.background.b, pane.controlsVisible ? 0.97 : 0.94)
-            visible: !!pane.work.id || pane.controlsVisible
-
-            RowLayout {
+            width: pane.controlsVisible ? 685 : parent.width
+            height: pane.controlsVisible ? parent.height :
+                Math.max(pane.immersive ? 74 : 142, metadata.implicitHeight + (pane.immersive ? 12 : 24))
+            color: pane.t.bg
+            visible: pane.controlsVisible || (!!pane.work.id && (!pane.immersive || !!pane.rights.attribution))
+            GridLayout {
+                columns: pane.controlsVisible ? 1 : 2
+                columnSpacing: 36
+                rowSpacing: 20
                 anchors.fill: parent
-                anchors.leftMargin: pane.controlsVisible ? 48 : 36
-                anchors.rightMargin: 88
+                anchors.leftMargin: pane.controlsVisible ? 26 : 72
+                anchors.rightMargin: pane.controlsVisible ? 58 : 94
                 anchors.topMargin: pane.controlsVisible ? 24 : pane.immersive ? 6 : 10
                 anchors.bottomMargin: pane.controlsVisible ? 22 : pane.immersive ? 6 : 10
-                spacing: 40
 
                 ColumnLayout {
                     id: metadata
@@ -198,22 +209,22 @@ Item {
                         Layout.fillWidth: true
                         visible: pane.controlsVisible && pane.libraryView
                         text: pane.selectionCount ? (pane.index + 1) + " / " + pane.selectionCount + " 件" : "0 件"
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 18
                     }
                     Label {
                         Layout.fillWidth: true
                         text: pane.work.title || (pane.masterpieces ? "世界の名画" : "")
                         font.family: "Noto Serif CJK JP"
-                        font.pixelSize: pane.controlsVisible ? 38 : pane.immersive ? 22 : 27
-                        maximumLineCount: pane.controlsVisible ? 2 : 1
+                        font.pixelSize: pane.controlsVisible ? (text.length > 28 ? 30 : 43) : pane.immersive ? 22 : 33
+                        maximumLineCount: pane.controlsVisible ? 4 : 2
                         elide: Text.ElideRight
                     }
                     Label {
                         Layout.fillWidth: true
                         text: [pane.work.creator, pane.work.creationDate, pane.work.institution || pane.work.provider]
                             .filter(Boolean).join("  ·  ")
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 19
                         maximumLineCount: 2
                         elide: Text.ElideRight
@@ -223,16 +234,16 @@ Item {
                         text: [pane.rights.identifier, pane.rights.attribution,
                             pane.historical ? (pane.work.provenance || "資料出典未確認") : ""]
                             .filter(Boolean).join("  ·  ")
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 18
                         maximumLineCount: 2
                         elide: Text.ElideRight
-                        visible: text.length > 0
+                        visible: text.length > 0 && !pane.rightsView
                     }
                     Label {
                         Layout.fillWidth: true
                         text: pane.work.sourceUrl || ""
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 18
                         maximumLineCount: 1
                         elide: Text.ElideMiddle
@@ -241,7 +252,7 @@ Item {
                     Label {
                         Layout.fillWidth: true
                         text: pane.rights.url || ""
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 18
                         maximumLineCount: 1
                         elide: Text.ElideMiddle
@@ -251,38 +262,53 @@ Item {
                         Layout.fillWidth: true
                         text: pane.rightsView && !pane.rights.identifier && !pane.rights.url
                             ? "作品の利用条件を確認できません" : ""
-                        color: pane.colors.gold
+                        color: pane.t.warn
                         visible: text.length > 0
                     }
                     Label {
                         Layout.fillWidth: true
                         visible: pane.controlsVisible && pane.editorial && pane.work.descriptionAi === true
                         text: "AI生成の解説"
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.pixelSize: 17
                     }
                     ScrollView {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 100
-                        visible: pane.controlsVisible && (!!pane.work.sourceUrl || !!pane.rights.url)
+                        Layout.preferredHeight: pane.rightsView ? 270 : 100
+                        Layout.fillHeight: pane.rightsView
+                        visible: pane.controlsVisible && (pane.rightsView || !!pane.work.sourceUrl || !!pane.rights.url)
                         clip: true
                         contentWidth: availableWidth
                         ColumnLayout {
                             width: parent.width
-                            spacing: 4
+                            spacing: pane.rightsView ? 18 : 4
+                            Repeater {
+                                model: pane.rightsView ? [
+                                    ["権利", pane.rights.identifier], ["表示帰属", pane.rights.attribution],
+                                    ["提供元", pane.work.provider || pane.work.institution],
+                                    ["権利URL", pane.rights.url]
+                                ] : []
+                                delegate: ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 3
+                                    Label { text: parent.modelData[0]; font.pixelSize: 19; color: pane.t.muted }
+                                    Label { Layout.fillWidth: true; text: parent.modelData[1] || "未確認"; font.pixelSize: 24 }
+                                }
+                            }
                             Label {
                                 Layout.fillWidth: true
                                 text: "作品の出典 · " + (pane.work.sourceUrl || "")
-                                color: pane.colors.muted
+                                color: pane.t.muted
                                 font.pixelSize: 18
                                 visible: !!pane.work.sourceUrl
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: "利用条件 · " + (pane.rights.url || "")
-                                color: pane.colors.muted
+                                color: pane.t.muted
                                 font.pixelSize: 18
-                                visible: !!pane.rights.url
+                                visible: !!pane.rights.url && !pane.rightsView
                             }
                         }
                     }
@@ -290,7 +316,7 @@ Item {
                         Layout.alignment: Qt.AlignRight
                         visible: pane.controlsVisible && pane.preferences.galleryClock !== false
                         text: sceneState.time + "  ·  " + sceneState.zone
-                        color: pane.colors.muted
+                        color: pane.t.muted
                         font.family: "Manrope"
                         font.pixelSize: 19
                     }
@@ -303,7 +329,8 @@ Item {
                         Label {
                             width: parent.width
                             text: pane.pages[Math.min(pane.page, pane.pages.length - 1)] || "提供元の作品解説はありません"
-                            font.pixelSize: 19
+                            font.pixelSize: 25
+                            lineHeight: 1.12
                         }
                     }
                 }
@@ -312,19 +339,19 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     visible: !pane.controlsVisible && pane.preferences.galleryClock !== false
                     text: sceneState.time + "  ·  " + sceneState.zone
-                    color: pane.colors.muted
+                    color: pane.t.muted
                     font.pixelSize: 22
                 }
                 ColumnLayout {
                     visible: pane.controlsVisible
-                    Layout.preferredWidth: 600
-                    Layout.minimumWidth: 420
-                    Layout.maximumWidth: 700
-                    Layout.fillHeight: true
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: commands.implicitHeight + (pageBar.visible ? pageBar.implicitHeight + 16 : 0)
+                    Layout.minimumHeight: Layout.preferredHeight
                     spacing: 8
                     Flow {
+                        id: commands
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
+                        Layout.preferredHeight: implicitHeight
                         spacing: 10
                         Control { text: pane.detail ? "詳細を閉じる" : "作品詳細"; enabled: pane.detail || !!pane.work.id; onClicked: pane.toggleDetail() }
                         Control { text: "前の作品"; enabled: pane.index > 0; onClicked: { --pane.index; pane.page = 0 } }
@@ -355,10 +382,11 @@ Item {
                         Control { text: "設定"; onClicked: pane.settings() }
                     }
                     RowLayout {
+                        id: pageBar
                         Layout.fillWidth: true
                         visible: pane.editorial && !pane.rightsView && pane.pages.length > 1
                         Control { text: "前のページ"; enabled: pane.page > 0; onClicked: --pane.page }
-                        Label { text: (pane.page + 1) + " / " + pane.pages.length; color: pane.colors.muted }
+                        Label { text: (pane.page + 1) + " / " + pane.pages.length; color: pane.t.muted }
                         Control { text: "次のページ"; enabled: pane.page + 1 < pane.pages.length; onClicked: ++pane.page }
                     }
                 }
@@ -367,23 +395,56 @@ Item {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 38
+        anchors.leftMargin: 72
+        anchors.rightMargin: 72
+        anchors.topMargin: 28
+        anchors.bottomMargin: 38
         visible: pane.exhibition
-        spacing: 18
-        Label { text: "展示の選択"; font.pixelSize: 48 }
+        spacing: 8
+        Label { text: pane.caseId === "gallery-masterpieces-restricted" ? "名画の表示条件を確認" : "展示を選択"; font.pixelSize: 36 }
         Label {
             Layout.fillWidth: true
-            text: pane.masterpiecesAvailable ? "世界の名画" : "世界の名画の提供条件を満たす作品を取得できません"
-            color: pane.colors.muted
+            text: pane.masterpiecesAvailable ? "展示とライブラリ" : "世界の名画の提供条件を満たす作品を取得できません"
+            color: pane.t.muted
+            font.pixelSize: 23
         }
-        Control { text: "すべての展示"; onClicked: pane.opened("gallery") }
-        Control { text: "世界の名画"; enabled: pane.masterpiecesAvailable; onClicked: pane.opened("gallery-masterpieces") }
-        Control { text: "お気に入り"; onClicked: pane.opened("gallery-favorites") }
-        Control { text: "固定作品"; onClicked: pane.opened("gallery-pinned") }
-        Control { text: "表示履歴"; onClicked: pane.opened("gallery-history") }
-        Control { text: "非表示の作品"; onClicked: pane.opened("gallery-filtered") }
-        Control { text: "歴史資料"; onClicked: pane.opened("gallery-historical") }
-        Control { text: "没入表示"; onClicked: pane.opened("gallery-immersive") }
-        Item { Layout.fillHeight: true }
+        Item { Layout.preferredHeight: 14 }
+        Repeater {
+            model: [
+                ["すべての展示", "gallery", "展示"],
+                [((pane.gallery.exhibitions || []).find(item => item.id === "masterpieces") || {}).title || "世界の名画",
+                 "gallery-masterpieces", pane.masterpiecesAvailable ? "展示" : "利用できません"],
+                ["お気に入り", "gallery-favorites", "ライブラリ"],
+                ["固定作品", "gallery-pinned", "ライブラリ"],
+                ["表示履歴", "gallery-history", "ライブラリ"],
+                ["非表示の作品", "gallery-filtered", "ライブラリ"],
+                ["歴史資料", "gallery-historical", "解説"],
+                ["没入表示", "gallery-immersive", "表示モード"]
+            ]
+            delegate: ItemDelegate {
+                id: option
+                required property var modelData
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 48
+                activeFocusOnTab: true
+                enabled: modelData[1] !== "gallery-masterpieces" || pane.masterpiecesAvailable
+                Accessible.name: modelData[0] + "  " + modelData[2]
+                background: Rectangle {
+                    color: option.hovered || option.activeFocus ? pane.t.soft : "transparent"
+                    border.width: option.activeFocus ? 2 : 0; border.color: pane.t.accent
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: pane.t.rule }
+                }
+                contentItem: RowLayout {
+                    Label {
+                        Layout.fillWidth: true
+                        text: option.modelData[0]; font.pixelSize: 28
+                        color: option.enabled ? pane.t.ink : pane.t.muted
+                    }
+                    Label { text: option.modelData[2]; color: option.enabled ? pane.t.secondary : pane.t.warn }
+                }
+                onClicked: pane.opened(modelData[1])
+            }
+        }
     }
 }

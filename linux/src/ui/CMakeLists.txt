@@ -11,6 +11,13 @@ function(pixovue_ui_resources target prefix)
         PREFIX "/pixovue/ui"
         BASE "${CMAKE_CURRENT_SOURCE_DIR}/qml"
         FILES qml/Main.qml qml/DisplayTokens.qml qml/HeroReading.qml qml/ClockFace.qml qml/WeatherFace.qml
+              qml/ObservatoryPane.qml qml/ObservatoryClock.qml qml/ObservatoryWeather.qml
+              qml/ObservatoryText.qml qml/ObservatoryReading.qml qml/ObservatoryIcon.qml
+              qml/ObservatoryForecast.qml qml/ObservatoryIndoor.qml qml/ObservatoryGauge.qml
+              qml/ObservatoryHistory.qml qml/HumidityHistory.qml
+              qml/ObservatoryAtlas.qml qml/ObservatoryDock.qml qml/ObservatoryMetric.qml
+              qml/ObservatoryMetrics.qml qml/ObservatoryMonitor.qml qml/ObservatoryPlot.qml
+              qml/ObservatoryRows.qml qml/ObservatoryWeek.qml
               qml/ThemePanel.qml qml/WeatherIcon.qml qml/ForecastChart.qml
               qml/JourneyPane.qml qml/GalleryPane.qml qml/AppliancePane.qml
               qml/LandMap.qml qml/TimeSeries.qml qml/ScenePresentation.js qml/SettingsPane.qml

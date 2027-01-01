@@ -54,7 +54,7 @@ Item {
         implicitWidth: primary ? 182 : 164
         implicitHeight: 46
         background: Rectangle {
-            radius: 9
+            radius: 2
             color: settingButton.primary && settingButton.enabled ? panel.paletteTokens.settings :
                 settingButton.down ? panel.paletteTokens.rule : panel.paletteTokens.surface
             border.width: settingButton.activeFocus || !settingButton.primary ? 2 : 1
@@ -83,7 +83,7 @@ Item {
         inputMethodHints: Qt.ImhTime
         maximumLength: 5
         background: Rectangle {
-            radius: 6
+            radius: 2
             color: panel.paletteTokens.surface
             border.width: panel.keyboard.editingControl === control ? 3 : parent.activeFocus ? 2 : 1
             border.color: panel.keyboard.editingControl === control ? panel.paletteTokens.accent :
@@ -97,16 +97,11 @@ Item {
 
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 3
-            Caption {
-                text: "画面と外観"
-                font.pixelSize: 29
-                font.bold: true
-            }
+            spacing: 0
             Caption {
                 text: "テーマ、切替時刻、夜間時計を設定します"
                 color: panel.paletteTokens.muted
-                font.pixelSize: 19
+                font.pixelSize: 20
             }
         }
 
@@ -114,7 +109,7 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 72
             Layout.maximumHeight: 72
-            spacing: 10
+            spacing: 16
             Repeater {
                 model: [
                     {mode: "dark", label: "ダーク"},
@@ -140,7 +135,7 @@ Item {
                         Rectangle {
                             anchors.bottom: parent.bottom
                             width: parent.width
-                            height: option.selected ? 3 : 1
+                            height: option.selected ? 4 : 1
                             color: option.selected ? panel.paletteTokens.settings : panel.paletteTokens.rule
                         }
                     }
@@ -165,7 +160,7 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 550
+                    Layout.preferredWidth: 540
                 spacing: 10
                 Caption {
                     text: "自動切替の方法"
@@ -261,11 +256,11 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.preferredWidth: 580
+                    Layout.preferredWidth: 560
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 20
-                    spacing: 10
+                    anchors.margins: 24
+                    spacing: 13
                     Caption { text: "現在のテーマ"; color: panel.paletteTokens.ink; font.bold: true }
                     Caption {
                         text: themeController.effective
@@ -296,24 +291,6 @@ Item {
                         text: sceneState.date + "　·　" + sceneState.zone
                         color: panel.paletteTokens.muted
                         font.pixelSize: 21
-                    }
-                    Caption { text: "この画面の文字と色"; color: panel.paletteTokens.muted; font.pixelSize: 18 }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 20
-                        Repeater {
-                            model: [
-                                {name: "文字", color: panel.paletteTokens.ink},
-                                {name: "設定", color: panel.paletteTokens.settings},
-                                {name: "注意", color: panel.paletteTokens.alert}
-                            ]
-                            RowLayout {
-                                required property var modelData
-                                spacing: 8
-                                Rectangle { width: 28; height: 5; color: modelData.color }
-                                Caption { text: modelData.name; color: panel.paletteTokens.muted; font.pixelSize: 18 }
-                            }
-                        }
                     }
                     Item { Layout.fillHeight: true }
                 }

@@ -54,6 +54,34 @@ int main(int argc, char **argv) {
     if (loaded.isError()) std::cerr << loaded.toString().toStdString() << '\n';
     expect(!loaded.isError(), "Could not load the scene presentation module");
 
+    const auto grid = engine.evaluate(QStringLiteral(R"(
+        (() => {
+            const g = {rows: 6, north: 90, south: -90, row_order: "north_to_south"}
+            return polarBand(g, 0, false).inner === 0 && polarBand(g, 5, true).inner === 0 &&
+                polarBand(g, 2, false).outer === 1 && polarBand(g, 3, true).outer === 1 &&
+                polarBand(g, 3, false) === null && polarBand(g, 2, true) === null &&
+                polarBand(g, 4, true).outer === polarBand(g, 3, true).inner
+        })()
+    )"));
+    expect(grid.isBool() && grid.toBool(), "Polar bands must cover one hemisphere without overlap");
+    const auto expired = json(R"({"earth":{"imageStatus":"expired","imagePath":"old.png",
+        "payload":{"satellite":{"status":"fresh"}}}})");
+    expect(present(engine, expired, "satellite")["image"].toString().isEmpty(),
+           "Never present an expired satellite image as current");
+
+    const auto outdoor = json(R"json({"outdoor-conditions":{"payload":{
+        "weather":{"current":{"humidityPct":49},"hourly":[{"time":"2026-12-27T13:00:00Z","humidityPct":0}]},
+        "wbgt":{"observed":{"value":null},"forecast":[{"time":"2026-12-27T13:00:00Z","value":18.2,"breakBefore":true}]}
+    }}})json");
+    const auto wbgt = present(engine, outdoor, "outdoor-conditions", "outdoor-conditions-detail-3");
+    const auto humidity = present(engine, outdoor, "outdoor-conditions", "outdoor-conditions-detail-4");
+    expect(wbgt["label"] == "WBGT" && wbgt["unit"] == "°C" && wbgt["main"] == "—" &&
+               count(wbgt, "points") == 1 && wbgt["points"].toList().first().toMap()["value"] == 18.2 &&
+               wbgt["points"].toList().first().toMap()["breakBefore"].toBool(),
+           "WBGT detail must separate observed values, missing readings and forecasts");
+    expect(humidity["label"] == "相対湿度" && humidity["unit"] == "%" && humidity["main"] == "49 %" &&
+               count(humidity, "points") == 1 && humidity["points"].toList().first().toMap()["value"] == 0.0,
+           "Relative humidity must use the fourth detail route and preserve zero");
     for (int part = 0; part < 2; ++part) {
         const QJsonObject item{{"id", "article"}, {"revision", "rev"}, {"part", part}, {"parts", 2}};
         const QJsonObject news{{"payload", QJsonObject{{"items", QJsonArray{item}}}}};
