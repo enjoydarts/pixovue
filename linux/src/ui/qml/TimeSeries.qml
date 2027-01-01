@@ -13,6 +13,7 @@ Canvas {
     property real axisMaximum: 1
     property real gapMs: 0
     property string unit: ""
+    property int maximumTickDecimals: -1
 
     onPointsChanged: requestPaint()
     onInkChanged: requestPaint()
@@ -24,6 +25,7 @@ Canvas {
     onAxisMaximumChanged: requestPaint()
     onGapMsChanged: requestPaint()
     onUnitChanged: requestPaint()
+    onMaximumTickDecimalsChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
 
@@ -39,9 +41,17 @@ Canvas {
         if (!known.length || width <= 70 || height <= 50) return
         const values = known.map(p => ordinate(p.value))
         const low = Math.min(...values), high = Math.max(...values)
-        const min = fixedRange ? ordinate(axisMinimum) : (low === high ? low - 1 : low)
-        const max = fixedRange ? ordinate(axisMaximum) : (low === high ? high + 1 : high)
+        let min = fixedRange ? ordinate(axisMinimum) : (low === high ? low - 1 : low)
+        let max = fixedRange ? ordinate(axisMaximum) : (low === high ? high + 1 : high)
         if (min === null || max === null || min >= max) return
+        // Align narrow ranges to the display precision so four tick labels stay distinct.
+        if (!fixedRange && !logarithmic && maximumTickDecimals >= 0) {
+            const scale = Math.pow(10, maximumTickDecimals)
+            if ((max - min) * scale < 3) {
+                min = (Math.floor(min * scale) - 1) / scale
+                max = (Math.ceil(max * scale) + 1) / scale
+            }
+        }
         const first = Math.min(...known.map(p => Date.parse(p.time)))
         const last = Math.max(...known.map(p => Date.parse(p.time)))
 
@@ -53,12 +63,14 @@ Canvas {
         }
 
         const tickStep = (max - min) / 3
-        const decimals = Math.max(0, Math.ceil(-Math.log10(tickStep)))
+        const automaticDecimals = Math.max(0, Math.ceil(-Math.log10(tickStep)))
+        const decimals = maximumTickDecimals >= 0 ? Math.min(automaticDecimals, maximumTickDecimals) : automaticDecimals
         const magnitude = Math.max(Math.abs(min), Math.abs(max))
         const scientificDigits = Math.min(16, Math.max(1, Math.ceil(Math.log10(magnitude / tickStep))))
         const tickValues = [min, min + tickStep, max - tickStep, max]
         const tickLabels = tickValues.map(value => logarithmic ? Math.pow(10, value).toExponential(1) :
-            decimals > 6 || magnitude >= 1e9 ? value.toExponential(scientificDigits) : value.toFixed(decimals))
+            maximumTickDecimals < 0 && (decimals > 6 || magnitude >= 1e9)
+                ? value.toExponential(scientificDigits) : value.toFixed(decimals))
 
         ctx.font = "21px Manrope"
         const labelWidth = Math.max(...tickLabels.map(label => ctx.measureText(label).width))

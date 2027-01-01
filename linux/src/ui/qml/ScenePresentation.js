@@ -54,6 +54,12 @@ function value(value, suffix, digits) {
 function scaled(raw, divisor, digits, suffix) {
     return number(raw) ? formatted(raw / divisor, digits) + (suffix || "") : "—"
 }
+function marketPrice(priceE4) {
+    if (!number(priceE4)) return "—"
+    // Round the fixed-point feed directly so a price such as 1.005 becomes 1.01.
+    const hundredths = Math.round(Math.abs(priceE4) / 100)
+    return String((priceE4 < 0 ? -hundredths : hundredths) / 100)
+}
 function signedScaled(raw, divisor, digits, suffix) {
     if (!number(raw)) return "—"
     const amount = raw / divisor
@@ -297,13 +303,13 @@ function present(family, caseId, snapshot, selection) {
             const quotes = array(p.quotes).concat(array(p.favorites))
             const quote = object(quotes[Math.min(index < 0 ? 0 : index, quotes.length - 1)])
             model.label = quote.name || quote.ticker || quote.id || "銘柄"
-            model.main = scaled(quote.price_e4, 10000, 4)
+            model.main = marketPrice(quote.price_e4)
             const market = object(["N225", "TOPX"].includes(quote.id) ? p.jp : p.us)
             model.note = [signedScaled(quote.change_bp, 100, 2, "%"), quote.day,
                           marketStatus(market.phase || quote.quality)].filter(Boolean).join("  ·  ")
             model.points = array(quote.series).map(row => point({d: row.d, price: number(row.c) ? row.c / 10000 : null}, "price", "d"))
             model.title = model.points.length ? "同一銘柄の価格履歴" : ""
-            model.rows = quotes.map(row => Object.assign(line(row.name || row.ticker || row.id, scaled(row.price_e4, 10000, 4),
+            model.rows = quotes.map(row => Object.assign(line(row.name || row.ticker || row.id, marketPrice(row.price_e4),
                                                 signedScaled(row.change_bp, 100, 2, "%")), {ticker: row.ticker}))
         } else if (family === "fuel-prices") {
             const regional = array(p.products)

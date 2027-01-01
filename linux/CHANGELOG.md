@@ -1,5 +1,11 @@
 # Pixovue Linux changelog
 
+## 0.1.4 (2027-01-01)
+
+- Round market headline, comparison and favorite prices to at most two decimal
+  places, and cap chart axis labels at two decimals. Preserve feed and history
+  precision.
+
 ## 0.1.3 (2027-01-01)
 
 - Show the CPI base year below the index value on the main screen and in

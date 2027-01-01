@@ -739,6 +739,7 @@ Item {
                         accent: pane.accent
                         gapMs: pane.view.gap
                         unit: pane.view.unit
+                        maximumTickDecimals: 2
                     }
                 }
             }

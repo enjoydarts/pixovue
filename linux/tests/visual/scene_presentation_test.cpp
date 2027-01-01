@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QVariantMap>
 
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -185,10 +186,44 @@ int main(int argc, char **argv) {
             "sameCutoff7d":{"usd":0.00001},"monthProjection":{"usd":2.345}}},
         "astronomy":{"payload":{"moonAge":0}}
     })json");
+    const auto marketPrices = json(R"json({"markets":{"payload":{
+        "quotes":[
+            {"id":"MAIN","name":"主価格","price_e4":1234567,"change_bp":0,
+             "series":[{"d":"2026-12-30","c":1234567}]},
+            {"id":"DOWN","name":"切下げ","price_e4":1234549},
+            {"id":"HALF","name":"五厘","price_e4":1234550},
+            {"id":"LOW","name":"低価格","price_e4":49},
+            {"id":"ZERO","name":"ゼロ","price_e4":0},
+            {"id":"MISSING","name":"欠測","price_e4":null}
+        ],
+        "favorites":[{"id":"FAV","name":"お気に入り","price_e4":12550}]
+    }}})json");
+    const auto preciseMarket = present(engine, marketPrices, QStringLiteral("markets"));
+    const auto marketRows = preciseMarket.value("rows").toList();
+    expect(preciseMarket.value("main").toString() == QStringLiteral("123.46")
+               && marketRows.size() == 7
+               && marketRows.at(0).toMap().value("value").toString() == QStringLiteral("123.46")
+               && marketRows.at(1).toMap().value("value").toString() == QStringLiteral("123.45")
+               && marketRows.at(2).toMap().value("value").toString() == QStringLiteral("123.46")
+               && marketRows.at(3).toMap().value("value").toString() == QStringLiteral("0")
+               && marketRows.at(4).toMap().value("value").toString() == QStringLiteral("0")
+               && marketRows.at(5).toMap().value("value").toString() == QStringLiteral("—")
+               && marketRows.at(6).toMap().value("value").toString() == QStringLiteral("1.26"),
+           "Market prices must round half up to two decimals, trim zeros, and retain zero and missing values");
+    const auto selectedHalfCent = present(engine, marketPrices, QStringLiteral("markets"), {}, 2);
+    const auto selectedFavorite = present(engine, marketPrices, QStringLiteral("markets"), {}, 6);
+    const auto history = preciseMarket.value("points").toList();
+    expect(selectedHalfCent.value("main").toString() == QStringLiteral("123.46")
+               && selectedFavorite.value("label").toString() == QStringLiteral("お気に入り")
+               && selectedFavorite.value("main").toString() == QStringLiteral("1.26")
+               && history.size() == 1
+               && std::abs(history.first().toMap().value("value").toDouble() - 123.4567) < 1e-9,
+           "Selected and favorite quotes must use rounded display values while graph data stays precise");
+
     const auto market = present(engine, numeric, QStringLiteral("markets"));
-    expect(market.value("main").toString() == QStringLiteral("38925.034")
+    expect(market.value("main").toString() == QStringLiteral("38925.03")
                && market.value("note").toString().contains(QStringLiteral("1.23%")),
-           "Market prices must keep useful precision without trailing decimal zeroes");
+           "Market prices must display no more than two decimals without trailing zeros");
     const auto indoor = present(engine, numeric, QStringLiteral("indoor"));
     expect(indoor.value("main").toString() == QStringLiteral("21.3 °C")
                && indoor.value("info").toList().at(0).toMap().value("value").toString() == QStringLiteral("41 %")
