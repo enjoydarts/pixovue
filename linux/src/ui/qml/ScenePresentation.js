@@ -76,6 +76,10 @@ function marketStatus(value) {
 }
 function metric(name, value, detail) { return {name, value, detail: detail || ""} }
 function line(name, value, detail) { return {name: name || "—", value: value || "—", detail: detail || ""} }
+function cpiIndexBase(definition) {
+    const unit = object(definition).unit
+    return typeof unit === "string" && /^\d{4}年\s*[=＝]\s*100$/.test(unit) ? unit : ""
+}
 
 function chooseIndex(caseId, selection) {
     const number = /-(\d+)$/.exec(caseId)
@@ -386,8 +390,10 @@ function present(family, caseId, snapshot, selection) {
             const amount = row => value(row.value, row.unit ? " " + row.unit : "", 1)
             model.label = definition.itemLabel ? (selected.cpi ? indexLabel(definition) : definition.itemLabel) :
                 cpiDetail ? "消費者物価指数" : retailHistory ? "小売価格履歴" : "調査品目"
-            model.unit = definition.unit || ""
-            model.main = amount(definition)
+            const indexBase = selected.cpi ? cpiIndexBase(definition) : ""
+            model.indexBase = indexBase
+            model.unit = indexBase ? "" : (definition.unit || "")
+            model.main = indexBase ? value(definition.value, "", 1) : amount(definition)
             model.note = definition.itemLabel ? geographyAndDate(definition) :
                 cpiDetail ? "CPI を取得できません" :
                 retailHistory ? "小売価格の系列を取得できません" : "品目価格を取得できません"
@@ -401,7 +407,11 @@ function present(family, caseId, snapshot, selection) {
             model.title = model.points.length ? (selected.cpi ? "消費者物価指数の推移" : "同一品目の価格推移") : ""
             model.rows = choices.map(entry => {
                 const row = entry.definition
-                return line(entry.cpi ? indexLabel(row) : row.itemLabel, amount(row), geographyAndDate(row))
+                const indexBase = entry.cpi ? cpiIndexBase(row) : ""
+                return Object.assign(
+                    line(entry.cpi ? indexLabel(row) : row.itemLabel,
+                         indexBase ? value(row.value, "", 1) : amount(row), geographyAndDate(row)),
+                    indexBase ? {indexBase} : {})
             })
         } else {
             model.label = "当日の推定費用"

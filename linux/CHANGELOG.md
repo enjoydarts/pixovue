@@ -1,5 +1,12 @@
 # Pixovue Linux changelog
 
+## 0.1.3 (2027-01-01)
+
+- Show the CPI base year below the index value on the main screen and in
+  the series list. Keep other price units unchanged.
+- Reserve the night clock for the configured night hours. Skip it during
+  regular, manual and smart rotation, including with saved rotation lists.
+
 ## 0.1.2 (2027-01-01)
 
 - Redesign the clock, weather, Earth, Gallery, space weather and settings

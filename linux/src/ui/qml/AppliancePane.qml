@@ -131,15 +131,30 @@ Item {
             spacing: 24
             Phrase { Layout.preferredWidth: 425; text: row.rowData.name; font.pixelSize: 24; maximumLineCount: 1; elide: Text.ElideRight }
             Phrase { Layout.fillWidth: true; text: row.rowData.detail; color: pane.colors.muted; font.pixelSize: 20; maximumLineCount: 1; elide: Text.ElideRight }
-            Phrase {
+            ColumnLayout {
                 Layout.preferredWidth: 220
-                text: row.rowData.value
-                color: row.rowData.tone === "alert" ? pane.colors.alert :
-                       row.rowData.tone === "warning" ? pane.colors.gold : pane.colors.ink
-                font.pixelSize: 25
-                horizontalAlignment: Text.AlignRight
-                maximumLineCount: 1
-                elide: Text.ElideRight
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 0
+                Phrase {
+                    Layout.fillWidth: true
+                    text: row.rowData.value
+                    color: row.rowData.tone === "alert" ? pane.colors.alert :
+                           row.rowData.tone === "warning" ? pane.colors.gold : pane.colors.ink
+                    font.pixelSize: 25
+                    horizontalAlignment: Text.AlignRight
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
+                Phrase {
+                    Layout.fillWidth: true
+                    text: row.rowData.indexBase || ""
+                    visible: text.length > 0
+                    color: pane.colors.muted
+                    font.pixelSize: 16
+                    horizontalAlignment: Text.AlignRight
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
             }
         }
         background: Rectangle {
@@ -446,6 +461,13 @@ Item {
                         fontSizeMode: Text.HorizontalFit
                         wrapMode: Text.NoWrap
                         color: pane.accent
+                    }
+                    Phrase {
+                        Layout.fillWidth: true
+                        text: pane.view.indexBase || ""
+                        visible: text.length > 0
+                        color: pane.colors.muted
+                        font.pixelSize: 22
                     }
                     Phrase { Layout.fillWidth: true; text: pane.view.note; color: pane.colors.muted }
                     Item { Layout.fillHeight: true }

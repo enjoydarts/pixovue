@@ -41,7 +41,14 @@ FocusScope {
             ["linux-health", "稼働診断"], ["settings-2", "描画品質"], ["linux-maintenance", "メンテナンス"]
         ]}
     ]
-    readonly property var rotation: read("rotation") || []
+    // Keep the legacy night slot in saved settings, but never offer it for rotation.
+    readonly property var rotation: {
+        const savedOrder = read("rotation") || []
+        if (!savedOrder.length) return sceneIds.map(id => ({sceneId: id}))
+        if (savedOrder.some(row => row.sceneId !== "night" && row.enabled)) return savedOrder
+        return savedOrder.map(row => row.sceneId === "clock" ? Object.assign({}, row, {enabled: true}) : row)
+    }
+    readonly property var rotationRows: rotation.filter(row => row.sceneId !== "night")
     readonly property var controls: {
         switch (caseId) {
         case "settings-3": return [
@@ -356,20 +363,25 @@ FocusScope {
         if (!awaitingSettingsSave) saveResult = ""
     }
     function changeRotation(index, key, value, control) {
-        const next = rotation.map(row => Object.assign({}, row))
-        if (!next[index]) return
-        next[index][key] = value
+        const row = rotationRows[index]
+        if (!row) return
+        if (key === "enabled" && !value && !rotationRows.some(other => other.sceneId !== row.sceneId && other.enabled))
+            return
+        const next = rotation.map(item => Object.assign({}, item))
+        next.find(item => item.sceneId === row.sceneId)[key] = value
         const focusedKey = control.activeFocus ? control.settingsKeyId : ""
         change("rotation", next)
         if (focusedKey) restoreRotation(index, focusedKey)
     }
     function moveRotation(index, shift, control) {
-        const next = rotation.slice()
         const other = index + shift
-        if (other < 0 || other >= next.length) return
-        const row = next[index]
-        next[index] = next[other]
-        next[other] = row
+        if (!rotationRows[index] || !rotationRows[other]) return
+        const next = rotation.slice()
+        const from = next.findIndex(row => row.sceneId === rotationRows[index].sceneId)
+        const to = next.findIndex(row => row.sceneId === rotationRows[other].sceneId)
+        const row = next[from]
+        next[from] = next[to]
+        next[to] = row
         const focusedKey = control.activeFocus ? control.settingsKeyId : ""
         change("rotation", next)
         if (focusedKey) restoreRotation(other, focusedKey)
@@ -744,7 +756,7 @@ FocusScope {
                 Layout.fillHeight: true
                 visible: pane.rotationPage
                 clip: true
-                model: pane.rotation.length ? pane.rotation : pane.sceneIds.map(id => ({sceneId: id}))
+                model: pane.rotationRows
                 delegate: Item {
                     id: entry
                     required property var modelData
@@ -800,7 +812,7 @@ FocusScope {
                             settingsKeyId: "down"
                             objectName: "rotation.down." + entry.modelData.sceneId
                             text: "↓"
-                            enabled: pane.available && !pane.pending && entry.index + 1 < pane.rotation.length
+                            enabled: pane.available && !pane.pending && entry.index + 1 < rotationList.count
                             onClicked: pane.moveRotation(entry.index, 1, rotationDown)
                             Accessible.name: "下へ移動"
                         }

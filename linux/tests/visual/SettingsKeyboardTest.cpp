@@ -58,7 +58,7 @@ public:
 
     QVariantMap snapshot() const { return snapshot_; }
     bool connected() const { return true; }
-    bool night() const { return false; }
+    bool night() const { return snapshot_.value("display").toMap().value("night").toBool(); }
     bool majorAlert() const { return majorAlert_; }
     void raiseAlert() {
         majorAlert_ = true;
@@ -82,6 +82,16 @@ public:
     const QList<QVariantMap> &updates() const { return updates_; }
 
     Q_INVOKABLE void select(const QString &scene) { selectedScene_ = scene; ++selectCount_; }
+    void setNight(bool enabled) {
+        snapshot_.insert("display", QVariantMap{{"night", enabled}});
+        emit snapshotChanged();
+    }
+    void setRotation(const QVariantList &rotation) {
+        auto settings = snapshot_.value("settings").toMap();
+        settings.insert("rotation", rotation);
+        snapshot_.insert("settings", settings);
+        emit snapshotChanged();
+    }
     void setGalleryAvailable(bool available) {
         galleryUsable_ = available;
         if (available) {
@@ -193,6 +203,30 @@ private slots:
             QCoreApplication::processEvents();
             QCOMPARE(sceneState_->selectCount(), previous + 1);
         }
+    }
+
+    void legacyNightEntryDoesNotJoinManualRotation() {
+        const auto running = window_->property("runningScenes").toList();
+        QVERIFY(!running.isEmpty());
+        for (const auto &entry : running)
+            QVERIFY(entry.toString() != QStringLiteral("night"));
+
+        window_->setProperty("currentScene", QStringLiteral("cost"));
+        QTRY_COMPARE(page(), QStringLiteral("cost"));
+        press(Qt::Key_Right);
+        QTRY_COMPARE(page(), QStringLiteral("infra"));
+
+        sceneState_->setRotation({QVariantMap{{"sceneId", "night"}, {"enabled", true}, {"seconds", 30}}});
+        window_->setProperty("currentScene", QStringLiteral("cost"));
+        QTRY_COMPARE(page(), QStringLiteral("cost"));
+        press(Qt::Key_Right);
+        QTRY_COMPARE(page(), QStringLiteral("clock"));
+
+        // Automatic night mode remains quiet and alerts still interrupt it.
+        sceneState_->setNight(true);
+        QVERIFY(window_->property("quiet").toBool());
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
     }
 
     void ambientGalleryControlsAndSettingsShortcut() {
@@ -390,10 +424,12 @@ private slots:
         QTRY_COMPARE(focusName(), QStringLiteral("rotationList"));
         auto *list = window_->findChild<QQuickItem *>(QStringLiteral("rotationList"));
         QVERIFY(list);
+        QCOMPARE(list->property("count").toInt(), 24);
+        QVERIFY(!window_->findChild<QQuickItem *>(QStringLiteral("rotation.enabled.night")));
         const auto before = list->property("contentY").toReal();
-        moveDown(24);
+        moveDown(23);
         QTRY_VERIFY(list->property("contentY").toReal() > before);
-        QCOMPARE(list->property("currentIndex").toInt(), 24);
+        QCOMPARE(list->property("currentIndex").toInt(), 23);
 
         press(Qt::Key_Return);
         QTRY_COMPARE(focusName(), QStringLiteral("rotation.enabled.my-infra"));
@@ -413,7 +449,7 @@ private slots:
         press(Qt::Key_Right);
         QTRY_COMPARE(focusName(), QStringLiteral("rotation.up.my-infra"));
         press(Qt::Key_Return);
-        QTRY_COMPARE(list->property("currentIndex").toInt(), 23);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 22);
         QTRY_COMPARE(focusName(), QStringLiteral("rotation.up.my-infra"));
         QVERIFY(sceneState_->updates().isEmpty());
 
@@ -426,6 +462,8 @@ private slots:
         QTRY_COMPARE(sceneState_->settingsResult(), QStringLiteral("saved"));
         const auto rotation = sceneState_->updates().constLast().value("rotation").toList();
         QCOMPARE(rotation.size(), 25);
+        QCOMPARE(rotation.at(10).toMap().value("sceneId").toString(), QStringLiteral("night"));
+        QVERIFY(rotation.at(10).toMap().value("enabled").toBool());
         QCOMPARE(rotation.at(23).toMap().value("sceneId").toString(), QStringLiteral("my-infra"));
         QCOMPARE(rotation.at(23).toMap().value("seconds").toInt(), 35);
         QCOMPARE(rotation.at(24).toMap().value("sceneId").toString(), QStringLiteral("gallery"));

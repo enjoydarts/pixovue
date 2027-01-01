@@ -86,9 +86,26 @@ void offlineAndConsent()
     assert(unsynchronized.choose({entry("clock"), entry("news"), entry("weather")}, "clock", state, 0) == "news");
 }
 
+void nightIsNotARotationCandidate()
+{
+    auto state = snapshot();
+    const QVariantList order{entry("clock"), entry("night"), entry("news")};
+    SmartRotation manual;
+    assert(manual.choose(order, "clock", state, 0) == "news");
+
+    auto settings = state["settings"].toMap();
+    settings["smartProfile"] = "night";
+    state["settings"] = settings;
+    SmartRotation smart;
+    assert(smart.choose(order, "clock", state, 0) == "news");
+
+    SmartRotation nightOnly;
+    assert(nightOnly.choose({entry("night")}, "night", state, 0) == "clock");
+}
+
 void prioritySuppression()
 {
-    const QVariantList order{entry("clock"), entry("weather"), entry("news"), entry("infra-world")};
+    const QVariantList order{entry("clock"), entry("weather"), entry("night"), entry("news"), entry("infra-world")};
     auto state = snapshot();
     auto settings = state["settings"].toMap();
     settings["smartConsecutiveLimit"] = 1;
@@ -120,6 +137,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     rainAndFreshness();
     offlineAndConsent();
+    nightIsNotARotationCandidate();
     prioritySuppression();
     return 0;
 }

@@ -103,7 +103,7 @@ QString SmartRotation::choose(const QVariantList &rotation, const QString &curre
     for (const auto &row : rotation) {
         const auto entry = row.toMap();
         const auto id = entry.value("sceneId").toString();
-        if (!entry.value("enabled").toBool() || id.isEmpty() ||
+        if (!entry.value("enabled").toBool() || id.isEmpty() || id == "night" ||
             (id == "journey" && !settings.value("journeyConsent").toBool())) continue;
         enabled.append(id);
         cycle += qMax(30, entry.value("seconds").toInt()) * 1000LL;
@@ -136,7 +136,7 @@ QString SmartRotation::choose(const QVariantList &rotation, const QString &curre
     static const QHash<QString, QStringList> groups{
         {"morning", {"weather","outdoor-conditions","transit","news"}},
         {"work", {"my-infra","cost","markets","indoor"}}, {"travel", {"journey","traffic","fuel-prices"}},
-        {"night", {"night","clock"}}, {"holiday", {"gallery","earth","astronomy","space-weather"}}, {"evening", {"forecast","indoor","astronomy"}}};
+        {"night", {"clock"}}, {"holiday", {"gallery","earth","astronomy","space-weather"}}, {"evening", {"forecast","indoor","astronomy"}}};
     if (message.isEmpty() && streak_ < limit && clock.value("ntpSynced").toBool() && now.isValid()) {
         for (const auto &id : enabled) {
             if (id == current || (id == "forecast" && enabled.contains("weather")) ||

@@ -67,6 +67,8 @@ int main(int argc, char **argv) {
     const QString fuelFamily = QStringLiteral("fuel-prices");
     const auto referenceCost = present(engine, reference, cpiFamily);
     expect(referenceCost.value("main").toString() == QStringLiteral("113.2 指数")
+               && referenceCost.value("unit").toString() == QStringLiteral("指数")
+               && referenceCost.value("indexBase").toString().isEmpty()
                && count(referenceCost, "points") == 3
                && referenceCost["points"].toList().first().toMap()["calendarDate"].toBool(),
            "The existing CPI preview must retain its value and attached history");
@@ -84,7 +86,9 @@ int main(int argc, char **argv) {
                      "unit":"2025年=100","periodEnd":"2026-11-30","geographyLabel":"全国",
                      "yearOverYearPct":2.4,"meta":{"attribution":"総務省統計局","status":"fresh"}},
                     {"seriesId":"estat:cpi:2025:food","itemLabel":"食料","value":115,
-                     "unit":"2025年=100","periodEnd":"2026-11-30","geographyLabel":"全国"}
+                     "unit":"2025年=100","periodEnd":"2026-11-30","geographyLabel":"全国"},
+                    {"seriesId":"estat:cpi:2015:overall","itemLabel":"総合（旧基準）","value":108.7,
+                     "unit":"2015年=100","periodEnd":"2026-11-30","geographyLabel":"全国"}
                 ],
                 "selectedSeriesId":"estat:cpi:2025:overall",
                 "history":[{"periodEnd":"2026-11-30","value":110.2}]
@@ -106,17 +110,36 @@ int main(int argc, char **argv) {
     })json");
     const auto primaryCpi = present(engine, api, cpiFamily);
     expect(primaryCpi.value("label").toString() == QStringLiteral("CPI 総合")
-               && primaryCpi.value("main").toString() == QStringLiteral("110.2 2025年=100")
+               && primaryCpi.value("main").toString() == QStringLiteral("110.2")
+               && primaryCpi.value("indexBase").toString() == QStringLiteral("2025年=100")
+               && primaryCpi.value("unit").toString().isEmpty()
                && primaryCpi.value("source").toString() == QStringLiteral("総務省統計局")
                && primaryCpi.value("note").toString().contains(QStringLiteral("前年同月比 +2.4%"))
-               && count(primaryCpi, "points") == 1 && count(primaryCpi, "rows") == 2,
+               && count(primaryCpi, "points") == 1 && count(primaryCpi, "rows") == 3,
            "A CPI-only response must retain the selected figure, index base, metadata, and history");
+    const auto foodRow = primaryCpi.value("rows").toList().at(1).toMap();
+    expect(foodRow.value("value").toString() == QStringLiteral("115")
+               && foodRow.value("indexBase").toString() == QStringLiteral("2025年=100"),
+           "CPI list rows must keep the index base separate from the displayed value");
+    const auto oldBaseRow = primaryCpi.value("rows").toList().at(2).toMap();
+    expect(oldBaseRow.value("value").toString() == QStringLiteral("108.7")
+               && oldBaseRow.value("indexBase").toString() == QStringLiteral("2015年=100"),
+           "CPI list rows must preserve each series' own base year");
     const auto cpiDetail = present(engine, api, cpiFamily, QStringLiteral("cost-of-living-detail-3"));
-    expect(cpiDetail.value("main") == primaryCpi.value("main") && count(cpiDetail, "points") == 1,
+    expect(cpiDetail.value("main") == primaryCpi.value("main")
+               && cpiDetail.value("indexBase") == primaryCpi.value("indexBase")
+               && count(cpiDetail, "points") == 1,
            "CPI detail must show the selected CPI series instead of a positional series");
     const auto otherCpi = present(engine, api, cpiFamily, QStringLiteral("cost-of-living-detail-3"), 1);
-    expect(otherCpi.value("main").toString() == QStringLiteral("115 2025年=100") && count(otherCpi, "points") == 0,
+    expect(otherCpi.value("main").toString() == QStringLiteral("115")
+               && otherCpi.value("indexBase").toString() == QStringLiteral("2025年=100")
+               && count(otherCpi, "points") == 0,
            "An unselected CPI series must not reuse another series history");
+    const auto otherBaseCpi = present(engine, api, cpiFamily, QStringLiteral("cost-of-living-detail-3"), 2);
+    expect(otherBaseCpi.value("main").toString() == QStringLiteral("108.7")
+               && otherBaseCpi.value("indexBase").toString() == QStringLiteral("2015年=100")
+               && otherBaseCpi.value("unit").toString().isEmpty(),
+           "Selecting a CPI series with another base year must retain its own index base");
 
     auto cost = api.value(cpiFamily).toObject();
     auto costPayload = cost.value("payload").toObject();
@@ -131,6 +154,8 @@ int main(int argc, char **argv) {
     api.insert(cpiFamily, cost);
     const auto primaryWholesale = present(engine, api, cpiFamily);
     expect(primaryWholesale.value("main").toString() == QStringLiteral("126 円/kg")
+               && primaryWholesale.value("unit").toString() == QStringLiteral("円/kg")
+               && primaryWholesale.value("indexBase").toString().isEmpty()
                && primaryWholesale.value("status").toString() == QStringLiteral("stale")
                && count(primaryWholesale, "points") == 1,
            "A selected wholesale series must retain its own amount, status, and history");

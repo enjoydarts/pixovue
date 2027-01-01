@@ -54,12 +54,12 @@ ApplicationWindow {
     readonly property var route: screenRoutes[currentScene] || screenRoutes.clock
     readonly property string family: currentScene === "theme-night-override" ? "night" : route.family || "clock"
     readonly property var rotationDefault: ["clock", "weather", "forecast", "markets", "indoor", "news",
-        "journey", "traffic", "astronomy", "cost", "night", "infra", "infra-world", "internet-health",
+        "journey", "traffic", "astronomy", "cost", "infra", "infra-world", "internet-health",
         "earth", "air-quality", "space-weather", "transit", "fuel-prices", "cost-of-living",
         "outdoor-conditions", "satellite", "day-night", "gallery", "my-infra"]
     readonly property var rotation: (snapshot.settings || {}).rotation || []
     readonly property var runningScenes: rotation.length
-        ? rotation.filter(row => row.enabled).map(row => row.sceneId) : rotationDefault
+        ? rotation.filter(row => row.enabled && row.sceneId !== "night").map(row => row.sceneId) : rotationDefault
     readonly property var rotationEntry: rotation.find(row => row.sceneId === family) || ({})
     readonly property bool weatherFamily: ["clock", "weather", "forecast", "night"].includes(family)
     readonly property bool settingsFamily: ["settings", "theme", "linux", "startup", "diagnostic", "status"].includes(family)
