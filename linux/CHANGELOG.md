@@ -1,5 +1,16 @@
 # Pixovue Linux changelog
 
+## 0.1.6 (2027-01-02)
+
+- Use more of the display for Observatory readings. Keep routine notices
+  below the instruments and preserve full-screen emergency interruptions.
+- Label forecast temperature ranges and distinguish cached, expired and
+  missing observations. Separate zero distance from missing journey records.
+- Improve artwork and text layouts, scene and detail navigation, and
+  keyboard focus when a settings confirmation resumes after an alert.
+- Show tsunami warning levels, heights and arrival times by forecast area.
+  Keep reception status visible and track mute state per event.
+
 ## 0.1.5 (2027-01-01)
 
 - Apply the Observatory design to all 203 Linux UI routes, including clocks,
