@@ -153,6 +153,12 @@ public:
         if (time.timeSpec() == Qt::LocalTime) return time.toString(QStringLiteral("HH:mm"));
         return time.toTimeZone(timezone()).toString(QStringLiteral("HH:mm t"));
     }
+    Q_INVOKABLE QString datedLabel(const QString &value) const {
+        const auto time = QDateTime::fromString(value, Qt::ISODate);
+        if (!time.isValid()) return QStringLiteral("—");
+        if (time.timeSpec() == Qt::LocalTime) return time.toString(QStringLiteral("MM/dd HH:mm"));
+        return time.toTimeZone(timezone()).toString(QStringLiteral("MM/dd HH:mm t"));
+    }
     Q_INVOKABLE void select(const QString &scene) {
         if (scene != QStringLiteral("settings")) emit sceneSelected(scene);
     }

@@ -18,11 +18,21 @@ def apply(case, state):
                       receivedAt="06:49:01 JST" if case == "theme-auto-alert" else "21:59:20 JST" if second else "21:58:09 JST",
                       reportedAt="06:49:00 JST" if case == "theme-auto-alert" else "21:59:19 JST" if second else "21:58:08 JST",
                       area="訓練地域 B" if second else "訓練地域 A", hypocenter="訓練沖 B" if second else "訓練沖 A")
+        if not wave:
+            active.update(category="eew-forecast" if forecast else "eew-warning", muted=case == "earthquake-muted")
+        if case == "earthquake-cancel":
+            state["disasters"]["notice"] = dict(active, cancelled=True, title="緊急地震速報（取消）",
+                                                 reportedAt="21:58:24 JST", receivedAt="21:58:25 JST")
         if second:
             active.update(latitude=33.2, longitude=134.9)
         if not wave:
-            state["disasters"]["events"] = [active, dict(active, eventKey="training/03", intensity="5強", hypocenter="訓練沖 C")]
+            other = dict(active, eventKey="training/03", intensity="5強", hypocenter="訓練沖 C",
+                         latitude=34.0, longitude=135.2, muted=False)
+            state["disasters"]["events"] = [active, other]
+            if second:
+                state["disasters"]["active"] = other
     if case.startswith("tsunami-"):
+        active.pop("message", None)
         active.update(eventKey="tsunami/training")
         areas = [dict(name="訓練沿岸 A", eventId="training", code="210", kind="津波警報", kindCode="52", wave="3 m", arrival="22:20"),
                  dict(name="訓練沿岸 B", eventId="training", code="220", kind="津波注意報", kindCode="51", wave="1 m", arrival="22:36")]
@@ -42,8 +52,8 @@ def apply(case, state):
     elif case.startswith("typhoon"):
         state["typhoon"] = dict(status="ok", payload=dict(coverage="complete", storms=[dict(
             name="台風（訓練）", reportedAt="21:00", classification="訓練用の予報",
-            points=[dict(latitude=30, longitude=134, pressureHpa=980), dict(latitude=32, longitude=135),
-                    dict(latitude=34, longitude=136.5)])]))
+            points=[dict(latitude=30, longitude=134, pressureHpa=980, label="実況"), dict(latitude=32, longitude=135, label="予報"),
+                    dict(latitude=34, longitude=136.5, label="予報")])]))
     if not supports(case):
         return
     core = state["core"]

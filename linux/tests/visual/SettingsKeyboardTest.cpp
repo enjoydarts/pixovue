@@ -86,6 +86,9 @@ public:
         Q_UNUSED(value)
         return QStringLiteral("09:00");
     }
+    Q_INVOKABLE QString datedLabel(const QString &value) const {
+        return QStringLiteral("12/31 ") + localLabel(value);
+    }
     const QString &selectedScene() const { return selectedScene_; }
     int selectCount() const { return selectCount_; }
     const QList<QVariantMap> &updates() const { return updates_; }
@@ -104,6 +107,19 @@ public:
         } else {
             snapshot_.remove("weather-alert");
         }
+        emit snapshotChanged();
+    }
+    void setTrainingEvents(int revision = 1) {
+        const QVariantMap first{{"kind", "eew"}, {"eventKey", "training/01"}, {"muted", true}, {"revision", revision},
+                                {"training", true}, {"target", "unknown"}, {"category", "eew-warning"}};
+        const QVariantMap second{{"kind", "eew"}, {"eventKey", "training/02"}, {"muted", false},
+                                 {"training", true}, {"target", "out"}, {"category", "eew-forecast"}};
+        snapshot_.insert("disasters", QVariantMap{{"active", first}, {"events", QVariantList{first, second}}});
+        emit snapshotChanged();
+    }
+    void setForecastNotice() {
+        const QVariantMap notice{{"title", "訓練・予報"}, {"category", "eew-forecast"}};
+        snapshot_.insert("disasters", QVariantMap{{"connection", "receiving"}, {"notice", notice}});
         emit snapshotChanged();
     }
     void setRotation(const QVariantList &rotation) {
@@ -487,6 +503,7 @@ private slots:
         auto *indoorChoice = findVisualItem(window_->contentItem(), QStringLiteral("dock.scene.indoor"));
         QVERIFY(indoorChoice);
         QVERIFY(!findVisualItem(window_->contentItem(), QStringLiteral("dock.scene.night")));
+        QTRY_COMPARE(focusName(), QStringLiteral("dock.scene.clock"));
         QVERIFY(saveDockCapture(QStringLiteral("observatory-scenes.png")));
         clickItem(indoorChoice);
         QTRY_COMPARE(page(), QStringLiteral("indoor"));
@@ -502,6 +519,7 @@ private slots:
         auto *hourly = findVisualItem(window_->contentItem(), QStringLiteral("dock.route.indoor-hourly"));
         QVERIFY(hourly);
         QTRY_VERIFY(hourly->isVisible());
+        QTRY_VERIFY(focusName().startsWith(QStringLiteral("dock.route.")));
         QVERIFY(saveDockCapture(QStringLiteral("observatory-route-targets.png")));
         clickItem(hourly);
         QTRY_COMPARE(page(), QStringLiteral("indoor-hourly"));
@@ -560,7 +578,13 @@ private slots:
 
         auto *toggle = window_->findChild<QQuickItem *>(QStringLiteral("sceneControls"));
         QVERIFY(toggle);
-        QVERIFY(!toggle->isVisible());
+        QTRY_VERIFY(toggle->isVisible());
+        QVERIFY(!window_->property("controls").toBool());
+        press(Qt::Key_Down);
+        QTRY_VERIFY(window_->property("controls").toBool());
+        press(Qt::Key_Escape);
+        QTRY_VERIFY(!window_->property("controls").toBool());
+        QVERIFY(window_->property("detailPage").toBool());
         sceneState_->raiseAlert();
         QTRY_VERIFY(window_->property("majorVisible").toBool());
         QVERIFY(!toggle->isVisible());
@@ -571,6 +595,28 @@ private slots:
         QTRY_VERIFY(!window_->property("majorVisible").toBool());
         press(Qt::Key_Escape);
         QTRY_VERIFY(!window_->property("detailPage").toBool());
+    }
+
+    void alertInterruptsConfirmationPage_data() {
+        QTest::addColumn<QString>("route");
+        QTest::addColumn<QString>("cancel");
+        QTest::newRow("reset") << QStringLiteral("settings-reset") << QStringLiteral("settings.resetPrompt.cancel");
+        QTest::newRow("discard") << QStringLiteral("settings-discard") << QStringLiteral("settings.discardPrompt.cancel");
+    }
+
+    void alertInterruptsConfirmationPage() {
+        QFETCH(QString, route);
+        QFETCH(QString, cancel);
+        window_->setProperty("currentScene", route);
+        QTRY_COMPARE(focusName(), cancel);
+        sceneState_->raiseAlert();
+        QTRY_VERIFY(window_->property("majorVisible").toBool());
+        QTRY_VERIFY(focusName() != cancel);
+        sceneState_->clearAlert();
+        QTRY_VERIFY(!window_->property("majorVisible").toBool());
+        QTRY_COMPARE(focusName(), cancel);
+        QCOMPARE(page(), route);
+        QVERIFY(sceneState_->updates().isEmpty());
     }
 
     void alertInterruptsPendingSettingsEdit() {
@@ -660,6 +706,39 @@ private slots:
         window_->setProperty("currentScene", "astronomy");
         press(Qt::Key_Return);
         QCOMPARE(page(), QStringLiteral("astronomy"));
+    }
+
+    void separateEventsKeepTheirOwnTargetAndMuteState() {
+        sceneState_->setTrainingEvents();
+        window_->setProperty("currentScene", "earthquake-warning");
+        auto *pane = window_->findChild<QQuickItem *>(QStringLiteral("alertPane"));
+        QVERIFY(pane);
+        QTRY_VERIFY(pane->isVisible());
+        QTRY_COMPARE(pane->property("target").toString(), QStringLiteral("未確認"));
+        QVERIFY(pane->property("silent").toBool());
+        QVERIFY(!pane->property("forecast").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pane, "nextEvent"));
+        QTRY_COMPARE(pane->property("target").toString(), QStringLiteral("対象外"));
+        QVERIFY(!pane->property("silent").toBool());
+        QVERIFY(pane->property("forecast").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pane, "nextEvent"));
+        QTRY_VERIFY(pane->property("silent").toBool());
+        QVERIFY(QMetaObject::invokeMethod(pane, "nextEvent"));
+        QTRY_VERIFY(pane->property("forecast").toBool());
+        sceneState_->setTrainingEvents(2); // Same ID and timestamp, updated revision.
+        QTRY_VERIFY(pane->property("silent").toBool());
+        QVERIFY(!pane->property("forecast").toBool());
+    }
+
+    void forecastNoticeUsesItsCategoryWithoutActiveAlert() {
+        sceneState_->setForecastNotice();
+        QTRY_COMPARE(window_->property("bannerTarget").toString(), QStringLiteral("eew-forecast"));
+        auto *notice = window_->findChild<QQuickItem *>(QStringLiteral("observatoryNotice"));
+        QVERIFY(notice);
+        QTRY_VERIFY(notice->isVisible());
+        const auto center = notice->mapToScene(QPointF(notice->width()/2, notice->height()/2));
+        QTest::mouseClick(window_, Qt::LeftButton, {}, center.toPoint());
+        QTRY_COMPARE(page(), QStringLiteral("eew-forecast"));
     }
 
     void alertActionsRequireExplicitFocus() {
@@ -913,6 +992,51 @@ private slots:
         press(Qt::Key_Return);
         QTRY_COMPARE(sceneState_->updates().size(), 2);
         QCOMPARE(sceneState_->updates().constLast(), (QVariantMap{{"reset", true}}));
+    }
+
+    void cancelsDirectSettingsConfirmation_data() {
+        QTest::addColumn<QString>("route");
+        QTest::addColumn<QString>("cancelControl");
+        QTest::addColumn<bool>("escape");
+        QTest::addColumn<bool>("interrupt");
+        const auto reset = QStringLiteral("settings-reset");
+        const auto resetCancel = QStringLiteral("settings.resetPrompt.cancel");
+        const auto discard = QStringLiteral("settings-discard");
+        const auto discardCancel = QStringLiteral("settings.discardPrompt.cancel");
+        QTest::newRow("reset-cancel") << reset << resetCancel << false << false;
+        QTest::newRow("reset-escape") << reset << resetCancel << true << false;
+        QTest::newRow("discard-cancel") << discard << discardCancel << false << false;
+        QTest::newRow("discard-escape") << discard << discardCancel << true << false;
+        QTest::newRow("reset-interrupted") << reset << resetCancel << false << true;
+        QTest::newRow("discard-interrupted") << discard << discardCancel << false << true;
+    }
+
+    void cancelsDirectSettingsConfirmation() {
+        QFETCH(QString, route);
+        QFETCH(QString, cancelControl);
+        QFETCH(bool, escape);
+        QFETCH(bool, interrupt);
+
+        window_->setProperty("currentScene", route);
+        QTRY_COMPARE(focusName(), cancelControl);
+        if (interrupt) {
+            press(Qt::Key_Right);
+            QTRY_COMPARE(focusName(), cancelControl.chopped(6) + QStringLiteral("confirm"));
+            sceneState_->raiseAlert();
+            QTRY_VERIFY(window_->property("majorVisible").toBool());
+            press(Qt::Key_Escape);
+            QTRY_VERIFY(!window_->property("majorVisible").toBool());
+            QCOMPARE(page(), route);
+            sceneState_->clearAlert();
+            QTRY_COMPARE(focusName(), cancelControl);
+        }
+        press(escape ? Qt::Key_Escape : Qt::Key_Return);
+        QTRY_COMPARE(page(), QStringLiteral("settings-12"));
+        QTRY_COMPARE(focusName(), QStringLiteral("settingsNavigation.settings-12"));
+        QVERIFY(sceneState_->updates().isEmpty());
+
+        press(Qt::Key_Escape);
+        QTRY_COMPARE(page(), QStringLiteral("clock"));
     }
 
     void operationConfirmationStartsOnCancel() {

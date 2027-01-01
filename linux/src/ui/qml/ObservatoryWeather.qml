@@ -8,6 +8,7 @@ Item {
     required property var clockState
     required property real resolution
 
+    opacity: app.staleWeather ? 0.72 : 1
     readonly property var current: app.observedWeather
     readonly property var today: app.todayWeather
     readonly property bool hasTemperature: typeof current.temperatureC === "number" && Number.isFinite(current.temperatureC)
@@ -75,7 +76,8 @@ Item {
         y: 170
         width: 420
         size: 30
-        text: "今日の気温範囲"
+        text: !root.hasRange ? "気温範囲" : root.app.staleWeather || !root.clockState.connected
+            ? "最終受信時の気温範囲" : "今日の気温範囲"
         color: root.t.muted
         align: Text.AlignLeft
         pin: "top"

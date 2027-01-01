@@ -87,7 +87,7 @@ Item {
     ObservatoryText {
         t: history.t
         y: 10; width: history.width; size: 30
-        text: history.title
+        text: history.title + (history.readings.length === 1 ? "  ·  1点を記録" : "")
         color: history.t.muted
     }
     Repeater {
@@ -132,10 +132,10 @@ Item {
         y: history.plotY + history.plotHeight / 2
         width: history.plotWidth
         size: 29
-        text: "蓄積中"
+        text: "履歴未取得  ·  蓄積中"
         color: history.t.muted
         align: Text.AlignHCenter
         pin: "center"
-        visible: history.readings.length < 2
+        visible: !history.readings.length
     }
 }

@@ -55,6 +55,50 @@ def variants():
     state["astronomy"]["payload"].update(moonAge=None, sunrise=None, sunset=None)
     yield "astronomy", "missing-moon", state
 
+    state = capture.snapshot("weather", "dark")
+    state["fixtureConnected"] = False
+    yield "weather", "weather-offline-cached", state
+    yield "clock", "clock-offline-cached", state
+
+    state = capture.snapshot("forecast", "dark")
+    state["fixtureConnected"] = False
+    expired = copy.deepcopy(state)
+    expired["weather"]["status"] = "expired"
+    expired["weather"]["source"]["expiresAt"] = "2026-12-27T12:57:00Z"
+    yield "forecast", "forecast-offline-expired", expired
+    state["weather"] = {"status": "unavailable"}
+    yield "forecast", "forecast-offline-empty", state
+
+    state = capture.snapshot("journey-logger-detail", "dark")
+    state["clock"]["utc"] = "2026-12-26T15:02:00Z"
+    state["settings"].update(journeyConsent=True, journeyExtras=True)
+    state["journey"]["logger"] = {
+        "batteryPct": 0, "chargingState": "charging", "healthObservedAt": "2026-12-26T15:01:02Z",
+        "lastLocationAt": "2026-12-26T14:59:30Z", "locationSource": "gnss", "accuracyM": 0,
+        "rsrpDbm": -107, "rsrqDb": None, "snrDb": None, "freshnessSeconds": 58,
+    }
+    yield "journey-logger-detail", "logger-zero-jst-midnight", state
+    denied = copy.deepcopy(state)
+    denied["settings"]["journeyConsent"] = False
+    denied["journey"]["locationConsent"] = "not_granted"
+    yield "journey-logger-detail", "logger-consent-denied", denied
+
+    state = capture.snapshot("journey-history-detail", "dark")
+    state["settings"].update(journeyConsent=True, journeyExtras=True)
+    state["journey"]["history"] = [
+        {"date": "2026-12-25", "distanceKm": None, "validPoints": 0, "status": "unavailable"},
+        {"date": "2026-12-26", "distanceKm": 0, "validPoints": 4, "status": "fresh"},
+        {"date": "2026-12-27", "distanceKm": 9.7, "validPoints": None, "status": "partial"},
+    ]
+    yield "journey-history-detail", "history-zero-and-missing", state
+
+    state = capture.snapshot("tsunami-warning", "dark")
+    disaster = state["disasters"]
+    disaster["active"].update(target="in", reportedAt="2026-12-27T12:46:00Z", receivedAt="2026-12-27T12:46:05Z")
+    disaster["tsunami"]["current"][0].update(reportedAt="2026-12-27T12:51:08Z",
+                                            receivedAt="2026-12-27T12:52:09Z", arrival="2026-12-27T13:20:00Z")
+    yield "tsunami-warning", "tsunami-area-times-and-target", state
+
 
 def main():
     parser = argparse.ArgumentParser()

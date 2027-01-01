@@ -12,6 +12,7 @@ Item {
     readonly property bool gauge: ["space-weather", "space-weather-detail", "air-quality", "air-quality-detail-1"].includes(host.caseId)
     readonly property bool ledger: v.content === "monitor"
     readonly property bool collecting: host.caseId === "cost-collecting"
+    readonly property bool listFirst: ledger && hasRows
     readonly property bool hasPlot: v.points.length > 0 && !ledger
     readonly property bool hasRows: entries.length > 0
     readonly property var entries: market ? host.marketComparisons : v.rows
@@ -76,7 +77,7 @@ Item {
     }
     ObservatoryText {
         t: page.t; x: 850; y: 392; width: 635; size: 30
-        visible: !page.hourly && !page.hasPlot && !page.ledger && !page.market && page.v.main.length > 0 && page.v.main.length < 18
+        visible: !page.hourly && !page.hasPlot && !page.ledger && !page.market && page.v.main !== "—" && page.v.main.length > 0 && page.v.main.length < 18
         text: page.prices && page.v.title ? page.v.title : "時系列データは未取得"
         color: page.t.muted; align: Text.AlignHCenter
     }
@@ -85,13 +86,13 @@ Item {
         visible: !page.hourly && (page.hasRows || page.v.info.length > 0)
     }
     ObservatoryMetrics {
-        x: 72; y: page.hourly ? 171 : page.ruleY + 51; width: page.hourly ? 810 : 1456
+        x: 72; y: page.hourly ? 171 : page.listFirst ? 763 : page.ruleY + 51; width: page.hourly ? 810 : 1456
         t: page.t; metrics: page.hourly ? [{name: page.v.label, value: page.v.main}].concat(page.v.info) : page.v.info
         visible: page.hourly || !page.hasRows || page.ledger
     }
     ObservatoryRows {
-        x: page.hourly ? 945 : 72; y: page.hourly ? 282 : page.ruleY + (page.ledger && page.v.info.length ? 193 : 8)
-        width: 1528 - x; height: Math.max(0, 910 - y)
+        x: page.hourly ? 945 : 72; y: page.hourly ? 282 : page.ruleY + 8
+        width: 1528 - x; height: Math.max(0, (page.listFirst && page.v.info.length ? 734 : 910) - y)
         nameShare: page.hourly ? 0.57 : 0.36
         t: page.t; model: page.entries
         rowHeight: page.market ? 88 : 77

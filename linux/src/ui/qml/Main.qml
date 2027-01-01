@@ -28,7 +28,7 @@ ApplicationWindow {
         || ["gallery-square", "gallery-vertical", "gallery-immersive", "gallery-loading", "gallery-unavailable"].includes(currentScene)
     readonly property bool detailPage: (!!route.back && !variation) || (galleryScene && galleryPane.detail)
     readonly property bool mediaControls: galleryScene || journeyScene
-    readonly property bool controls: dashboardKeys && (browsing || (mediaControls && detailPage && !quiet))
+    readonly property bool controls: dashboardKeys && browsing
     readonly property var reception: snapshot.disasters || ({})
     readonly property string receptionIssue: {
         if (!sceneState.connected) return "Core 未接続"
@@ -93,12 +93,14 @@ ApplicationWindow {
     readonly property bool noticeVisible: !settingsScene && !alertKeys &&
         !!(banner || receptionIssue || (paused && !freezeRotation && !controls))
     readonly property string bannerTarget: observedNotice.cancelled ? "earthquake-cancel" :
-        observedNotice.title || activeAlert.title ? (activeAlert.kind === "tsunami" ? "tsunami-warning" :
-        activeAlert.category === "eew-forecast" ? "eew-forecast" : "earthquake-warning") : "weather-alert"
+        observedNotice.title || observedNotice.message || activeAlert.title ?
+            ((observedNotice.kind || activeAlert.kind) === "tsunami" ? "tsunami-warning" :
+             (observedNotice.category || activeAlert.category) === "eew-forecast" ? "eew-forecast" : "earthquake-warning") :
+            "weather-alert"
     readonly property var weatherSource: weather.source || ({})
     readonly property var activeAlert: (snapshot.disasters || {}).active || ({})
     readonly property bool freshWeather: weather.status === "ok" || weather.status === "partial" || weather.status === "ready"
-    readonly property bool staleWeather: weather.status === "stale"
+    readonly property bool staleWeather: weather.status === "stale" || weather.status === "expired"
     readonly property var hours: (freshWeather || staleWeather) ? (weather.forecast || []).slice(0, 8) : []
     readonly property var days: (freshWeather || staleWeather) ? (weather.daily || []).slice(0, 7) : []
     readonly property bool weatherScene: family === "weather"
@@ -133,7 +135,11 @@ ApplicationWindow {
         connected: sceneState.connected
     }
     readonly property string displayedWeatherStatus: {
-        if (staleWeather) return "期限切れ · 最後に確認した予報"
+        if (staleWeather) return sceneState.connected ? "期限切れ · 最後に確認した予報" : "Core 未接続 · 予報の有効期限切れ"
+        if (!sceneState.connected) {
+            const cached = forecastScene ? days.length : hours.length
+            return cached ? "Core 未接続 · 最後に確認した予報" : "Core 未接続 · 予報未取得"
+        }
         if (weather.status === "partial") return "一部の予報を取得できません"
         if (!freshWeather) return "天気データを取得できません"
         return ""
@@ -200,7 +206,7 @@ ApplicationWindow {
     }
     function goBack() {
         if (settingsScene) settingsPane.leave()
-        else if (galleryScene && galleryPane.detail) galleryPane.toggleDetail()
+        else if (galleryScene && galleryPane.detail && !galleryPane.rightsView) galleryPane.toggleDetail()
         else if (route.back) openScene(route.back)
         else if (forecastScene) openScene("weather")
         else openScene("clock")
@@ -221,7 +227,9 @@ ApplicationWindow {
         else if (family === "gallery") {
             // GalleryPane can also queue a library lookup during this transition.
             // Both paths must select the same artwork, regardless of callback order.
-            if (galleryPane && galleryPane.libraryView && galleryPane.selectedLibraryId && !freezeRotation)
+            if (currentScene === "gallery-rights" && galleryPane && galleryPane.rightsArtworkId && !freezeRotation)
+                sceneState.select("gallery-detail:" + galleryPane.rightsArtworkId)
+            else if (galleryPane && galleryPane.libraryView && galleryPane.selectedLibraryId && !freezeRotation)
                 sceneState.select("gallery-detail:" + galleryPane.selectedLibraryId)
             else sceneState.select(currentScene.startsWith("gallery-masterpieces") ? "gallery-masterpieces" : "gallery")
         } else if (family === "disaster") sceneState.select(currentScene)
@@ -446,10 +454,10 @@ ApplicationWindow {
                 id: controlToggle
                 objectName: "sceneControls"
                 z: 10
-                visible: !window.settingsScene && (!window.mediaControls || !window.detailPage || window.quiet) && !window.clockPreview
+                visible: window.dashboardKeys && !window.clockPreview
                 anchors.right: parent.right
                 anchors.rightMargin: window.mediaControls ? 16 : 0
-                y: window.galleryScene && !window.quiet ? (!window.controls && galleryPane.work.id ? parent.height - 134 : 16) :
+                y: window.galleryScene && !window.quiet ? (!window.controls ? parent.height - 134 : 16) :
                     window.journeyScene && !window.quiet ? (window.controls ? 16 : parent.height - 130) : parent.height - 52
                 width: 68
                 height: 64
@@ -635,7 +643,8 @@ ApplicationWindow {
                     Math.min(710, Math.max(340, noticeMetrics.advanceWidth + 52))
                 height: 64
                 enabled: !!window.banner
-                readonly property color tint: window.banner ? paletteTokens.observatory.alert :
+                readonly property color tint: window.banner ? (window.bannerTarget === "eew-forecast" ?
+                        paletteTokens.observatory.warn : paletteTokens.observatory.alert) :
                     window.receptionIssue ? paletteTokens.observatory.warn : paletteTokens.observatory.muted
                 text: [window.receptionIssue, window.banner,
                        window.paused && !freezeRotation && !window.controls ? "巡回停止中" : ""]
@@ -676,13 +685,13 @@ ApplicationWindow {
             z: 20
         }
         AlertPane {
+            objectName: "alertPane"
             anchors.fill: parent
             z: 100
             visible: window.majorVisible || window.family === "disaster"
             sceneId: window.majorVisible && window.cancelling ? "earthquake-cancel" :
                      window.majorVisible && !freezeRotation ? String(activeAlert.kind || "") :
                      window.family === "disaster" ? window.currentScene : String(activeAlert.kind || "")
-            onActiveKeyChanged: { eventIndex = 0; page = 0 }
             disasters: snapshot.disasters || ({})
             reports: snapshot
             light: String(paletteTokens.onAccent) === "#ffffff"

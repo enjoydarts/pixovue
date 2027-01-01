@@ -175,6 +175,10 @@ function present(family, caseId, snapshot, selection) {
             const affectedCountries = events.reduce((codes, event) => codes.concat(array(event.countries)), [])
             model.map = countryMarkers(affectedCountries)
             model.note = "影響が公表された国・地域の代表点"
+            if (data.events && typeof data.events.length === "number") {
+                const count = new Set(affectedCountries.filter(code => typeof code === "string" && code.trim())).size
+                model.info = [metric("公表地域", value(count, " 件"))]
+            }
             const selected = model.map[selection]
             if (selected) {
                 model.note = selected.code + " · " + model.note
@@ -250,7 +254,7 @@ function present(family, caseId, snapshot, selection) {
                 model.status = stations.length ? scene.status : "unavailable"
                 model.rows = stations.map(row =>
                     line(row.station, value(row.foF2MHz, " MHz", 1),
-                         [row.quality, publicationTime(row.observedAt)].filter(Boolean).join(" · ")))
+                         [dataState(row.quality) || row.quality, publicationTime(row.observedAt)].filter(Boolean).join(" · ")))
                 model.note = report.label || "観測局ごとの電離圏観測"
                 model.info = [metric("日報発表", publicationTime(report.issuedAt) || "—"),
                               metric("日報受領", publicationTime(report.receivedAt) || "—")]
@@ -258,7 +262,7 @@ function present(family, caseId, snapshot, selection) {
                 const active = array(data.active), recent = array(data.recent)
                 model.note = caseId.endsWith("interrupt") ? "宇宙天気速報" : "公表速報と観測の推定"
                 model.rows = (caseId.endsWith("interrupt") ? active : active.concat(recent)).map(row => line(
-                    row.summaryJa || row.family, (row.origin === "official" ? "公式" : "推定") + " · " + (row.lifecycle || ""),
+                    row.summaryJa || row.family, (row.origin === "official" ? "公式" : "推定") + " · " + (({alert:"発表中", ended:"終了", watch:"監視中"})[row.lifecycle] || row.lifecycle || ""),
                     eventTime(row.issuedAt)))
             }
         }
@@ -445,6 +449,7 @@ function present(family, caseId, snapshot, selection) {
             model.main = value(p.todayUsd, " USD", 2)
             model.unit = "USD"
             model.title = "日別の推定費用"
+            model.pointDigits = 4
             model.points = array(p.days || p.recentDays || p.history).map(row => point(row, "usd", "date"))
             model.info = [metric("月累計推定", value(p.monthUsd, " USD", 2)),
                           metric("前日同時刻", value(object(p.sameCutoffYesterday).usd, " USD", 2)),
@@ -460,7 +465,7 @@ function present(family, caseId, snapshot, selection) {
                     line("評価済み記事", value(evaluation.evaluated, " 件", 0), value(evaluation.acceptedPct, " %", 1)),
                     line("記事あたり facts tokens", value(evaluation.factsTokensPerArticle, "", 1))]
             } else if (caseId === "cost-update-wait" || caseId === "cost-collecting") {
-                model.content = "monitor"
+                model.content = caseId === "cost-collecting" ? "monitor" : "metric"
                 model.note = caseId === "cost-collecting" ? "観測データを蓄積中" : "更新を待っています"
                 model.rows = [line("処理待ち", value(object(p.operations).backlog, " 件", 0),
                     object(p.operations).lastSuccessAt || "")]
@@ -518,8 +523,10 @@ function present(family, caseId, snapshot, selection) {
             model.rows = rows.map(row => {
                 const event = object(regional || favorites ? row.event : row)
                 const status = event.kind ? railState(event.kind) : dataState(row.status)
-                return line(row.routeName || row.operatorName, status,
-                            [event.section, event.summary || event.message].filter(Boolean).join(" · "))
+                return Object.assign(line(row.routeName || row.operatorName, status,
+                            [event.section, event.summary || event.message].filter(Boolean).join(" · ")),
+                            {tone: ["suspended", "cancelled"].includes(event.kind) ? "alert" :
+                                ["delay", "partial_service"].includes(event.kind) ? "warning" : ""})
             })
             model.note = regional ? region.label || "" : ""
             if (!caseId.includes("-detail") && nationwide.events !== undefined && nationwide.events !== null) {

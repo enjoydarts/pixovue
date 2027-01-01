@@ -24,6 +24,15 @@ FocusScope {
         || ["settings-7", "settings-12", "settings-15", "settings-cellular-status", "cellular-status-home"].includes(caseId)
     readonly property bool appearance: caseId === "settings" || caseId === "settings-1" || caseId.startsWith("theme-")
     readonly property bool rotationPage: ["settings-0", "settings-11"].includes(caseId)
+    readonly property bool confirmationPage: ["settings-reset", "settings-discard"].includes(caseId)
+    readonly property bool savedPage: caseId === "settings-saved"
+    readonly property bool standalone: confirmationPage || savedPage || caseId.startsWith("startup-") || caseId === "linux-degraded"
+    readonly property string result: saveResult ||
+        (freezeRotation && savedPage ? (snapshot.fixtureSettingsResult || "") : "")
+    readonly property string resultMessage: ({
+        saving: "設定を保存中", saved: "設定を保存しました", storage_failed: "設定を保存できませんでした",
+        invalid_settings: "設定値を確認してください", disconnected: "Core との接続が切断されました"
+    })[result] || ""
     readonly property var categoryGroups: [
         { title: "巡回と表示", items: [
             ["settings-1", "画面と外観"], ["settings-0", "表示と巡回"], ["settings-8", "Smart Rotation"],
@@ -161,13 +170,23 @@ FocusScope {
     }
     function focusCategory() {
         if (!visible || !enabled) return
+        if (standalone) {
+            focusContent()
+            return
+        }
         const options = targets(navigation)
         category = options.find(item => item.objectName === categoryName(caseId))
             || (options.includes(category) ? category : options[0])
         focusItem(category)
     }
     function categoryName(target) {
-        return "settingsNavigation." + (appearance ? "settings-1" : target)
+        if (["settings", "settings-1"].includes(target) || target.startsWith("theme-"))
+            return "settingsNavigation.settings-1"
+        if (target.startsWith("settings-wifi-")) return "settingsNavigation.settings-wifi-list"
+        if (target.startsWith("settings-ota-") || target === "linux-release-channel")
+            return "settingsNavigation.settings-7"
+        if (target === "linux-audio-test") return "settingsNavigation.linux-audio"
+        return "settingsNavigation." + target
     }
     function categoryTitle(target) {
         for (const group of categoryGroups)
@@ -178,7 +197,7 @@ FocusScope {
     function focusContent(objectName = "") {
         if (!visible || !enabled) return
         const options = targets(content)
-        focusItem(options.find(item => item.objectName === objectName) || options[0] || category)
+        focusItem(options.find(item => item.objectName === objectName) || options[0] || (standalone ? pane : category))
     }
     function enterCategory(button, target) {
         category = button
@@ -207,6 +226,8 @@ FocusScope {
             pageHistory = pageHistory.slice(0, -1)
             opened(previous.page)
             Qt.callLater(focusContent, previous.control)
+        } else if (standalone) {
+            leave(control)
         } else {
             focusCategory()
         }
@@ -344,20 +365,29 @@ FocusScope {
 
     function suspendKeyboard() {
         if (editingControl) backFromEdit(editingControl)
-        if (resetPrompt && resetPrompt.visible) resetPrompt.reject()
-        if (discardPrompt && discardPrompt.visible) discardPrompt.reject()
+        if (resetPrompt && resetPrompt.visible) resetPrompt.close()
+        if (discardPrompt && discardPrompt.visible) {
+            afterDiscard = null
+            discardPrompt.close()
+        }
         if (operationPane) operationPane.closeConfirmation()
     }
 
+    function resumeKeyboard() {
+        if (!visible || !enabled) return
+        if (confirmationPage) showCasePrompt()
+        else focusCategory()
+    }
+
     onVisibleChanged: {
-        if (visible) Qt.callLater(focusCategory)
+        if (visible) Qt.callLater(resumeKeyboard)
         else {
             pageHistory = []
             suspendKeyboard()
         }
     }
     onEnabledChanged: {
-        if (enabled) Qt.callLater(focusCategory)
+        if (enabled) Qt.callLater(resumeKeyboard)
         else suspendKeyboard()
     }
 
@@ -569,7 +599,7 @@ FocusScope {
         property string settingsKeyId: ""
         Keys.onPressed: event => pane.handleKey(event, button)
         padding: 12
-        implicitHeight: 60
+        implicitHeight: button.settingsKey === "category" ? 54 : 60
         activeFocusOnTab: true
         contentItem: RowLayout {
             spacing: 10
@@ -578,7 +608,7 @@ FocusScope {
                 text: button.text
                 color: button.primary ? (button.enabled ? pane.paletteTokens.onAccent : pane.paletteTokens.muted) : button.selected ? pane.paletteTokens.settings :
                     button.enabled ? pane.paletteTokens.ink : pane.paletteTokens.muted
-                font.pixelSize: 18
+                font.pixelSize: 21
                 font.bold: button.selected
                 verticalAlignment: Text.AlignVCenter
                 horizontalAlignment: button.settingsKey === "category" ? Text.AlignLeft : Text.AlignHCenter
@@ -596,7 +626,7 @@ FocusScope {
             color: button.primary ? (button.enabled ? pane.paletteTokens.settings : pane.paletteTokens.surface) :
                 button.down || button.selected ? pane.paletteTokens.surface : "transparent"
             border.color: button.activeFocus ? pane.paletteTokens.settings :
-                button.primary ? pane.paletteTokens.settings : "transparent"
+                button.primary && button.enabled ? pane.paletteTokens.settings : "transparent"
             border.width: button.activeFocus || button.primary ? 1 : 0
             Rectangle {
                 x: 1
@@ -611,10 +641,14 @@ FocusScope {
 
     ColumnLayout {
         anchors.fill: parent
+        anchors.leftMargin: Math.max(0, (pane.width - 1460) / 2)
+        anchors.rightMargin: anchors.leftMargin
+        anchors.bottomMargin: 16
         spacing: 0
 
         RowLayout {
             id: pageHeader
+            visible: !pane.confirmationPage
             Layout.fillWidth: true
             Layout.preferredHeight: 66
             Layout.minimumHeight: 58
@@ -622,9 +656,16 @@ FocusScope {
             Caption {
                 Layout.fillWidth: true
                 text: pane.routes[pane.caseId]?.title || pane.categoryTitle(pane.caseId)
-                font.pixelSize: 31
-                font.bold: true
+                font.pixelSize: 34
+                font.weight: Font.Medium
                 elide: Text.ElideRight
+            }
+            Caption {
+                visible: pane.rotationPage
+                text: "有効 " + (pane.available ? pane.rotationRows.filter(row => row.enabled === true).length : "—")
+                    + " / " + pane.rotationRows.length
+                color: pane.paletteTokens.muted
+                font.pixelSize: 24
             }
             Rectangle {
                 visible: pane.dirty
@@ -657,15 +698,17 @@ FocusScope {
                 color: pane.paletteTokens.muted
             }
         }
-        Rule {}
+        Rule { visible: !pane.confirmationPage }
 
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 24
+            Layout.topMargin: 14
+            spacing: 27
 
         ColumnLayout {
             id: navigation
+            visible: !pane.standalone
             Layout.fillHeight: true
             Layout.preferredWidth: Math.max(250, Math.min(320, pane.width * 0.21))
             Layout.minimumWidth: 228
@@ -688,11 +731,11 @@ FocusScope {
                 contentHeight: categoryRows.implicitHeight + 8
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn; width: 8 }
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 8 }
                 ColumnLayout {
                     id: categoryRows
                     width: categoryScroll.width - 10
-                    spacing: 8
+                    spacing: 16
                     Repeater {
                         model: pane.categoryGroups
                         ColumnLayout {
@@ -703,9 +746,9 @@ FocusScope {
                                 Layout.fillWidth: true
                                 text: parent.modelData.title
                                 color: pane.paletteTokens.muted
-                                font.pixelSize: 16
+                                font.pixelSize: 19
                                 font.bold: true
-                                topPadding: 6
+                                topPadding: 8
                                 leftPadding: 8
                             }
                             Repeater {
@@ -735,7 +778,7 @@ FocusScope {
                 onClicked: pane.leave(returnButton)
             }
         }
-        Rectangle { Layout.fillHeight: true; width: 1; color: pane.paletteTokens.rule }
+        Rectangle { visible: !pane.standalone; Layout.fillHeight: true; width: 1; color: pane.paletteTokens.rule }
         ColumnLayout {
             id: content
             Layout.fillWidth: true
@@ -795,8 +838,8 @@ FocusScope {
             RowLayout {
                 Layout.fillWidth: true
                 visible: pane.appearance
-                spacing: 14
-                Caption { text: "夜間時計"; font.bold: true }
+                spacing: 18
+                Caption { text: "夜間時計"; font.pixelSize: 24; font.bold: true }
                 SettingSwitch {
                     objectName: "setting.nightEnabled"
                     checked: pane.read("nightEnabled") === true
@@ -804,13 +847,15 @@ FocusScope {
                     Accessible.name: "夜間時計"
                     onSettingsSet: value => pane.change("nightEnabled", value)
                 }
-                Caption { text: "開始 / 終了"; color: pane.paletteTokens.muted; font.pixelSize: 17 }
+                Caption { text: "開始 / 終了"; color: pane.paletteTokens.muted; font.pixelSize: 21 }
                 Repeater {
                     model: [["nightStart", "夜間開始"], ["nightEnd", "夜間終了"]]
                     SettingText {
                         required property var modelData
                         objectName: "setting." + modelData[0]
-                        Layout.preferredWidth: 100
+                        Layout.preferredWidth: 108
+                        Layout.preferredHeight: 50
+                        font.pixelSize: 23
                         settingsText: pane.read(modelData[0]) || ""
                         enabled: pane.available && !pane.pending && pane.read("nightEnabled") === true
                         maximumLength: 5
@@ -943,7 +988,7 @@ FocusScope {
                 objectName: "settings.general.scroll"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: !pane.appearance && !pane.rotationPage && !pane.operation
+                visible: !pane.appearance && !pane.rotationPage && !pane.operation && !pane.standalone
                 contentWidth: width
                 contentHeight: generalRows.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
@@ -1087,24 +1132,70 @@ FocusScope {
                 color: pane.paletteTokens.gold
             }
             Caption {
-                readonly property string result: pane.saveResult ||
-                    (freezeRotation && pane.caseId === "settings-saved" ? (pane.snapshot.fixtureSettingsResult || "") : "")
                 Layout.fillWidth: true
-                visible: text.length > 0
-                text: ({
-                    saving:"保存中", saved:"変更を保存しました", storage_failed:"設定を保存できませんでした",
-                    invalid_settings:"設定値を確認してください", disconnected:"Core との接続が切断されました"
-                })[result] || ""
-                color: result === "saved" ? pane.paletteTokens.settings : pane.paletteTokens.gold
+                visible: !pane.standalone && pane.resultMessage.length > 0
+                text: pane.resultMessage
+                color: pane.result === "saved" ? pane.paletteTokens.settings : pane.paletteTokens.gold
+                font.pixelSize: 26
+                Accessible.role: Accessible.StatusBar
+            }
+            ColumnLayout {
+                visible: pane.savedPage
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 18
+
+                Item { Layout.fillHeight: true; Layout.preferredHeight: 1 }
+                Caption {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: pane.resultMessage || "保存結果を確認できません"
+                    font.pixelSize: 56
+                    font.weight: Font.Medium
+                    Accessible.role: Accessible.StatusBar
+                }
+                Caption {
+                    visible: pane.result === "saved"
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "反映された設定で表示を続けます。"
+                    color: pane.paletteTokens.muted
+                    font.pixelSize: 27
+                }
+                Item { Layout.fillHeight: true; Layout.preferredHeight: 2 }
+                Rule {}
+                RowLayout {
+                    Layout.fillWidth: true
+                    Action {
+                        id: savedBack
+                        objectName: "settings.link.settings-12"
+                        text: "設定に戻る"
+                        onClicked: pane.enterPage("settings-12", savedBack)
+                    }
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        id: savedClose
+                        text: "閉じる"
+                        onClicked: pane.leave(savedClose)
+                    }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
-                visible: !pane.appearance && !pane.operation
+                visible: pane.operation && pane.standalone
+                Action {
+                    id: standaloneBack
+                    text: "戻る · Esc"
+                    onClicked: pane.goUp(standaloneBack)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !pane.appearance && !pane.operation && !pane.standalone
                 spacing: 12
                 Caption {
                     Layout.fillWidth: true
-                    text: pane.dirty ? "変更を保存するか、破棄してください" :
-                        pane.saveResult === "saved" ? "保存しました" : "変更はありません"
+                    text: pane.dirty ? "未保存の変更" : pane.resultMessage ? "" : "変更はありません"
                     color: pane.dirty ? pane.paletteTokens.gold : pane.paletteTokens.muted
                     font.pixelSize: 16
                     Accessible.role: Accessible.StatusBar
@@ -1178,21 +1269,28 @@ FocusScope {
 
     function showCasePrompt() {
         if (!visible || !enabled) return
-        if (caseId === "settings-reset") resetPrompt.ask(pane.Window.window.activeFocusItem)
-        if (caseId === "settings-discard") discardPrompt.ask(pane.Window.window.activeFocusItem)
+        const prompt = caseId === "settings-reset" ? resetPrompt
+            : caseId === "settings-discard" ? discardPrompt : null
+        if (prompt && !prompt.visible) prompt.ask(pane.Window.window?.activeFocusItem || null)
     }
 
-    onCaseIdChanged: Qt.callLater(showCasePrompt)
-    Component.onCompleted: {
-        if (visible) {
-            Qt.callLater(focusCategory)
-            Qt.callLater(showCasePrompt)
-        }
+    function finishConfirmationPage() {
+        if (!visible || !enabled || !confirmationPage) return
+        pane.opened(pane.routes[pane.caseId]?.back || "settings-12")
+        Qt.callLater(focusCategory)
     }
+
+    onCaseIdChanged: {
+        Qt.callLater(showCasePrompt)
+        if (standalone && !confirmationPage) Qt.callLater(focusContent)
+    }
+    Component.onCompleted: Qt.callLater(resumeKeyboard)
     SettingsConfirmation {
         id: resetPrompt
         objectName: "settings.resetPrompt"
-        title: "初期設定に戻しますか"
+        parent: pane.Overlay.overlay
+        expanded: true
+        title: "初期設定に戻しますか？"
         detail: "表示・巡回・通知の設定を初期値に戻します。"
         confirmText: "初期設定に戻す"
         paletteTokens: pane.paletteTokens
@@ -1201,19 +1299,28 @@ FocusScope {
                 themePanel.discard()
                 pane.focusContent()
             }
+            pane.finishConfirmationPage()
         }
+        onRejected: pane.finishConfirmationPage()
     }
     SettingsConfirmation {
         id: discardPrompt
         objectName: "settings.discardPrompt"
-        title: "変更を破棄しますか"
+        parent: pane.Overlay.overlay
+        expanded: true
+        title: "変更を破棄しますか？"
+        detail: "保存していない変更を取り消します。"
         confirmText: "変更を破棄"
         paletteTokens: pane.paletteTokens
         onAccepted: {
             pane.discardChanges()
             if (pane.afterDiscard) pane.afterDiscard()
             pane.afterDiscard = null
+            pane.finishConfirmationPage()
         }
-        onRejected: pane.afterDiscard = null
+        onRejected: {
+            pane.afterDiscard = null
+            pane.finishConfirmationPage()
+        }
     }
 }

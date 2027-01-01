@@ -16,6 +16,15 @@ Item {
                  y: plot.height / 2 + plot.width * (5 - latitude) / 360 }
     }
 
+    // Dense groups reveal their country code on selection.
+    function labelFits(index, point) {
+        return !markers.some((p, i) => {
+            if (i === index || !p.code) return false
+            const other = projected(p.longitude, p.latitude)
+            return Math.abs(other.x - point.x) < 72 && Math.abs(other.y - point.y) < 35
+        })
+    }
+
     Canvas {
         id: plot
         anchors.centerIn: parent
@@ -54,7 +63,7 @@ Item {
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
-            ctx.fillStyle = surface
+            ctx.fillStyle = utcMinute ? (String(colors.onAccent) === "#ffffff" ? "#d0e1df" : "#233d42") : surface
             ctx.fillRect(0, 0, width, height)
             ctx.strokeStyle = grid
             ctx.lineWidth = 0.5
@@ -85,6 +94,7 @@ Item {
                 - 0.002697 * Math.cos(3 * angle) + 0.00148 * Math.sin(3 * angle)
             const equation = 229.18 * (0.000075 + 0.001868 * Math.cos(angle) - 0.032077 * Math.sin(angle)
                 - 0.014615 * Math.cos(2 * angle) - 0.040849 * Math.sin(2 * angle))
+            const sun = map.projected(((180 - (minute + equation) / 4 + 540) % 360) - 180, declination * 180 / Math.PI)
             const step = 4
             if (width <= 0) return
             for (let y = 0; y < height; y += step) {
@@ -101,6 +111,13 @@ Item {
                     }
                 }
             }
+            ctx.beginPath()
+            ctx.arc(sun.x, sun.y, 10, 0, 2 * Math.PI)
+            ctx.fillStyle = map.accent
+            ctx.fill()
+            ctx.lineWidth = 3
+            ctx.strokeStyle = surface
+            ctx.stroke()
         }
 
         Repeater {
@@ -162,6 +179,16 @@ Item {
                         ctx.arc(center, center, 2, 0, Math.PI * 2)
                         ctx.fill()
                     }
+                }
+                z: selected ? 1 : 0
+                Text {
+                    text: marker.modelData.code || ""
+                    textFormat: Text.PlainText
+                    visible: text.length > 0 && (marker.selected || map.labelFits(marker.index, marker.point))
+                    font.pixelSize: 24; font.bold: true
+                    color: map.accent; style: Text.Outline; styleColor: map.colors.background
+                    x: marker.point.x + width + 22 <= plot.width ? 46 : 6 - width
+                    y: Math.max(-marker.y, Math.min(plot.height - marker.y - height, (parent.height - height) / 2))
                 }
                 TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: map.pointSelected(marker.sourceIndex) }
             }

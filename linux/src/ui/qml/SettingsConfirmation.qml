@@ -7,6 +7,9 @@ Dialog {
     required property var paletteTokens
     property string detail: ""
     property string confirmText: "確認"
+    property bool expanded: false
+    readonly property real typeScale: expanded && parent
+        ? Math.min(parent.width * 0.91 / 2330, parent.height * 0.86 / 1375) : 1
     property Item returnFocus: null
     property bool confirmSelected: false
 
@@ -14,13 +17,15 @@ Dialog {
     focus: true
     closePolicy: Popup.CloseOnEscape
     anchors.centerIn: parent
-    width: parent ? Math.min(700, Math.max(320, parent.width - 32)) : 620
-    implicitHeight: header.height + Math.max(84, contentItem.implicitHeight) + footer.implicitHeight + bottomPadding
-    padding: 28
-    topPadding: 0
-    bottomPadding: 20
-    leftPadding: 28
-    rightPadding: 28
+    width: parent ? Math.max(1, expanded ? parent.width * 0.91 : Math.min(1120, parent.width - 48)) : 1120
+    implicitHeight: expanded && parent ? parent.height * 0.86
+        : header.implicitHeight + contentItem.implicitHeight + footer.implicitHeight
+            + topPadding + bottomPadding + 2 * spacing
+    spacing: expanded ? 20 * typeScale : 16
+    topPadding: expanded ? 0 : 16
+    bottomPadding: expanded ? 0 : 28
+    leftPadding: expanded ? 0 : 42
+    rightPadding: leftPadding
     enter: Transition {}
     exit: Transition {}
 
@@ -77,11 +82,16 @@ Dialog {
         returnFocus = null
     }
 
+    Overlay.modal: Rectangle {
+        color: prompt.expanded ? prompt.paletteTokens.background : Qt.rgba(0, 0, 0, 0.58)
+    }
+
     background: Rectangle {
         color: prompt.paletteTokens.background
         border.color: prompt.paletteTokens.rule
-        border.width: 1
+        border.width: prompt.expanded ? 0 : 1
         Rectangle {
+            visible: !prompt.expanded
             x: 0
             y: 0
             width: 5
@@ -92,16 +102,17 @@ Dialog {
 
     header: Label {
         width: prompt.width
-        height: 78
         text: prompt.title
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 27
-        font.bold: true
+        font.pixelSize: prompt.expanded ? 96 * prompt.typeScale : 48
+        font.weight: Font.Medium
         color: prompt.paletteTokens.ink
+        horizontalAlignment: prompt.expanded ? Text.AlignHCenter : Text.AlignLeft
         padding: 0
-        leftPadding: 10
-        topPadding: 20
-        bottomPadding: 14
+        leftPadding: prompt.leftPadding
+        rightPadding: prompt.rightPadding
+        topPadding: prompt.expanded ? 355 * prompt.typeScale : 28
+        bottomPadding: prompt.expanded ? 30 * prompt.typeScale : 8
         wrapMode: Text.Wrap
     }
 
@@ -110,26 +121,34 @@ Dialog {
         text: prompt.detail
         visible: text.length > 0
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 21
-        color: prompt.paletteTokens.ink
+        font.pixelSize: prompt.expanded ? 46 * prompt.typeScale : 29
+        color: prompt.paletteTokens.muted
+        horizontalAlignment: prompt.expanded ? Text.AlignHCenter : Text.AlignLeft
+        verticalAlignment: Text.AlignTop
         wrapMode: Text.Wrap
-        leftPadding: 10
-        rightPadding: 4
-        topPadding: 8
-        bottomPadding: 14
+        topPadding: 4
+        bottomPadding: 18
     }
 
     footer: FocusScope {
-        implicitHeight: 68
+        implicitHeight: prompt.expanded ? 105 * prompt.typeScale : 104
         focus: true
+        Rectangle {
+            anchors.top: parent.top
+            width: parent.width
+            height: 1
+            color: prompt.paletteTokens.rule
+        }
         Keys.onPressed: event => prompt.handleKey(event, false)
 
         RowLayout {
             id: buttons
+            anchors.left: parent.left
             anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.rightMargin: 12
-            spacing: 12
+            anchors.leftMargin: prompt.leftPadding
+            anchors.rightMargin: prompt.rightPadding
+            anchors.bottom: parent.bottom
+            spacing: 20 * prompt.typeScale
 
             ActionButton {
                 id: cancelButton
@@ -139,6 +158,7 @@ Dialog {
                 paletteTokens: prompt.paletteTokens
                 onClicked: prompt.reject()
             }
+            Item { Layout.fillWidth: true }
             ActionButton {
                 id: confirmButton
                 objectName: prompt.objectName + ".confirm"
@@ -155,22 +175,23 @@ Dialog {
         id: action
         required property var paletteTokens
         font.family: "Noto Sans CJK JP"
-        font.pixelSize: 20
-        padding: 12
-        implicitHeight: 52
+        font.pixelSize: (prompt.expanded ? 40 : 27) * prompt.typeScale
+        padding: 16 * prompt.typeScale
+        topPadding: 8 * prompt.typeScale
+        bottomPadding: topPadding
+        implicitHeight: (prompt.expanded ? 88 : 66) * prompt.typeScale
         Keys.onPressed: event => prompt.handleKey(event, action === confirmButton)
         background: Rectangle {
-            implicitWidth: action === confirmButton ? 190 : 148
-            implicitHeight: 52
+            implicitWidth: (action === confirmButton ? 254 : 190) * prompt.typeScale
+            implicitHeight: (prompt.expanded ? 88 : 66) * prompt.typeScale
             radius: 2
-            color: action === confirmButton ? prompt.paletteTokens.settings :
-                action.down ? prompt.paletteTokens.surface : "transparent"
+            color: action.down || action.activeFocus ? prompt.paletteTokens.surface : "transparent"
             border.color: action.activeFocus ? prompt.paletteTokens.settings : prompt.paletteTokens.rule
-            border.width: action.activeFocus || action === confirmButton ? 1 : 0
+            border.width: action.activeFocus ? 3 : 1
         }
         contentItem: Label {
             text: action.text
-            color: action === confirmButton ? prompt.paletteTokens.onAccent : prompt.paletteTokens.ink
+            color: action === confirmButton ? prompt.paletteTokens.settings : prompt.paletteTokens.ink
             font: action.font
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter

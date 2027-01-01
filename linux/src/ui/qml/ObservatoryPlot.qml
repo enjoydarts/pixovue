@@ -29,17 +29,22 @@ Item {
     }
     function format(n) {
         if (view.log) return n.toExponential(1)
-        return market ? Presentation.marketPrice(Math.round(n * 10000)) : Presentation.formatted(n, 2)
+        return market ? Presentation.marketPrice(Math.round(n * 10000)) : Presentation.formatted(n, view.pointDigits || 2)
     }
+    readonly property bool spansDays: known.length > 1 && !known[0].calendar &&
+        sceneState.datedLabel(new Date(first).toISOString()).slice(0,5) !==
+        sceneState.datedLabel(new Date(last).toISOString()).slice(0,5)
     function tick(p) {
         const iso = new Date(p.time).toISOString()
         if (p.calendar) return iso.slice(0,10)
-        return sceneState.localLabel(iso).split(" ")[0]
+        return spansDays ? sceneState.datedLabel(iso).slice(0,11) : sceneState.localLabel(iso).split(" ")[0]
     }
     function spaced(values, distance) {
         if (values.length <= 1) return values
         const a = values[0], b = values[values.length-1]
-        const middle = values[Math.floor(values.length / 2)]
+        const midpoint = (xAt(a) + xAt(b)) / 2
+        const middle = values.reduce((nearest, p) =>
+            Math.abs(xAt(p) - midpoint) < Math.abs(xAt(nearest) - midpoint) ? p : nearest)
         if (xAt(b) - xAt(a) < distance) return [b]
         return xAt(middle) - xAt(a) > distance && xAt(b) - xAt(middle) > distance ? [a, middle, b] : [a, b]
     }
@@ -109,13 +114,13 @@ Item {
     onLineColorChanged: surface.requestPaint()
     onTChanged: surface.requestPaint()
     Repeater {
-        model: plot.spaced(plot.known, 150)
+        model: plot.spaced(plot.known, plot.spansDays ? 185 : 170)
         delegate: ObservatoryText {
             required property var modelData
             t: plot.t
             x: Math.max(0, Math.min(plot.width - width, plot.xAt(modelData) - width / 2))
             y: plot.height + 20
-            width: 144; size: 24; numeric: true
+            width: plot.spansDays ? 172 : 144; size: 24; numeric: true
             text: plot.tick(modelData)
             align: plot.xAt(modelData) < 72 ? Text.AlignLeft :
                 plot.xAt(modelData) > plot.width - 72 ? Text.AlignRight : Text.AlignHCenter

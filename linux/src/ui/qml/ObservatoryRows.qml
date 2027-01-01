@@ -10,7 +10,8 @@ ListView {
     signal activated(int row, var entry)
     function label(value) {
         const s = String(value || "")
-        return /^\d{4}-\d\d-\d\dT/.test(s) ? sceneState.localLabel(s) : s
+        return s.split(" · ").map(part => /^\d{4}-\d\d-\d\dT/.test(part)
+            ? sceneState.datedLabel(part) : part).join(" · ")
     }
     visible: count > 0
     clip: true

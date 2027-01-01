@@ -88,8 +88,13 @@ Item {
         onActivated: (row, entry) => {
             if (entry.eventId && page.host.family === "infra") page.host.openInfraEvent(entry.eventId)
             else {
-                if (page.host.primaryDetail) page.host.opened(page.host.primaryDetail)
-                page.host.selection = row
+                const host = page.host
+                if (["transit", "transit-detail-1"].includes(host.caseId))
+                    host.opened("transit-detail-4")
+                else if (host.caseId === "my-infra-list-detail")
+                    host.opened("my-infra-service-detail")
+                else if (host.primaryDetail) host.opened(host.primaryDetail)
+                host.selection = row
             }
         }
     }

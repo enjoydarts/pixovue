@@ -12,8 +12,9 @@ Item {
     Rectangle { visible: !strip.compact; x: 72; y: 545; width: 1456; height: 1; color: strip.t.rule }
     ObservatoryText {
         t: strip.t; x: 72; y: strip.headingY; width: 670; size: strip.compact ? 27 : 31
-        text: !strip.count ? "時間別予報" : strip.count === 8 ? "今後8時間" : "時間別予報  ·  " + strip.count + "件"
-        color: strip.t.muted
+        text: !strip.count ? "時間別予報" : !strip.clockState.connected ? "最終受信時の時間別予報" :
+            strip.count === 8 ? "今後8時間" : "時間別予報  ·  " + strip.count + "件"
+        color: strip.count && !strip.clockState.connected ? strip.t.warn : strip.t.muted
     }
     ObservatoryText {
         t: strip.t; x: 800; y: strip.headingY; width: 728; size: 27

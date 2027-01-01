@@ -93,6 +93,11 @@ def snapshot(case, theme):
             "status": "ok", "observedAt": "2026-12-27T12:50:00Z", "fetchedAt": "2026-12-27T12:55:00Z",
             "expiresAt": "2026-12-28T00:00:00Z", **json.loads(json.dumps(baseline)),
         }
+    if case == "transit-detail-4":
+        # Opening the detail directly selects the first report. Show partial service here,
+        # while the nationwide list retains the full range of disruption types.
+        events = core["transit"]["payload"]["nationwide"]["events"]
+        events.sort(key=lambda report: report["kind"] != "partial_service")
     if case == "satellite":
         core["earth"]["imagePath"] = str(HERE / "synthetic-satellite.png")
         core["earth"]["payload"]["satellite"].update(status="fresh", observed_at="2026-12-27T12:45:00Z")
@@ -101,7 +106,10 @@ def snapshot(case, theme):
     if case == "satellite-expired":
         core["earth"]["imageStatus"] = "expired"
     if case == "clock-banner":
-        core["disasters"]["notice"] = {"title": "訓練　緊急地震速報（予報）を受信しました"}
+        core["disasters"]["notice"] = {"title": "訓練　緊急地震速報（予報）を受信しました",
+                                       "kind": "eew", "category": "eew-forecast"}
+        core["disasters"]["active"] = dict(fixture["trainingAlert"], major=False, category="eew-forecast",
+                                              kind="eew", eventKey="training/01", intensity="4")
     if case == "weather-banner-long":
         core["weather-alert"] = {"status": "ok", "payload": {
             "alerts": [{"name": "訓練・合成データ　大雨に関する情報を確認してください。対象地域の詳細は気象情報で確認できます。"}]}}
@@ -169,11 +177,17 @@ def snapshot(case, theme):
     if case in {"news-long", "news-long-last", "news-multipart"}:
         article = core["news"]["payload"]["items"][0]
         article["summary"] *= 8 if case == "news-long" else 3
+        if case == "news-multipart":
+            article["summary"] = "連載の第1部です。\n\n" + article["summary"]
         article.update(part=2 if case == "news-long-last" else 0, parts=3, revision="fixture-revision")
     if case == "journey-history-detail":
         core["journey"]["history"] = [{"date": "2026-12-27", "distanceKm": 8.2}, {"date": "2026-12-26", "distanceKm": 12.1}]
     if case == "journey-logger-detail":
-        core["journey"]["logger"] = {"state": "記録中（合成）", "observedAt": "2026-12-27T12:45:00Z"}
+        core["journey"]["logger"] = {
+            "healthObservedAt": "2026-12-27T12:45:00Z", "lastLocationAt": "2026-12-27T12:44:00Z",
+            "batteryPct": 72, "chargingState": "charging", "locationSource": "gnss",
+            "accuracyM": 12, "rsrpDbm": -105, "rsrqDb": -10, "snrDb": 6,
+        }
     if case == "journey-altitude-detail":
         # Core discards the route when the separate elevation feed is selected.
         core.pop("journey", None)

@@ -24,8 +24,9 @@ Item {
     }
     ObservatoryText {
         t: page.t; x: 72; y: 112; width: 1040; size: 28
-        text: [(page.app.weather.location || {}).label || "", "日別の予測"].filter(Boolean).join("  ·  ")
-        color: page.t.muted
+        text: [(page.app.weather.location || {}).label || "", page.days.length ? page.days.length + "日分の予測" : "日別の予測",
+               page.days.length && (!page.clockState.connected || page.app.staleWeather) ? page.app.displayedWeatherStatus : ""].filter(Boolean).join("  ·  ")
+        color: !page.clockState.connected || page.app.staleWeather ? page.t.warn : page.t.muted
     }
     ObservatoryText {
         t: page.t; x: 1050; y: 58; width: 478; size: 29; align: Text.AlignRight
@@ -93,11 +94,14 @@ Item {
             Item {
                 id: range
                 x: parent.width * 0.34
-                y: 267
+                y: 327
                 width: parent.width * 0.32
-                height: page.noticeVisible ? 239 : 298
+                height: page.noticeVisible ? 213 : 275
                 readonly property real span: Math.max(1, page.high - page.low)
-                function position(value) { return height - (value - page.low) / span * height }
+                function position(value) {
+                    if (!dayColumn.validRange || page.high === page.low) return height / 2
+                    return height - (value - page.low) / span * height
+                }
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 0; width: 1; height: parent.height
@@ -126,15 +130,17 @@ Item {
                 }
             }
             ObservatoryText {
-                t: page.t; x: 4; y: page.noticeVisible ? 530 : 590; width: parent.width - 8; size: 39
+                t: page.t; x: 4; y: range.y + range.position(dayColumn.modelData.maxTemperatureC) - 18
+                pin: "bottom"; width: parent.width - 8; size: 43; color: page.t.accent
                 align: Text.AlignHCenter; numeric: true
                 text: dayColumn.validRange ? page.app.valueText(dayColumn.modelData.maxTemperatureC, "°") : "—"
             }
             ObservatoryText {
-                t: page.t; x: 4; y: page.noticeVisible ? 578 : 638; width: parent.width - 8; size: 31
+                t: page.t; x: 4; y: range.y + range.position(dayColumn.modelData.minTemperatureC) + 18
+                width: parent.width - 8; size: 36
                 align: Text.AlignHCenter; numeric: true
                 text: dayColumn.validRange ? page.app.valueText(dayColumn.modelData.minTemperatureC, "°") : "—"
-                color: page.t.muted
+                color: page.t.secondary
             }
             ObservatoryText {
                 t: page.t; x: 4; y: page.noticeVisible ? 633 : 701; width: parent.width - 8; size: 28
@@ -153,7 +159,9 @@ Item {
     }
     ObservatoryText {
         t: page.t; x: 1050; y: 956; width: 478; size: 23; pin: "bottom"; align: Text.AlignRight
-        text: page.app.displayedWeatherStatus || "最高 / 最低気温   ·   降水確率"
-        color: page.app.displayedWeatherStatus ? page.t.warn : page.t.faint
+        visible: page.days.length > 0
+        text: page.clockState.connected && !page.app.staleWeather && page.app.displayedWeatherStatus
+            ? page.app.displayedWeatherStatus : "最高 / 最低気温   ·   降水確率"
+        color: page.clockState.connected && !page.app.staleWeather && page.app.displayedWeatherStatus ? page.t.warn : page.t.faint
     }
 }

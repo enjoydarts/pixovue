@@ -6,7 +6,7 @@ Item {
     required property var metrics
     function local(value) {
         return typeof value === "string" && /^\d{4}-\d\d-\d\dT/.test(value)
-            ? sceneState.localLabel(value) : String(value || "")
+            ? sceneState.datedLabel(value) : String(value || "")
     }
     Repeater {
         model: strip.metrics

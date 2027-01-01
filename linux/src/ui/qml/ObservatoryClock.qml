@@ -18,13 +18,13 @@ Item {
     readonly property real hourAngle: validTime ? ((Number(timeParts[1]) % 12) * 30 + Number(timeParts[2]) * 0.5) : 0
     readonly property real minuteAngle: validTime ? Number(timeParts[2]) * 6 : 0
     readonly property string place: (app.weather.location || {}).label || ""
-    readonly property string zone: clockState.synchronized ? (clockState.zone || "") : "時刻未同期"
+    readonly property string zone: clockState.synchronized ? (clockState.zone || "") : ""
 
 
     ObservatoryText {
         t: root.t
         x: 72; y: 60; width: 650; size: 37
-        text: root.clockState.date || "日付未確認"
+        text: root.clockState.synchronized ? (root.clockState.date || "日付未確認") : "日付未確認"
         color: root.t.muted
         pin: "top"
     }
@@ -122,8 +122,8 @@ Item {
 
     ObservatoryText {
         t: root.t
-        x: 673; y: 392; width: 855; size: 274
-        text: root.validTime ? root.clockTime : "——:——"
+        x: 673; y: 392; width: 855; size: root.validTime ? 274 : 180
+        text: root.validTime ? root.clockTime : "—:—"
         color: root.t.ink
         numeric: true
         pin: "baseline"
@@ -141,12 +141,13 @@ Item {
     ObservatoryIcon {
         t: root.t
         x: 686; y: 486; width: 93; height: 93
+        visible: root.validTime
         kind: root.current.condition || "unknown"
         night: root.app.darkSky(root.clockState.time)
     }
     ObservatoryReading {
         t: root.t
-        x: 805; y: 577; width: 306; size: 100
+        x: root.validTime ? 805 : 685; y: 577; width: root.validTime ? 306 : 426; size: 100
         number: root.app.valueText(root.current.temperatureC, "")
         unit: "°C"
     }

@@ -11,7 +11,7 @@ Item {
 
     readonly property real unit: Math.min(width / 1600, height / 1000)
     readonly property real inset: 26 * unit
-    readonly property real panelHeight: (panelMode === "scenes" ? 564 : panelMode === "targets" ? 320 : 216) * unit
+    readonly property real panelHeight: (panelMode === "scenes" ? 564 : panelMode === "targets" ? 320 : 288) * unit
     property string panelMode: "controls"
 
     function dismiss() {
@@ -59,9 +59,9 @@ Item {
         id: panel
         x: dock.inset
         width: Math.max(0, dock.width - 2 * dock.inset)
-        height: dock.panelHeight
+        height: dock.panelHeight + 24 * dock.unit
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 24 * dock.unit
+        anchors.bottomMargin: 0
         color: dock.t.soft
         z: 1
 
@@ -84,6 +84,7 @@ Item {
             property bool compact: false
             activeFocusOnTab: true
             padding: 12 * dock.unit
+            verticalPadding: 4 * dock.unit
             implicitHeight: (compact ? 46 : 56) * dock.unit
             background: Rectangle {
                 color: button.activeFocus || button.down || button.selected ? dock.t.bg : "transparent"
@@ -107,7 +108,7 @@ Item {
                 text: button.text
                 color: button.enabled ? (button.primary ? dock.t.accent : button.selected ? dock.t.secondary : dock.t.ink) : dock.t.muted
                 font.family: "Noto Sans CJK JP"
-                font.pixelSize: (button.compact ? 22 : 27) * dock.unit
+                font.pixelSize: (button.compact ? 25 : 29) * dock.unit
                 font.bold: button.selected || button.primary
                 verticalAlignment: Text.AlignVCenter
                 horizontalAlignment: Text.AlignLeft
@@ -115,10 +116,21 @@ Item {
             }
         }
 
+        Text {
+            x: 28 * dock.unit
+            y: 27 * dock.unit
+            visible: dock.panelMode === "controls"
+            text: "画面操作"
+            color: dock.t.ink
+            font.family: "Noto Sans CJK JP"
+            font.pixelSize: 30 * dock.unit
+            font.bold: true
+        }
+
         RowLayout {
             id: actionRow
             x: 28 * dock.unit
-            y: 28 * dock.unit
+            y: 101 * dock.unit
             width: parent.width - 56 * dock.unit
             height: 56 * dock.unit
             spacing: 12 * dock.unit
@@ -183,7 +195,7 @@ Item {
 
         RowLayout {
             x: 28 * dock.unit
-            y: 104 * dock.unit
+            y: 193 * dock.unit
             width: parent.width - 56 * dock.unit
             height: 68 * dock.unit
             visible: dock.panelMode === "controls"
@@ -193,7 +205,13 @@ Item {
                 objectName: "dock.scenes"
                 text: "全シーンを選択"
                 compact: true
-                onClicked: { dock.panelMode = "scenes"; scenesClose.forceActiveFocus() }
+                onClicked: {
+                    dock.panelMode = "scenes"
+                    const current = sceneChoices.model.indexOf(dock.app.family)
+                    const choice = sceneChoices.itemAt(Math.max(0, current))
+                    if (choice) choice.forceActiveFocus()
+                    else scenesClose.forceActiveFocus()
+                }
             }
             DockButton {
                 id: relatedAction
@@ -201,7 +219,13 @@ Item {
                 text: "関連画面"
                 compact: true
                 visible: (dock.app.route.targets || []).length > 0
-                onClicked: { dock.panelMode = "targets"; targetScroll.contentY = 0; targetsClose.forceActiveFocus() }
+                onClicked: {
+                    dock.panelMode = "targets"
+                    targetScroll.contentY = 0
+                    const first = targetChoices.itemAt(0)
+                    if (first) first.forceActiveFocus()
+                    else targetsClose.forceActiveFocus()
+                }
             }
             Text {
                 Layout.fillWidth: true
@@ -253,6 +277,7 @@ Item {
                 columnSpacing: 24 * dock.unit
                 rowSpacing: 0
                 Repeater {
+                    id: sceneChoices
                     model: dock.app.rotationDefault.filter(id => id !== "night")
                     DockButton {
                         required property string modelData
@@ -310,10 +335,12 @@ Item {
                     columnSpacing: 24 * dock.unit
                     rowSpacing: 4 * dock.unit
                     Repeater {
+                        id: targetChoices
                         model: (dock.app.route.targets || []).filter(id => !!screenRoutes[id])
                         DockButton {
                             required property string modelData
                             objectName: "dock.route." + modelData
+                            Layout.preferredHeight: 58 * dock.unit
                             Layout.fillWidth: true
                             Layout.preferredWidth: (panel.width - 110 * dock.unit) / 3
                             compact: true

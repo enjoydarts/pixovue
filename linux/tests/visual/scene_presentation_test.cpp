@@ -92,6 +92,14 @@ int main(int argc, char **argv) {
     }
 
     const auto reference = json(read(QStringLiteral(":/pixovue/test/scene-fixtures.json")));
+    const auto world = present(engine, reference, QStringLiteral("infra-world"));
+    expect(count(world, "map") == 2 && count(world, "info") == 1 &&
+               world["info"].toList().first().toMap()["value"].toString() == QStringLiteral("2 件") &&
+               world["map"].toList().first().toMap()["code"].toString() == QStringLiteral("GB"),
+           "Keep published region count and country codes on the map");
+    const auto pending = present(engine, reference, QStringLiteral("cost"), QStringLiteral("cost-update-wait"));
+    expect(pending["content"] == "metric" && count(pending, "points") == 3 && count(pending, "rows") == 1,
+           "Cost updates should retain available daily readings alongside the processing queue");
     const QString cpiFamily = QStringLiteral("cost-of-living");
     const QString fuelFamily = QStringLiteral("fuel-prices");
     const auto referenceCost = present(engine, reference, cpiFamily);
