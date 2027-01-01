@@ -1,5 +1,14 @@
 # Pixovue Linux changelog
 
+## 0.1.5 (2027-01-01)
+
+- Apply the Observatory design to all 203 Linux UI routes, including clocks,
+  dashboards, detail views, settings and emergency notifications.
+- Rebuild gauges, charts and maps with Qt Quick. Show controls on demand,
+  group settings by function and preserve the full frame in the gallery.
+- Show measured and forecast WBGT in outdoor conditions detail 3 and
+  relative humidity in detail 4. Distinguish missing observations from zero.
+
 ## 0.1.4 (2027-01-01)
 
 - Round market headline, comparison and favorite prices to at most two decimal
