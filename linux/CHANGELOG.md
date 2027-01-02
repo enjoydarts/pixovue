@@ -1,5 +1,11 @@
 # Pixovue Linux changelog
 
+## 0.1.7 (2027-01-02)
+
+- Match the Earth Monitor map size and position to the other three world
+  dashboards. Move the notice for events without coordinates below the title
+  and keep those events in totals and the detail list.
+
 ## 0.1.6 (2027-01-02)
 
 - Use more of the display for Observatory readings. Keep routine notices

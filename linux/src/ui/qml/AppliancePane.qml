@@ -113,6 +113,9 @@ Item {
         if (family === "day-night") return sceneState.synchronized
             ? sceneState.date + "  ·  " + view.note : "時刻未同期  ·  昼夜境界は表示できません"
         if (family === "indoor") return "室内センサー  ·  観測履歴"
+        // A selected event is also named in the statistics below the map.
+        if (caseId === "earth" && earthUnlocatedCount > 0)
+            return "位置情報未取得 " + earthUnlocatedCount + " 件は地図に表示しません"
         if (atlas && view.content !== "satellite") return view.note
         if (view.content === "monitor" && !view.label) return view.note
         return ""

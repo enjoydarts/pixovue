@@ -35,11 +35,16 @@ Item {
     Component {
         id: world
         Item {
+            id: worldLayout
+            readonly property int statsHeight: 128
+            readonly property int mapStatsGap: 24
+
             LandMap {
                 id: map
+                objectName: "observatoryWorldMap"
                 visible: root.host.view.content === "map" || root.listDetail
                 width: root.listDetail ? Math.min(root.width * 0.64, root.height * 2.08) :
-                       Math.min(root.width, Math.max(0, root.height - (root.earthHome ? 206 : 152)) * 2.08)
+                       Math.min(root.width, Math.max(0, root.height - worldLayout.statsHeight - worldLayout.mapStatsGap) * 2.08)
                 height: width / 2.08
                 x: root.listDetail ? 0 : (root.width - width) / 2
                 y: 0
@@ -53,9 +58,8 @@ Item {
             }
 
             Item {
-                id: earthStats
                 visible: root.earthHome
-                x: 0; y: root.height - 145; width: root.width; height: 145
+                y: root.height - height; width: root.width; height: worldLayout.statsHeight
                 Row {
                     id: categories
                     anchors.fill: parent
@@ -77,27 +81,24 @@ Item {
                                 t: root.t; width: parent.width - 12; y: 42; size: index === 0 ? 66 : 51
                                 text: modelData.value; numeric: true; color: index === 0 ? root.t.ink : root.t.secondary
                             }
-                            ObservatoryText {
-                                t: root.t; width: parent.width - 12; y: 107; size: 21
+                            Text {
+                                width: parent.width - 12; y: 102
                                 text: modelData.detail || ""
+                                textFormat: Text.PlainText
+                                font.family: "Noto Sans CJK JP"
+                                font.pixelSize: 21
+                                elide: Text.ElideRight
                                 color: root.t.faint
                             }
                         }
                     }
-                }
-                ObservatoryText {
-                    t: root.t; x: parent.width - 540; y: -45; width: 540; size: 23
-                    align: Text.AlignRight
-                    visible: root.host.earthUnlocatedCount > 0
-                    text: "位置情報未取得 " + root.host.earthUnlocatedCount + " 件は地図に表示しません"
-                    color: root.t.muted
                 }
             }
 
             Item {
                 id: mapMetrics
                 visible: map.visible && !root.earthHome && !root.listDetail && root.host.view.info.length > 0
-                x: 0; y: root.height - 128; width: root.width; height: 128
+                y: root.height - height; width: root.width; height: worldLayout.statsHeight
                 ObservatoryMetrics {
                     anchors.fill: parent; t: root.t
                     metrics: root.host.family === "day-night" && sceneState.synchronized

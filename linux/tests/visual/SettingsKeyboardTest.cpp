@@ -128,6 +128,10 @@ public:
         snapshot_.insert("settings", settings);
         emit snapshotChanged();
     }
+    void setScenePayload(const QString &scene, const QVariantMap &payload) {
+        snapshot_.insert(scene, QVariantMap{{"status", "ok"}, {"payload", payload}});
+        emit snapshotChanged();
+    }
     void setGalleryAvailable(bool available) {
         galleryUsable_ = available;
         if (available) {
@@ -366,6 +370,33 @@ private slots:
         checkFit(2560, 1600, 0.025);
         checkFit(1600, 1000, 0.025); // 16:10
         checkFit(1600, 900, 0.07);   // 16:9
+    }
+
+    void observatoryWorldMapHasEqualBoundsAcrossHomes() {
+        const QVariantList earthEvents{QVariantMap{{"title", "Unlocated event"}, {"category", "floods"}}};
+        sceneState_->setScenePayload("earth", {{"total", 1}, {"events", earthEvents}});
+        sceneState_->setScenePayload("internet-health", {{"countries", QVariantList{}}});
+        sceneState_->setScenePayload("infra-world", {{"events", QVariantList{}}});
+        sceneState_->setScenePayload("astronomy", {{"sunrise", "2026-12-31T21:50:00Z"}});
+
+        const auto mapBounds = [this] {
+            const auto *map = findVisualItem(window_->contentItem(), QStringLiteral("observatoryWorldMap"));
+            return map && map->isVisible() ? map->mapRectToScene(map->boundingRect()) : QRectF{};
+        };
+        const QStringList homes{"internet-health", "infra-world", "day-night", "earth"};
+        QRectF reference;
+        for (const auto &home : homes) {
+            // Leave the atlas so this measurement cannot use the previous route's loaded map.
+            window_->setProperty("currentScene", QStringLiteral("clock"));
+            QTRY_VERIFY(mapBounds().isEmpty());
+            window_->setProperty("currentScene", home);
+            QTRY_VERIFY2(!mapBounds().isEmpty(), qPrintable(home));
+            const auto bounds = mapBounds();
+            if (reference.isEmpty())
+                reference = bounds;
+            else
+                QCOMPARE(bounds, reference);
+        }
     }
 
     void observatoryNoticeStaysBelowClockAndDoesNotShrinkViewport() {
