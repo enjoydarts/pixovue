@@ -72,7 +72,12 @@ void observatoryMonitorPreviews(Save save) {
   save("infra-world",[&](Canvas& c){infra::renderHome(c,*infrastructure,infra::View::World);});
   save("infra-aws",[&](Canvas& c){infra::renderHome(c,*infrastructure,infra::View::Aws);});
   save("infra-services-detail",[&](Canvas& c){infra::renderServices(c,*infrastructure,1280,800);});
-  save("infra-services-detail-page2",[&](Canvas& c){infra::renderServices(c,*infrastructure,1280,800,12);});
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+  constexpr auto pageOffset=infra::kServicesPerPage;
+#else
+  constexpr auto pageOffset=12;
+#endif
+  save("infra-services-detail-page2",[&](Canvas& c){infra::renderServices(c,*infrastructure,1280,800,pageOffset);});
   save("infra-world-detail",[&](Canvas& c){infra::renderWorld(c,*infrastructure,1280,800);});
   save("infra-aws-detail",[&](Canvas& c){infra::renderAws(c,*infrastructure,1280,800);});
   save("infra-aws-detail-page2",[&](Canvas& c){infra::renderAws(c,*infrastructure,1280,800,false,8);});

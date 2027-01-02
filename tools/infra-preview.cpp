@@ -385,6 +385,11 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     "手前の岸に散らばる小さなオレンジ色の点は、空や水面の暖かい色に呼応します。近くで見れば一つ一つの点が独立し、離れて見ると暗い岸の上に細かな光が集まって見えます。"
     "これは実在の風景を記録したものではなく、単純な図形と限られた色で遠近感や光の表現を試した展示見本です。");
   // The four labels are the reader's successive positions in this long work.
+  if(all&&portrait){
+    const char more[]="空と湖を隔てる細い線の近くに目を移すと、朝の光が少しずつ水面に広がっていく様子が見えます。遠景の青と岸辺の深い緑が、中央の明るい色を際立たせています。";
+    if(std::strlen(data.descriptionLong)+sizeof(more)<=sizeof(data.descriptionLong))
+      std::strcat(data.descriptionLong,more);
+  }
   if(all&&!portrait){
     // Exercise four pages within the same fixed-size payload in both revisions.
     std::string text="朝の光を受けた山と湖を描いています。";

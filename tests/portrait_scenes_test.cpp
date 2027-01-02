@@ -335,13 +335,16 @@ int main() {
     const auto tap=middle(portrait::infraAwsCard(i));
     assert(portrait::infraAwsCardAt(tap.x,tap.y)==i);
   }
+  assert(portrait::internetMap.y+portrait::internetMap.h<=portrait::internetTabs.y);
   const auto af=middle(controls::rowButton(portrait::internetTabs,0,4,10));
   assert(portrait::internetMapControlAt(af.x,af.y).family);
   const auto r=middle(controls::rowButton(portrait::internetTabs,3,4,10));
   assert(portrait::internetMapControlAt(r.x,r.y).root==2);
   const auto status=statusOverlayRect(800,1280);
   for(const auto r:{portrait::infraAwsLink,portrait::infraReturnLink}){
-    assert(r.x+r.w<status.x);
+    assert(r.y>status.y+status.h);
+    assert(r.y>123&&r.y+r.h<portrait::infraServiceCard(0).y);
+    assert(r.h>=44&&r.x+r.w<=752);
     const auto back=disaster_render::portrait::detailBack;
     assert(r.x>=back.x+back.w+12);
   }

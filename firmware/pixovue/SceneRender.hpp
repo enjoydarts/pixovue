@@ -290,6 +290,8 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
   colors.sea=rgb(dark?0x10262f:0x15323c);
   colors.land=rgb(dark?0x436761:0x59857d);
   colors.grid=rgb(dark?0x253e44:0x2c4b52);
+  if(ui.view==2)observatory::header(c,p,false,"昼夜境界","太陽位置から算出　・　Natural Earth / Equal Earth");
+  else if(ui.view!=1)observatory::header(c,p,false,"地球観測",available?"世界の掲載観測　・　NASA EONET　・　取得 "+timeText(s.meta.fetchedAt):"NASA EONET　・　自然現象データ未取得",!available);
   if(ui.view==1){
     observatory::header(c,p,false,"衛星画像","ひまわり　・　赤外輝度画像");
     const auto& sat=s.satellite;
@@ -313,7 +315,6 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
   }
   world(c,colors,area,dark);
   if(ui.view==2){
-    observatory::header(c,p,false,"昼夜境界","太陽位置から算出　・　Natural Earth / Equal Earth");
     solarOverlay(c,area,now);
     const auto sun=solar::subsolar(now);
     observatory::label(c,840,212,392,"JST",18,p.muted);
@@ -328,7 +329,6 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
     observatory::footer(c,p,false,notificationVisible,"Natural Earth　・　Equal Earth　・　太陽中心による昼夜境界の概算");
     return;
   }
-  observatory::header(c,p,false,"地球観測",available?"世界の掲載観測　・　NASA EONET　・　取得 "+timeText(s.meta.fetchedAt):"NASA EONET　・　自然現象データ未取得",!available);
   int shown=0;
   for(int i=0;i<s.count&&shown<4;++i){
     const auto& e=s.events[i];
@@ -345,7 +345,11 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
   }
   if(!available||!shown)observatory::label(c,840,252,392,available?"掲載事象なし":"自然現象データ未取得",22,p.warn);
   c.line({48,649},{1232,649},p.rule,1);
-  observatory::label(c,450,691,380,"事象一覧",19,p.accent,true);
+  for(int i=0;i<3;++i){
+    const auto b=home::columnRect(i,3);
+    const int category=earthHomeCategoryAt(s,i);
+    if(available&&category>=0)observatory::label(c,b.x,691,b.w-8,earthCategories[category],21,p.accent,true);
+  }
   observatory::footer(c,p,false,notificationVisible,"Natural Earth　・　公開事象を掲載。世界の災害全体を網羅する情報ではありません。");
 }
 inline bool touchEarth(const scenedata::Earth& s,EarthUi& ui,int x,int y) {

@@ -37,14 +37,14 @@ int main(){
   assert(mapControlAt(kRootControls[0].x+kRootControls[0].w,kRootControls[0].y).root==-1&&mapControlAt(kRootControls[1].x,kRootControls[1].y).root==1&&mapControlAt(kRootControls[1].x+kRootControls[1].w-1,kRootControls[1].y+kRootControls[1].h-1).root==1);
   assert(mapControlAt(kRootControls[1].x+kRootControls[1].w,kRootControls[1].y).root==-1&&mapControlAt(kRootControls[2].x,kRootControls[2].y).root==2&&mapControlAt(kRootControls[2].x+kRootControls[2].w-1,kRootControls[2].y+kRootControls[2].h-1).root==2);
   assert(mapControlAt(kRootControls[2].x+kRootControls[2].w,kRootControls[2].y).root==-1&&mapControlAt(kRootControls[0].x,kRootControls[0].y+kRootControls[0].h).root==-1);
-  assert(kMapRect.x>=416&&kMapRect.y>=100&&kMapRect.w>=800&&kMapRect.h>=450);
-  assert(kMapRect.x+kMapRect.w<=1248&&kMapRect.y+kMapRect.h<=620);
+  assert(kMapRect.x==48&&kMapRect.y==165&&kMapRect.w==760&&kMapRect.h==470);
+  assert(kMapRect.x+kMapRect.w<=808&&kMapRect.y+kMapRect.h<=635);
   assert(homeRootActionAt(200,600,0)==-1&&homeRootActionAt(496,600,0)==-1);
   assert(homeRootActionAt(784,600,0)==1&&homeRootActionAt(1072,600,0)==2);
   assert(homeRootActionAt(784,600,1)==0&&homeRootActionAt(1072,600,2)==1);
   assert(homeRootActionAt(700,300,2)==-1);
   rendered.labels.clear();render(rendered,s,"JP",false,0,true,1797919800,1280,800);
-  for(const auto* label:{"部分取得","観測上の変動","過去の観測"})
+  for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4","A","F","K"})
     assert(std::find(rendered.labels.begin(),rendered.labels.end(),label)!=rendered.labels.end());
   assert(mapMarker(empty,"JP",false,false)==MapMarker::Unobserved);assert(mapMarker(s,"JP",true,false)==MapMarker::Partial);assert(mapMarker(s,"JP",false,false)==MapMarker::BaselineWarming);assert(mapMarker(stale,"JP",false,true)==MapMarker::Stale);
   assert(!strcmp(markerCountryAt(empty,kMapRect.x+856*kMapRect.w/1000,kMapRect.y+178*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"KR"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+836*kMapRect.w/1000,kMapRect.y+221*kMapRect.h/600,true,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"TW"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+788*kMapRect.w/1000,kMapRect.y+296*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"SG"));assert(!markerCountryAt(empty,10,10,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h));
@@ -58,7 +58,10 @@ int main(){
   WorldDetail layoutDetail{};std::strcpy(layoutDetail.code,"JP");layoutDetail.v4.supported=true;layoutDetail.v4.windowEnd=1797919200;layoutDetail.v4.region.quality=Quality::Fresh;layoutDetail.v4.region.state=State::WithinBaseline;layoutDetail.v4.region.roots[0].hasP50=true;layoutDetail.v4.region.roots[0].p50=42;
   RenderCanvas layoutCanvas;renderWorld(layoutCanvas,layoutWorld,&layoutDetail,"JP",false,0,true,1797919800);
   const auto mainValue=std::find_if(layoutCanvas.textPositions.begin(),layoutCanvas.textPositions.end(),[](const auto& item){return item.value=="42 ms";});
-  assert(mainValue!=layoutCanvas.textPositions.end()&&mainValue->x<kMapRect.x);
+  assert(mainValue!=layoutCanvas.textPositions.end()&&mainValue->x>=kMapRect.x+kMapRect.w);
+  for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4","A","F","K"})
+    assert(std::find(layoutCanvas.labels.begin(),layoutCanvas.labels.end(),label)!=layoutCanvas.labels.end());
+  assert(!reading(layoutWorld,&layoutDetail,"JP",false,0,false,1797919800).probe);
   RenderCanvas home;assert(renderHome(home,all,&selected,"JP",false,0,true,1797919800));
   assert(std::any_of(home.labels.begin(),home.labels.end(),[](const std::string& v){return v.find("合成データ")!=std::string::npos;}));
   assert(std::none_of(home.labels.begin(),home.labels.end(),[](const std::string& v){return v.find("—")!=std::string::npos||v.find("·")!=std::string::npos;}));

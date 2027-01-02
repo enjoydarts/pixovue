@@ -43,6 +43,7 @@ void observatorySettingsPreviews(Save save) {
         settings_style::updatePage(c,{"2.17.2",24,{"2.17.3","RGB888",3276800},
           false,true,"待機中","更新情報を確認",0,0,false,"2.17.1",false,false});
       } else settings_style::content(c,page,settings,available,state);
+      if(page==1)display_orientation_controls::drawEntry(c,false,settings.displayOrientation);
       settings_style::footer(c,page,"");
     });
   }

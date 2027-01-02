@@ -73,6 +73,7 @@ constexpr int detailRegionAt(SceneId scene,int x,int y){
   // Space Weather uses its own fixed rows and currently displayed family.
   if(!hasDetail(scene)||scene==SceneId::SpaceWeather||usesServiceLayout(scene))return -1;
   if(scene==SceneId::Traffic&&trafficAction(false).contains(x,y))return 0;
+  if((scene==SceneId::Infra||scene==SceneId::InfraWorld)&&Rect{48,145,1184,565}.contains(x,y))return 0;
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){

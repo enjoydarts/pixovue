@@ -3,8 +3,8 @@
 // Included by PortraitScenes.hpp after the shared layout helpers.
 namespace pixovue::portrait {
 inline constexpr int infraServiceRows=4,infraWorldRows=2,infraAwsRows=3,infraUpdateRows=2;
-inline constexpr Rect infraAwsLink{182,24,156,66};
-inline constexpr Rect infraReturnLink{182,24,216,66};
+inline constexpr Rect infraAwsLink{596,132,156,56};
+inline constexpr Rect infraReturnLink{536,132,216,56};
 inline constexpr Rect infraDetailBack{edge,1029,156,56};
 inline constexpr Rect infraDetailNext{right-156,1029,156,56};
 inline constexpr Rect infraWorldMap{edge,370,width,(width*3+2)/5};
@@ -257,7 +257,7 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
 }
 
 inline constexpr Rect internetMap{edge,165,width,400};
-inline constexpr Rect internetTabs{edge,204,width,56};
+inline constexpr Rect internetTabs{edge,595,width,68};
 inline int homeRootActionAt(int x,int y,size_t current) {
   return internet_health::otherRoot(current,homeRegionAt(SceneId::InternetHealth,x,y)-3);
 }
@@ -271,70 +271,43 @@ inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,con
                            const char* country,bool ipv6,size_t root,bool trusted,int64_t now,bool detailView,
                            bool notification=false) {
   using namespace internet_health;
-  constexpr const char* labels[]={"Root A","Root F","Root K"};
   const auto p=observatory::palette(true);
-  const auto rootIndex=std::min(root,kRoots-1);
-  const auto* selected=country&&*country?find(d,country):nullptr;
-  const auto* sf=selected?(ipv6?&selected->v6:&selected->v4):nullptr;
-  const auto* df=detail&&country&&!strcmp(detail->code,country)?(ipv6?&detail->v6:&detail->v4):nullptr;
-  const bool matching=trusted&&df&&df->supported&&sf&&sf->supported&&sf->windowEnd&&sf->windowEnd==df->windowEnd;
-  const Root* probe=matching?&df->region.roots[rootIndex]:nullptr;
-  const bool stale=sf&&sf->windowEnd&&now-sf->windowEnd>1800;
-  const auto window=sf&&sf->windowEnd?atText(sf->windowEnd):"時刻未確認";
-  const std::string titleText=detailView?"国別詳細":"世界の観測　・　RIPE Atlas";
-  observatory::header(c,p,true,"通信実測",titleText+(d.synthetic?"　・　合成データ":""),!trusted||d.unavailable,detailView);
+  root=std::min(root,kRoots-1);
+  const auto r=reading(d,detail,country,ipv6,root,trusted,now);
+  observatory::header(c,p,true,"通信実測",countryLine(country,ipv6,root),!trusted||d.unavailable,detailView);
   worldMap(c,d,country,ipv6,now,internetMap.x,internetMap.y,internetMap.w,internetMap.h);
   if(detailView){
-    const std::string status=!trusted?"時刻未同期":d.unavailable?"世界一覧を取得中":!sf||!sf->supported?"このAFの観測なし":
-      stale?"過去の観測":matching?familyStateText(df->region):"国別詳細を取得中";
-    const int x=48,w=704;
-    c.line({x,607},{x+w,607},p.rule,1);
-    observatory::label(c,x,642,w-150,std::string(country&&*country?country:"国未選択")+"　・　"+
-      (ipv6?"IPv6":"IPv4")+"　・　Root "+labels[rootIndex],21,p.ink);
-    observatory::label(c,x+w-150,642,150,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f))+" ms":"未取得",23,
-      probe&&probe->hasP50?p.ink:p.warn,false,true);
-    observatory::label(c,x,672,w,status+"　・　"+window,16,p.muted);
-    const std::array<std::pair<std::string_view,std::string>,3> facts{{
-      {"損失率",probe&&probe->sent?lossText(probe):"未取得"},
-      {"集計終了",window},
-      {"観測範囲","国・地域の代表点"},
-    }};
-    for(size_t i=0;i<facts.size();++i){const int y=730+int(i)*98;
-      c.line({x,y-18},{x+w,y-18},p.rule,1);
-      observatory::label(c,x,y+13,270,facts[i].first,21,p.ink);
-      observatory::label(c,x+270,y+13,w-270,facts[i].second,22,p.ink,false,true);
+    for(int i=0;i<4;++i)
+      tabButton(c,controls::palette(true),controls::rowButton(internetTabs,i,4,10),
+                i==0?(ipv6?"IPv6":"IPv4"):rootNames[i-1],i==0||size_t(i-1)==root);
+    observatory::label(c,48,742,704,r.status+"　・　"+atText(r.window),23,p.muted);
+    observatory::label(c,48,832,444,roundTrip(r.probe),74,p.ink);
+    observatory::label(c,506,824,246,"往復時間の中央値",23,p.muted,false,true);
+    const auto response=measureAt(r,root,1);
+    observatory::label(c,48,886,704,response.first+"　"+response.second+
+        (r.probe?"　AS "+std::to_string(r.probe->asns):""),24,p.muted);
+    for(size_t i=0;i<kRoots;++i){
+      const int y=914+int(i)*70;
+      const auto* probe=selectedRoot(r.values,i);
+      c.rect(48,y,704,1,p.rule);
+      observatory::label(c,48,y+43,110,rootNames[i],23,i==root?p.accent:p.ink);
+      observatory::label(c,171,y+43,150,roundTrip(probe),23,p.ink);
+      observatory::label(c,336,y+43,416,probe?"95%値 "+percentile(*probe)+"　損失 "+lossText(probe):"--",22,p.muted,false,true);
     }
   }else{
-    const char* first=country&&*country?country:"JP";
-    const auto* firstRow=find(d,first);
-    const auto* firstSummary=firstRow?(ipv6?&firstRow->v6:&firstRow->v4):nullptr;
-    const auto* firstDetail=detail&&first&&!strcmp(detail->code,first)?(ipv6?&detail->v6:&detail->v4):nullptr;
-    const bool firstMatch=trusted&&firstSummary&&firstSummary->supported&&firstDetail&&firstDetail->supported&&
-      firstSummary->windowEnd==firstDetail->windowEnd;
-    const Root* firstProbe=firstMatch?&firstDetail->region.roots[rootIndex]:nullptr;
-    const int y0=608;
-    const std::array<const char*,2> countries{{first,"AU"}};
-    for(size_t i=0;i<countries.size();++i){
-      const char* code=countries[i];const auto* row=find(d,code);const auto* f=row?(ipv6?&row->v6:&row->v4):nullptr;
-      const bool isSelected=code&&country&&!strcmp(code,country);
-      const bool haveDetail=isSelected&&firstMatch;
-      const Root* r=haveDetail?firstProbe:nullptr;
-      const int y=y0+int(i)*100;
-      c.line({48,y},{752,y},p.rule,1);
-      observatory::label(c,48,y+31,430,std::string(code?code:"--")+"　・　"+(ipv6?"IPv6":"IPv4")+"　・　DNS",21,p.ink);
-      observatory::label(c,480,y+31,272,r&&r->hasP50?std::to_string(int(r->p50+.5f))+" ms":"詳細未取得",21,
-        r&&r->hasP50?p.ink:p.muted,false,true);
-      const std::string sub=f&&f->supported?std::to_string(f->reporting)+" 観測点　・　"+
-        (f->windowEnd&&now-f->windowEnd>1800?"過去の観測":f->quality==Quality::Partial?"一部取得":
-         f->quality==Quality::Fresh?"観測対象":"状態未判定"):"このAFの観測なし";
-      observatory::label(c,48,y+61,704,sub,16,f&&f->supported?p.muted:p.warn);
+    observatory::label(c,48,649,704,r.status+"　・　"+atText(r.window),23,p.muted);
+    observatory::label(c,48,774,444,roundTrip(r.probe),96,p.ink);
+    observatory::label(c,502,768,250,"往復時間の中央値",24,p.muted,false,true);
+    for(int i=0;i<4;++i){
+      const auto b=detailTile(i,4);
+      const auto item=measureAt(r,root,i);
+      c.rect(b.x,b.y,b.w-8,1,p.rule);
+      observatory::label(c,b.x,b.y+42,b.w-12,item.first,24,p.muted);
+      observatory::label(c,b.x,b.y+108,b.w-12,item.second,46,i>=2?p.accent:p.ink);
     }
   }
-  c.line({48,1096},{752,1096},p.rule,1);
-  constexpr const char* actions[]={"IPv4","IPv6","ルートDNS"};
-  for(int i=0;i<3;++i){const int x=48+i*235;if(i)c.line({x,1107},{x,1151},p.rule,1);
-    observatory::label(c,x,1137,235,actions[i],18,p.accent,true);}
-  observatory::footer(c,p,true,notification,"RIPE Atlas (RIPE NCC)　・　公開Probeによる観測値。障害判定ではありません");
+  observatory::footer(c,p,true,notification,std::string("RIPE Atlas (RIPE NCC)　・　公開Probeによる観測値。障害判定ではありません")+
+                      (d.synthetic?"　合成データ":""));
 }
 
 } // namespace pixovue::portrait

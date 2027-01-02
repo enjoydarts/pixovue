@@ -340,6 +340,23 @@ inline void updatePage(Canvas& c,const UpdateState& state) {
       const auto sub=muted;
       home::label(c,80,174,1110,std::string("現在の版　")+state.version+
                             "　"+(state.bits==24?"RGB888":"RGB565"),34,ink);
+      if(state.confirm||state.rollback){
+        observatory::label(c,80,260,1120,state.rollback?"前の版へ戻しますか？":"この版をインストールしますか？",
+                           40,ink,true);
+        const auto target=state.rollback?std::string("戻す版　")+state.previous:
+            std::string("更新先　")+state.offer.version+"　"+state.offer.profile;
+        observatory::label(c,80,326,1120,target,30,accent,true);
+        if(!state.rollback)
+          observatory::label(c,80,372,1120,"サイズ　"+std::to_string(state.offer.size)+" bytes",22,sub,true);
+        const auto button=[&](home::Rect b,const char* name,bool execute){
+          panel(c,b.x,b.y,b.w,b.h,execute?accent:selected);
+          c.text(b.x+b.w/2,b.y+b.h/2+10,28,name,execute?rgb(0x0b1112):ink,false,true);
+        };
+        button(home::update::confirm,"実行する",true);
+        button(home::update::cancel,"キャンセル",false);
+        observatory::label(c,80,564,1120,state.status,24,sub,true);
+        return;
+      }
       if (state.offer.version[0]) {
         home::label(c,80,238,700,std::string("確認済みの最新版　")+state.offer.version,30,accent);
         home::label(c,80,298,700,std::string("対象　")+state.offer.profile+"　サイズ　"+std::to_string(state.offer.size)+" bytes",26,sub);
@@ -348,9 +365,9 @@ inline void updatePage(Canvas& c,const UpdateState& state) {
       }
       const auto updateButton=[&](home::Rect r,Color color){settings_style::panel(c,r.x,r.y,r.w,r.h,color);};
       const bool active=state.active;
-      updateButton(home::update::check, active ? rgb(0x343d49) : rgb(0x254c5c));
+      updateButton(home::update::check, active ? surface : selected);
       c.text(112, 399, 30, "最新版を確認", active ? sub : accent);
-      updateButton(home::update::install, (!state.valid || active) ? rgb(0x343d49) : rgb(0x254c5c));
+      updateButton(home::update::install, (!state.valid || active) ? surface : selected);
       c.text(462, 399, 30, "確認済みの版を更新", (!state.valid || active) ? sub : accent);
       c.text(80, 482, 28, state.stage, ink);
       if (state.total) {
@@ -360,21 +377,15 @@ inline void updatePage(Canvas& c,const UpdateState& state) {
       }
       c.text(80, 538, 28, state.status, sub);
       if (state.downloading) {
-        updateButton(home::update::stop, rgb(0x394955)); c.text(108, 612, 28, "ダウンロードを中止", ink);
+        updateButton(home::update::stop, selected); c.text(108, 612, 28, "ダウンロードを中止", ink);
       }
       if (state.previous[0]) {
         home::label(c,820,238,360,std::string("戻せる版　") + state.previous,28,sub);
-        updateButton(home::update::rollback, active ? rgb(0x343d49) : rgb(0x594132));
+        updateButton(home::update::rollback, active ? surface : selected);
         c.text(850, 399, 28, "前の版へ戻す…", active ? sub : ink);
       } else {
         c.text(820, 238, 28, "戻せる版はありません", sub);
       }
-      if (state.confirm || state.rollback) {
-        settings_style::panel(c,360, 252, 620, 250, rgb(0x25344a));
-        c.text(400, 335, 30, state.rollback ? "前の版へ戻しますか？" : "この版をインストールしますか？", ink);
-        home::label(c,400,382,540,state.rollback ? std::string("戻す版　") + state.previous : std::string("更新先　") + state.offer.version + "　" + state.offer.profile,26,sub);
-        updateButton(home::update::confirm, rgb(0x315b4f)); c.text(432, 443, 28, "実行する", ink);
-        updateButton(home::update::cancel, rgb(0x414957)); c.text(692, 443, 28, "キャンセル", ink);
-      }
+
 }
 } // namespace pixovue::settings_style

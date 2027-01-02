@@ -14,19 +14,16 @@ struct DetailCanvas : pixovue::Canvas {
   bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
 };
 int main(){
-  // Tap regions match the rendered card rectangles and exclude the gutters.
-  assert(serviceCardAt(32,96)==0&&serviceCardAt(323,283)==0);
-  assert(serviceCardAt(324,150)==-1&&serviceCardAt(340,150)==1);
-  assert(serviceCardAt(32,284)==-1&&serviceCardAt(32,296)==4);
-  assert(serviceCardAt(1231,683)==11&&serviceCardAt(1248,200)==-1);
-  assert(awsCardAt(32,96)==0&&awsCardAt(623,283)==0);
-  assert(awsCardAt(624,150)==-1&&awsCardAt(640,150)==1);
-  assert(awsCardAt(32,284)==-1&&awsCardAt(32,296)==2);
-  assert(awsCardAt(1231,683)==5&&awsCardAt(1232,200)==-1);
-  assert(worldCardAt(32,100)==0&&worldCardAt(399,199)==0);
-  assert(worldCardAt(400,150)==-1&&worldCardAt(31,150)==-1);
-  assert(worldCardAt(52,200)==-1&&worldCardAt(52,208)==1);
-  assert(worldCardAt(52,532)==4&&worldCardAt(52,640)==-1);
+  // Horizontal tap regions match the six service rows and six AWS rows.
+  assert(serviceCardAt(48,218)==0&&serviceCardAt(1231,287)==0);
+  assert(serviceCardAt(47,250)==-1&&serviceCardAt(48,288)==1);
+  assert(serviceCardAt(48,568)==5&&serviceCardAt(48,638)==-1);
+  assert(awsCardAt(48,218)==0&&awsCardAt(1231,287)==0);
+  assert(awsCardAt(47,250)==-1&&awsCardAt(48,288)==1);
+  assert(awsCardAt(48,518)==4&&awsCardAt(48,637)==5&&awsCardAt(48,638)==-1);
+  assert(worldCardAt(840,196)==0&&worldCardAt(1231,325)==0);
+  assert(worldCardAt(839,200)==-1&&worldCardAt(840,346)==1);
+  assert(worldCardAt(840,496)==-1);
   const char summary[]="{\"payload\":{\"version\":1,\"revision\":42,\"asOf\":\"2026-12-21T00:00:00Z\",\"quality\":\"fresh\",\"services\":[{\"id\":\"aws\",\"name\":\"AWS\",\"severity\":\"major_outage\",\"quality\":\"fresh\",\"scope\":\"global\",\"lastSuccess\":\"2026-12-21T00:00:00Z\",\"eventId\":\"e1\",\"logoHash\":\"abc\"}],\"nextCursor\":\"\"}}";
   Snapshot s{};assert(decodeSummary(reinterpret_cast<const uint8_t*>(summary),strlen(summary),s));assert(s.available&&s.serviceCount==1&&!strcmp(s.revision,"42")&&!strcmp(s.services[0].name,"AWS"));
   DetailCanvas serviceScreen;renderServices(serviceScreen,s,1280,800);
@@ -78,7 +75,7 @@ int main(){
   assert(partialSnapshot.partial&&!strcmp(partialSnapshot.worldQuality,"stale")&&!strcmp(partialSnapshot.worldLastSuccess,worldSnapshot.worldLastSuccess));
   assert(partialSnapshot.eventCount==worldSnapshot.eventCount&&!strcmp(partialSnapshot.events[0].id,worldSnapshot.events[0].id));
   DetailCanvas staleWorldScreen;renderWorld(staleWorldScreen,partialSnapshot,1280,800);
-  assert(staleWorldScreen.has("更新停止　最終確認 12/21 09:01")&&staleWorldScreen.has("世界の通信障害"));
+  assert(staleWorldScreen.has("世界の掲載観測　・　12/21 09:01")&&staleWorldScreen.has("世界の通信障害"));
   Snapshot noWorld{};strcpy(noWorld.worldQuality,"partial");strcpy(noWorld.worldLastSuccess,"2026-12-21T00:00:00Z");noWorld.eventCount=1;
   assert(!preserveWorldAfterFetchFailure(noWorld,nullptr));assert(!noWorld.worldQuality[0]&&!noWorld.worldLastSuccess[0]&&!noWorld.eventCount);
   const char emptyWorld[]="{\"payload\":{\"revision\":43,\"quality\":\"fresh\",\"lastSuccess\":\"2026-12-21T00:02:00Z\",\"events\":[]}}";

@@ -3008,7 +3008,7 @@ class App {
     const bool vertical=portraitDisplay();
     const size_t serviceOffset=vertical&&snap?
       portrait::infraListOffset(requestedOffset,snap->serviceCount,portrait::infraServiceRows):requestedOffset;
-    const size_t serviceRows=vertical?portrait::infraServiceRows:12;
+    const size_t serviceRows=vertical?portrait::infraServiceRows:infra::kServicesPerPage;
     if(snap&&view==infra::View::Services)
       for(size_t i=0;i<serviceRows&&i+serviceOffset<snap->serviceCount;++i)
         for(auto& entry:infraLogos_)
@@ -5050,10 +5050,8 @@ class App {
         int(platform_.colorBits()),ambientAuthBlocked_?"認証要確認":ambientEndpoint_.configured()?"設定済み":"未接続",status.c_str(),controller_.scheduledNight(),bool(eewGap_.load()),eewReasonCode_==2});
     }
     if (settingsPage_ == 1) display_orientation_controls::drawEntry(c,portrait,draft_.displayOrientation);
-    if (portrait) {
-      if (settingsPage_!=7 || !(otaConfirmOpen_ || otaRollbackConfirmOpen_))
-        portrait_settings::footer(c,settingsPage_,editNotice_);
-    }
+    if(settingsPage_==7&&(otaConfirmOpen_||otaRollbackConfirmOpen_))return;
+    if(portrait)portrait_settings::footer(c,settingsPage_,editNotice_);
     else settings_style::footer(c,settingsPage_,editNotice_);
   }
   void changeSettings(int x, int y, uint32_t now) {
@@ -6515,7 +6513,7 @@ class App {
             if(touchScene==SceneId::Infra&&infraAutoPage_&&infraPublished_){
               const auto* incident=infra::incidentAt(*infraPublished_,infraAutoPage_-1);
               if(incident&&!strcmp(incident->id,displayedIncidentService_)){
-                const size_t rows=portrait?portrait::infraServiceRows:12;
+                const size_t rows=portrait?portrait::infraServiceRows:infra::kServicesPerPage;
                 infraOffset_=size_t(incident-infraPublished_->services)/rows*rows;
                 if(incident->eventId[0])openInfraDetailLocked(incident->eventId,infra::View::Services);
                 else if(!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
@@ -6547,19 +6545,19 @@ class App {
           }else if(touch.y<platform_.display().height()-100){
             const auto map=portrait::infraWorldMap;
             const char* code=portrait?infra_world::countryAt(touch.x,touch.y,map.x,map.y,map.w,map.h):
-                infra_world::countryAt(touch.x,touch.y,infra::worldMapX,96,824,platform_.display().height()-192);
+                infra_world::countryAt(touch.x,touch.y,infra::detailMap.x,infra::detailMap.y,infra::detailMap.w,infra::detailMap.h);
             if(code){if(!strcmp(infraCountry_,code))infraCountry_[0]=0;else strlcpy(infraCountry_,code,sizeof(infraCountry_));infraWorldOffset_=0;infraWorldPageAt_=now;}
           }
           dirty_=true;
         }
         else if(infraView_==infra::View::Services){
-          const bool forward=portrait?portrait::pageNext.contains(touch.x,touch.y):touch.x>=948&&touch.y>=704&&touch.y<755;
+          const bool forward=portrait?portrait::pageNext.contains(touch.x,touch.y):infra::serviceNext.contains(touch.x,touch.y);
           if(forward||(portrait&&portrait::pageBack.contains(touch.x,touch.y))){
             takeMutex(lock_,portMAX_DELAY);
             const size_t count=infraPublished_?infraPublished_->serviceCount:0;
             giveMutex(lock_);
             if(portrait)infraOffset_=portrait::infraListStep(infraOffset_,count,portrait::infraServiceRows,forward);
-            else infraOffset_=infraOffset_+12<count?infraOffset_+12:0;
+            else infraOffset_=infraOffset_+infra::kServicesPerPage<count?infraOffset_+infra::kServicesPerPage:0;
           }else if((portrait?portrait::infraAwsLink.contains(touch.x,touch.y):infra::awsLink.contains(touch.x,touch.y))){
             infraAwsOffset_=0;
             infraView_=infra::View::Aws;
@@ -6588,9 +6586,12 @@ class App {
           else if(portrait&&(portrait::pageNext.contains(touch.x,touch.y)||portrait::pageBack.contains(touch.x,touch.y))){
             infraAwsOffset_=portrait::infraListStep(infraAwsOffset_,count,portrait::infraAwsRows,
               portrait::pageNext.contains(touch.x,touch.y));
-          } else if(!portrait&&touch.y>=704){
-            if(touch.x>=600)infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
-            else selected=touch.x<360?6:7;
+          } else if(!portrait&&infra::awsNext.contains(touch.x,touch.y)){
+            infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
+          } else if(!portrait&&infra::awsGlobal.contains(touch.x,touch.y)){
+            selected=6;
+          } else if(!portrait&&infra::awsUnknown.contains(touch.x,touch.y)){
+            selected=7;
           } else if(const int card=(portrait?portrait::infraAwsCardAt:infra::awsCardAt)(touch.x,touch.y);card>=0){
             const size_t offset=portrait?portrait::infraListOffset(infraAwsOffset_,count,portrait::infraAwsRows):infraAwsOffset_;
             selected=offset+size_t(card);
@@ -6607,7 +6608,7 @@ class App {
           }else if(infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)){
             if(portrait&&portrait::infraDetailBack.contains(touch.x,touch.y)&&infraDetailUpdateOffset_){
               infraDetailUpdateOffset_=0;dirty_=true;
-            }else if(portrait?portrait::infraDetailNext.contains(touch.x,touch.y):touch.y>=704&&touch.x>=1000){
+            }else if(portrait?portrait::infraDetailNext.contains(touch.x,touch.y):infra::detailNext.contains(touch.x,touch.y)){
               if(portrait&&infraDetailUpdateOffset_+portrait::infraUpdateRows<infraDetailPublished_->count){
                 infraDetailUpdateOffset_+=portrait::infraUpdateRows;dirty_=true;
               }else if(infraDetailPublished_->nextCursor[0]){
@@ -6924,7 +6925,7 @@ class App {
       if(infraView_==infra::View::World&&infraPublished_){
         infra::WorldRow rows[infra::kEvents]{};const size_t count=infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents);
         if(infraWorldOffset_&&infraWorldOffset_>=count){infraWorldOffset_=0;infraWorldPageAt_=now;dirty_=true;}
-        const size_t rowsPerPage=portraitDisplay()?portrait::infraWorldRows:5;
+        const size_t rowsPerPage=portraitDisplay()?portrait::infraWorldRows:infra::kWorldRows;
         const size_t pages=(count+rowsPerPage-1)/rowsPerPage;
         if(pages>1&&!touchDown_&&homeDetail_.activeFor(scene)&&!controller_.paused()){
           uint32_t interval=6000;for(const auto& entry:settings_.rotation)if(entry.id==SceneId::InfraWorld){interval=std::min<uint32_t>(6000,std::max<uint32_t>(2000,entry.seconds*1000u/pages));break;}

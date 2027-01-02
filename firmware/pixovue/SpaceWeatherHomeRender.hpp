@@ -32,7 +32,7 @@ inline constexpr std::array<home::Rect,4> observatoryMetrics{{
   {48,448,268,115},{334,448,268,115},{48,573,268,71},{334,573,268,71},
 }};
 inline constexpr std::array<home::Rect,3> observatoryOtherRows{{
-  {686,612,174,34},{860,612,174,34},{1034,612,176,34},
+  {686,602,174,28},{860,602,174,28},{1034,602,176,28},
 }};
 inline constexpr std::array<home::Rect,3> observatoryNav{{
   {48,649,395,62},{443,649,395,62},{838,649,394,62},
@@ -205,8 +205,7 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
     if(model.trend[i].valid&&!model.trend[i].forecast)now=std::max(now,model.trend[i].at);
   if(!now)now=primary.observedAt;
   const int64_t window=(flare||proton)?24*3600:48*3600;
-  int64_t end=now;
-  end=now+12*3600;
+  int64_t end=now+12*3600;
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
     if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now&&model.trend[i].at<=now+72*3600)
       end=std::max(end,model.trend[i].at);
@@ -254,9 +253,10 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   if(!observed&&!forecast)observatory::label(c,left,402,right-left,"履歴未取得",20,p.muted,true);
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
+  const std::array<std::string,3> tickLabels{{flare||proton?"−24h":"−48h","現在 "+localTime(now),"＋"+number(float(end-now)/3600,(end-now)%3600?1:0)+"h"}};
   for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);c.line({x,bottom},{x,bottom+5},p.rule,1);
-    const int labelX=i==0?left:i==1?x-48:right-96;
-    observatory::label(c,labelX,604,96,localTime(ticks[i]),15,p.faint,i==1,i==2);}
+    const int labelX=i==0?left:i==1?x-168:right-96;
+    observatory::label(c,labelX,604,i==1?160:96,tickLabels[i],15,p.faint,false,i!=0);}
   c.line({left,bottom},{right,bottom},p.rule,1);
   (void)forecast;
 }

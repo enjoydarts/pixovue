@@ -318,8 +318,9 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
   if(!observed&&!forecast)observatory::label(c,left,880,right-left,"履歴未取得",20,p.muted,true);
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
-  for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);const int labelX=i==0?left:i==1?x-48:right-96;
-    observatory::label(c,labelX,1044,96,spacehome::localTime(ticks[i]),15,p.faint,i==1,i==2);}
+  const std::array<std::string,3> tickLabels{{flareFamily||proton?"−24h":"−48h","現在 "+spacehome::localTime(now),"＋12h"}};
+  for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);const int labelX=i==0?left:i==1?x-136:right-96;
+    observatory::label(c,labelX,1044,i==1?128:96,tickLabels[i],15,p.faint,false,i!=0);}
   c.line({left,bottom},{right,bottom},p.rule,1);
   constexpr spacehome::Family otherFamilies[]={spacehome::Family::Radio,spacehome::Family::Geomagnetic,spacehome::Family::Ionosphere};
   constexpr int rowXs[]={48,286,524};
