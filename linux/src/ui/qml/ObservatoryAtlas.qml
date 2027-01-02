@@ -81,14 +81,12 @@ Item {
                                 t: root.t; width: parent.width - 12; y: 42; size: index === 0 ? 66 : 51
                                 text: modelData.value; numeric: true; color: index === 0 ? root.t.ink : root.t.secondary
                             }
-                            Text {
-                                width: parent.width - 12; y: 102
-                                text: modelData.detail || ""
-                                textFormat: Text.PlainText
-                                font.family: "Noto Sans CJK JP"
-                                font.pixelSize: 21
-                                elide: Text.ElideRight
-                                color: root.t.faint
+                            // With a pin selected, the full title takes the subtitle slot.
+                            // Keep the coverage note under its observation time.
+                            ObservatoryText {
+                                t: root.t; width: parent.width - 12; y: 105; size: 21
+                                text: index === 1 && root.host.view.note ? root.host.earthLocationNote : ""
+                                color: root.t.muted
                             }
                         }
                     }

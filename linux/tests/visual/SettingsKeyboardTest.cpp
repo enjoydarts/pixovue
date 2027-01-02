@@ -373,8 +373,11 @@ private slots:
     }
 
     void observatoryWorldMapHasEqualBoundsAcrossHomes() {
-        const QVariantList earthEvents{QVariantMap{{"title", "Unlocated event"}, {"category", "floods"}}};
-        sceneState_->setScenePayload("earth", {{"total", 1}, {"events", earthEvents}});
+        const QString longTitle = QStringLiteral("Synthetic storm observed over the western Pacific Ocean in December");
+        const QVariantList earthEvents{
+            QVariantMap{{"title", "Unlocated event"}, {"category", "floods"}},
+            QVariantMap{{"title", longTitle}, {"category", "severeStorms"}, {"latitude", 15.0}, {"longitude", 145.0}}};
+        sceneState_->setScenePayload("earth", {{"total", 2}, {"events", earthEvents}});
         sceneState_->setScenePayload("internet-health", {{"countries", QVariantList{}}});
         sceneState_->setScenePayload("infra-world", {{"events", QVariantList{}}});
         sceneState_->setScenePayload("astronomy", {{"sunrise", "2026-12-31T21:50:00Z"}});
@@ -397,6 +400,19 @@ private slots:
             else
                 QCOMPARE(bounds, reference);
         }
+        auto *map = findVisualItem(window_->contentItem(), QStringLiteral("observatoryWorldMap"));
+        QVERIFY(map);
+        auto *pane = map->parentItem();
+        while (pane && pane->metaObject()->indexOfProperty("earthLocationNote") < 0)
+            pane = pane->parentItem();
+        QVERIFY(pane);
+        const auto note = pane->property("earthLocationNote").toString();
+        QVERIFY(note.contains(QStringLiteral("位置情報未取得 1 件")));
+        QCOMPARE(pane->property("subtitle").toString(), note);
+        QVERIFY(QMetaObject::invokeMethod(map, "pointSelected", Q_ARG(int, 1)));
+        QTRY_COMPARE(pane->property("subtitle").toString(), longTitle);
+        QCOMPARE(pane->property("earthLocationNote").toString(), note);
+        QCOMPARE(mapBounds(), reference);
     }
 
     void observatoryNoticeStaysBelowClockAndDoesNotShrinkViewport() {

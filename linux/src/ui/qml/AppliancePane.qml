@@ -41,6 +41,8 @@ Item {
         && item.longitude >= -180 && item.longitude <= 180 && item.latitude >= -85 && item.latitude <= 85)
     readonly property var earthTotal: view.info.length && view.info[0].name === "公開事象" ? view.info[0] : null
     readonly property int earthUnlocatedCount: Math.max(0, view.map.length - markers.length)
+    readonly property string earthLocationNote: caseId === "earth" && earthUnlocatedCount > 0
+        ? "位置情報未取得 " + earthUnlocatedCount + " 件は地図に表示しません" : ""
     readonly property int marketIndex: selection < 0 ? 0 : Math.min(selection, view.rows.length - 1)
     readonly property var marketComparisons: family !== "markets" ? [] :
         view.rows.filter((item, index) => index !== marketIndex)
@@ -113,9 +115,7 @@ Item {
         if (family === "day-night") return sceneState.synchronized
             ? sceneState.date + "  ·  " + view.note : "時刻未同期  ·  昼夜境界は表示できません"
         if (family === "indoor") return "室内センサー  ·  観測履歴"
-        // A selected event is also named in the statistics below the map.
-        if (caseId === "earth" && earthUnlocatedCount > 0)
-            return "位置情報未取得 " + earthUnlocatedCount + " 件は地図に表示しません"
+        if (caseId === "earth") return view.note || earthLocationNote
         if (atlas && view.content !== "satellite") return view.note
         if (view.content === "monitor" && !view.label) return view.note
         return ""
