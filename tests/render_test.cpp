@@ -164,7 +164,7 @@ int main() {
   homeData.weatherForecastDays=7;
   c.texts.clear();
   assert(renderHome(c,SceneId::Forecast,homeData));
-  assert(visible("今日の最高気温") && visible("今日の予報未取得") && visible("1/1") && visible("一部未取得"));
+  assert(visible("最低 〜 最高") && visible("今日の予報未取得") && visible("1/1") && visible("一部未取得"));
   homeData.forecast[0]={"", "雪", 16, 5, true, 71, "2026-12-31", 90, 5.1};
   c.texts.clear();
   assert(renderHome(c,SceneId::Forecast,homeData));

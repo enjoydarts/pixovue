@@ -13,8 +13,8 @@ namespace pixovue {
 struct RenderResources {
   uint8_t* gradient = nullptr;
   uint64_t gradientKey = 0;
-  uint8_t* clockBase = nullptr;
-  size_t clockCapacity = 0;
+
+
   bool clockValid = false;
   int patchX = 0, patchY = 0, patchW = 0, patchH = 0;
   uint8_t* statusBase = nullptr;
@@ -30,7 +30,7 @@ struct RenderResources {
   void invalidateStatus() { statusValid = false; }
   ~RenderResources() {
     if (gradient) heap_caps_free(gradient);
-    if (clockBase) heap_caps_free(clockBase);
+
     if (statusBase) heap_caps_free(statusBase);
     if (mapBase) heap_caps_free(mapBase);
   }
@@ -409,26 +409,9 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
       r.clockValid=true;
       return;
     }
-    const auto box=portrait?home::portraitNightTimeRect:home::Rect{(width()-720)/2,height()/2-180,720,320};
+    const auto box=portrait?home::portraitNightTimeRect:home::landscapeNightTimeRect;
     r.patchX=box.x; r.patchY=box.y; r.patchW=box.w; r.patchH=box.h;
-    const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();
-    if (need > r.clockCapacity) {
-      if (r.clockBase) heap_caps_free(r.clockBase);
-      r.clockBase = static_cast<uint8_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-      r.clockCapacity = r.clockBase ? need : 0;
-    }
-    r.clockValid = r.clockBase != nullptr;
-    if (!r.clockValid) return;
-    r.clockValid = captureFramebufferRegion(static_cast<const uint8_t*>(platform_.framebuffer()),
-        width(), height(), platform_.bytesPerPixel(), r.patchX, r.patchY, r.patchW, r.patchH,
-        r.clockBase, r.clockCapacity, platform_.orientation());
-  }
-  bool restoreClock() {
-    const auto& r = resources_;
-    if(scene_==SceneId::Clock)return r.clockValid;
-    return r.clockValid && restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
-        width(), height(), platform_.bytesPerPixel(), r.patchX, r.patchY, r.patchW, r.patchH,
-        r.clockBase, r.clockCapacity, platform_.orientation());
+    r.clockValid=true;
   }
 };
 }  // namespace pixovue

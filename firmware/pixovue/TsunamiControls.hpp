@@ -5,12 +5,12 @@ namespace pixovue::disaster_render {
 enum class TsunamiMapAction { None, ShowAreas, Mute, Acknowledge, ShowHistory, NationalView };
 struct UiRect { int x; int y; int w; int h; };
 inline constexpr UiRect kTsunamiAreasButton{30,545,445,48};
-inline constexpr UiRect kTsunamiMuteButton{30,679,140,31};
-inline constexpr UiRect kTsunamiAcknowledgeButton{175,679,140,31};
-inline constexpr UiRect kTsunamiHistoryButton{320,679,155,31};
-inline constexpr UiRect kTsunamiNationalButton{514,667,150,43};
+inline constexpr UiRect kTsunamiMuteButton{30,666,140,46};
+inline constexpr UiRect kTsunamiAcknowledgeButton{175,666,140,46};
+inline constexpr UiRect kTsunamiHistoryButton{320,666,155,46};
+inline constexpr UiRect kTsunamiNationalButton{514,667,150,45};
 inline constexpr UiRect kTsunamiHistoryNextButton{805,667,250,45};
-inline constexpr UiRect kTsunamiReturnMapButton{1085,679,165,31};
+inline constexpr UiRect kTsunamiReturnMapButton{1085,666,165,46};
 inline constexpr UiRect kTsunamiAreasPreviousButton{40,666,220,46};
 inline constexpr UiRect kTsunamiAreasNextButton{805,666,250,46};
 constexpr bool contains(UiRect rect,int x,int y){return x>=rect.x&&x<rect.x+rect.w&&y>=rect.y&&y<rect.y+rect.h;}

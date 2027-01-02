@@ -127,9 +127,10 @@ class WifiSettings {
       }
       return;
     }
-    pixovue::home::background(canvas,pixovue::home::Tone::Blue);
-    canvas.rect(32,30,5,34,pixovue::home::normal);
-    canvas.text(56,62,34,page==Page::List?"Wi-Fi ネットワーク":page==Page::Password?"Wi-Fi パスワード":"Wi-Fi 接続中",pixovue::home::ink);
+    canvas.fill(pixovue::rgb(0x0b1112));
+    canvas.rect(32,30,3,34,pixovue::rgb(0xd4b887));
+    canvas.text(52,62,34,page==Page::List?"Wi-Fi ネットワーク":page==Page::Password?"Wi-Fi パスワード":"Wi-Fi 接続中",pixovue::rgb(0xf1f0e9));
+    canvas.rect(32,82,1216,1,pixovue::rgb(0x344540));
     display.setTextDatum(lgfx::textdatum_t::top_left);
     display.setTextColor(White);
     display.setFont(&fonts::lgfxJapanGothic_32);
@@ -150,12 +151,12 @@ class WifiSettings {
   }
 
  private:
-  static constexpr uint16_t Background = 0x1105;
-  static constexpr uint16_t Panel = 0x21EA;
-  static constexpr uint16_t White = 0xFFDE;
-  static constexpr uint16_t Muted = 0xB619;
-  static constexpr uint16_t Green = 0xAF18;
-  static constexpr uint16_t Disabled = 0x8410;
+  static constexpr uint16_t Background = 0x08A2;
+  static constexpr uint16_t Panel = 0x1103;
+  static constexpr uint16_t White = 0xF7DD;
+  static constexpr uint16_t Muted = 0xBE78;
+  static constexpr uint16_t Green = 0xD5B1;
+  static constexpr uint16_t Disabled = 0x9D54;
   static constexpr tab5::Rect Back{1000, 640, 248, 64};
   static constexpr tab5::Rect Rescan{32, 640, 168, 64};
   static constexpr tab5::Rect Previous{216, 640, 104, 64};
@@ -213,7 +214,8 @@ class WifiSettings {
 
   static void drawButton(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
                          BoardIcon icon = BoardIcon::None) {
-    display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 9, Panel);
+    display.fillRect(rect.x, rect.y, rect.w, rect.h, Panel);
+    display.drawRect(rect.x, rect.y, rect.w, rect.h, 0x3448);
     display.setFont(&fonts::lgfxJapanGothic_20);
     display.setTextColor(White);
     display.setTextDatum(lgfx::textdatum_t::middle_center);
@@ -225,7 +227,8 @@ class WifiSettings {
 
   static void drawKey(lgfx::LGFXBase& display, tab5::Rect rect, const char* label,
                       bool enabled = true, BoardIcon icon = BoardIcon::None) {
-    display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 8, enabled ? Panel : Background);
+    display.fillRect(rect.x, rect.y, rect.w, rect.h, enabled ? Panel : Background);
+    display.drawRect(rect.x, rect.y, rect.w, rect.h, enabled ? 0x3448 : Background);
 
     display.setFont(&fonts::lgfxJapanGothic_20);
     display.setTextColor(enabled ? White : Disabled, enabled ? Panel : Background);
@@ -250,7 +253,8 @@ class WifiSettings {
       const auto& network = networks[firstVisible_ + row];
       const auto rect = listRow(row);
       const uint16_t color = network.supported ? White : Disabled;
-      display.fillRoundRect(rect.x, rect.y, rect.w, rect.h, 10, Panel);
+      display.fillRect(rect.x, rect.y, rect.w, rect.h, Panel);
+      display.drawFastHLine(rect.x,rect.y+rect.h-1,rect.w,0x3448);
       const unsigned index = firstVisible_ + row;
       if (index == highlighted && network.supported)
         display.fillRect(rect.x, rect.y + 8, 5, rect.h - 16, Green);
@@ -291,7 +295,8 @@ class WifiSettings {
   void drawPassword(lgfx::LGFXBase& display) const {
     display.setFont(&fonts::lgfxJapanGothic_20);
     display.drawString(networks[selected].ssid, 32, 86);
-    display.fillRoundRect(PasswordBox.x, PasswordBox.y, PasswordBox.w, PasswordBox.h, 10, Panel);
+    display.fillRect(PasswordBox.x, PasswordBox.y, PasswordBox.w, PasswordBox.h, Panel);
+    display.drawRect(PasswordBox.x, PasswordBox.y, PasswordBox.w, PasswordBox.h, 0x3448);
     display.setFont(&fonts::lgfxJapanGothic_24);
     display.setTextColor(White, Panel);
     char masked[64]{};

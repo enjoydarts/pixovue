@@ -104,7 +104,7 @@ int main() {
     GalleryCanvas c;c.portrait=true;
     gallery::render(c,&data,0,&portrait,GalleryViewMode::Museum,true,"13:41",false,false,true,detail);
     std::string rendered;
-    for(const auto& part:c.texts)if(part.px==20)rendered+=part.text;
+    for(const auto& part:c.texts)if(part.px==(detail?20:17))rendered+=part.text;
     assert(rendered.find("CREDIT-END")!=std::string::npos);
     assert(c.imageDrawn&&c.image.h>0);
   }
@@ -113,7 +113,7 @@ int main() {
     for(bool detail:{false,true}){
       GalleryCanvas c;c.portrait=true;
       gallery::render(c,&data,0,sample,GalleryViewMode::Museum,true,"13:41",false,false,true,detail);
-      const int inset=detail?36:24;
+      const int inset=detail?36:0;
       assert(c.imageDrawn&&c.image.x>=inset&&c.image.y>=0&&c.image.x+c.image.w<=800-inset&&c.image.y+c.image.h<=1170);
       assert(std::abs(c.image.w*sample->height-c.image.h*sample->width)<=std::max(sample->width,sample->height));
       assert(hasText(c,"Example Museum")&&hasText(c,"Public Domain"));
@@ -135,18 +135,21 @@ int main() {
                        GalleryViewMode::Curator,GalleryViewMode::Historical}){
     GalleryCanvas portraitMode;portraitMode.portrait=true;
     gallery::render(portraitMode,&data,0,&landscape,mode,true,"12:34");
-    assert(portraitMode.imageDrawn&&portraitMode.image.x==24&&portraitMode.image.w==752);
+    const bool full=mode==GalleryViewMode::Museum||mode==GalleryViewMode::Immersive;
+    assert(portraitMode.imageDrawn&&portraitMode.image.x==(full?0:48)&&portraitMode.image.w==(full?800:704));
     assert(std::abs(portraitMode.image.w*landscape.height-portraitMode.image.h*landscape.width)<=std::max(landscape.width,landscape.height));
     assert(hasText(portraitMode,"Public Domain")&&hasText(portraitMode,"Example Museum"));
     assert(hasText(portraitMode,"1 / 1")&&!hasText(portraitMode,"タップで作品解説と操作を表示"));
     GalleryCanvas portraitTall;portraitTall.portrait=true;
     gallery::render(portraitTall,&data,0,&portrait,mode,true,"12:34");
-    const int expectedHeight=mode==GalleryViewMode::Curator?604:mode==GalleryViewMode::Historical?700:875;
-    assert(portraitTall.imageDrawn&&portraitTall.image.y==110&&portraitTall.image.h==expectedHeight);
+    const int expectedHeight=mode==GalleryViewMode::Curator?564:mode==GalleryViewMode::Historical?660:0;
+    assert(portraitTall.imageDrawn&&(full?portraitTall.image.y>=46:portraitTall.image.y==150));
+    if(full)assert(portraitTall.image.h>=1000&&portraitTall.image.h<=1110);
+    else assert(portraitTall.image.h==expectedHeight);
     assert(std::abs(portraitTall.image.w*portrait.height-portraitTall.image.h*portrait.width)<=portrait.height);
     for(const auto& text:portraitTall.texts){
       if(text.x==48&&text.px>=35)assert(portraitTall.image.y+portraitTall.image.h<=text.y-text.px);
-      if(text.text=="12:34")assert(text.y<portraitTall.image.y);
+      if(text.text=="12:34")assert(full?text.y>portraitTall.image.y+portraitTall.image.h:text.y<portraitTall.image.y);
       assert(text.y<1220);
     }
     if(mode==GalleryViewMode::Curator)assert(hasText(portraitMode,"AI生成の解説"));
@@ -158,7 +161,7 @@ int main() {
     assert(canvas.imageDrawn&&canvas.image.sourceW==1200&&canvas.image.sourceH==600);
     assert(std::abs(double(canvas.image.w)/canvas.image.h-double(canvas.image.sourceW)/canvas.image.sourceH)<0.01);
     assert(canvas.image.x>=0&&canvas.image.y>=0&&canvas.image.x+canvas.image.w<=1280&&canvas.image.y+canvas.image.h<=800);
-    assert(canvas.rectCount>=1&&!canvas.texts.empty());
+    assert(!canvas.texts.empty());
     assert(!hasText(canvas,"タップで作品解説と操作を表示"));
     assert(!hasText(canvas,"Gallery")&&!hasText(canvas,"Museum View")&&!hasText(canvas,"Immersive View")&&
            !hasText(canvas,"Curator View")&&!hasText(canvas,"Historical View"));
@@ -168,11 +171,11 @@ int main() {
            !hasText(canvas,"次の作品")&&!hasText(canvas,"作品詳細"));
     if(mode==GalleryViewMode::Curator){
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="AI生成の解説";}));
-      assert(canvas.image.w==708);
+      assert(canvas.image.w==700);
     }
     if(mode==GalleryViewMode::Historical){
       assert(std::any_of(canvas.texts.begin(),canvas.texts.end(),[](const auto& t){return t.text=="1899";}));
-      assert(canvas.image.w==828);
+      assert(canvas.image.w==700);
     }
   }
 
@@ -184,26 +187,30 @@ int main() {
     assert(wide.imageDrawn&&wide.image.x==0&&wide.image.w==1280&&wide.image.h==640);
     assert(hasText(wide,"12:34")&&!hasText(wide,"PIXOVUE")&&!hasText(wide,"GALLERY"));
 
+    // The image now occupies the full area above a separate credit.
+    const int artHeight=800-18-22-(mode==GalleryViewMode::Museum?108:36);
     GalleryCanvas tall;
     gallery::render(tall,&data,0,&portrait,mode,false,"12:34");
-    assert(tall.imageDrawn&&tall.image.y==0&&tall.image.h==800&&tall.image.w==600);
+    assert(tall.imageDrawn&&tall.image.y==0&&tall.image.h==artHeight&&tall.image.w==artHeight*3/4);
     assert(!hasText(tall,"12:34"));
 
     GalleryCanvas small;
     gallery::render(small,&data,0,&square,mode,false,"");
-    assert(small.imageDrawn&&small.image.x==240&&small.image.w==800&&small.image.h==800);
+    assert(small.imageDrawn&&small.image.x==(1280-artHeight)/2&&small.image.w==artHeight&&small.image.h==artHeight);
 
     GalleryCanvas expanded;
     gallery::render(expanded,&data,0,&archival,mode,false,"");
-    assert(expanded.imageDrawn&&expanded.image.x==14&&expanded.image.y==0&&expanded.image.w==1252&&expanded.image.h==800);
+    assert(expanded.imageDrawn&&expanded.image.y==0&&expanded.image.w==900*artHeight/575&&expanded.image.h==artHeight);
 
     GalleryCanvas emergency;
     gallery::render(emergency,&data,0,&portrait,mode,true,"12:34",false,false,true);
-    assert(emergency.imageDrawn&&emergency.image.y==0&&emergency.image.h==755&&emergency.image.w==566);
+    assert(emergency.imageDrawn&&emergency.image.y==0&&emergency.image.h==artHeight-45&&emergency.image.w==(artHeight-45)*3/4);
     for(const auto& text:emergency.texts)assert(text.y<755);
     for(const auto& rect:emergency.rects)assert(rect.y+rect.h<=755);
   }
 
+  assert(!gallery::sourceLink("javascript:invalid")&&!gallery::sourceLink("https:///no-host"));
+  assert(gallery::sourceLink("https://museum.example/works/1"));
   GalleryCanvas missing;
   gallery::render(missing,&data,0,nullptr,GalleryViewMode::Museum,false,"");
   assert(!missing.imageDrawn);

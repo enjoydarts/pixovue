@@ -455,6 +455,7 @@ class App {
   uint64_t spaceHomeDrawnKey_=0;
   int64_t spaceHomeReviewEpoch_=-1;
   uint32_t spaceHomeReviewedSceneRevision_=0,spaceHomeReviewedAlertsRevision_=0,spaceDetailDrawnAlertsRevision_=0;
+  bool lastNightWake_=false;
   bool spaceHomeCanPatch_=false,spaceHomeDrawnPrimary_=false,spaceHomeDrawnProton_=false;
   std::shared_ptr<const uint8_t> earthImage_{};
   size_t earthImageSize_ = 0;
@@ -3280,6 +3281,12 @@ class App {
     strlcpy(eewNotice_.hypocenter,selected.hypocenter.c_str(),sizeof(eewNotice_.hypocenter));
     strlcpy(eewNotice_.intensity,selected.intensity.c_str(),sizeof(eewNotice_.intensity));
     eewNotice_.kind=selected.kind;eewNotice_.target=selected.target;eewNotice_.canceled=false;
+    for(const auto& event:eewState_.events)if(event.used&&event.id==selected.eventId){
+      const auto& version=selected.kind==eew::Kind::Warning?event.warning:event.forecast;
+      eewNotice_.muted=version.muted;
+      eewNotice_.serial=version.serial;
+      break;
+    }
     eewNotice_.reportedAt=selected.reportEpoch;eewNotice_.received=selected.receivedMs;eewNotice_.activeCount=selected.activeCount;++eewGeneration_;
   }
   static void eewConnection(void* context,bool connected,const char* reason) {
@@ -3733,7 +3740,7 @@ class App {
     // Synthetic region uses an official reference point, never a private coordinate.
     disaster_.region.meta.available=true;strlcpy(disaster_.region.weatherCode,!strcmp(mode,"TSUNAMI")?"1220200":"0410001",sizeof(disaster_.region.weatherCode));strlcpy(disaster_.region.validUntil,"2099-01-01T00:00:00Z",sizeof(disaster_.region.validUntil));
     eewDetail_=false;
-    if(!strcmp(mode,"EEW")||!strncmp(mode,"AUDIO",5)){displayedEew_={};displayedEew_.kind=eew::Kind::Warning;displayedEew_.target=eew::Target::In;strlcpy(displayedEew_.hypocenter,"合成震央",sizeof(displayedEew_.hypocenter));displayedEew_.reportedAt=now;displayedEew_.received=millis();eewDetail_=true;disasterDetail_=false;
+    if(!strcmp(mode,"EEW")||!strncmp(mode,"AUDIO",5)){displayedEew_={};displayedEew_.training=true;displayedEew_.kind=eew::Kind::Warning;displayedEew_.target=eew::Target::In;strlcpy(displayedEew_.hypocenter,"合成震央",sizeof(displayedEew_.hypocenter));displayedEew_.reportedAt=now;displayedEew_.received=millis();eewDetail_=true;disasterDetail_=false;
       if(!strncmp(mode,"AUDIO",5)&&alarmQueue_){
         int volume=8;if(mode[5]==' ')volume=std::clamp(atoi(mode+6),0,40);
         AudioCommand alarm{static_cast<uint8_t>(volume),d1001::D1001Chime::Tone::Warning,audioGeneration_.load(),millis()+1000,true};enqueuePreview(alarm);
@@ -4631,6 +4638,7 @@ class App {
     d.paused = controller_.paused();
     d.theme = settings_.theme;
     d.night = controller_.night();
+    d.nightWake = controller_.wakeBoost();
 #ifdef PIXOVUE_FIXTURE
     return d;
 #endif
@@ -5156,11 +5164,6 @@ class App {
       else if(footerAction==4&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,1);
       return;
     }
-    if(portrait && (settingsPage_==settings_navigation::kCommunicationPage ||
-                    settingsPage_==settings_navigation::kLocationPage)) {
-      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_,true);
-      return;
-    }
     if(y<110||y>=720||x<56||x>=1224)return;
     if(settingsPage_==settings_navigation::kMenuPage){
       const int item=settings_navigation::menuItemAt(x,y);
@@ -5168,7 +5171,7 @@ class App {
       return;
     }
     if(settingsPage_==settings_navigation::kCommunicationPage || settingsPage_==settings_navigation::kLocationPage) {
-      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_,portrait);
+      editNotice_=cellular::editLink(links_,settingsPage_,x,y,draft_.cellular,settings_.cellular,showLocalFix_,false);
       return;
     }
     if(settingsPage_==0||settingsPage_==11){
@@ -5379,7 +5382,17 @@ class App {
 #ifndef PIXOVUE_FIXTURE
     if(now-eewUiSelectAt_>=250){selectEewLocked(epoch,now);eewUiSelectAt_=now;}
     if(shownEew_!=eewGeneration_){
-      const bool wasOpen=eewDetail_;displayedEew_=eewNotice_;shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;
+      const bool wasOpen=eewDetail_;
+      // Only replace a currently open alert. No new interrupt, timer reset,
+      // sound or postponement of a pending warning or major tsunami.
+      const bool canceled=wasOpen&&trusted_&&eewEnabled_&&!eewNotice_.event[0]&&
+        !(displayedLiveTsunami_&&displayedLiveTsunami_->major)&&
+        eewState_.wasCanceled(displayedEew_.event,displayedEew_.kind,displayedEew_.reportedAt);
+      if(canceled){
+        displayedEew_.canceled=true;
+        displayedEew_.activeCount=0;
+      }else displayedEew_=eewNotice_;
+      shownEew_=eewGeneration_;eewDetail_=displayedEew_.event[0]&&eewEnabled_;dirty_=true;
       if(wasOpen&&!eewDetail_&&displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}
     }
     if(eewDetail_ && static_cast<int32_t>(now-displayedEew_.received)>30000){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}dirty_=true;}
@@ -5463,7 +5476,7 @@ class App {
   }
   void drawDisasterDetail(DisplayCanvas& c) {
     if(disasterTab_==0&&weatherMap_){drawWeatherMap(c);return;}
-    if(disasterTab_!=0){home::background(c,home::Tone::Blue,true);drawDisasterOther(c);return;}
+    if(disasterTab_!=0){c.fill(rgb(0x0b1112));drawDisasterOther(c);return;}
     if(portraitDisplay())return disaster_render::portrait::warnings(c,displayedAlerts_,disasterFresh_,disasterPage_,marketTimestamp);
     disaster_render::renderWeatherAlert(c, c.height(), displayedAlerts_, disasterFresh_, disasterPage_, marketTimestamp);
   }
@@ -5473,23 +5486,23 @@ class App {
     if(portraitDisplay())return disaster_render::portrait::historyList(c,shownHistoryPage_.get(),
         [this](const char* value){return historyTime(value);},historyOffset_,historyOffset_||historyCursorIndex_,
         historyNew_,historyDays_,historyLocal_,historyMinimum_,historyBusy_,historyFailed_);
-    auto ink=home::ink,sub=home::muted,accent=home::normal,panel=rgb(0x172a3b);
+    auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887),panel=rgb(0x20302b);
     home::sectionTitle(c,"地震情報");
-    if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x263546),25);
+    if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x20302b),25);
     const auto page=shownHistoryPage_;
-    if(page&&page->count){const auto& e=page->entries[0];home::surface(c,30,112,1220,118,panel);c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x263546),25);}
+    if(page&&page->count){const auto& e=page->entries[0];c.rect(48,232,1184,1,rgb(0x344540));c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x20302b),25);}
     constexpr int days[]={1,7,30};constexpr const char* labels[]={"24時間","7日間","30日間"};
-    for(int i=0;i<3;++i){int x=30+i*145;home::surface(c,x,248,136,52,historyDays_==days[i]?home::normal:panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
-    home::surface(c,800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
-    home::surface(c,967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
+    for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0xd4b887):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
+    c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
+    c.rect(967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
     c.text(52,342,23,"最大震度",sub);c.text(225,342,23,"発生時刻",sub);c.text(460,342,23,"震央地名",sub);c.text(885,342,23,"規模",sub);c.text(1050,342,23,"当地の観測",sub);
     if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
     else{
-      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.alphaRect(32,y,1216,1,sub,62);disaster_render::intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);home::label(c,460,y+36,395,e.hypocenter[0]?e.hypocenter:"震央未確認",28,ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);home::label(c,1044,y+36,116,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x263546),19);}
+      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.alphaRect(32,y,1216,1,sub,62);disaster_render::intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);home::label(c,460,y+36,395,e.hypocenter[0]?e.hypocenter:"震央未確認",28,ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);home::label(c,1044,y+36,116,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x20302b),19);}
       if(!page->count)c.text(60,410,32,strcmp(page->coverage,"complete")?"収集済み範囲に該当データなし":"対象期間の地震なし",sub);
       c.text(45,690,20,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
-      if(historyOffset_>0||historyCursorIndex_>0)disaster_render::actionButton(c,824,660,168,48,"前へ",accent,rgb(0x263546),25);
-      if(size_t(historyOffset_+5)<page->count||page->nextCursor[0])disaster_render::actionButton(c,1004,660,236,48,"次へ",accent,rgb(0x263546),25);
+      if(historyOffset_>0||historyCursorIndex_>0)disaster_render::actionButton(c,824,660,168,48,"前へ",accent,rgb(0x20302b),25);
+      if(size_t(historyOffset_+5)<page->count||page->nextCursor[0])disaster_render::actionButton(c,1004,660,236,48,"次へ",accent,rgb(0x20302b),25);
     }
     disasterNavigation(c);
   }
@@ -5535,7 +5548,7 @@ class App {
   void drawTsunamiHistory(DisplayCanvas& c){
     if(portraitDisplay())return disaster_render::portrait::tsunamiHistory(c,shownTsunamiHistory_.get(),
         [this](const char* value){return historyTime(value);},tsunamiHistoryOffset_,historyBusy_,historyFailed_);
-    const auto ink=home::ink,sub=home::muted,accent=home::normal;
+    const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887);
     home::sectionTitle(c,"津波情報　発表履歴");
     c.text(42,140,24,"直近30日間　全国の発表・観測",sub);
     auto page=shownTsunamiHistory_;
@@ -5550,12 +5563,12 @@ class App {
       }
       if(!page->count)c.text(50,260,32,strcmp(page->coverage,"complete")?"収集済み範囲に発表なし":"対象期間に発表なし",sub);
       c.text(45,659,21,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
-      if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])disaster_render::actionButton(c,805,667,250,45,"次へ",accent,rgb(0x263546),25);
+      if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])disaster_render::actionButton(c,805,667,250,45,"次へ",accent,rgb(0x20302b),25);
     }else c.text(50,260,32,historyBusy_?"取得中":historyFailed_?"履歴取得に失敗":"履歴未取得",sub);
-    home::surface(c,1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
+    disaster_render::action(c,disaster_render::kTsunamiReturnMapButton,"地図に戻る",ink,22);disasterNavigation(c);
   }
   void drawWeatherMap(DisplayCanvas& c){
-    home::background(c,home::Tone::Blue,true);const auto ink=home::ink,sub=home::muted;
+    c.fill(rgb(0x0b1112));const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1);
     home::sectionTitle(c,"気象警報　区域地図");
     disaster_map::GeoPoint local;disaster_map::Viewport viewport;
     const bool known=mapRepresentative(local);if(known)viewport.bounds=disaster_map::centered(local,100,1.58);
@@ -5572,7 +5585,7 @@ class App {
     const char* status=!disasterFresh_?"最新情報未取得":a.meta.partial?"警報・注意報の一部未確認":
         a.count?"区域単位の発表情報":"発表なし（確認範囲）";
     c.text(50,615,24,status,sub);
-    home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"警報本文",ink,false,true);disasterNavigation(c);
+    disaster_render::action(c,disaster_render::mapToggle,"警報本文",ink);disasterNavigation(c);
   }
   void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
     disaster_render::renderTyphoonMap(c, storm, [this](const char* value){return historyTime(value);});
@@ -5583,21 +5596,21 @@ class App {
       return disaster_render::portrait::tsunamiAreas(c,ledger?&ledger->areas[0]:nullptr,
           ledger?ledger->areaCount:0,tsunamiAreaOffset_,tsunamiCoverage_);
     }
-    const auto ink=home::ink,sub=home::muted,accent=home::normal;home::sectionTitle(c,"津波情報　全国の発表区");
+    const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887);home::sectionTitle(c,"津波情報　全国の発表区");
     auto ledger=displayedLiveTsunami_;unsigned active=0,shown=0;
     if(ledger)for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;
       if(active++<tsunamiAreaOffset_||shown>=5)continue;
       int y=150+int(shown++)*96;c.alphaRect(32,y,1216,1,sub,62);
       c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
-      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x263546),22);
+      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x20302b),22);
     }
     c.text(50,active?135:260,active?24:32,disaster_render::tsunamiStatusText(tsunamiCoverage_,active>0),sub);
-    if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x263546),25);
-    if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x263546),25);
-    home::surface(c,1085,679,165,31,rgb(0x172a3b));c.text(1167,703,22,"地図に戻る",ink,false,true);disasterNavigation(c);
+    if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x20302b),25);
+    if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x20302b),25);
+    disaster_render::action(c,disaster_render::kTsunamiReturnMapButton,"地図に戻る",ink,22);disasterNavigation(c);
   }
   void drawDisasterOther(DisplayCanvas& c){
-    const auto ink=home::ink, sub=home::muted, accent=home::caution;
+    const auto ink=rgb(0xf1f0e9), sub=rgb(0xbcc7c1), accent=rgb(0xe8c18d);
     const int64_t now=time(nullptr);
     if(disasterTab_==2){if(historyMap_)drawQuakeMap(c);else drawHistoryList(c);return;}
     if(disasterTab_==3){
@@ -5607,7 +5620,7 @@ class App {
       return;
     }
     if(disasterTab_==1){
-      home::sectionTitle(c,"気象庁　台風情報");
+      if(!typhoonMap_||!displayedTyphoons_||!displayedTyphoons_->count)home::sectionTitle(c,"気象庁　台風情報");
       const auto& data=displayedTyphoons_;
       const bool fresh=data&&data->meta.available&&!data->meta.stale&&trusted_&&now<=data->meta.expiresAt;
       if(portraitDisplay())return disaster_render::portrait::typhoon(c,
@@ -5626,7 +5639,7 @@ class App {
           c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
         }
         if(data->count>1){disaster_render::actionButton(c,1040,620,200,44,"次の台風",ink,rgb(0x354354),24);}
-        home::surface(c,1010,675,230,35,rgb(0x354354));c.text(1125,700,24,"予報地図",ink,false,true);
+        disaster_render::action(c,disaster_render::mapToggle,"予報地図",ink);
       }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
       else c.text(70,300,36,"台風情報未取得",sub);
     }
@@ -5760,8 +5773,8 @@ class App {
     if(home::usesServiceLayout(scene))numeric(serviceRevision_.load());
     const bool normalClock=scene==SceneId::Clock;
     if(normalClock)byte(observatory::nightSky(d));
-    else byte(themePhase(d.minuteOfDay));
-    if (scene==SceneId::Clock || scene==SceneId::Night || scene==SceneId::Weather || scene==SceneId::Forecast) {
+    else if(scene!=SceneId::Night)byte(themePhase(d.minuteOfDay));
+    if (scene==SceneId::Clock || scene==SceneId::Weather || scene==SceneId::Forecast) {
       const auto base=h;
       str(d.weatherLocation.status);
       byte(d.weatherLocation.warning);
@@ -5776,7 +5789,7 @@ class App {
       byte(d.weatherForecastDays);
       if (scene!=SceneId::Forecast) {
         const auto slots=classic::hourWindow(d);
-        const bool clock = normalClock || scene==SceneId::Night;
+        const bool clock = normalClock;
         const size_t count = clock ? d.hours.size() : d.weatherHours.size();
         for (size_t i=0; i<count; ++i) {
           if(!slots[i]){byte(0);continue;}
@@ -5800,10 +5813,7 @@ class App {
         numeric(d.minuteOfDay);
         clockKeys.time=h;
         h=base;
-        [[fallthrough]];
       }
-      case SceneId::Night:
-        if(!normalClock)str(d.date);
         str(d.location);
         str(d.condition);
         numeric(d.weatherCode);
@@ -5812,6 +5822,10 @@ class App {
         numeric(d.temperature);
         byte(d.weatherValid);
         byte(d.trusted);
+        break;
+      case SceneId::Night:
+        byte(d.trusted);
+        byte(d.nightWake);
         break;
       case SceneId::Weather:
         str(d.location);
@@ -6118,10 +6132,10 @@ class App {
              !settings_.cellular.ltePaused && settings_.cellular.configured())
 #endif
         ;
-    if(portraitDisplay() && platform_.canRender()){
+    if(platform_.canRender()){
       DisplayCanvas boot(platform_,renderResources_,settings_.renderQuality,settings_.dithering);
       portrait::startup(boot,setupRequired?portrait::Startup::Initial:
-          WiFi.status()==WL_CONNECTED?portrait::Startup::WaitingForTime:portrait::Startup::Connecting);
+          WiFi.status()==WL_CONNECTED?portrait::Startup::WaitingForTime:portrait::Startup::Connecting,portraitDisplay());
       submitFrame();
     }
 #endif
@@ -6191,8 +6205,8 @@ class App {
   bool drawSpaceHomePatch(uint64_t started,uint32_t now,int minute) {
     DisplayCanvas canvas(platform_,renderResources_,settings_.renderQuality,settings_.dithering,SceneId::SpaceWeather);
     constexpr auto region=spacehome::bodyRegion;
-    if(!canvas.restoreGradientRegion(region.x,region.y,region.w,region.h))return false;
     const bool dark=settings_.theme==Theme::Dark||(settings_.theme==Theme::Auto&&(minute<360||minute>=1200));
+    canvas.rect(region.x,region.y,region.w,region.h,observatory::palette(dark).bg);
     spacehome::renderContent(canvas,spaceHomeModel_,dark,false);
     resetDiagnostics_.setStage(static_cast<uint32_t>(SceneId::SpaceWeather),16);
     // The large body band would require a second packed DMA buffer on D1001.
@@ -6421,11 +6435,15 @@ class App {
         touch.x=hit.x; touch.y=hit.y;
       }
       if(eewDetail_){
-        if(touch.y>=682&&touch.y<776&&touch.x>=40&&touch.x<760){
-          takeMutex(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);if(!displayedEew_.event[0])++audioGeneration_;giveMutex(lock_);
-        }else if(touch.y>=682&&touch.y<776&&touch.x>=780&&touch.x<988&&displayedEew_.activeCount>1){
+        if(!displayedEew_.canceled&&disaster_render::contains(disaster_render::eewMute,touch.x,touch.y)){
+          takeMutex(lock_,portMAX_DELAY);eewState_.mute(displayedEew_.event);
+          displayedEew_.muted=true;
+          if(!strcmp(displayedEew_.event,eewNotice_.event))eewNotice_.muted=true;
+          if(!displayedEew_.event[0])++audioGeneration_;
+          giveMutex(lock_);
+        }else if(disaster_render::contains(disaster_render::eewNext,touch.x,touch.y)&&displayedEew_.activeCount>1){
           takeMutex(lock_,portMAX_DELAY);selectEewLocked(time(nullptr),now,true);giveMutex(lock_);
-        }else if(touch.y>=682&&touch.y<776&&touch.x>=1008&&touch.x<1240){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
+        }else if(disaster_render::contains(disaster_render::eewClose,touch.x,touch.y)){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && touchTravel_ < 24 && now - downAt_ < 800 &&
                  (portrait ? disaster_render::portrait::detailBack.contains(touch.x,touch.y) : home::closeRegion.contains(touch.x,touch.y)) && !settingsOpen_ && !diagnosticOpen_ &&
@@ -6445,7 +6463,7 @@ class App {
                  !(disasterBanner_ && touch.y >= disaster_render::bannerTop(portrait))) {
         const auto spaceTarget=touchScene==SceneId::SpaceWeather
             ?(portrait?portrait::spaceDetailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):
-                        spacehome::detailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y)):spacehome::DetailTarget::None;
+                        spacehome::detailAt(spaceHomeModel_,touch.x,touch.y)):spacehome::DetailTarget::None;
         const int homeRegion=touchScene==SceneId::SpaceWeather
             ?(spaceTarget==spacehome::DetailTarget::None?-1:0)
             :(portrait?portrait::homeRegionAt:home::detailRegionAt)(touchScene,touch.x,touch.y);
@@ -6671,12 +6689,12 @@ class App {
         }
         dirty_=true;
       } else if (disasterDetail_ && !settingsOpen_ && !diagnosticOpen_) {
-        if((disasterTab_==0||disasterTab_==1)&&touch.x>=1010&&touch.x<1240&&touch.y>=675&&touch.y<710){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
+        if((disasterTab_==0||disasterTab_==1)&&disaster_render::contains(disaster_render::mapToggle,touch.x,touch.y)){if(disasterTab_==0)weatherMap_=!weatherMap_;else typhoonMap_=!typhoonMap_;disasterDetailUntil_=0;dirty_=true;}
         else if(disasterTab_==2&&touch.y<719){
           if(historyMap_){
             if(touch.y>=660&&touch.x>=514&&touch.x<973){if(touch.x<667)quakeViewportReady_=false;else if(touch.x<820){disaster_map::GeoPoint point;if(mapRepresentative(point)){quakeViewport_.bounds=disaster_map::centered(point,100,1.58);quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::Current;}}else{quakeViewport_.bounds={20,122,46,154};quakeViewport_.zoom=1;quakeViewport_.panX=quakeViewport_.panY=0;quakeViewport_.mode=disaster_map::Mode::National;}}
             else if(touch.y>=660&&touch.x>=30&&touch.x<280)historyMap_=false;
-            else if(touch.y>=490&&touch.y<530&&touch.x>=325&&touch.x<470&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
+            else if(disaster_render::contains(disaster_render::quakeNext,touch.x,touch.y)&&shownHistoryDetail_&&shownHistoryDetail_->count>2)quakeObservationOffset_=(quakeObservationOffset_+2)%shownHistoryDetail_->count;
           }else if(touch.y<110&&touch.x>=900&&historyNew_){historyNew_=false;resetHistoryFilter();}
           else if(touch.y>=241&&touch.y<=307){
             if(touch.x<465){int i=std::clamp((touch.x-30)/145,0,2);constexpr int days[]={1,7,30};historyDays_=days[i];}
@@ -6728,7 +6746,7 @@ class App {
         }
         else if(const int navTab=disaster_render::navigationTabAt(touch.x,touch.y);navTab>=0){disasterTab_=navTab;weatherMap_=typhoonMap_=false;historyMap_=false;tsunamiViewportReady_=false;disasterPage_=0;disasterDetailUntil_=0;if(disasterTab_==2&&(!shownHistoryPage_||historyNew_)){historyNew_=false;resetHistoryFilter();}}
         else if(disaster_render::navigationCloseAt(touch.x,touch.y))disasterDetail_=false;
-        else if(touch.y>=625&&touch.y<669&&touch.x>=1060&&touch.x<1240){
+        else if(disaster_render::contains(disaster_render::weatherNext,touch.x,touch.y)){
           if(disasterTab_==0&&displayedAlerts_.count>4)disasterPage_=(disasterPage_+1)%int((displayedAlerts_.count-1+2)/3);
           else if(disasterTab_==1&&displayedTyphoons_&&displayedTyphoons_->count)disasterPage_=(disasterPage_+1)%int(displayedTyphoons_->count);
           disasterDetailUntil_=0;
@@ -7013,12 +7031,14 @@ class App {
       homeCheckedAt_=spaceEpoch;
       homeTimeKey_=timeKey;
     }
-    const bool request = timeChanged || dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
+    const bool wakeChanged=scene==SceneId::Night&&lastNightWake_!=controller_.wakeBoost();
+    const bool request = wakeChanged || timeChanged || dirty_ || scene != lastScene_ || (timed && minute != lastMinute_) || phaseChanged ||
                          revision != lastRevision_ || lastTrusted_ != trusted_ || earthSolarDue || galleryClockDue ||
                          spaceHomeChanged || spaceDetailChanged;
     if (request) {
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 13);
       auto data = snapshot(epoch);
+      lastNightWake_=data.nightWake;
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
       const bool dynamicMonitor = home::usesServiceLayout(scene) || scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
       observatory::ClockKeys clockKeys;
@@ -7029,7 +7049,7 @@ class App {
       const auto start = esp_timer_get_time();
       const bool tick=timed && minute!=lastMinute_;
       const bool clockPatch=scene==SceneId::Clock && drawnClockKeys_!=clockKeys;
-      const bool nightPatch=scene==SceneId::Night && tick && minute>=lastMinute_;
+      const bool nightPatch=scene==SceneId::Night && tick;
       if (unchanged && (clockPatch||nightPatch) && renderResources_.clockValid &&
           !disasterDetail_ && !eewDetail_) {
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
@@ -7039,9 +7059,8 @@ class App {
         if(clockPatch) {
           box=observatory::clockPatch(canvas,data,portraitDisplay(),drawnClockKeys_,clockKeys);
         }else{
-          if(!canvas.restoreClock()){dirty_=true;return;}
-          if(portraitDisplay())portrait::drawClockTime(canvas,data,true);
-          else canvas.text(canvas.width()/2,canvas.height()/2+100,220,data.time,rgb(0xb48066),false,true);
+          canvas.rect(box.x,box.y,box.w,box.h,rgb(0x080c0d));
+          drawNightTime(canvas,data,portraitDisplay());
         }
         resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
         if (!submitFrame(box.x,box.y,box.w,box.h))return;
@@ -7249,6 +7268,10 @@ class App {
         }
         else if (portraitDisplay()) {
           portrait::classic(canvas,scene,data,homeDetail_.activeFor(scene),disasterBanner_);
+          renderedView_=sceneName(scene);
+        }
+        else if (scene==SceneId::Traffic&&homeDetail_.activeFor(scene)) {
+          observatory::traffic(canvas,data,false,disasterBanner_,true);
           renderedView_=sceneName(scene);
         }
         else if (scene!=SceneId::Night && !homeDetail_.activeFor(scene) && renderHome(canvas, scene, data, disasterBanner_)) {

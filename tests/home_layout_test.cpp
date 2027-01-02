@@ -42,7 +42,7 @@ struct Sample : Canvas {
 int main() {
   {
     Data night{};
-    night.time="23:41";
+    night.time="23:41";night.date="1月1日";night.trusted=true;
     night.weatherValid=true;
     night.temperature=8;
     night.weatherCode=3;
@@ -50,11 +50,11 @@ int main() {
     Sample fresh;
     render(fresh,SceneId::Night,night);
     assert(fresh.captures==1);
-    assert(std::find(fresh.textRuns.begin(),fresh.textRuns.end(),"くもり　8 °C")!=fresh.textRuns.end());
+    assert((fresh.textRuns==std::vector<std::string>{"23:41","1月1日"}));
     night.weatherLocation.expired=true;
     Sample expired;
     render(expired,SceneId::Night,night);
-    assert(std::find(expired.textRuns.begin(),expired.textRuns.end(),"地点の再取得待ち")!=expired.textRuns.end());
+    assert(expired.textRuns==fresh.textRuns);
   }
   constexpr std::array<int,4> before{{0,-1,1,3}}, after{{0,-1,1,0}};
   const auto outdoor = SceneId::OutdoorConditions;

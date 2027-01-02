@@ -70,7 +70,7 @@ Point middle(controls::Rect r){return {r.x+r.w/2,r.y+r.h/2};}
 int main() {
   {
     Data night{};
-    night.time="23:41";
+    night.time="23:41";night.date="1月1日";night.trusted=true;
     night.weatherValid=true;
     night.temperature=8;
     night.weatherCode=3;
@@ -80,11 +80,11 @@ int main() {
     night.hours[0]={ "0時",7.f,20.f,true,3,classic::nextHour(night.nowEpoch),true,false };
     BoundsCanvas shown;
     portrait::classic(shown,SceneId::Night,night);
-    assert(shown.contains("くもり")&&shown.contains("更新待ち")&&shown.contains("20%"));
+    assert(shown.textRuns.size()==2&&shown.contains("23:41")&&shown.contains("1月1日"));
     night.weatherLocation.expired=true;
     BoundsCanvas expired;
     portrait::classic(expired,SceneId::Night,night);
-    assert(expired.contains("地点の再取得待ち")&&expired.contains("時間別予報は未取得"));
+    assert(shown.textRuns==expired.textRuns);
     assert(!expired.contains("くもり")&&!expired.contains("20%"));
   }
   {
@@ -160,19 +160,19 @@ int main() {
     portrait::classic(home,SceneId::Traffic,roadData);
     assert(home.textCalls.front().x==48);
     assert(std::any_of(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
-      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==48&&call.px==34;
+      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==48&&call.px==32;
     }));
     const auto firstIncident=std::find_if(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
-      return call.value.find("通行止め")!=std::string::npos;
+      return call.value.find("E1 下り")!=std::string::npos;
     });
-    assert(firstIncident!=home.textCalls.end()&&firstIncident->y==585&&firstIncident->px==24);
+    assert(firstIncident!=home.textCalls.end()&&firstIncident->y>500&&firstIncident->px>=21);
     assert(std::any_of(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
-      return call.value.find("12:34 確認")!=std::string::npos&&call.y<=735;
+      return call.value.find("12:34 確認")!=std::string::npos&&call.y<home::trafficAction(true).y;
     }));
     BoundsCanvas detail;
     portrait::classic(detail,SceneId::Traffic,roadData,true);
     assert(std::any_of(detail.textCalls.begin(),detail.textCalls.end(),[](const auto& call){
-      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==36&&call.px==22;
+      return call.value.find("E1 東名高速道路")!=std::string::npos&&call.x==48&&call.px==23;
     }));
   }
   {

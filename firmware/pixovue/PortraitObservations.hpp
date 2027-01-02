@@ -227,18 +227,23 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
 
 inline spacehome::DetailTarget spaceDetailAt(spacehome::Family family,bool primary,bool proton,int x,int y) {
   using Target=spacehome::DetailTarget;
-  if(spacePrimary.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
-  if(spaceRows.contains(x,y)){
-    constexpr spacehome::Family families[]={spacehome::Family::Flare,spacehome::Family::Geomagnetic,
-      spacehome::Family::Radio,spacehome::Family::Radiation,spacehome::Family::Ionosphere};
-    const int selected=int(family), row=std::min(3,(y-spaceRows.y)/76);
-    return spacehome::detailTarget(families[row>=selected?row+1:row]);
+  if(Rect{48,150,704,286}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
+  const std::array<Rect,4> metrics{{{48,448,352,96},{400,448,352,96},{48,560,352,96},{400,560,352,96}}};
+  for(size_t i=0;i<metrics.size();++i)if(metrics[i].contains(x,y)){
+    if(i==0)return Target::Flare;
+    if(i==1)return Target::Wind;
+    if(i==2)return Target::Magnetic;
+    return proton?Target::Radiation:Target::None;
   }
-  if(spaceAux.contains(x,y)){
-    const int cell=std::min(2,(x-spaceAux.x)*3/spaceAux.w);
-    return cell==0?Target::Wind:cell==1?Target::Magnetic:proton?Target::Radiation:Target::None;
+  if(Rect{48,680,704,398}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
+  if(x>=48&&x<286&&y>=1048&&y<1094)return Target::Radio;
+  if(x>=286&&x<524&&y>=1048&&y<1094)return Target::Geomagnetic;
+  if(x>=524&&x<752&&y>=1048&&y<1094)return Target::Ionosphere;
+  if(y>=1096&&y<1152){
+    if(x<283)return primary?spacehome::detailTarget(family):Target::None;
+    if(x<518)return Target::Aurora;
+    return Target::AlertsHistory;
   }
-  if(spaceHistory.contains(x,y))return Target::AlertsHistory;
   return Target::None;
 }
 inline bool touchSpace(scenerender::SpaceUi& ui,int x,int y) {
@@ -247,87 +252,84 @@ inline bool touchSpace(scenerender::SpaceUi& ui,int x,int y) {
   ui={tab,scenerender::SpaceObservation::Overview};
   return true;
 }
-inline void spaceHome(Canvas& c,const Palette& p,const spacehome::Model& model,int64_t now) {
+inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool dark,bool notification=false) {
+  const auto p=observatory::palette(dark);
   const auto& primary=model.primary;
-  const auto& row=model.rows[std::min<size_t>(model.selectedRow,std::size(model.rows)-1)];
-  const Color color=spacehome::stateColor(primary.state,primary.level);
-  featureHeader(c,"宇宙天気");
-  label(c,48,209,704,std::string(row.label)+"　／　"+primary.summary,32,color);
-  featureValue(c,48,394,446,primary.value,primary.unit,183,57,
-               primary.level?color:ink,color);
-  label(c,752,336,238,primary.source,25,muted,true);
-  label(c,752,390,238,scenerender::timeText(primary.observedAt),22,muted,true);
-  const bool xray=primary.family==spacehome::Family::Flare||primary.family==spacehome::Family::Radio;
+  const auto& selectedRow=model.rows[std::min<size_t>(model.selectedRow,std::size(model.rows)-1)];
+  observatory::header(c,p,true,"宇宙天気","観測　・　"+(model.synthetic?std::string("合成データ"):std::string("NOAA SWPC")));
+  const Color valueColor=primary.state==spacehome::ValueState::Current?p.ink:p.muted;
+  observatory::label(c,48,165,704,primary.summary,25,p.muted);
+  observatory::label(c,48,345,480,primary.value[0]?primary.value:"--",142,valueColor);
+  if(primary.unit[0])observatory::label(c,480,345,272,primary.unit,24,p.muted);
+  observatory::label(c,48,402,704,selectedRow.status[0]?selectedRow.status:
+    primary.state==spacehome::ValueState::Current?"観測":"現況未確認",22,p.secondary);
+  if(primary.observedAt)observatory::label(c,48,431,704,
+    std::string(primary.origin==spacehome::Origin::Official||primary.origin==spacehome::Origin::Published?"発表 ":
+      primary.origin==spacehome::Origin::Estimated?"推定 ":"観測 ")+spacehome::localTime(primary.observedAt)+" JST",16,p.faint);
+
+  const auto* flare=spacehome::rowForFamily(model,spacehome::Family::Flare);
+  struct Item {std::string_view label,value,unit;spacehome::ValueState state;};
+  const std::array<Item,4> items{{
+    {flare?std::string_view(flare->label):std::string_view("GOES X線"),flare?std::string_view(flare->value):std::string_view("--"),{},flare?flare->state:spacehome::ValueState::Unknown},
+    {model.auxiliary[0].label,model.auxiliary[0].value,model.auxiliary[0].unit,model.auxiliary[0].state},
+    {model.auxiliary[1].label,model.auxiliary[1].value,model.auxiliary[1].unit,model.auxiliary[1].state},
+    {model.auxiliary[2].label,model.auxiliary[2].value,model.auxiliary[2].unit,model.auxiliary[2].state},
+  }};
+  constexpr int xs[]={48,400,48,400},ys[]={482,482,594,594};
+  for(size_t i=0;i<items.size();++i){
+    const auto& item=items[i];
+    const auto color=item.state==spacehome::ValueState::Current?p.ink:p.muted;
+    observatory::label(c,xs[i],ys[i],352,item.label,22,p.muted);
+    observatory::label(c,xs[i],ys[i]+48,352,std::string(item.value)+(item.unit.empty()?"":" "+std::string(item.unit)),31,color);
+  }
+
+  const bool flareFamily=primary.family==spacehome::Family::Flare||primary.family==spacehome::Family::Radio;
   const bool proton=primary.family==spacehome::Family::Radiation;
   const bool kp=primary.family==spacehome::Family::Geomagnetic;
-  const bool logarithmic=xray||proton;
-  const auto lower=now-((xray||proton)?24:48)*3600;
-  const auto valid=[&](const auto& sample){
-    return sample.valid&&!sample.forecast&&sample.at>=lower&&sample.at<=now&&
-      std::isfinite(sample.value)&&(!logarithmic||sample.value>0);
-  };
-  int64_t oldest=now,newest=lower;
-  float peak=0;
+  const bool logarithmic=flareFamily||proton;
+  const int64_t window=(flareFamily||proton)?24*3600:48*3600;
+  int64_t end=now;
+  for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
+    if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now)end=std::max(end,model.trend[i].at);
+  const int64_t start=now-window;
+  const float minAxis=flareFamily?-8.f:proton?-2.f:0.f;
+  const float maxAxis=flareFamily?-3.f:proton?5.f:kp?9.f:9.f;
+  const int left=112,right=730,top=754,bottom=1015;
+  observatory::label(c,48,708,704,primary.family==spacehome::Family::Flare?"X線の推移 / 24時間":
+    proton?"陽子フラックスの推移 / 24時間":kp?"地磁気活動の推移 / Kp":"観測推移",22,p.muted);
+  const auto xAt=[&](int64_t at){return left+int(std::clamp<double>(double(at-start)/double(std::max<int64_t>(1,end-start)),0,1)*(right-left));};
+  const auto yAt=[&](float raw){float value=raw;if(logarithmic){if(raw<=0)return bottom;value=std::log10(raw);}return bottom-int(std::clamp((value-minAxis)/(maxAxis-minAxis),0.f,1.f)*(bottom-top));};
+  for(int i=0;i<=2;++i){const int y=top+i*(bottom-top)/2;c.line({left,y},{right,y},p.rule,1);
+    const float value=maxAxis-i*(maxAxis-minAxis)/2;observatory::label(c,48,y+6,left-60,
+      logarithmic?"1e"+pixovue::number(value,value==std::floor(value)?0:1):pixovue::number(value,value==std::floor(value)?0:1),15,p.faint,false,true);}
+  Point previous{};int64_t previousAt=0;bool priorForecast=false;int observed=0,forecast=0;
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i){
-    const auto& sample=model.trend[i];
-    if(!valid(sample))continue;
-    oldest=std::min<int64_t>(oldest,sample.at);
-    newest=std::max<int64_t>(newest,sample.at);
-    peak=std::max(peak,float(sample.value));
-  }
-  label(c,48,486,704,xray?"X線の推移":proton?"陽子フラックスの推移":kp?"Kp の推移":"観測履歴",31,ink);
-  const auto window=std::max<int64_t>(1,newest-oldest);
-  const float minimum=xray?-8.f:proton?-2.f:0.f;
-  const float maximum=xray?-3.f:proton?5.f:kp?std::min(9.f,std::max(4.f,2.f*std::ceil(peak/2.f))):9.f;
-  constexpr int top=528,bottom=659,left=122,span=620;
-  if(newest>=oldest)for(int i=0;i<3;++i){
-    const int y=top+i*(bottom-top)/2;
-    c.rect(left,y,span,1,p.grid);
-    const float tick=maximum-i*(maximum-minimum)/2;
-    const auto caption=logarithmic?"1e"+number(tick,tick==std::floor(tick)?0:1):number(tick,tick==std::floor(tick)?0:1);
-    label(c,left-12,y+8,64,caption,21,muted,true);
-  }
-  bool drawn=false;
-  Point previous{};
-  int64_t previousAt=0;
-  for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i){
-    const auto& sample=model.trend[i];
-    if(!valid(sample)){
-      previousAt=0;
-      continue;
+    const auto& item=model.trend[i];
+    if(!item.valid||item.at<start||item.at>end||!std::isfinite(item.value)||(logarithmic&&item.value<=0)){previousAt=0;continue;}
+    const Point point{xAt(item.at),yAt(item.value)};
+    if(previousAt>0&&item.at>previousAt&&item.forecast==priorForecast){
+      if(item.forecast)observatory::dashed(c,previous,point,p.accent,2);else c.line(previous,point,p.secondary,3);
     }
-    const auto sampleValue=logarithmic?std::log10(sample.value):sample.value;
-    const float fraction=std::clamp((sampleValue-minimum)/(maximum-minimum),0.f,1.f);
-    const Point at{left+int((sample.at-oldest)*span/window),bottom-int(fraction*(bottom-top))};
-    if(previousAt&&sample.at>previousAt&&sample.at-previousAt<=(logarithmic?5400:11400))
-      c.line(previous,at,color,4);
-    c.circle(at,sample.at==newest?7:4,color);
-    previousAt=sample.at;previous=at;drawn=true;
+    c.circle(point,3,item.forecast?p.accent:p.secondary);
+    if(item.forecast)++forecast;else ++observed;
+    previous=point;previousAt=item.at;priorForecast=item.forecast;
   }
-  if(drawn){
-    label(c,left,705,300,v2::localTime(oldest,true),23);
-    label(c,752,705,300,v2::localTime(newest,true),23,muted,true);
-  }else label(c,48,610,704,"履歴未取得",24);
-  int displayRow=0;
-  for(int i=0;i<5;++i){
-    const auto& item=model.rows[i];
-    if(i==int(primary.family))continue;
-    const auto severity=spacehome::stateColor(item.state,item.level);
-    const int y=spaceRows.y+displayRow++*76;
-    c.alphaRect(48,y,704,1,muted,48);
-    label(c,48,y+34,300,item.label,27,ink);
-    label(c,752,y+34,350,item.value,31,severity,true);
-    label(c,48,y+63,704,std::string(item.status)+"　"+item.source+"　"+scenerender::timeText(item.observedAt),19,muted);
+  if(!observed&&!forecast)observatory::label(c,left,880,right-left,"履歴未取得",20,p.muted,true);
+  c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
+  const std::array<int64_t,3> ticks{start,now,end};
+  for(size_t i=0;i<ticks.size();++i)observatory::label(c,xAt(ticks[i])-48,1044,96,spacehome::localTime(ticks[i]),15,p.faint,i==1,i==2);
+  c.line({left,bottom},{right,bottom},p.rule,1);
+  constexpr spacehome::Family otherFamilies[]={spacehome::Family::Radio,spacehome::Family::Geomagnetic,spacehome::Family::Ionosphere};
+  constexpr int rowXs[]={48,286,524};
+  for(size_t i=0;i<std::size(otherFamilies);++i){
+    const auto* row=spacehome::rowForFamily(model,otherFamilies[i]);
+    if(row)observatory::label(c,rowXs[i],1080,228,std::string(row->label)+"　"+row->value,14,p.faint);
   }
-  for(int i=0;i<3;++i){
-    const auto& item=model.auxiliary[i];
-    const int x=spaceAux.x+i*spaceAux.w/3;
-    label(c,x,1090,spaceAux.w/3-8,item.label,20,muted);
-    label(c,x,1126,spaceAux.w/3-8,std::string(item.value)+(item.unit[0]?" "+std::string(item.unit):""),23,spacehome::stateColor(item.state,0));
-    label(c,x,1152,spaceAux.w/3-8,item.secondary,18,muted);
-  }
-  controls::button(c,p,spaceHistory,"速報履歴",false);
-  featureFooter(c,std::string(model.footerLeft)+"　"+model.footerRight+(model.synthetic?"　合成データ":""));
+  c.line({48,1096},{752,1096},p.rule,1);
+  constexpr const char* actions[]={"観測","オーロラ","速報"};
+  for(int i=0;i<3;++i){const int x=48+i*235;if(i)c.line({x,1107},{x,1151},p.rule,1);
+    observatory::label(c,x,1137,235,actions[i],18,p.accent,true);}
+  observatory::footer(c,p,true,notification,std::string(model.footerLeft)+"　"+model.footerRight+(model.synthetic?"　合成データ":""));
 }
 inline void spaceDomestic(Canvas& c,const Palette& p,const spacealert::NictPublicSnapshot& n,int64_t now) {
   using namespace spacealert::render;
@@ -382,7 +384,7 @@ inline void space(Canvas& c,const scenedata::SpaceWeather& d,const scenerender::
   using Observation=scenerender::SpaceObservation;
   const auto p=controls::palette(dark);
   home::background(c,Tone::Blue,dark);
-  if(!detail){spaceHome(c,p,model,now);return;}
+  if(!detail){spaceHome(c,model,now,dark,notification);return;}
   std::string_view heading="宇宙天気";
   if(ui.view==1)heading="オーロラ予測";
   else if(ui.view==2)heading="宇宙天気速報";

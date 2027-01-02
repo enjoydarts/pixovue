@@ -3,6 +3,7 @@
 #include "DailyData.hpp"
 #include "HomeRender.hpp"
 #include "SceneRender.hpp"
+#include "ObservatoryStyle.hpp"
 #include <array>
 #include <cstring>
 
@@ -14,6 +15,24 @@ using scenerender::chart;
 using scenerender::heading;
 using scenerender::number;
 using scenerender::timeText;
+
+inline Palette observatoryPalette(bool dark) {
+  Data theme{};
+  theme.theme=dark?Theme::Dark:Theme::Light;
+  const auto o=observatory::palette(theme);
+  return {o.bg,o.soft,o.ink,o.muted,o.accent,o.rule,o.bg,o.soft,dark};
+}
+inline void observatoryHeading(Canvas& c,const Palette& p,std::string_view name,std::string_view subtitle) {
+  Data theme{};
+  theme.theme=p.dark?Theme::Dark:Theme::Light;
+  observatory::header(c,observatory::palette(theme),false,name,subtitle);
+}
+inline void observatoryFooter(Canvas& c,bool dark,bool banner,std::string_view source) {
+  if(banner){home::footer(c,source,true);return;}
+  Data theme{};
+  theme.theme=dark?Theme::Dark:Theme::Light;
+  observatory::footer(c,observatory::palette(theme),false,false,source);
+}
 
 struct RailUi { int view=0,page=0,selected=-1;bool favoriteToggle=false; };
 struct FuelUi { int view=0,product=0,period=2,page=0; };
@@ -116,8 +135,8 @@ inline void railMap(Canvas& c,const Palette& p,const dailydata::Railway& s) {
   c.text(map.x+12,map.y+map.h-10,16,"JMA/GSI 地図 / N02 路線マスター",p.muted);
 }
 inline void railway(Canvas& c,const dailydata::Railway& s,const RailUi& ui,int64_t now,bool dark) {
-  const auto p=scenerender::palette(dark);
-  heading(c,p,"全国鉄道 / RAILWAY MONITOR","公式運行発表・現在地域・お気に入り路線",home::Tone::Green);
+  const auto p=observatoryPalette(dark);
+  observatoryHeading(c,p,"鉄道運行","全国・滞在地域・お気に入り　/　公式発表");
   freshness(c,p,s.meta,now);
   if(ui.view==0){
     if(s.staticRegistry.available)c.text(558,119,19,"路線マスター "+std::to_string(s.staticRegistry.routeCount)+"路線 / "+s.staticRegistry.baseDate,p.muted);
@@ -225,7 +244,7 @@ inline const dailydata::FuelProduct* fuelProduct(const dailydata::FuelProduct* v
 }
 inline constexpr Rect fuelProductsRow{80,110,1120,48},fuelPeriodRow{780,186,420,40};
 inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& s,const FuelUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"燃料価格 / FUEL PRICES","資源エネルギー庁 給油所小売価格調査 / 週次平均",home::Tone::Finance);
+  const auto p=observatoryPalette(dark);observatoryHeading(c,p,"燃料価格","資源エネルギー庁　/　給油所小売価格調査・週次平均");
   freshness(c,p,s.meta,now);
   const auto* current=fuelProduct(s.products,s.productCount,ui.product);const auto* national=fuelProduct(s.national,s.nationalCount,ui.product);
   if(ui.view==0){
@@ -278,10 +297,10 @@ inline int fuelHomeProductAt(const FuelUi& ui,int column){
   return -1;
 }
 inline void fuelHome(Canvas& c,const dailydata::FuelPrices& data,const FuelUi& ui,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Finance,dark);
+  const auto palette=observatoryPalette(dark);c.fill(palette.background);
   const auto* current=fuelProduct(data.products,data.productCount,ui.product);
   const auto* national=fuelProduct(data.national,data.nationalCount,ui.product);
-  home::header(c,data.prefectureLabel[0]?data.prefectureLabel:"対象地域未確認",
+  observatoryHeading(c,palette,data.prefectureLabel[0]?data.prefectureLabel:"対象地域未確認",
       std::string("燃料価格  /  ")+fuelLabel(ui.product)+"  /  "+(data.prefectureMeta.periodEndValid?dateText(data.prefectureMeta.periodEnd)+" 調査":"調査日未確認"));
   home::metric(c,fuelValue(current),current&&current->unit[0]?current->unit:"単位未確認",64,360,600,188);
   bool weekDeltaValid=false;double weekDelta=0;
@@ -318,7 +337,7 @@ inline void fuelHome(Canvas& c,const dailydata::FuelPrices& data,const FuelUi& u
   std::string source=data.meta.source.attribution[0]?data.meta.source.attribution:"出典未確認";source+=" / ";source+=statusText(effectiveStatus(data.meta.source,now));
   if(data.prefectureMeta.periodEndValid)source+=" / 調査 "+dateText(data.prefectureMeta.periodEnd);
   if(data.prefectureMeta.issuedAtValid)source+=" / 公表 "+dateText(data.prefectureMeta.issuedAt);
-  home::footer(c,source,notificationVisible);
+  observatoryFooter(c,dark,notificationVisible,source);
 }
 inline int costHomeSeriesAt(const CostUi& ui,int column,size_t count){
   (void)ui;
@@ -362,27 +381,31 @@ inline void trainIllustration(Canvas& c,Point center) {
   c.rect(center.x-118,center.y+61,236,19,rgb(0xb4d878));
 }
 inline void railwayHome(Canvas& c,const dailydata::Railway& d,const RailUi& ui,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Green,dark);const bool region=ui.view==1,favorite=ui.view==2;
+  const auto palette=observatoryPalette(dark);c.fill(palette.background);const bool region=ui.view==1,favorite=ui.view==2;
   const auto* routes=region?d.region.routes:favorite?d.favoriteRoutes:nullptr;
   const int count=region?d.region.routeCount:favorite?d.favoriteRouteCount:d.nationwideCount;
   const int selected=count?std::clamp(ui.selected,0,count-1):0;const dailydata::RailEvent* e=nullptr;const char* name="路線名未確認";
   if(region&&count){name=routes[selected].routeName;if(routes[selected].eventValid)e=&routes[selected].event;}
   else if(favorite&&count){name=routes[selected].routeName;if(routes[selected].eventValid)e=&routes[selected].event;}
   else if(!region&&!favorite&&count){e=&d.nationwide[selected];name=e->routeName;}
-  home::header(c,region?(d.region.label[0]?d.region.label:"滞在地域未確認"):favorite?"お気に入り路線":"全国の鉄道運行",e?"鉄道運行情報":"鉄道運行  /  報告なし / 状態未確認");
-  home::label(c,64,276,620,name,68,home::ink);home::label(c,64,378,620,e?(e->kind==dailydata::RailKind::Suspended?"運転見合わせ":railKind(e->kind)):"運行状態未確認",54,e?railColor(e->kind):home::muted);
-  home::label(c,64,432,620,e?(e->section[0]?e->section:e->summary):"未掲載路線の運行状態は未確認",25);
-  home::label(c,64,473,620,e&&e->issuedAtValid?timeText(e->issuedAt)+" 発表":"発表時刻未確認",22);
-  trainIllustration(c,{951,292});
-  if(count>1)home::divider(c);
+  observatoryHeading(c,palette,region?(d.region.label[0]?d.region.label:"滞在地域未確認"):favorite?"お気に入り路線":"鉄道運行",e?"全国　/　掲載運行情報":"全国　/　公式報告未取得");
+  home::label(c,48,194,515,name,34,palette.ink);
+  home::label(c,48,315,515,e?(e->kind==dailydata::RailKind::Suspended?"運転見合わせ":railKind(e->kind)):"運行状態未確認",88,e?railColor(e->kind):palette.muted);
+  home::label(c,48,357,515,e?(e->section[0]?e->section:e->summary):"未掲載路線の運行状態は未確認",26,palette.muted);
+  home::label(c,48,390,515,e&&e->issuedAtValid?timeText(e->issuedAt)+" 発表":"発表時刻未確認",20,palette.muted);
+  c.rect(605,165,1,458,palette.grid);
   for(int col=0;col<3;++col){const int idx=railHomeRouteAt(d,ui,col);if(idx<0)continue;const dailydata::RailEvent* item=nullptr;const char* label="路線名未確認";
     if(region&&idx>=0){const auto&r=d.region.routes[idx];label=r.routeName;if(r.eventValid)item=&r.event;}
     else if(favorite&&idx>=0){const auto&r=d.favoriteRoutes[idx];label=r.routeName;if(r.eventValid)item=&r.event;}
     else if(!region&&!favorite&&idx>=0){item=&d.nationwide[idx];label=item->routeName;}
-    home::column(c,col,3,label,item?railKind(item->kind):"運行状態未確認",item&&item->issuedAtValid?timeText(item->issuedAt)+" 発表":"報告なし",item?railColor(item->kind):home::muted);
+    const int y=204+col*139;
+    c.rect(646,y-39,586,1,palette.grid);
+    home::label(c,646,y,385,label,27,palette.ink);
+    home::label(c,1232,y,196,item?railKind(item->kind):"未確認",27,item?railColor(item->kind):palette.muted);
+    home::label(c,646,y+33,586,item&&item->section[0]?item->section:item?item->summary:"発表内容未取得",21,palette.muted);
   }
   const auto& meta=region?d.region.meta:favorite?d.favoritesMeta:d.nationwideMeta;
-  home::footer(c,std::string(meta.attribution[0]?meta.attribution:"出典未確認")+" / "+statusText(effectiveStatus(meta,now)),notificationVisible);
+  observatoryFooter(c,dark,notificationVisible,std::string(meta.attribution[0]?meta.attribution:"出典未確認")+" / "+statusText(effectiveStatus(meta,now)));
 }
 inline bool outdoorWeatherFresh(const dailydata::OutdoorConditions& data,int64_t now) {
   using S=dailydata::Status;
@@ -574,7 +597,7 @@ inline std::string outdoorTemperature(double value) {
 }
 inline void outdoorHome(Canvas& c,const dailydata::OutdoorConditions& d,const OutdoorUi&,int64_t now,bool dark,
                         bool notificationVisible=false,bool wbgtEnabled=true){
-  home::background(c,home::Tone::Sky,dark);
+  const auto palette=observatoryPalette(dark);c.fill(palette.background);
   const auto place=home::locationFreshness(now,d.locationAt);
   const auto content=outdoorContent(d,now,wbgtEnabled);
   const auto& weather=d.weather;
@@ -583,8 +606,7 @@ inline void outdoorHome(Canvas& c,const dailydata::OutdoorConditions& d,const Ou
   std::string subtitle="体感温度";
   if(content.current)subtitle+=" / モデル値 "+timeText(current.time);
   if(!place.status.empty())subtitle+=" / "+place.status;
-  home::label(c,64,87,750,"屋外環境　"+home::locationTitle(d.location[0]?d.location:"地点未確認",place),36,home::ink);
-  home::label(c,64,131,750,subtitle,24,place.warning?home::caution:home::muted);
+  observatoryHeading(c,palette,"屋外環境　"+home::locationTitle(d.location[0]?d.location:"地点未確認",place),subtitle);
   const bool hasApparent=content.current&&current.apparentTemperatureValid;
   const int chartLeft=home::primary(c,hasApparent?outdoorTemperature(current.apparentTemperatureC):"--","°C",365,208,650);
   if(!hasApparent)
@@ -638,12 +660,12 @@ inline void outdoorHome(Canvas& c,const dailydata::OutdoorConditions& d,const Ou
   if(weather.meta.fetchedAt>0)source+=" / 取得 "+timeText(weather.meta.fetchedAt);
   if(wbgt.time)source+=" / 環境省 WBGT";
   else if(wbgtEnabled)source+=" / 暑さ指数 "+std::string(outdoorWbgtStatus(d,now,true));
-  home::footer(c,source,notificationVisible);
+  observatoryFooter(c,dark,notificationVisible,source);
 }
 inline void costHome(Canvas& c,const dailydata::CostOfLiving& d,const CostUi& ui,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Finance,dark);
+  const auto palette=observatoryPalette(dark);c.fill(palette.background);
   const int cpiIndex=costHomeCpiSeriesIndex(d);const dailydata::PricePoint* p=cpiIndex>=0?&d.cpiSeries[cpiIndex]:nullptr;
-  home::header(c,p&&p->geographyLabel[0]?p->geographyLabel:"生活物価",p?"消費者物価指数  /  総合  /  "+dateText(p->periodEnd):"消費者物価指数 総合 / 未取得");
+  observatoryHeading(c,palette,p&&p->geographyLabel[0]?p->geographyLabel:"生活物価",p?"消費者物価指数　/　総合　/　"+dateText(p->periodEnd):"消費者物価指数 総合 / 未取得");
   home::metric(c,p?amount(p->value,p->valueValid):"--",p?p->unit:"指数未取得",64,365,570,190);
   home::label(c,64,432,560,p?std::string("前年比  ")+(p->yearOverYearValid?number(p->yearOverYearPct,1)+"%":"未確認"):"CPIデータ未取得",24);
   const auto* history=d.cpiHistory;const size_t hCount=d.cpiHistoryCount;
@@ -658,7 +680,7 @@ inline void costHome(Canvas& c,const dailydata::CostOfLiving& d,const CostUi& ui
   const char* cpiSourceName=p&&p->meta.attribution[0]?p->meta.attribution:"e-Stat / 総務省統計局";
   const char* retailSourceName=d.cardCount&&d.cards[0].meta.attribution[0]?d.cards[0].meta.attribution:"農林水産省 卸売統計";
   const std::string priceSource=d.cardCount&&std::strcmp(cpiSourceName,retailSourceName)?std::string("  ・  ")+retailSourceName:"";
-  home::footer(c,std::string(cpiSourceName)+" / "+(p?statusText(state):"CPI未取得")+priceSource,notificationVisible);
+  observatoryFooter(c,dark,notificationVisible,std::string(cpiSourceName)+" / "+(p?statusText(state):"CPI未取得")+priceSource);
 }
 inline bool touchFuel(FuelUi& ui,int x,int y,int comparisonCount=47){
   if(const int tab=scenerender::tabAt(x,y,2);tab>=0){ui.view=tab;ui.page=0;return true;}
@@ -698,7 +720,7 @@ inline const char* costListStatus(const dailydata::CostOfLiving& data,int64_t no
   return stale?"旧情報あり":"要確認";
 }
 inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int64_t now,bool dark){
-  const auto p=scenerender::palette(dark);heading(c,p,"生活物価 / COST OF LIVING","公式統計 / 価格・調査地域・公表時点",home::Tone::Finance);
+  const auto p=observatoryPalette(dark);observatoryHeading(c,p,"生活物価","公式統計　/　価格・調査地域・公表時点");
   const int cpiSelected=std::clamp(ui.selected,0,std::max(0,int(s.cpiSeriesCount)-1));
   const int cardSelected=std::clamp(ui.selected,0,std::max(0,int(s.cardCount)-1));
   const dailydata::SourceMeta* activeMeta=nullptr;
@@ -801,8 +823,8 @@ inline const char* wbgtLabel(double value){return value>=31?"危険":value>=28?"
 inline Color wbgtColor(double value){return rgb(value>=31?0xffa58f:value>=28?0xe7a567:value>=25?0xe2bd67:0x73e2bf);}
 inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& s,const OutdoorUi& ui,int64_t now,bool dark,
                     bool wbgtEnabled=true){
-  const auto p=scenerender::palette(dark);
-  heading(c,p,"外出環境 / OUTDOOR CONDITIONS","屋外モデル・暑さ指数・紫外線・風",home::Tone::Sky);
+  const auto p=observatoryPalette(dark);
+  observatoryHeading(c,p,"屋外環境","体感温度・紫外線・WBGT・相対湿度");
   const auto content=outdoorContent(s,now,wbgtEnabled);
   const auto place=home::locationFreshness(now,s.locationAt);
   const auto& current=s.weather.current;

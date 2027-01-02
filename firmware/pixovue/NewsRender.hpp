@@ -1,6 +1,6 @@
 #pragma once
 
-#include "HomeRender.hpp"
+#include "ObservatoryStyle.hpp"
 #include "NewsLayout.hpp"
 
 namespace pixovue::news_layout {
@@ -36,13 +36,13 @@ inline std::vector<std::string> bodyLines(std::string_view text,int width,int si
 // Never derive a page number from the previous orientation's line count.
 inline Page paginate(std::string_view title, std::string_view summary, size_t offset, bool portrait) {
   Page page;
-  const int width=portrait?704:1152;
+  const int width=portrait?704:1184;
   // A headline is repeated on each page. Fit the complete title, folding
   // embedded line breaks to spaces so they cannot displace the reading area.
   std::string heading(title.empty()?"記事未取得":title);
   for(char& ch:heading)if(ch=='\n'||ch=='\r'||ch=='\t')ch=' ';
-  page.titleFirst=portrait?282:211;
-  page.titleSize=portrait?58:49;
+  page.titleFirst=portrait?211:207;
+  page.titleSize=portrait?47:51;
   for(;;){
     page.headline=lines(heading,width,page.titleSize);
     if(page.headline.size()<=(portrait?4u:3u)||page.titleSize<=24)break;
@@ -50,8 +50,8 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
   }
   page.titleStep=page.titleSize+(portrait?14:11);
   page.first=page.titleFirst+int(page.headline.size())*page.titleStep+54;
-  page.step=portrait?46:43;
-  page.size=portrait?32:29;
+  page.step=portrait?53:47;
+  page.size=portrait?35:31;
   page.capacity=std::max(1,1+((portrait?986:595)-page.first)/page.step);
   page.body=bodyLines(summary,width,page.size);
   const int count=int(page.body.size());
@@ -112,8 +112,8 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
 }
 
 inline home::Rect pageButton(bool portrait, bool forward) {
-  const int left=portrait?48:64,right=portrait?752:1216;
-  return {forward?right-188:left,portrait?1032:626,188,62};
+  const int left=48,right=portrait?752:1232;
+  return {forward?right-188:left,portrait?1090:657,188,62};
 }
 
 inline bool advance(const Page& page,size_t& offset) {
@@ -131,24 +131,24 @@ inline bool turn(const Page& page,bool portrait,int x,int y,size_t& offset) {
 
 inline void draw(Canvas& c,const Data& d,bool portrait) {
   const auto page=paginate(d.headline,d.summary,d.newsOffset,portrait);
-  const int edge=portrait?48:64, width=portrait?704:1152;
+  const int edge=48, width=portrait?704:1184;
+  const auto p=observatory::palette(d);
   int y=page.titleFirst;
   for(const auto& line:page.headline){
-    c.text(edge,y,page.titleSize,line,home::ink);
+    c.text(edge,y,page.titleSize,line,p.ink);
     y+=page.titleStep;
   }
-  c.alphaRect(edge,y-12,width,2,home::muted,48);
+  c.rect(edge,y-12,width,1,p.rule);
   for(size_t i=0;i<page.body.size();++i)
-    c.text(edge,page.first+int(i)*page.step,page.size,page.body[i],home::ink);
-  if(portrait&&page.body.empty())
-    c.text(edge,page.first,32,d.headline.empty()?"ニュースを取得していません":"要約未取得",home::muted);
-  if(page.offsets.size()<2&&d.newsParts<=1&&(!portrait||page.body.empty()))return;
+    c.text(edge,page.first+int(i)*page.step,page.size,page.body[i],p.ink);
+  if(page.body.empty())
+    c.text(edge,page.first,32,d.headline.empty()?"ニュースを取得していません":"要約未取得",p.muted);
+  if(page.body.empty()&&d.newsNotice.empty())return;
   const auto button=[&](bool forward,bool enabled) {
-    if(!portrait&&!enabled)return;
     const auto b=pageButton(portrait,forward);
-    if(enabled)home::surface(c,b.x,b.y,b.w,b.h,rgb(0x263e51),9);
-    else c.alphaRect(b.x,b.y,b.w,b.h,home::muted,20);
-    c.text(b.x+b.w/2,b.y+42,27,forward?"次へ":"前へ",enabled?home::ink:home::muted,false,true);
+    c.rect(b.x,b.y,b.w,b.h,enabled?p.soft:p.bg);
+    if(!enabled)c.rect(b.x,b.y+b.h-1,b.w,1,p.rule);
+    c.text(b.x+b.w/2,b.y+42,27,forward?"次へ":"前へ",enabled?p.accent:p.faint,false,true);
   };
   button(false,page.current||d.newsPart);
   button(true,page.current+1<page.offsets.size()||d.newsPart+1<d.newsParts);
@@ -156,7 +156,9 @@ inline void draw(Canvas& c,const Data& d,bool portrait) {
   std::string counter=std::to_string(page.current+1)+" / "+std::to_string(std::max<size_t>(1,page.offsets.size()));
   if(d.newsParts>1)
     counter=std::to_string(d.newsPart+1)+"/"+std::to_string(d.newsParts)+" 部　"+counter+" 頁";
-  const auto fit=uitext::fitText(d.newsNotice.empty()?counter:d.newsNotice,width-400,25,18,0);
-  c.text(edge+width/2,box.y+41,fit.size,fit.value,home::muted,false,true);
+  observatory::label(c,edge,box.y-22,width,d.newsNotice.empty()?counter:d.newsNotice,22,p.muted,false,true);
+  const int x=box.x+box.w+16,w=width-2*(box.w+16);
+  c.rect(x,box.y,w,box.h,p.soft);
+  observatory::label(c,x,box.y+42,w,d.paused?"再開":"一時停止",26,p.accent,true);
 }
 } // namespace pixovue::news_layout

@@ -251,7 +251,7 @@ static std::vector<uint8_t> syntheticSatellitePng() {
   png.resize(size);return png;
 }
 #if PIXOVUE_GALLERY_PREVIEW
-static bool galleryScreenshots(const std::string& output,bool portrait=false,bool low=false) {
+static bool galleryScreenshots(const std::string& output,bool portrait=false,bool low=false,bool all=false) {
   constexpr int imageW=800,imageH=560;
   std::vector<uint8_t> rgb565(size_t(imageW)*imageH*2);
   const auto color565=[](uint8_t r,uint8_t g,uint8_t b){
@@ -328,9 +328,9 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
   Preview museum(low,portrait);gallery::render(museum,&data,0,&image,GalleryViewMode::Museum,true,"15:10");
   galleryIndicators(museum);
   if(!museum.save(output+"/gallery.png"))return false;
-  if(portrait){
+  if(portrait||all){
     const auto variant=[&](const char* name,GalleryViewMode mode,const GalleryData* library,const gallery::Image* artwork){
-      Preview preview(low,true);
+      Preview preview(low,portrait);
       gallery::render(preview,library,0,artwork,mode,true,"15:10");
       galleryIndicators(preview);
       return preview.save(output+"/gallery-"+name+".png");
@@ -351,7 +351,7 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
       cropped.pixels=std::shared_ptr<const uint8_t>(crop,crop->data());
       if(!variant(width==imageH?"square":"vertical",GalleryViewMode::Museum,&data,&cropped))return false;
     }
-    auto filtered=std::make_unique<Preview>(low,true);
+    auto filtered=std::make_unique<Preview>(low,portrait);
     gallery::render(*filtered,nullptr,0,nullptr,GalleryViewMode::Museum,true,"15:10",false,false,false,
                     false,false,true,false,{},true);
     galleryIndicators(*filtered);
@@ -361,6 +361,17 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
        "試験用に作成した作品の帰属表記。作家名と所蔵元、画像提供元の情報を複数行で表示するための合成データです。");
     if(!variant("rights",GalleryViewMode::Museum,&data,&image))return false;
     std::strcpy(work.rightsAttribution,original.c_str());
+    if(all){
+      for(std::string_view state:{"favorites","history","pinned","hidden","exhibition","masterpieces"}){
+        Preview current(low,portrait);
+        const auto exhibition=state=="exhibition"?"風景と自然":state=="masterpieces"?"世界の名画":"";
+        gallery::render(current,&data,0,&image,GalleryViewMode::Museum,true,"15:10",
+          state=="favorites",state=="pinned",false,state!="pinned",
+          state=="hidden",state=="favorites",state=="history",exhibition);
+        galleryIndicators(current);
+        if(!current.save(output+"/gallery-"+std::string(state)+".png"))return false;
+      }
+    }
   }
   Preview detail(low,portrait);gallery::render(detail,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true);
   galleryIndicators(detail);
@@ -373,8 +384,19 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     "画面の右に置かれた太陽と、左の稜線がつくる大きな三角形にも注目してみましょう。形も色も異なる二つの要素が、空の広がりを挟んで向かい合っています。"
     "手前の岸に散らばる小さなオレンジ色の点は、空や水面の暖かい色に呼応します。近くで見れば一つ一つの点が独立し、離れて見ると暗い岸の上に細かな光が集まって見えます。"
     "これは実在の風景を記録したものではなく、単純な図形と限られた色で遠近感や光の表現を試した展示見本です。");
+  // The four labels are the reader's successive positions in this long work.
+  if(all&&!portrait){
+    const std::string text=data.descriptionLong;
+    const auto len=std::min(text.size(),sizeof(data.descriptionLong)-text.size()-1);
+    size_t end=len;
+    while(end&&(static_cast<unsigned char>(text[end])&0xc0)==0x80)--end;
+    std::strncat(data.descriptionLong,text.c_str(),end);
+    // Explicit paragraph breaks make four positions available at either width.
+    for(size_t pos=0;data.descriptionLong[pos];++pos)
+      if(!std::strncmp(data.descriptionLong+pos,"。",3))std::memcpy(data.descriptionLong+pos,"  \n",3);
+  }
   size_t pages=1;
-  for(size_t page=0;page<pages;++page){
+  for(size_t page=0;page<pages&&(!all||page<4);++page){
     Preview expanded(low,portrait);
     gallery::render(expanded,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true,
                     false,false,false,{},false,&work,&data,page,&pages);
@@ -855,6 +877,10 @@ static bool auditClassicScreenshots(const std::string& output) {
         }else
 #endif
         {
+#if __has_include("ObservatoryClassic.hpp")
+          if(scene==SceneId::Traffic)observatory::traffic(detail,data,false,false,true);
+          else
+#endif
           render(detail,scene,data);
           detail.detailNav();
         }

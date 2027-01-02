@@ -4,26 +4,23 @@
 #include "LiveSeismic.hpp"
 
 namespace pixovue::disaster_render::portrait {
-using home::ink;
-using home::muted;
-using home::normal;
-using home::caution;
+inline constexpr auto ink=rgb(0xf1f0e9),muted=rgb(0xbcc7c1),normal=rgb(0xd4b887),caution=rgb(0xe8c18d);
 using home::label;
 
 inline constexpr disaster_map::Rect seismic{32,302,736,465};
 inline constexpr disaster_map::Rect weather{32,260,736,525};
 inline constexpr int navTop=1134;
-inline constexpr Color background{0x10,0x1f,0x30};
-inline constexpr Color separator{0x34,0x49,0x5b};
-inline void rule(Canvas& c,int y){c.rect(48,y,704,2,separator);}
+inline constexpr Color background{0x0b,0x11,0x12};
+inline constexpr Color separator{0x34,0x45,0x40};
+inline void rule(Canvas& c,int y){c.rect(48,y,704,1,separator);}
 
 // Route to the established commands, including the existing ledger and mute
 // handling. Only explicitly drawn controls have a destination.
 struct Control {
   UiRect box;
   Point destination;
-  void draw(Canvas& c,std::string_view text,Color color=home::ink,int size=24) const {
-    actionButton(c,box.x,box.y,box.w,box.h,text,color,rgb(0x263b4c),size);
+  void draw(Canvas& c,std::string_view text,Color color=rgb(0xf1f0e9),int size=24) const {
+    actionButton(c,box.x,box.y,box.w,box.h,text,color,rgb(0x20302b),size);
   }
   void tab(Canvas& c,std::string_view text,bool selected,Color inactive) const {
     draw(c,text,selected?normal:inactive);
@@ -83,49 +80,29 @@ inline Point action(int x,int y,bool eew,int tab,int page,bool historyMap,bool w
 inline constexpr home::Rect detailBack{36,24,128,66};
 inline void drawBack(Canvas& c) {
   const auto& b=detailBack;
-  actionButton(c,b.x,b.y,b.w,b.h,"戻る",ink,rgb(0x263b4c),25);
+  actionButton(c,b.x,b.y,b.w,b.h,"戻る",ink,rgb(0x20302b),25);
 }
 inline void heading(Canvas& c,std::string_view title,int tab){
   c.fill(background);
-  label(c,48,86,444,title,39,ink);
-  rule(c,107);
+  label(c,48,89,704,title,34,ink);
+  rule(c,120);
   constexpr const char* names[]={"気象警報","台風情報","地震情報","津波情報"};
   for(int i=0;i<4;++i)nav(i).tab(c,names[i],i==tab,muted);
   close.draw(c,"閉じる");
 }
 inline void eewDetail(Canvas& c,const EewNotice& e,bool connected,bool major,const std::string& stamp,bool gap){
-  c.fill(rgb(0x161f2d));
-  label(c,48,86,704,"緊急地震速報",39,ink);
-  rule(c,122);
-  const auto severity=e.canceled?"取消":e.kind==eew::Kind::Warning?"警報":"予報";
-  const auto emphasis=e.canceled?muted:rgb(0xffa196);
-  label(c,48,195,704,std::string(severity)+"　／　気象庁発表　"+stamp,30,emphasis);
-  if (!e.canceled) warningTriangle(c,84,294,60,emphasis);
-  label(c,e.canceled?48:136,318,e.canceled?704:616,e.canceled?"発表取消":e.target==eew::Target::In?
-        "監視地域が対象です":e.target==eew::Target::Out?"監視地域外の発表":
-        "監視地域を確認できません",48,ink);
-  label(c,48,424,704,e.hypocenter[0]?std::string("震央　")+e.hypocenter:"震央情報　未確認",40,ink);
-  rule(c,462);
-  if (!e.canceled && e.intensity[0])
-    label(c,48,535,704,std::string("予想震度　")+e.intensity,46,caution);
-  label(c,48,629,704,std::string("受信　")+(connected?(gap?"接続中・未受信区間あり":"接続中"):
-        "切断・復旧待ち"),27,muted);
-  if(e.activeCount>1)c.text(48,696,27,std::to_string(e.activeCount)+" 件の速報",caution);
-  if(major){
-    c.rect(48,748,704,110,rgb(0x71353f));
-    c.text(70,793,29,"津波情報発表中",ink);
-    c.text(70,836,26,"海岸・河川の周辺では公式情報を確認",ink);
-  }
-  mute.draw(c,"音を止める",caution,40);
+  bulletin(c,e,connected,major,stamp,gap,true);
+  if(!e.canceled)mute.draw(c,e.muted?"消音済み":"音を止める",caution,38);
   if(e.activeCount>1)nextEew.draw(c,"次の速報",ink,30);
   closeEew.draw(c,"閉じる",ink,30);
 }
+
 inline void warnings(Canvas& c,const ambient::WeatherAlerts& a,bool fresh,int page,std::string (*stamp)(time_t)){
   heading(c,"気象警報",0);
   const bool major=a.count&&a.alerts[0].severity>=2;
   const auto accent=major?rgb(0xffaa9a):caution;
   label(c,36,162,728,weatherStatusText(fresh,a.meta.partial,a.count,major),32,accent);
-  c.rect(48,206,704,major?299:2,major?rgb(0x52202b):separator);
+  c.rect(48,206,704,major?299:2,major?rgb(0x25191a):separator);
   c.rect(48,206,704,major?5:2,accent);
   label(c,60,265,680,fresh?"気象庁発表":"最終確認時の情報",25,accent);
   label(c,60,342,680,a.count?a.alerts[0].name:!fresh?"最新情報を取得できません":
@@ -181,7 +158,7 @@ inline void tsunami(Canvas& c,const ambient::Tsunami* a,const unsigned (&counts)
   heading(c,"津波情報",3);
   const bool active=a||counts[1]||counts[2]||counts[3];
   label(c,48,157,704,std::string(tsunamiStatusText(coverage,active))+(a?"　"+stamp(a->reportedAt):""),24,muted);
-  c.rect(48,175,704,105,active?rgb(0x532335):rgb(0x24384a));
+  c.rect(48,175,704,105,active?rgb(0x25191a):rgb(0x24384a));
   label(c,58,213,682,a?std::string(a->kind)+"　"+a->name:std::string(tsunamiStatusText(coverage,active)),32,ink);
   if(evacuate)label(c,58,261,682,"海岸や川から離れ、高い所へ避難",28,rgb(0xffc1b2));
   disaster_map::renderBase(c,view,seismic,coasts);

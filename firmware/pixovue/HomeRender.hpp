@@ -8,12 +8,8 @@ inline void label(Canvas& c,int x,int y,int width,std::string_view value,int siz
   auto fitted=uitext::fitText(value,width,size,std::min(18,size),0);
   c.text(x,y,fitted.size,fitted.value,color);
 }
-inline void surface(Canvas& c,int x,int y,int w,int h,Color fill,int radius=8) {
-  const int r=std::min({radius,w/2,h/2});
-  if(r<1){c.rect(x,y,w,h,fill);return;}
-  c.rect(x+r,y,w-2*r,h,fill);
-  c.rect(x,y+r,w,h-2*r,fill);
-  for(int cx:{x+r,x+w-r-1})for(int cy:{y+r,y+h-r-1})c.circle({cx,cy},r,fill);
+inline void surface(Canvas& c,int x,int y,int w,int h,Color fill,int=0) {
+  c.rect(x,y,w,h,fill);
 }
 // Keep the active portrait tab distinguishable when the accent hue is hard to see.
 template<class Box>
@@ -21,20 +17,21 @@ inline void portraitSelection(Canvas& c,const Box& box,Color color) {
   c.rect(box.x+box.w/2-20,box.y+box.h-8,40,4,color);
 }
 inline void sectionTitle(Canvas& c,std::string_view title) {
-  c.rect(32,52,5,35,normal);
-  label(c,56,86,820,title,38,ink);
+  label(c,48,79,820,title,34,ink);
+  c.rect(48,106,1184,1,darkTheme.rule);
 }
 inline void drawClose(Canvas& c) {
   const auto r=closeRegion;
   const int mid=r.y+r.h/2;
-  surface(c,r.x,r.y,r.w,r.h,rgb(0x304b60),12);
+  c.rect(r.x,r.y,r.w,r.h,rgb(0x20302b));
   c.line({r.x+30,mid-10},{r.x+20,mid},ink,3);
   c.line({r.x+20,mid},{r.x+30,mid+10},ink,3);
   c.text(r.x+79,mid+9,22,"閉じる",ink,false,true);
 }
 inline void header(Canvas& c,std::string_view title,std::string_view subtitle) {
-  label(c,edge,87,750,title,36,ink);
-  label(c,edge,131,750,subtitle,24);
+  label(c,48,65,750,title,32,ink);
+  label(c,48,104,750,subtitle,23);
+  c.rect(48,123,1184,1,darkTheme.rule);
 }
 inline int advance(std::string_view text,int size) {
   using Font=aa::SmoothFont;

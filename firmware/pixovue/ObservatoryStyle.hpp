@@ -2,24 +2,6 @@
 #include "ClassicHomeCharts.hpp"
 
 namespace pixovue::observatory {
-struct Palette {
-  Color bg,ink,muted,faint,accent,secondary,rule,soft,warn,alert,danger;
-};
-
-inline bool nightSky(const Data& d) {
-  return d.daylightKnown?!d.daylight:d.minuteOfDay<360||d.minuteOfDay>=1200;
-}
-
-inline Palette palette(const Data& d) {
-  // The existing daytime theme uses a lighter blue field with light text.
-  // Keep enough contrast for the independently restored device status.
-  if(d.theme==Theme::Light||(d.theme==Theme::Auto&&!nightSky(d)))
-    return {rgb(0x193743),rgb(0xfffdf5),rgb(0xd6e3df),rgb(0xb5cbd0),rgb(0xefd09a),
-            rgb(0xa4decc),rgb(0x4c6c72),rgb(0x274953),rgb(0xffd49e),rgb(0xffb3ad),rgb(0x38262a)};
-  return {rgb(0x0b1112),rgb(0xf1f0e9),rgb(0xbcc7c1),rgb(0x9daaa2),rgb(0xd4b887),
-          rgb(0x93c0b2),rgb(0x344540),rgb(0x20302b),rgb(0xe8c18d),rgb(0xff9d96),rgb(0x25191a)};
-}
-
 inline std::string temperatureText(float value) {
   return number(value,value==std::round(value)?0:1);
 }

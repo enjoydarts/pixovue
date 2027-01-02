@@ -55,10 +55,10 @@ constexpr Rect entryRect(bool portrait) { return portrait ? Rect{36,145,728,64} 
 
 constexpr Rect choiceRect(bool portrait, unsigned index) {
   return portrait ? Rect{48,262 + int(index) * 108,704,76}
-                  : Rect{56 + int(index % 2) * 592,172 + int(index / 2) * 92,576,76};
+                  : Rect{56 + int(index % 2) * 592,180 + int(index / 2) * 104,576,76};
 }
 
-constexpr Rect shortcutRect(bool portrait) { return portrait ? Rect{48,848,704,72} : Rect{648,356,576,76}; }
+constexpr Rect shortcutRect(bool portrait) { return portrait ? Rect{48,848,704,72} : Rect{648,492,576,76}; }
 
 constexpr Rect footerRect(bool portrait, unsigned index) {
   return portrait ? Rect{48 + int(index) * 238,1148,228,68}
@@ -106,19 +106,18 @@ inline void drawEntry(Canvas& canvas, bool portrait, DisplayOrientation mode) {
 
 inline void draw(Canvas& canvas, bool portrait, DisplayOrientation draft, DisplayOrientation effective,
                  bool sensorAvailable, const Preview& preview, uint32_t now, const char* notice) {
-  if (portrait) canvas.fill(rgb(0x172b40));
-  else home::background(canvas,home::Tone::Blue);
+  canvas.fill(rgb(0x0b1112));
   const int left = portrait ? 48 : 56;
   if (portrait) {
     canvas.text(left,85,39,"画面の向き",home::ink);
-    canvas.rect(left,122,704,2,rgb(0x34495b));
+    canvas.rect(left,122,704,1,rgb(0x344540));
   } else {
     canvas.rect(left,40,5,36,settings_style::accent);
     canvas.text(left+24,75,38,"画面の向き",home::ink);
   }
-  canvas.text(left,portrait?191:130,25,std::string("現在の向き　")+label(effective),home::muted);
+  canvas.text(left,portrait?191:143,25,std::string("現在の向き　")+label(effective),settings_style::secondary);
   if (!sensorAvailable)
-    canvas.text(left,portrait?232:160,21,"姿勢センサーを確認できません。固定の向きは選べます。",home::muted);
+    canvas.text(left,portrait?232:168,21,"姿勢センサーを確認できません。固定の向きは選べます。",settings_style::faint);
 
   constexpr DisplayOrientation modes[] = {DisplayOrientation::Auto, DisplayOrientation::Landscape0,
       DisplayOrientation::Portrait90, DisplayOrientation::Landscape180, DisplayOrientation::Portrait270};
@@ -134,26 +133,26 @@ inline void draw(Canvas& canvas, bool portrait, DisplayOrientation draft, Displa
   const auto shortcut = shortcutRect(portrait);
   settings_style::panel(canvas,shortcut.x,shortcut.y,shortcut.w,shortcut.h,settings_style::surface);
   canvas.text(shortcut.x+shortcut.w/2,shortcut.y+46,26,draft==DisplayOrientation::Auto?
-      "現在の向きで固定":"自動に戻す",settings_style::accent,false,true);
+      "現在の向きで固定":"自動に戻す",settings_style::secondary,false,true);
 
   if (preview.active()) {
     if (portrait) {
       canvas.text(left,1005,32,"試用中　残り " + std::to_string(preview.secondsLeft(now)) + " 秒",settings_style::accent);
-      canvas.text(left,1054,24,"保存しない場合は向きだけ元に戻ります。",home::muted);
+      canvas.text(left,1054,24,"保存しない場合は向きだけ元に戻ります。",settings_style::muted);
     } else
-      canvas.text(left,504,24,"向きを試用中。保存しない場合は15秒で元に戻ります。",home::muted);
+      canvas.text(left,608,24,"向きを試用中。保存しない場合は15秒で元に戻ります。",settings_style::muted);
   }
   if (notice && *notice) {
     const auto fitted = uitext::fitText(notice,portrait?704:1168,24,18,0);
-    canvas.text(left,portrait?1110:688,fitted.size,fitted.value,settings_style::accent);
+    canvas.text(left,portrait?1110:682,fitted.size,fitted.value,settings_style::accent);
   }
   constexpr const char* labels[] = {"保存","元に戻す","戻る"};
   for (unsigned i = 0; i < std::size(labels); ++i) {
     const auto box = footerRect(portrait,i);
     const bool canRevert = i!=1 || preview.active();
     settings_style::panel(canvas,box.x,box.y,box.w,box.h,i==0?settings_style::accent:
-                         canRevert?settings_style::surface:rgb(0x203044));
-    canvas.text(box.x+box.w/2,box.y+43,26,labels[i],i==0?rgb(0x112d31):canRevert?home::ink:home::muted,false,true);
+                         canRevert?settings_style::surface:rgb(0x111a1a));
+    canvas.text(box.x+box.w/2,box.y+43,26,labels[i],i==0?rgb(0x0b1112):canRevert?settings_style::ink:settings_style::faint,false,true);
   }
 }
 }  // namespace pixovue::display_orientation_controls

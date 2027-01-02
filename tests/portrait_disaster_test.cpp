@@ -59,7 +59,7 @@ struct RecordingCanvas final : Canvas {
 
   bool drawsAccent(disaster::UiRect box) const {
     return std::any_of(rectangles.begin(), rectangles.end(), [box](disaster::UiRect drawn) {
-      return drawn.x == box.x && drawn.y == box.y && drawn.w == 5 && drawn.h == box.h;
+      return drawn.x == box.x && drawn.y == box.y + box.h - 2 && drawn.w == box.w && drawn.h == 2;
     });
   }
 
@@ -158,10 +158,14 @@ void earthquakeAlert() {
   assert(view.tap(400, 1025).x < 0);
   assert(view.tap(400, 1250).x < 0);
 
+  notice.muted=true;
+  notice.training=true;
+  portrait::eewDetail(canvas,notice,true,false,"12:34",false);
+  assert(canvas.draws("消音済み")&&canvas.draws("訓練"));
   notice.activeCount = 1;
   notice.canceled = true;
   portrait::eewDetail(canvas, notice, false, false, "12:34", false);
-  assert(canvas.draws("発表取消"));
+  assert(canvas.draws("発表取消")&&!canvas.draws("消音済み"));
   assert(!canvas.draws("予想震度"));
   assert(canvas.draws("切断・復旧待ち"));
   assert(!canvas.drawsAccent(portrait::nextEew.box));

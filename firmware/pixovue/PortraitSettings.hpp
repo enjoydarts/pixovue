@@ -12,8 +12,8 @@ using home::muted;
 
 inline constexpr int kLeft = 36, kRight = 764, kWidth = kRight - kLeft;
 inline constexpr int kFooterTop = 1148;
-inline constexpr Color kBackground{0x17,0x2b,0x40};
-inline constexpr Color kRule{0x34,0x49,0x5b};
+inline constexpr Color kBackground=rgb(0x0b1112);
+inline constexpr Color kRule=rgb(0x344540);
 
 constexpr Rect row(int index, int top = 152, int pitch = 76, int height = 64) {
   return {kLeft,top+index*pitch,kWidth,height};
@@ -41,7 +41,7 @@ class Layout {
 #endif
     if (value.empty() || background.r!=surface.r || background.g!=surface.g || background.b!=surface.b)
       settings_style::panel(*canvas_,box.x,box.y,box.w,box.h,background);
-    canvas_->rect(box.x,box.y+box.h-1,box.w,1,kRule);
+    else canvas_->rect(box.x,box.y+box.h-1,box.w,1,kRule);
     const int baseline = box.y + box.h/2 + 9;
     if (value.empty()) {
       const auto fitted = uitext::fitText(label,box.w-20,26,18,0);
@@ -78,8 +78,9 @@ class Layout {
 
 inline void header(Canvas& c, int page) {
   c.fill(kBackground);
-  home::label(c,48,85,704,settings_style::titles[page],39,ink);
-  c.rect(48,122,704,2,kRule);
+  c.rect(48,48,3,36,accent);
+  home::label(c,64,85,688,settings_style::titles[page],35,ink);
+  c.rect(48,122,704,1,kRule);
 }
 
 inline void footerControls(Layout& ui, int page) {
@@ -167,7 +168,13 @@ inline void updateControls(Layout& ui, const settings_style::UpdateState* state,
 
 inline void updatePage(Canvas& c, const settings_style::UpdateState& state) {
   const bool modal=state.confirm||state.rollback;
-  if (modal) c.rect(36,303,728,2,kRule);
+  if (modal) {
+    c.fill(kBackground);
+    c.rect(48,48,3,36,accent);
+    home::label(c,64,85,688,"更新内容を確認",35,ink);
+    c.rect(48,122,704,1,kRule);
+    c.rect(36,303,728,1,kRule);
+  }
   Layout ui(c);
   updateControls(ui,&state,modal);
 }
@@ -428,7 +435,8 @@ inline Point mapTouch(int page,int x,int y,const Settings& settings,bool updateM
   if (page==7) updateControls(ui,nullptr,updateModal);
   else if (page==settings_navigation::kCommunicationPage || page==settings_navigation::kLocationPage) {
     const int count=page==settings_navigation::kCommunicationPage?6:4;
-    for (int i=0;i<count;++i) if (cellular::ui::control(i,true).contains(x,y)) return {x,y};
+    for (int i=0;i<count;++i) if (cellular::ui::control(i,true,page).contains(x,y))
+      return center(cellular::ui::control(i,false,page));
     return noTouch;
   } else pageControls(ui,page,settings,nullptr,{});
   return ui.hit();

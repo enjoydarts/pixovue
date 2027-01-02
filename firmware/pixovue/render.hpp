@@ -1,5 +1,6 @@
 #pragma once
 #include "HomeFreshness.hpp"
+#include "HomeLayout.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -138,7 +139,7 @@ struct Data {
   int minuteOfDay = 0, weatherCode = -1;
   bool daylightKnown = false, daylight = false;
   Theme theme = Theme::Auto;
-  bool newsExcerpt = false;
+  bool newsExcerpt = false, nightWake = false;
   uint32_t newsPart=0,newsParts=1;
   std::string newsNotice;
   size_t newsOffset = 0;  // Byte position of the first visible line across rotations.
@@ -189,7 +190,7 @@ inline std::string trafficAreaLabel(const Data& d) {
     return trafficLocationText(d,"現在地周辺");
   return trafficLocationText(d,d.trafficArea);
 }
-inline Color rgb(uint32_t v) { return {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)}; }
+inline constexpr Color rgb(uint32_t v) { return {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v)}; }
 inline Color mix(Color a, Color b, float t) {
   return {uint8_t(a.r + (b.r - a.r) * t), uint8_t(a.g + (b.g - a.g) * t), uint8_t(a.b + (b.b - a.b) * t)};
 }
@@ -344,27 +345,43 @@ inline void weatherIcon(Canvas& c, Point center, int r, int code, bool night, Co
   }
 }
 // Home and detail renderers share the same surface, type and status colors.
+namespace observatory {
+struct Palette {
+  Color bg,ink,muted,faint,accent,secondary,rule,soft,warn,alert,danger;
+};
+
+inline bool nightSky(const Data& d) {
+  return d.daylightKnown?!d.daylight:d.minuteOfDay<360||d.minuteOfDay>=1200;
+}
+
+inline constexpr Palette palette(bool dark) {
+  // The existing daytime theme uses a lighter blue field with light text.
+  // Keep enough contrast for the independently restored device status.
+  if(!dark)
+    return {rgb(0x193743),rgb(0xfffdf5),rgb(0xd6e3df),rgb(0xb5cbd0),rgb(0xefd09a),
+            rgb(0xa4decc),rgb(0x4c6c72),rgb(0x274953),rgb(0xffd49e),rgb(0xffb3ad),rgb(0x38262a)};
+  return {rgb(0x0b1112),rgb(0xf1f0e9),rgb(0xbcc7c1),rgb(0x9daaa2),rgb(0xd4b887),
+          rgb(0x93c0b2),rgb(0x344540),rgb(0x20302b),rgb(0xe8c18d),rgb(0xff9d96),rgb(0x25191a)};
+}
+
+inline Palette palette(const Data& d) {
+  return palette(d.theme==Theme::Dark||(d.theme==Theme::Auto&&nightSky(d)));
+}
+
+} // namespace observatory
+
 namespace home {
 enum class Tone { Sky, Green, Finance, Blue };
-inline constexpr Color ink{251,250,246}, muted{182,195,204}, normal{168,226,196},
-                       caution{255,212,158}, issue{255,184,155}, info{165,218,254};
+inline constexpr auto darkTheme=observatory::palette(true);
+inline constexpr auto ink=darkTheme.ink,muted=darkTheme.muted,normal=darkTheme.secondary,
+    caution=darkTheme.warn,issue=darkTheme.alert,info=darkTheme.secondary;
 
-inline void background(Canvas& c,Tone tone,bool dark=false,int width=0,int height=0,bool detail=false) {
-  if (!width) width=c.width();
-  if (!height) height=c.height();
-  struct ThemeColors { unsigned top,mid,bottom,light; };
-  constexpr ThemeColors colors[]={
-    {0x1b354d,0x182d42,0x101e2e,0xa7b9c3},
-    {0x192c30,0x172829,0x0f1e22,0x528e79},
-    {0x282936,0x202332,0x131924,0x986950},
-    {0x182941,0x122239,0x0e1929,0x4379b6}
-  };
-  const auto& theme=colors[static_cast<int>(tone)];
-  const auto base=[dark](unsigned color){return colorF(mix(rgb(color),rgb(0x04080e),dark?.38f:0.f));};
-  GradientOptions options;
-  options.glowColor=rgb(theme.light);
-  options.glowStrength=dark?.14f:detail?.18f:.34f;
-  c.gradientRect(0,0,width,height,{{0,base(theme.top)},{.53f,base(theme.mid)},{1,base(theme.bottom)}},options);
+inline void background(Canvas& c,Tone,bool dark=true,int width=0,int height=0,bool=false) {
+  const auto bg=observatory::palette(dark).bg;
+  if(!width)width=c.width();
+  if(!height)height=c.height();
+  if(width==c.width()&&height==c.height())c.fill(bg);
+  else c.rect(0,0,width,height,bg);
 }
 inline Tone sceneTone(SceneId scene) {
   switch(scene) {
@@ -379,39 +396,31 @@ inline Color ambientForeground(bool) { return home::ink; }
 inline void detailBackground(Canvas& c, int width, int height, SceneId scene, bool night) {
   home::background(c,home::sceneTone(scene),night,width,height,true);
 }
-inline std::string nightWeatherSummary(const Data& d,bool includeTemperature) {
-  if(d.weatherLocation.expired)return "地点の再取得待ち";
-  const bool temperature=d.weatherValid&&std::isfinite(d.temperature);
-  std::string summary=d.condition;
-  if(includeTemperature&&temperature){
-    if(!summary.empty())summary+="　";
-    summary+=number(d.temperature)+" °C";
-  }
-  if(summary.empty())summary=temperature?"現在の天気":"天気データ未取得";
-  if(d.weatherStale&&(temperature||d.weatherCode>=0))summary+="　・　更新待ち";
-  return summary;
+// Time and date share one aligned, uniformly dark dirty rectangle.
+inline void drawNightTime(Canvas& c,const Data& d,bool portrait) {
+  const auto box=portrait?home::portraitNightTimeRect:home::landscapeNightTimeRect;
+  const std::string_view time=d.trusted?std::string_view(d.time):std::string_view("--:--");
+  const int center=box.x+box.w/2;
+  const int advance=aa::SmoothFont::measureScaled(time,240,aa::SmoothFont::kClockSize).advance;
+  const int size=advance>box.w-16?(box.w-16)*240/advance:240;
+  c.text(center,portrait?646:438,size,time,rgb(0xbca483),false,true);
+  const auto date=uitext::fitText(d.trusted?d.date:"時刻未同期",box.w-16,30,20,0);
+  c.text(center,portrait?784:501,date.size,date.value,rgb(0xa39884),false,true);
 }
+
 inline void render(Canvas& c, SceneId s, const Data& d, int width = 1280, int height = 800,
                    bool notificationVisible = false) {
   const int m = 80, bottom = height - 64;
-  const auto muted = home::muted, dim = rgb(0xb48066);
+  const auto muted = home::muted;
   const bool afterDark = d.daylightKnown ? !d.daylight : d.minuteOfDay < 360 || d.minuteOfDay >= 1200;
   const bool nightTheme = d.theme == Theme::Dark || (d.theme == Theme::Auto && afterDark);
   const Color foreground = ambientForeground(nightTheme);
   const Color secondary = muted;
   if (s == SceneId::Night) {
-    c.fill(rgb(0x05070c));
+    c.fill(rgb(0x080c0d));
     c.clockBackdrop();
-    c.text(width / 2, height / 2 + 100, 220, d.time, dim, false, true);
-    if(width>=1000&&height>=720){
-      const auto text=uitext::fitText(nightWeatherSummary(d,true),width-128,52,28,0);
-      c.text(width/2,height-150,text.size,text.value,dim,false,true);
-      const auto place=home::locationTitle(d.location,d.weatherLocation);
-      if(!d.location.empty()&&!place.empty()&&!d.weatherLocation.expired){
-        const auto location=uitext::fitText(place,width-128,29,21,0);
-        c.text(width/2,height-83,location.size,location.value,rgb(0xa08378),false,true);
-      }
-    }
+    drawNightTime(c,d,width<height);
+    if(d.nightWake)c.text(width/2,height*7/10+8,23,"一時点灯中",rgb(0xad9471),false,true);
     return;
   }
   if (s != SceneId::Traffic) return;

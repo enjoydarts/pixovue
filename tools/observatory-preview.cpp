@@ -77,6 +77,7 @@ void draw(Preview& c,const ReviewCase& sample,const Data& d,bool portrait) {
 }
 } // namespace
 
+#ifndef PIXOVUE_ALL_SCREENS
 int main(int argc,char** argv) {
   if(argc!=2)return 2;
   const std::filesystem::path root=argv[1];
@@ -109,3 +110,5 @@ int main(int argc,char** argv) {
   }
   return stats?0:1;
 }
+
+#endif

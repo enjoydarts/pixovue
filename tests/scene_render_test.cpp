@@ -121,15 +121,15 @@ int main() {
   eu={};
   RecordingCanvas earthHomeCanvas;earthHome(earthHomeCanvas,events,eu,now,false);
   assert(earthHomeCanvas.contains("地球観測")&&earthHomeCanvas.contains("公開事象"));
-  assert((earthHomeCanvas.cache==std::array<int,4>{480,110,736,368}));
-  assert(earthHomeMap.w==earthHomeMap.h*2&&earthHomeMap.y+earthHomeMap.h<505);
+  assert((earthHomeCanvas.cache==std::array<int,4>{48,165,760,470}));
+  assert(earthHomeMap.w==760&&earthHomeMap.h==470&&earthHomeMap.y+earthHomeMap.h<649);
   RecordingCanvas expired;
   earth(expired,events,eu,now+86401,false);
   assert(expired.contains("自然現象データ未取得")&&!expired.contains("Synthetic wildfire"));
   RecordingCanvas imageMissing;
   eu.view=1;earthHome(imageMissing,events,eu,now,true);
-  assert(imageMissing.contains("衛星画像未取得"));
-  assert(imageMissing.contains("観測時刻 未確認")&&imageMissing.contains("ひまわり"));
+  assert(imageMissing.contains("画像未取得"));
+  assert(imageMissing.contains("観測時刻")&&imageMissing.contains("未確認")&&imageMissing.contains("ひまわり"));
   scenedata::Satellite satellite{};satellite.available=true;satellite.observedAt=now-60;satellite.expiresAt=now+3600;
   events.satellite=satellite;
   assert(satelliteImageState(satellite,now,false,false)==SatelliteImageState::Loading);
@@ -143,7 +143,7 @@ int main() {
   satellite.observedAt=now-60;satellite.expiresAt=now+3600;events.satellite=satellite;
   const uint8_t imageBytes[]={0x89,0x50,0x4e,0x47};
   RecordingCanvas satelliteLoading;earthHome(satelliteLoading,events,eu,now,false);
-  assert(satelliteLoading.contains("画像を取得中")&&!satelliteLoading.contains("画像表示中"));
+  assert(satelliteLoading.contains("画像を取得しています")&&!satelliteLoading.contains("画像表示中"));
   assert(satelliteLoading.mapPngCalls==0);
   RecordingCanvas satelliteBroken;satelliteBroken.mapPngSucceeds=false;
   earthHome(satelliteBroken,events,eu,now,false,imageBytes,sizeof imageBytes);
@@ -164,7 +164,7 @@ int main() {
   satellite.expiresAt=now-1;events.satellite=satellite;
   RecordingCanvas satelliteExpired;
   earthHome(satelliteExpired,events,eu,now,false,imageBytes,sizeof imageBytes);
-  assert(satelliteExpired.contains("衛星画像未取得")&&satelliteExpired.mapPngCalls==0);
+  assert(satelliteExpired.contains("画像未取得")&&satelliteExpired.mapPngCalls==0);
   EarthUi dayUi;dayUi.view=2;RecordingCanvas dayNight;
   earthHome(dayNight,events,dayUi,now,true);
   assert(dayNight.contains("昼夜境界")&&dayNight.contains("太陽直下点"));
@@ -258,6 +258,24 @@ int main() {
   assert(spacehome::detailAt(Family::Geomagnetic,false,120,460)==DetailTarget::None);
   assert(spacehome::detailAt(Family::Geomagnetic,true,true,900,600)==DetailTarget::Radiation);
   assert(spacehome::detailAt(Family::Geomagnetic,true,false,900,600)==DetailTarget::None);
+  spacehome::Model hitModel{};
+  hitModel.primary.family=Family::Geomagnetic;hitModel.primary.state=spacehome::ValueState::Current;
+  const Family allFamilies[]={Family::Flare,Family::Geomagnetic,Family::Radio,Family::Radiation,Family::Ionosphere};
+  for(size_t i=0;i<std::size(hitModel.rows);++i){hitModel.rows[i].family=allFamilies[i];hitModel.rows[i].state=spacehome::ValueState::Current;}
+  for(auto& item:hitModel.auxiliary)item.state=spacehome::ValueState::Current;
+  assert(spacehome::detailAt(hitModel,200,300)==DetailTarget::Geomagnetic);
+  const DetailTarget metricTargets[]={DetailTarget::Flare,DetailTarget::Wind,DetailTarget::Magnetic,DetailTarget::Radiation};
+  for(size_t i=0;i<spacehome::observatoryMetrics.size();++i){
+    const auto r=spacehome::observatoryMetrics[i];
+    assert(spacehome::detailAt(hitModel,r.x+r.w/2,r.y+r.h/2)==metricTargets[i]);
+  }
+  const DetailTarget compactTargets[]={DetailTarget::Radio,DetailTarget::Geomagnetic,DetailTarget::Ionosphere};
+  for(size_t i=0;i<spacehome::observatoryOtherRows.size();++i){
+    const auto r=spacehome::observatoryOtherRows[i];
+    assert(spacehome::detailAt(hitModel,r.x+r.w/2,r.y+r.h/2)==compactTargets[i]);
+  }
+  assert(spacehome::detailAt(hitModel,spacehome::observatoryNav[1].x+10,670)==DetailTarget::Aurora);
+  assert(spacehome::detailAt(hitModel,spacehome::observatoryNav[2].x+10,670)==DetailTarget::AlertsHistory);
   spacehome::Focus spaceFocus{};
   const auto missingHome=spacehome::select(sw,nullptr,spacealert::Coverage::Unknown,now,0,spaceFocus);
   RecordingCanvas spaceBody;
@@ -274,7 +292,7 @@ int main() {
   xrayHome.trend[4]={now-3600,2e-5f,true,false};
   RecordingCanvas xrayTrend;
   spacehome::trend(xrayTrend,xrayHome);
-  assert(xrayTrend.lineCount==1);
+  assert(xrayTrend.lineCount>1&&xrayTrend.contains("X線の推移 / 24時間"));
   assert(setSpaceDetail(spaceUi,DetailTarget::Wind)&&spaceUi.observation==SpaceObservation::Solar);
   RecordingCanvas solarDetail;space(solarDetail,sw,spaceUi,now,false);
   assert(solarDetail.contains("過去24時間")&&solarDetail.contains("太陽風速度"));
@@ -293,6 +311,7 @@ int main() {
   assert(measuredRadiation.contains("0.0"));
   assert(measuredRadiation.lineCount==3);  // two grid rules plus one valid positive-PFU segment
   assert(setSpaceDetail(spaceUi,DetailTarget::Ionosphere)&&spaceUi.view==4);
+  assert(setSpaceDetail(spaceUi,DetailTarget::Aurora)&&spaceUi.view==1);
   assert(setSpaceDetail(spaceUi,DetailTarget::AlertsHistory)&&spaceUi.view==3);
   spacealert::Snapshot spaceAlerts{};
   spaceAlerts.valid=true;

@@ -11,11 +11,12 @@ struct RecordingCanvas : Canvas {
   struct Line { Point from,to; int width; };
   std::vector<Text> texts;
   std::vector<Line> lines;
+  std::vector<Rect> bars;
   std::vector<Rect> maps;
   bool mapLoads=true;
 
   void fill(Color) override {}
-  void rect(int,int,int,int,Color) override {}
+  void rect(int x,int y,int w,int h,Color) override { if(w>=5&&w<=48&&h>=3)bars.push_back({x,y,w,h}); }
   void line(Point from,Point to,Color,int width) override { lines.push_back({from,to,width}); }
   void circle(Point,int,Color) override {}
   bool mapPng(int x,int y,int w,int h,const uint8_t*,size_t) override {
@@ -44,6 +45,7 @@ struct RecordingCanvas : Canvas {
   int seriesSegments() const {
     return std::count_if(lines.begin(),lines.end(),[](const Line& line){return line.width==4;});
   }
+  int barsDrawn() const { return static_cast<int>(bars.size()); }
 };
 
 struct GlyphMask : aa::PixelWriter {
@@ -205,7 +207,7 @@ void costTests(int64_t now) {
   cost(card,data,&s,{Page::Home,0,0,200},true);
   assert(card.main().value=="3.82"&&GlyphMask{}.heightOf(card.main())>=145);
   assert(card.hasPart("-8.4%")&&card.has("92.4%")&&card.has("462 / 500 件")&&card.hasPart("予算 200 USD"));
-  assert(card.lines.size()==11&&card.lastBaseline()==739);
+  assert(card.barsDrawn()>=12&&card.lastBaseline()==739);
   const auto days=costDays(&s,dayIndex("2026-12-26"));
   assert(days[2].valid&&days[2].value==0&&!days[3].valid&&days[13].valid);
   assert(costDays(&s,dayIndex("2026-12-25"))[13].time==dayIndex("2026-12-24"));

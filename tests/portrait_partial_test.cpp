@@ -54,7 +54,7 @@ void drawScene(ClockCanvas& c,const Data& data,bool portrait,bool night){
 }
 void updateTime(ClockCanvas& c,const Data& data,bool portrait,bool night){
   if(portrait)portrait::drawClockTime(c,data,night);
-  else if(night)c.text(c.width()/2,c.height()/2+100,220,data.time,rgb(0xb48066),false,true);
+  else if(night)drawNightTime(c,data,false);
   else drawHomeTime(c,data);
 }
 // Exercise every combination of the three independently changing areas.
@@ -114,14 +114,32 @@ void checkClockParts(DisplayOrientation orientation,int bpp) {
   }
 }
 
+void checkSpaceUpdate(){
+  for(bool low:{false,true})for(bool dark:{false,true}){
+    spacehome::Model current{};
+    current.primary.state=spacehome::ValueState::Current;
+    std::strcpy(current.primary.value,"3.7");
+    std::strcpy(current.primary.unit,"Kp");
+    Preview partial(low),full(low);
+    spacehome::render(partial,current,dark);
+    const auto box=spacehome::bodyRegion;
+    partial.rect(box.x,box.y,box.w,box.h,observatory::palette(dark).bg);
+    const spacehome::Model missing{};
+    spacehome::renderContent(partial,missing,dark,false);
+    spacehome::render(full,missing,dark);
+    assert(partial.pixels.size()==full.pixels.size());
+    assert(!std::memcmp(partial.pixels.data(),full.pixels.data(),full.pixels.size()*sizeof(aa::Rgb)));
+  }
+}
 int main(){
+  checkSpaceUpdate();
   for(const auto orientation:kFixedOrientations)
     for(const int bpp:{2,3})checkClockParts(orientation,bpp);
 
   for(const auto orientation:kFixedOrientations)
   for(const int bpp:{2,3})for(const bool night:{false,true})for(const bool disconnected:{false,true}){
     const bool portraitDisplay=isPortrait(orientation);
-    const auto box=night?(portraitDisplay?home::portraitNightTimeRect:home::Rect{280,220,720,320}):
+    const auto box=night?(portraitDisplay?home::portraitNightTimeRect:home::landscapeNightTimeRect):
                          (portraitDisplay?home::portraitClockTimeRect:home::landscapeClockTimeRect);
     auto oldData=fixtureData();oldData.time="23:59";oldData.date="2026年12月31日";
     oldData.minuteOfDay=23*60+59;oldData.temperature=-14;oldData.nowEpoch=1798729140;
@@ -138,7 +156,7 @@ int main(){
       assert(transfer.contains(digits.x,digits.y)&&transfer.contains(digits.x+digits.w-1,digits.y+digits.h-1));
     }
     std::array<Data,3> updates{oldData,oldData,oldData};
-    if(night){updates[0].time="23:58";updates[0].minuteOfDay=23*60+58;updates[1]=updates[0];updates[1].time="23:59";updates[1].minuteOfDay=23*60+59;updates[2]=updates[1];updates[2].time="00:00";updates[2].minuteOfDay=0;}
+    if(night){updates[0].time="23:58";updates[0].minuteOfDay=23*60+58;updates[1]=updates[0];updates[1].time="23:59";updates[1].minuteOfDay=23*60+59;updates[2]=updates[1];updates[2].time="00:00";updates[2].date="2027年1月1日";updates[2].minuteOfDay=0;}
     else {
       updates[0].time="00:00";updates[0].date="2027年1月1日";updates[0].minuteOfDay=0;
       updates[1].time="01:23";updates[1].minuteOfDay=83;

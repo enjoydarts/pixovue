@@ -2,14 +2,16 @@
 #include "HomeRender.hpp"
 #include "SmartSettingsControls.hpp"
 #include "SettingsLabels.hpp"
+#include "ObservatoryStyle.hpp"
 
 namespace pixovue::settings_style {
-using home::ink;
-using home::muted;
-inline constexpr Color accent{165,229,205}, surface{38,60,82}, selected{36,80,78};
+inline constexpr Color ink=rgb(0xf1f0e9), muted=rgb(0xbcc7c1), faint=rgb(0x82918a);
+inline constexpr Color accent=rgb(0xd4b887), surface=rgb(0x111a1a), selected=rgb(0x20302b);
+inline constexpr Color rule=rgb(0x344540), secondary=rgb(0x93c0b2), warning=rgb(0xe8c18d);
 
 inline void panel(Canvas& c,int x,int y,int w,int h,Color color) {
-  home::surface(c,x,y,w,h,color);
+  c.rect(x,y,w,h,color);
+  c.rect(x,y+h-1,w,1,rule);
 }
 
 inline int pageNumber(int page) {
@@ -24,12 +26,12 @@ inline constexpr const char* titles[]={
   "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery","宇宙天気通知","通信","位置情報"};
 
 inline void header(Canvas& c,int page) {
-  home::background(c,home::Tone::Blue);
-  c.rect(56,48,5,36,accent);
-  c.text(80,82,40,titles[page],ink);
+  c.fill(rgb(0x0b1112));
+  c.rect(56,48,3,36,accent);
+  c.text(80,82,36,titles[page],ink);
   const int n=pageNumber(page);
   c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / "+std::to_string(settings_navigation::kPageOrder.size()):"Pixovue",muted,true);
-  if(n)c.alphaRect(56,106,1168,2,muted,55);
+  if(n)c.rect(56,106,1168,1,rule);
 }
 
 inline void menu(Canvas& c) {
@@ -55,15 +57,15 @@ inline void footer(Canvas& c,int page,const char* notice) {
   using namespace settings_navigation;
   const int top=800-kFooterTopOffset,n=pageNumber(page);
   static constexpr const char* labels[]={"保存","破棄","メニュー","前へ","次へ"};
-  if(page!=0&&page!=11)c.alphaRect(56,top-16,1168,2,muted,55);
+  if(page!=0&&page!=11)c.rect(56,top-16,1168,1,rule);
   for(size_t i=0;i<kFooterX.size();++i){
     const int x=kFooterX[i];
     const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(kPageOrder.size())));
     const bool current=i==2&&!n;
-    panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x1a2a3c):current?selected:surface);
+    panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x111a1a):current?selected:surface);
     if(current)c.rect(x+84,top+3,52,3,accent);
     const auto fitted=uitext::fitText(i==0&&notice[0]?notice:labels[i],kFooterWidth-20,24,16,0);
-    c.text(x+kFooterWidth/2,top+41,fitted.size,fitted.value,i==0?rgb(0x112d31):disabled?rgb(0x92a6bb):ink,false,true);
+    c.text(x+kFooterWidth/2,top+41,fitted.size,fitted.value,i==0?rgb(0x0b1112):disabled?faint:ink,false,true);
   }
 }
 inline constexpr int kChimeControlMinusX=620, kChimeControlPlusX=880;

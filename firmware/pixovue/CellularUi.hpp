@@ -52,8 +52,8 @@ constexpr const char* usageLabel(UsageState usage) {
   }
 }
 
-inline constexpr int kControlX = 56;
-inline constexpr int kControlWidth = 568;
+inline constexpr int kControlX = 640;
+inline constexpr int kControlWidth = 584;
 inline constexpr int kControlHeight = 58;
 inline constexpr int kControlTop = 144;
 inline constexpr int kControlSpacing = 68;
@@ -62,15 +62,15 @@ inline constexpr uint64_t kMonthlyLimits[] = {
     20'000'000'000, 50'000'000'000, 100'000'000'000,
 };
 
-constexpr int kPortraitControlTop = 152, kPortraitControlSpacing = 76;
-constexpr settings_navigation::MenuTile control(int row, bool portrait = false) {
-  if (portrait) return {48,kPortraitControlTop+kPortraitControlSpacing*row,704,64};
+constexpr int kPortraitControlTop = 576, kPortraitLocationTop = 152, kPortraitControlSpacing = 76;
+constexpr settings_navigation::MenuTile control(int row, bool portrait = false, int page=settings_navigation::kCommunicationPage) {
+  if (portrait) return {48,(page==settings_navigation::kLocationPage?kPortraitLocationTop:kPortraitControlTop)+kPortraitControlSpacing*row,704,64};
   return {kControlX, kControlTop + kControlSpacing * row, kControlWidth, kControlHeight};
 }
 
 inline Action edit(int page, int x, int y, Config& draft, bool portrait = false) {
-  int row = (y - control(0,portrait).y) / (portrait ? kPortraitControlSpacing : kControlSpacing);
-  if (row < 0 || row > 5 || !control(row,portrait).contains(x, y)) return Action::None;
+  int row = (y - control(0,portrait,page).y) / (portrait ? kPortraitControlSpacing : kControlSpacing);
+  if (row < 0 || row > 5 || !control(row,portrait,page).contains(x, y)) return Action::None;
   if (page == settings_navigation::kCommunicationPage) {
     switch (row) {
       case 0: draft.mode = static_cast<LinkMode>((static_cast<unsigned>(draft.mode) + 1) % 3); break;
@@ -104,14 +104,14 @@ inline Action edit(int page, int x, int y, Config& draft, bool portrait = false)
   }
 }
 
-inline void drawControl(Canvas& c, bool portrait, int index, std::string_view label, std::string_view value = {}) {
-  const auto box = control(index,portrait);
-  if (portrait && !value.empty())
-    c.rect(box.x,box.y+box.h-1,box.w,1,rgb(0x34495b));
-  else
-    settings_style::panel(c,box.x,box.y,box.w,box.h,settings_style::surface);
-  c.text(box.x + 20, box.y + 38, 25, label, home::ink);
-  c.text(box.x + box.w - 22, box.y + 38, 23, value, settings_style::accent, true);
+inline void drawControl(Canvas& c, bool portrait, int index, std::string_view label, std::string_view value = {},
+                        int page=settings_navigation::kCommunicationPage) {
+  const auto box = control(index,portrait,page);
+  if (portrait) c.rect(box.x,box.y+box.h-1,box.w,1,settings_style::rule);
+  else settings_style::panel(c,box.x,box.y,box.w,box.h,settings_style::surface);
+  c.text(box.x + 20, box.y + 38, 24, label, settings_style::ink);
+  const auto fitted=uitext::fitText(value,portrait?278:250,24,18,0);
+  c.text(box.x + box.w - 22, box.y + 38, fitted.size, fitted.value, settings_style::secondary, true);
 }
 
 // Center the text between dividers. The landscape settings rows use a
@@ -121,7 +121,7 @@ inline void portraitStat(Canvas& c,int baseline,std::string_view label,std::stri
   c.text(48,baseline,26,label,home::ink);
   const auto fitted=uitext::fitText(value,435,26,20,0);
   c.text(752,baseline,fitted.size,fitted.value,color,true);
-  c.rect(48,baseline+17,704,1,rgb(0x34495b));
+  c.rect(48,baseline+17,704,1,settings_style::rule);
 }
 
 inline void drawCommunication(Canvas& c, const Config& draft, const CommunicationView& view,
@@ -131,57 +131,61 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   const char* preset = draft.preset == ApnPreset::ExciteFit ? "エキサイトモバイル Fit" :
                        draft.preset == ApnPreset::Custom ? (draft.configured() ? "カスタム" : "カスタム未設定") : "未設定";
   char usage[48], limit[27], signal[24], retry[24];
-  constexpr Color warning{0xf0, 0xcb, 0x91};
+  constexpr Color warning=rgb(0xe8c18d);
   std::snprintf(usage, sizeof usage, "%.2f GB%s", double(view.usageBytes) / 1e9, usageLabel(view.usage));
+  char amount[24];
+  std::snprintf(amount,sizeof amount,"%.2f",double(view.usageBytes)/1e9);
   if (draft.monthlyLimitBytes)
     std::snprintf(limit, sizeof limit, "%.2f GB", double(draft.monthlyLimitBytes) / 1e9);
   if (view.signalKnown) std::snprintf(signal, sizeof signal, "%d dBm", view.signalDbm);
   if (view.retrySeconds) std::snprintf(retry, sizeof retry, "%u 秒", unsigned(view.retrySeconds));
 
-  drawControl(c, portrait, 0, "回線モード", mode);
-  drawControl(c, portrait, 1, "APN", preset);
-  drawControl(c, portrait, 2, "ローミング", draft.roamingAllowed ? "許可" : "停止");
-  drawControl(c, portrait, 3, "LTE 月間上限", draft.monthlyLimitBytes ? limit : "未設定");
-  drawControl(c, portrait, 4, "3 GB 以内を目指す", draft.fitLimit ? "ON" : "OFF");
-  drawControl(c, portrait, 5, "LTE 一時停止", draft.ltePaused ? "停止中" : "OFF");
-
   const char* link = view.active == ActiveLink::Wifi ? "Wi-Fi" : view.active == ActiveLink::Lte ? "LTE" : "オフライン";
   const char* ppp = view.dialLocked ? "LTE 発呼未承認" : view.supported ? view.status : "利用不可";
-  const auto stat = [&](int index, std::string_view label, std::string_view value,
-                        Color color = settings_style::accent) {
-    if(portrait)portraitStat(c,674+index*48,label,value,color);
-    else settings_style::row(c,182+index*68,label,value,674,1200,color);
-  };
-  if (portrait) c.text(48,632,28,"通信状態",home::ink);
-  stat(0,"選択回線",link);
-  stat(1,"PPP",ppp,view.dialLocked?warning:settings_style::accent);
-  stat(2,"候補回線",view.failure);
-  stat(3,"電波",view.signalKnown?signal:"不明");
-  stat(4,"次回試行",view.retrySeconds?retry:"—");
-  stat(5,"最終成功",view.lastSuccess);
-  stat(6,"今月の推定通信量",usage,view.usage==UsageState::Normal?settings_style::accent:warning);
   if (portrait) {
-    home::label(c,48,1015,728,"カスタム APN と認証情報は USB で設定",21);
-    home::label(c,48,1047,728,"LTE 停止時は LTE 経由の防災受信も停止",21,home::ink);
-    home::label(c,48,1079,728,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",21);
-    home::label(c,48,1111,728,"端末の PPP 集計。契約上の通信量は会員画面で確認",21);
+    const Color usageColor=view.usage==UsageState::Normal?settings_style::ink:warning;
+    c.text(48,340,108,amount,usageColor);
+    c.text(340,340,43,"GB",settings_style::muted);
+    c.text(48,384,25,draft.monthlyLimitBytes?std::string("月間推定使用量 / ")+limit:"月間推定使用量 / 上限未設定",settings_style::muted);
+    c.rect(48,408,704,4,settings_style::rule);
+    const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*704):0;
+    if(filled)c.rect(48,408,filled,4,usageColor);
+    c.text(48,486,29,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
+    c.text(48,520,20,std::string("次回試行 ")+(view.retrySeconds?retry:"—")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"—"),settings_style::muted);
+    c.text(48,548,19,std::string("候補回線 ")+(view.failure?view.failure:"—"),settings_style::faint);
   } else {
-    c.text(76,570,19,"カスタム APN と認証情報は USB で設定",home::muted);
-    c.text(76,608,19,"LTE 停止時は LTE 経由の防災受信も停止",home::ink);
-    c.text(76,642,19,"Fit の目安は 2.0 GB 警告・2.5 GB 制限・2.8 GB 停止",home::muted);
-    c.text(674,642,19,"端末の PPP 集計。契約上の通信量は会員画面で確認",home::muted);
+    const Color usageColor=view.usage==UsageState::Normal?settings_style::ink:warning;
+    c.text(48,308,112,amount,usageColor);
+    c.text(330,308,40,"GB",settings_style::muted);
+    c.text(48,354,25,draft.monthlyLimitBytes?std::string("月間推定使用量 / ")+limit:"月間推定使用量 / 上限未設定",settings_style::muted);
+    c.rect(48,390,536,5,settings_style::rule);
+    const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*536):0;
+    if(filled)c.rect(48,390,filled,5,usageColor);
+    for(const auto mark:{2.0,2.5,2.8}) {
+      const int x=48+int(536*mark/3.0);
+      c.circle({x,392},5,settings_style::accent);
+      c.text(x,420,18,std::to_string(mark),settings_style::muted,false,true);
+    }
+    c.text(48,494,24,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
+    c.text(48,526,19,std::string("次回試行 ")+(view.retrySeconds?retry:"—")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"—"),settings_style::muted);
+    c.text(48,555,19,std::string("候補回線 ")+(view.failure?view.failure:"—"),settings_style::faint);
   }
+  drawControl(c,portrait,0,"回線",mode);
+  drawControl(c,portrait,1,"APN",preset);
+  drawControl(c,portrait,2,"ローミング",draft.roamingAllowed?"許可":"停止");
+  drawControl(c,portrait,3,"月間上限",draft.monthlyLimitBytes?limit:"未設定");
+  drawControl(c,portrait,4,"Fit 保護",draft.fitLimit?"ON":"OFF");
+  drawControl(c,portrait,5,"LTE 一時停止",draft.ltePaused?"停止中":"OFF");
+  if(portrait) {
+    c.text(48,1056,19,"Fit: 2.0 GB 警告　2.5 GB 制限　2.8 GB 停止",settings_style::faint);
+    c.text(48,1084,19,"通信量は端末推定値・請求量ではありません",settings_style::faint);
+  } else c.text(640,562,18,"カスタム APN は USB 設定　・　LTE 停止時は LTE 防災受信も停止",settings_style::faint);
 }
 
 inline void drawLocation(Canvas& c, const Config& draft, const LocationView& view,
                          bool portrait = false) {
   const char* mode = draft.gnssMode == GnssMode::Periodic ? "15 分ごと" :
                      draft.gnssMode == GnssMode::OnDemand ? "手動" : "OFF";
-  drawControl(c, portrait, 0, "測位モード", mode);
-  drawControl(c, portrait, 1, "一度だけ測位");
-  drawControl(c, portrait, 2, "測位を停止");
-  drawControl(c, portrait, 3, view.showCoordinates ? "位置の詳細を閉じる" : "位置の詳細を表示");
-
   const bool haveFix = view.state == FixState::Current || view.state == FixState::Previous;
   const char* state = "未測位";
   if (!view.supported || view.state == FixState::Unsupported) state = "非対応";
@@ -193,29 +197,34 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
   std::snprintf(hdop, sizeof hdop, "%.2f", view.hdop);
   std::snprintf(elapsed, sizeof elapsed, "%u 秒", unsigned(view.elapsedSeconds));
   std::snprintf(age, sizeof age, "%u 秒", unsigned(view.ageSeconds));
-  const auto stat = [&](int index, std::string_view label, std::string_view value) {
-    if(portrait)portraitStat(c,540+index*63,label,value);
-    else settings_style::row(c,182+index*68,label,value,674,1200);
+  const auto stat = [&](int index,std::string_view name,std::string_view value) {
+    if(portrait) portraitStat(c,574+index*61,name,value);
+    else settings_style::row(c,180+index*64,name,value,48,584);
   };
-  if (portrait) c.text(48,492,28,"測位状況",home::ink);
   stat(0,"状態",state);
-  stat(1,"情報源","内蔵端末の GNSS");
-  stat(2,"使用衛星数",haveFix?satellites:"—");
-  stat(3,"HDOP",haveFix&&std::isfinite(view.hdop)?hdop:"—");
-  stat(4,"測位経過",elapsed);
-  stat(5,"取得からの経過",haveFix?age:"—");
-
+  stat(1,"衛星数",haveFix?satellites:"—");
+  stat(2,"HDOP",haveFix&&std::isfinite(view.hdop)?hdop:"—");
+  stat(3,"測位経過",elapsed);
+  stat(4,"最終測位",haveFix?age:"—");
   if (view.showCoordinates && view.supported && haveFix &&
       std::isfinite(view.latitude) && std::abs(view.latitude) <= 90 &&
       std::isfinite(view.longitude) && std::abs(view.longitude) <= 180) {
     char text[56];
     std::snprintf(text, sizeof text, "%.5f°  %.5f°", view.latitude, view.longitude);
-    stat(6,"緯度・経度",text);
+    stat(5,"端末内座標",text);
   }
-  const int notesX=portrait?48:76, notesY=portrait?982:456;
-  c.text(notesX,notesY,20,"端末内で測位し、座標は詳細画面で表示",home::muted);
-  c.text(notesX,notesY+34,20,"測位は LTE データ通信とは別に動作",home::muted);
-  c.text(notesX,notesY+68,20,"モデムの給電中は網登録が発生する場合があります",home::muted);
+  if(!portrait) {
+    c.text(48,594,22,"GNSS　・　端末内の位置情報",settings_style::muted);
+    c.text(48,626,19,"座標は明示操作時のみ表示　・　送信しません",settings_style::faint);
+    c.text(48,656,19,"PPP 中は測位を開始できません",settings_style::faint);
+  } else {
+    c.text(48,1000,19,"座標は明示操作時のみ表示　・　端末外へ送信しません",settings_style::faint);
+    c.text(48,1030,19,"PPP 使用中は測位できません",settings_style::muted);
+  }
+  drawControl(c,portrait,0,"測位モード",mode,settings_navigation::kLocationPage);
+  drawControl(c,portrait,1,"一度だけ測位",{},settings_navigation::kLocationPage);
+  drawControl(c,portrait,2,"測位を停止",{},settings_navigation::kLocationPage);
+  drawControl(c,portrait,3,view.showCoordinates?"座標を閉じる":"座標を表示",{},settings_navigation::kLocationPage);
 }
 
 }  // namespace pixovue::cellular::ui

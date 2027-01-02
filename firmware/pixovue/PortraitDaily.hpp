@@ -2,6 +2,18 @@
 
 // Included by PortraitScenes.hpp after the shared layout helpers.
 namespace pixovue::portrait {
+inline void dailyTitle(Canvas& c,std::string_view name,std::string_view subtitle={},bool dark=true,
+                       bool detail=false,bool warning=false) {
+  Data theme{};
+  theme.theme=dark?Theme::Dark:Theme::Light;
+  const auto p=observatory::palette(theme);
+  if(detail){
+    c.fill(p.bg);
+    observatory::label(c,184,65,568,name,32,p.ink);
+    observatory::label(c,184,103,568,subtitle,20,warning?p.warn:p.muted);
+    c.rect(48,123,704,1,p.rule);
+  }else observatory::header(c,p,true,name,subtitle,warning);
+}
 inline std::string sourceText(const dailydata::SourceMeta& m,int64_t now) {
   using namespace daily_render;
   std::string text=m.attribution[0]?m.attribution:"出典未確認";
@@ -95,8 +107,8 @@ inline void railway(Canvas& c,const dailydata::Railway& d,const daily_render::Ra
   const int count=pending?0:region?d.region.routeCount:favorite?d.favoriteRouteCount:d.nationwideCount;
   const auto& meta=region?d.region.meta:favorite?d.favoritesMeta:d.nationwideMeta;
   const auto name=region?(d.region.label[0]?d.region.label:"滞在地域未確認"):favorite?"お気に入り路線":"全国の鉄道運行";
-  home::background(c,Tone::Green,dark);
-  if(detail)title(c,name,std::string("公式運行発表　・　")+statusText(daily_render::effectiveStatus(meta,now)),true);
+  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
+  if(detail)dailyTitle(c,name,std::string("公式運行発表　・　")+statusText(daily_render::effectiveStatus(meta,now)),dark,true);
   auto eventAt=[&](int i)->const dailydata::RailEvent*{
     if(i<0||i>=count)return nullptr;
     return routes?(routes[i].eventValid?&routes[i].event:nullptr):&d.nationwide[i];
@@ -208,10 +220,10 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
   const auto* national=fuelProduct(d.national,d.nationalCount,ui.product);
   const char* region=d.prefectureLabel[0]?d.prefectureLabel:"対象都道府県未確認";
   const char* unit=current&&current->unit[0]?current->unit:national&&national->unit[0]?national->unit:"";
-  home::background(c,Tone::Finance,dark);
+  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
   const auto fuelContext=std::string(region)+"　・　"+daily_render::fuelLabel(ui.product);
-  title(c,"燃料価格",detail?std::string(region)+"　・　"+
-    daily_render::statusText(daily_render::effectiveStatus(d.prefectureMeta,now)):"",detail);
+  dailyTitle(c,"燃料価格",detail?std::string(region)+"　・　"+
+    daily_render::statusText(daily_render::effectiveStatus(d.prefectureMeta,now)):"",dark,detail);
   const auto first=std::clamp(ui.page,0,std::max(0,(int(d.comparisonCount)-1)/12))*12;
   const bool matching=int(d.comparisonProduct)==ui.product;
   if(detail&&ui.view==1) {
@@ -301,14 +313,14 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
                          bool dark,bool detail,bool notification=false) {
   (void)notification;
   const auto p=controls::palette(dark);
-  home::background(c,Tone::Finance,dark);
+  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
   const bool cpi=!detail||ui.view==2, list=detail&&ui.view==0;
   const auto* values=cpi?d.cpiSeries:d.cards;
   const int count=cpi?d.cpiSeriesCount:d.cardCount;
   const int index=detail?std::clamp(ui.selected,0,std::max(0,count-1)):daily_render::costHomeCpiSeriesIndex(d);
   const auto* chosen=index>=0&&index<count?&values[index]:nullptr;
   const bool yoy=detail&&cpi&&ui.cpiMetric==1;
-  title(c,"生活物価",detail?(list?daily_render::costListStatus(d,now):cpi?"消費者物価指数":"公式価格統計"):"",detail);
+  dailyTitle(c,"生活物価",detail?(list?daily_render::costListStatus(d,now):cpi?"消費者物価指数":"公式価格統計"):"",dark,detail);
   if(list){
     for(int i=0;i<d.cardCount;++i){
       const auto& item=d.cards[i];
@@ -395,9 +407,9 @@ inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& d,const daily_
   const int metric=detail?std::clamp(ui.metric,0,3):0;
   const bool isUv=metric==1,isHeat=metric==2,isHumidity=metric==3;
   constexpr const char* names[]={"体感温度","紫外線 UV","暑さ指数 WBGT","相対湿度"};
-  home::background(c,Tone::Sky,dark);
-  title(c,"外出環境",detail?locationContext(d.location[0]?d.location:"地点未確認",place):"",detail,
-        place.warning?caution:muted);
+  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
+  dailyTitle(c,"外出環境",detail?locationContext(d.location[0]?d.location:"地点未確認",place):"",
+    dark,detail,place.warning);
   if(detail)centered(c,230,names[metric],30);
   else label(c,edge,195,width,locationContext(d.location[0]?d.location:"地点未確認",place)+"　"+names[metric],30,
              place.warning?caution:muted);

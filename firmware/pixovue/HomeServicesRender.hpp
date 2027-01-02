@@ -2,6 +2,7 @@
 
 #include "HomePrimary.hpp"
 #include "HomeServices.hpp"
+#include "ObservatoryStyle.hpp"
 
 #include <ctime>
 
@@ -94,10 +95,13 @@ inline std::string duration(const Optional<double>& seconds) {
   return seconds.valid?duration(seconds.value):"未確認";
 }
 inline void viewHeader(Canvas& c,std::string_view title,std::string_view subtitle,bool detail) {
-  if(!detail){header(c,title,subtitle);return;}
-  drawClose(c);
-  label(c,184,66,670,title,36,ink);
-  label(c,184,113,800,subtitle,24);
+  const auto p=observatory::palette(Data{});
+  c.fill(p.bg);
+  const int left=detail?184:48;
+  if(detail)drawClose(c);
+  observatory::label(c,left,65,detail?670:900,title,34,p.ink);
+  observatory::label(c,left,103,detail?800:1184,subtitle,22,p.muted);
+  c.rect(48,123,1184,1,p.rule);
 }
 inline void attribution(Canvas& c,std::string_view text,bool notification) {
   footer(c,text,notification);
@@ -329,32 +333,28 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
   const std::string_view distanceStatus=extras&&extras->distanceStatusValid?extras->distanceStatus:"";
   const bool valid=d.journeyDistanceValid&&std::isfinite(d.journeyDistanceKm)&&
     distanceStatus!="no_fix"&&distanceStatus!="unknown";
-  const int rightX=largeValue(c,valid?number(d.journeyDistanceKm,1):"--","km");
-  label(c,edge,458,std::max(540,rightX-edge-14),valid?"本日の有効移動距離":
-    distanceStatus=="no_fix"?"有効な測位なし":"本日の移動距離は未確認",36,ink);
-  RouteDraw map{};
-  if(rightX<right) {
-    const int chartX=std::max(710,rightX);
-    const int side=300;
-    const Rect panel{chartX+(right-chartX-side)/2,181,side,side};
-    map=route(c,d,panel);
-    const std::string caption=map.map?"移動軌跡　・　地図":
-      map.points?"移動軌跡　・　模式図":"移動軌跡";
-    label(c,chartX,171,right-chartX,caption,25);
-    if(!map.map&&map.points)
-      label(c,chartX,481,right-chartX,"地図未取得　・　空白は未測位",21);
-    if(!map.points)
-      label(c,chartX,329,right-chartX,d.journeyRouteStatus=="insufficient"?
-        "有効区間なし":"軌跡未取得",32);
-  }
-  divider(c);
-  column(c,0,3,"移動時間",extras?duration(extras->movingSeconds):"未確認",
-    extras&&extras->stoppedSeconds.valid?"停止 "+duration(extras->stoppedSeconds):"停止時間未確認");
-  column(c,1,3,"平均速度",extras&&extras->averageSpeedMps.valid?
-    number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認",
-    extras?"提供元の移動区間集計":extrasStatus);
-  column(c,2,3,"ロガーの電池",logger?quantity(logger->batteryPct,"%",0):"未確認",
-    logger?charging(logger):extrasStatus,logger&&logger->batteryPct.valid?normal:ink);
+  largeValue(c,valid?number(d.journeyDistanceKm,1):"--","km");
+  label(c,edge,427,548,valid?"本日の移動距離":
+    distanceStatus=="no_fix"?"有効な測位なし":"本日の移動距離は未確認",28,muted);
+  const Rect mapArea{652,164,580,458};
+  const auto map=route(c,d,mapArea);
+  if(!map.map&&!map.points)label(c,mapArea.x+20,mapArea.y+mapArea.h/2,540,
+    d.journeyRouteStatus=="insufficient"?"有効な移動区間なし":"軌跡未取得",29,muted);
+  label(c,mapArea.x+10,mapArea.y+mapArea.h-10,mapArea.w-20,
+    map.map?"地図上の軌跡　・　空白は未測位":map.points?"地図未取得　・　模式図（地理座標ではない）":"軌跡未取得",18,muted);
+  const auto fact=[&](int x,int y,std::string_view name,std::string_view reading,Color color=ink){
+    label(c,x,y,258,name,23,muted);
+    label(c,x,y+39,258,reading,34,color);
+  };
+  fact(64,506,"移動時間",extras?duration(extras->movingSeconds):"未確認");
+  fact(348,506,"停止時間",extras&&extras->stoppedSeconds.valid?duration(extras->stoppedSeconds):"停止時間未確認");
+  fact(64,587,"平均速度",extras&&extras->averageSpeedMps.valid?
+    number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認");
+  fact(348,587,"最高速度",extras&&extras->maxSpeedMps.valid?
+    number(extras->maxSpeedMps.value*3.6,1)+" km/h":"未確認");
+  label(c,64,657,188,"ロガーの電池",19,muted);
+  label(c,252,657,116,logger&&logger->batteryPct.valid?quantity(logger->batteryPct,"%",0):"未確認",19,ink);
+  if(logger&&logger->chargingStateValid)label(c,380,657,230,charging(logger),19,muted);
   journeyFooter(c,d,map.map,notification);
 }
 
@@ -659,6 +659,36 @@ inline void costTrend(Canvas& c,const Data& d,const CostV2* source,int64_t day,
        [month](int64_t date){return dayLabel(date,month);},true);
 }
 
+inline void costBars(Canvas& c,const CostV2* source,int64_t day,Rect area) {
+  const auto points=costDays(source,day);
+  double high=0;
+  int present=0;
+  for(const auto& item:points)if(item.valid&&std::isfinite(item.value)){
+    high=std::max(high,item.value);++present;
+  }
+  label(c,area.x,area.y-20,area.w,"日別の推定費用　/　USD",24,muted);
+  if(!present||high<=0){label(c,area.x,area.y+area.h/2,area.w,"日別履歴を蓄積中",30,muted);return;}
+  const int top=area.y+14,bottom=area.y+area.h-22;
+  const int left=area.x+62,right=area.x+area.w-10;
+  for(int i=0;i<3;++i){
+    const int y=top+(bottom-top)*i/2;
+    c.alphaRect(left,y,right-left,1,muted,48);
+    c.text(area.x+52,y+6,17,usd(high*(2-i)/2.0),muted,true);
+  }
+  const int slot=(right-left)/14,bar=std::max(5,slot-8);
+  for(size_t i=0;i<points.size();++i){
+    if(!points[i].valid||!std::isfinite(points[i].value))continue;
+    const int h=std::max(2,int((bottom-top)*points[i].value/high));
+    c.rect(left+int(i)*slot+(slot-bar)/2,bottom-h,bar,h,normal);
+  }
+  const auto first=std::find_if(points.begin(),points.end(),[](const auto& p){return p.valid;});
+  const auto last=std::find_if(points.rbegin(),points.rend(),[](const auto& p){return p.valid;});
+  if(first!=points.end()&&last!=points.rend()){
+    label(c,left,bottom+20,72,dayLabel(first->time,true),17,muted);
+    c.text(right,bottom+20,17,dayLabel(last->time,true),muted,true);
+  }
+}
+
 inline void drawCostAlerts(Canvas& c,const CostV2& data) {
   const size_t count=std::min<size_t>(data.alertCount,std::size(data.criticalAlerts));
   if(!count)return;
@@ -747,15 +777,10 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     }
   } else {
     viewHeader(c,"Sifto 利用コスト",subtitle,false);
-    const int rightX=largeValue(c,valid?usd(d.todayUsd):"--","USD");
-    if(valid) {
-      label(c,edge,462,std::max(580,rightX-edge-16),previous.valid?
-        "前日同時刻比　"+signedPercent(previous):"前日同時刻比　保留",36,ink);
-    } else label(c,edge,462,560,"今日の推定費用は未取得",36,ink);
-    if(rightX<right) {
-      const int chartX=std::max(654,rightX);
-      if(right-chartX>=240)costTrend(c,d,source,day,{chartX+74,217,right-chartX-103,195},173,false,25);
-    }
+    largeValue(c,valid?usd(d.todayUsd):"--","USD");
+    label(c,edge,428,550,previous.valid?"前日同時刻比　"+signedPercent(previous):
+      valid?"前日同時刻比　保留":"費用の集計未取得",28,info);
+    costBars(c,source,day,{680,218,535,228});
     divider(c);
     column(c,0,3,"今月の累計",valid?usd(d.monthUsd)+" USD":"未取得",budgetText);
     column(c,1,3,"本日の処理記事",quantity(today," 件"),today.valid?"集計対象の完了記事":

@@ -138,7 +138,18 @@ static void portraitSettingsInput(const Settings& defaults) {
     const auto footer=mapTouch(page,80,kFooterTop+12,defaults);
     assert(settings_navigation::footerActionAt(footer.x,footer.y,800)==0);
     const auto status=mapTouch(page,80,748,defaults);
-    assert(status.x<0 && settings_navigation::footerActionAt(status.x,status.y,800)<0);
+    const auto expected=cellular::ui::control(2,false,page);
+    assert(status.x==expected.x+expected.w/2 && status.y==expected.y+expected.h/2);
+    assert(settings_navigation::footerActionAt(status.x,status.y,800)<0);
+    const int rows=page==settings_navigation::kCommunicationPage?6:4;
+    for(int i=0;i<rows;++i) {
+      const auto portrait=cellular::ui::control(i,true,page);
+      const auto landscape=cellular::ui::control(i,false,page);
+      const auto mapped=mapTouch(page,portrait.x+portrait.w/2,portrait.y+portrait.h/2,defaults);
+      assert(mapped.x==landscape.x+landscape.w/2);
+      assert(mapped.y==landscape.y+landscape.h/2);
+      assert(settings_navigation::footerActionAt(mapped.x,mapped.y,800)<0);
+    }
   }
   auto draft=defaults.cellular;
   const auto communication=cellular::ui::control(5,true);

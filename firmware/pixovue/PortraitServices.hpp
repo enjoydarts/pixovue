@@ -33,7 +33,7 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
   const auto observed=d.journeyObserved.empty()?"集計取得時刻未確認":d.journeyObserved;
   const std::string unavailable=snapshot&&snapshot->locationConsent==home_services::Consent::NotGranted?
     "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
-  home::background(c,Tone::Green,dark);
+  {auto style=Data{};style.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(style).bg);}
   if(ui.page==Page::JourneyLogger){
     title(c,"移動の詳細　ロガー",logger&&logger->chargingStateValid?v2::charging(logger):"ロガー状態",true);
     centered(c,248,"ロガーの電池",31);
@@ -126,7 +126,7 @@ inline void journeyAltitude(Canvas& c,const v2::ElevationProfile* profile,v2::Ui
   const int index=v2::altitudeBasis(allowed?profile:nullptr,ui.selected);
   constexpr std::string_view names[]={"楕円体高","標高","地形標高"};
   const auto basis=names[index-1];
-  home::background(c,Tone::Green,dark);
+  {auto style=Data{};style.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(style).bg);}
   title(c,"移動の詳細　標高",profile&&profile->date[0]?profile->date:"対象日未確認",true);
   const size_t count=allowed?std::min<size_t>(profile->count,std::size(profile->samples)):0;
   std::array<v2::PlotPoint,96> points{};
@@ -286,7 +286,7 @@ inline void myInfra(Canvas& c,const v2::MyInfraV2* data,int64_t now,v2::Ui ui={}
   const auto p=controls::palette(dark);
   const auto summary=data?(view.fresh?"集計 "+v2::localTime(data->checkedAt,true):
     now>0?"集計の期限切れ":"時計未同期"):"サービス集計未取得";
-  home::background(c,Tone::Blue,dark);
+  {auto style=Data{};style.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(style).bg);}
   if(ui.page==Page::MyInfraService){
     title(c,"サービスの詳細",summary,true);
     if(data&&ui.selected<data->serviceCount&&ui.selected<std::size(data->services)){

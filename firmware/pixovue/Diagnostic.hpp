@@ -1,5 +1,6 @@
 #pragma once
 #include "HomeRender.hpp"
+#include "ObservatoryStyle.hpp"
 
 namespace pixovue {
 struct DiagnosticInfo {
@@ -12,16 +13,17 @@ struct DiagnosticInfo {
   bool dithering = true;
 };
 inline constexpr int kPortraitTravel=636;
+inline constexpr Color kBg=rgb(0x0b1112),kPanel=rgb(0x111a1a),kRule=rgb(0x344540);
 inline constexpr home::Rect portraitBenchmarkRegion(bool statistics){
   return {48,statistics?595:944,704,statistics?469:120};
 }
 inline void portraitBenchmark(Canvas& c,int position){
   const auto r=portraitBenchmarkRegion(false);
-  c.rect(r.x,r.y,r.w,r.h,rgb(0x1a2736));
-  c.circle({r.x+34+position,r.y+r.h/2},30,home::normal);
+  c.rect(r.x,r.y,r.w,r.h,kPanel);
+  c.circle({r.x+34+position,r.y+r.h/2},30,observatory::palette(true).accent);
 }
 inline void portraitStats(Canvas& c,const DiagnosticInfo& info){
-  c.rect(48,595,704,240,rgb(0x101418));
+  c.rect(48,595,704,240,kPanel);
   c.text(48,640,30,"描画 "+std::to_string(info.frameMicros)+" us",home::ink);
   c.text(48,693,30,"転送 "+std::to_string(info.transferMicros)+" us",home::ink);
   c.text(48,746,30,"更新 "+std::to_string(info.lastTransferBytes)+" B",home::ink);
@@ -29,9 +31,9 @@ inline void portraitStats(Canvas& c,const DiagnosticInfo& info){
 }
 inline void portraitDiagnostic(Canvas& c,int page,const DiagnosticInfo& info){
   const auto ink=home::ink, accent=home::normal;
-  c.fill(rgb(0x101418));
+  c.fill(kBg);
   c.text(48,85,39,"描画品質診断",ink);
-  c.rect(48,122,704,2,rgb(0x34495b));
+  c.rect(48,122,704,1,kRule);
   c.text(752,85,28,std::to_string(page+1)+" / 3",accent,true);
   c.text(48,1204,24,"タップで次へ　長押しで閉じる",home::muted);
   if(page==0){
@@ -73,7 +75,8 @@ inline void portraitDiagnostic(Canvas& c,int page,const DiagnosticInfo& info){
 }
 inline void renderDiagnostic(Canvas& c, int page, int width, int height, const DiagnosticInfo& info) {
   if(width<height)return portraitDiagnostic(c,page,info);
-  const auto black = rgb(0x101418), white = home::ink, muted = home::muted, accent = home::normal;
+  const auto black = kBg, white = observatory::palette(true).ink, muted = observatory::palette(true).muted,
+             accent = observatory::palette(true).accent;
   c.fill(black);
   c.rect(32,25,5,34,accent);
   c.text(56, 58, 36, "描画品質診断", white);
@@ -165,7 +168,7 @@ inline void renderDiagnostic(Canvas& c, int page, int width, int height, const D
   c.text(660, 362, 30, "更新 " + std::to_string(info.lastTransferBytes) + " B", white);
   c.text(660, 410, 30, "FPS " + number(info.fps, 1) + " / frames " + std::to_string(info.frameCount), accent);
   c.text(40, 458, 24, std::string("アプリ版 ") + (info.version ? info.version : "unknown"), accent);
-  c.rect(40, 500, width - 80, 150, rgb(0x1a2736));
+  c.rect(40, 500, width - 80, 150, kPanel);
   c.text(40, height - 38, 24, "30fps目標の部分更新ベンチマーク", muted);
 }
 }  // namespace pixovue

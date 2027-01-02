@@ -17,7 +17,11 @@ inline constexpr Rect landscapeClockDigits{536,136,528,300};
 inline constexpr Rect portraitClockDigits{136,124,528,328};
 inline constexpr Rect landscapeClockTimeRect{120,136,944,376};
 inline constexpr Rect portraitClockTimeRect{136,124,528,712};
-inline constexpr Rect portraitNightTimeRect{60,323,680,260};
+inline constexpr Rect portraitNightTimeRect{48,396,704,432};
+inline constexpr Rect landscapeNightTimeRect{288,192,704,340};
+inline constexpr Rect trafficAction(bool portrait) {
+  return portrait?Rect{48,1116,704,62}:Rect{48,650,638,60};
+}
 inline constexpr Rect lowerRegion{64,525,1152,178};
 inline constexpr Rect closeRegion{32,16,128,68};
 inline constexpr int edge=64, right=1216, contentWidth=1152;
@@ -68,6 +72,7 @@ constexpr Rect columnRect(int index,int count){
 constexpr int detailRegionAt(SceneId scene,int x,int y){
   // Space Weather uses its own fixed rows and currently displayed family.
   if(!hasDetail(scene)||scene==SceneId::SpaceWeather||usesServiceLayout(scene))return -1;
+  if(scene==SceneId::Traffic&&trafficAction(false).contains(x,y))return 0;
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){

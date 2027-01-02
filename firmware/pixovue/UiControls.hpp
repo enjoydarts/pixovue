@@ -8,11 +8,9 @@ struct Palette {
   bool dark = false;
 };
 inline Palette palette(bool dark) {
-  // Detail pages share the home screen's navy visual system in both themes.
-  if (dark) return {rgb(0x101923), rgb(0x14212d), home::ink, home::muted,
-                    home::normal, rgb(0x293b49), rgb(0x132a3d), rgb(0x345265),true};
-  return {rgb(0x111f30), rgb(0x17293a), home::ink, home::muted,
-          home::normal, rgb(0x293f50), rgb(0x142d3e), rgb(0x3b5b6a),false};
+  const auto p=observatory::palette(dark);
+  return {p.bg,p.soft,p.ink,p.muted,p.accent,p.rule,
+          dark?rgb(0x112326):rgb(0x142d3e),dark?rgb(0x37554e):rgb(0x3b5b6a),dark};
 }
 struct Rect {
   int x, y, w, h;
@@ -46,7 +44,7 @@ using uitext::utf8ScalarLength;
 using uitext::conservativeTextAdvance;
 using uitext::fitText;
 inline void button(Canvas& c, const Palette& p, Rect b, const char* label, bool selected) {
-  home::surface(c,b.x,b.y,b.w,b.h,selected?p.accent:rgb(0x263c52));
+  c.rect(b.x,b.y,b.w,b.h,selected?p.accent:p.panel);
   const auto fitted=fitText(label,b.w,b.h>=52?27:22);
   c.text(b.x+b.w/2, b.y+b.h/2+fitted.size/3, fitted.size, fitted.value, selected ? rgb(0x10252b) : p.ink, false, true);
 }
