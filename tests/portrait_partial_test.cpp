@@ -4,6 +4,7 @@
 #include "FramebufferRegion.hpp"
 #include "PortraitScenes.hpp"
 #include "PortraitSettings.hpp"
+#include "ObservatoryUpdate.hpp"
 #include <array>
 #include <cassert>
 #include <cstring>
@@ -201,26 +202,29 @@ int main(){
     }
   }
 
-  for(const auto orientation:{DisplayOrientation::Portrait90,DisplayOrientation::Portrait270})
+  for(const auto orientation:kFixedOrientations)
   for(const int bpp:{2,3}){
+    const bool vertical=isPortrait(orientation);
+    const int w=vertical?800:1280,h=vertical?1280:800;
     const auto check=[&](const auto& box,Preview& partial,const Preview& full,const auto& draw){
       const auto old=encode(partial.pixels,bpp,orientation);
       draw(partial);
       const auto rendered=encode(partial.pixels,bpp,orientation);
       auto screen=old;
       std::vector<uint8_t> region(size_t(box.w)*box.h*bpp);
-      assert(captureFramebufferRegion(rendered.data(),800,1280,bpp,box.x,box.y,box.w,box.h,region.data(),region.size(),orientation));
-      assert(restoreFramebufferRegion(screen.data(),800,1280,bpp,box.x,box.y,box.w,box.h,region.data(),region.size(),orientation));
+      assert(captureFramebufferRegion(rendered.data(),w,h,bpp,box.x,box.y,box.w,box.h,region.data(),region.size(),orientation));
+      assert(restoreFramebufferRegion(screen.data(),w,h,bpp,box.x,box.y,box.w,box.h,region.data(),region.size(),orientation));
       assert(screen==encode(full.pixels,bpp,orientation));
     };
     {
-      Preview partial(bpp==2,true),full(bpp==2,true);
-      portrait_settings::drawOtaInstall(partial,"2.0","ダウンロード中",8,true,true);
-      portrait_settings::drawOtaInstall(full,"2.0","検証中",100,false,true);
-      check(portrait_settings::kOtaProgress,partial,full,[](Canvas& canvas){
-        portrait_settings::drawOtaInstall(canvas,"2.0","検証中",100,false,false);
-      });
+      Preview partial(bpp==2,vertical),full(bpp==2,vertical);
+      const auto draw=vertical?portrait_settings::drawOtaInstall:observatory::drawOtaInstall;
+      const auto box=vertical?portrait_settings::kOtaProgress:observatory::kOtaProgress;
+      draw(partial,"2.0","ダウンロード中",8,true,true);
+      draw(full,"2.0","検証中",100,false,true);
+      check(box,partial,full,[&](Canvas& canvas){draw(canvas,"2.0","検証中",100,false,false);});
     }
+    if(!vertical)continue;
     for(bool stats:{false,true}){
       Preview partial(bpp==2,true),full(bpp==2,true);
       DiagnosticInfo info;

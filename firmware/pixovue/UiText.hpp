@@ -61,21 +61,27 @@ inline FittedText fitText(std::string_view label, int width, int preferred = 22,
 
 // Use the same glyph advances as the display. Reserve fallback width for
 // unrepresented glyphs, keeping every line boundary on a complete scalar.
+inline size_t lineEnd(std::string_view text,size_t start,int width,int size) {
+  size_t at=start;
+  int used=0;
+  while(at<text.size() && text[at]!='\n') {
+    auto glyph=text.substr(at,utf8ScalarLength(static_cast<unsigned char>(text[at])));
+    const auto m=aa::SmoothFont::measureScaled(glyph,size,aa::SmoothFont::kUiSize);
+    const int advance=m.complete?m.advance:conservativeTextAdvance(glyph,size);
+    if(at>start && used+advance>width)break;
+    at+=glyph.size();
+    used+=advance;
+  }
+  return at;
+}
+
 inline std::vector<std::string> wrapPixels(std::string_view text,int width,int size,int limit) {
   std::vector<std::string> lines;
   if(width<=0 || size<=0 || limit<=0)return lines;
   size_t at=0;
   while(at<text.size() && int(lines.size())<limit) {
     const size_t start=at;
-    int used=0;
-    while(at<text.size() && text[at]!='\n') {
-      auto glyph=text.substr(at,utf8ScalarLength(static_cast<unsigned char>(text[at])));
-      const auto m=aa::SmoothFont::measureScaled(glyph,size,aa::SmoothFont::kUiSize);
-      const int advance=m.complete?m.advance:conservativeTextAdvance(glyph,size);
-      if(at>start && used+advance>width)break;
-      at+=glyph.size();
-      used+=advance;
-    }
+    at=lineEnd(text,start,width,size);
     const auto line=text.substr(start,at-start);
     if(at<text.size() && text[at]=='\n')++at;
     if(at<text.size() && int(lines.size())+1==limit) {

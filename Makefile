@@ -80,6 +80,8 @@ fw-pixovue-d1001-fixture:
 test-settings:
 	mkdir -p build/host/generated
 	cp firmware/shared/*.hpp build/host/generated/
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itools/observatory-host -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/d1001_wifi_geometry_test.cpp -o build/host/d1001-wifi
+	build/host/d1001-wifi
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/d1001_upload_test.cpp -o build/host/crash-upload
 	build/host/crash-upload
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue -Itests/support -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/settings_test.cpp -o build/host/settings

@@ -129,14 +129,13 @@ inline void updateControls(Layout& ui, const settings_style::UpdateState* state,
   const auto action = [](Rect rect) { return center(rect); };
   if (modal) {
     if (state) {
-      ui.text(355,"ファームウェアの変更",35,accent);
-      ui.text(418,state->rollback?"前の版へ戻しますか？":"この版をインストールしますか？",30,ink);
-      ui.text(459,state->rollback?std::string("戻す版　")+state->previous:
+      ui.text(378,state->rollback?"前の版へ戻しますか？":"この版をインストールしますか？",30,ink);
+      ui.text(438,state->rollback?std::string("戻す版　")+state->previous:
                                 std::string("更新先　")+state->offer.version+"　"+state->offer.profile);
-      ui.text(528,std::string("現在の版　")+state->version);
-      ui.text(594,"更新中は電源を切らずにお待ちください。",26,home::caution);
+      ui.text(498,std::string("現在の版　")+state->version);
+      ui.text(560,"更新中は電源を切らずにお待ちください。",26,home::caution);
     }
-    ui.button({36,1012,354,68},action(home::update::confirm),"実行する",{},settings_style::selected,accent);
+    ui.button({36,1012,354,68},action(home::update::confirm),"実行する",{},settings_style::selected,ink);
     ui.button({410,1012,354,68},action(home::update::cancel),"キャンセル");
     return;
   }
@@ -169,10 +168,7 @@ inline void updateControls(Layout& ui, const settings_style::UpdateState* state,
 inline void updatePage(Canvas& c, const settings_style::UpdateState& state) {
   const bool modal=state.confirm||state.rollback;
   if (modal) {
-    c.fill(kBackground);
-    c.rect(48,48,3,36,accent);
-    home::label(c,64,85,688,"更新内容を確認",35,ink);
-    c.rect(48,122,704,1,kRule);
+    c.rect(0,130,800,1150,kBackground);
     c.rect(36,303,728,1,kRule);
   }
   Layout ui(c);

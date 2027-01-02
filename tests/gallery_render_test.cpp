@@ -349,6 +349,15 @@ int main() {
     assert(page.size()>=3&&page.substr(page.size()-3)=="。");
     assert(uitext::wrapPixels(page,592,20,1000).size()<=9);
   }
+  const auto mixed=sentence+"\n\n朝\n"+paragraph+"\n最後のページ";
+  const auto offsets=gallery::descriptionBreaks(mixed,296,20,4);
+  assert(offsets.front()==0&&offsets.back()==mixed.size());
+  for(size_t i=1;i<offsets.size();++i){
+    assert(offsets[i]>offsets[i-1]);
+    assert((static_cast<unsigned char>(mixed[offsets[i]])&0xc0)!=0x80);
+    const auto slice=mixed.substr(offsets[i-1],offsets[i]-offsets[i-1]);
+    assert(uitext::wrapPixels(slice,296,20,1000).size()<=4);
+  }
   std::string renderedLongText;
   for(size_t page=0;page<longDescriptionPages;++page){
     GalleryCanvas pageCanvas;size_t reportedPages=0;

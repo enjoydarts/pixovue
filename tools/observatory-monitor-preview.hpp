@@ -1,5 +1,7 @@
 #pragma once
 
+#include "portrait-scenes-preview.hpp"
+
 // Included by observatory-preview.cpp after infra-preview.cpp has supplied Preview,
 // fixture helpers, and the shared synthetic data used by the rotation preview.
 
@@ -46,7 +48,8 @@ void observatoryMonitorPreviews(Save save) {
   spacehome::Focus focus{};
   const auto model=spacehome::select(*space,alerts.get(),alerts->coverage,now,0,focus,alerts->synthetic);
   save("space-weather",[&](Canvas& c){spacehome::render(c,model,true);});
-  constexpr const char* observationIds[]={"space-weather-detail-solar","space-weather-detail-geomagnetic","space-weather-detail-radiation"};
+  save("space-weather-detail",[&](Canvas& c){scenerender::space(c,*space,{},now,true,alerts.get(),alerts->coverage);});
+  constexpr const char* observationIds[]={"space-detail-observation-1","space-detail-observation-2","space-detail-observation-3"};
   constexpr scenerender::SpaceObservation observations[]={scenerender::SpaceObservation::Solar,
     scenerender::SpaceObservation::Geomagnetic,scenerender::SpaceObservation::Radiation};
   for(size_t i=0;i<std::size(observations);++i)save(observationIds[i],[&](Canvas& c){
@@ -92,10 +95,14 @@ void observatoryMonitorPreviews(Save save) {
   load("tests/fixtures/internet-health/world-detail-synthetic.json",*healthDetail,[&](auto b,auto n,auto& d){
     return internet_health::decodeWorldDetail(b,n,healthNow,d);
   });
+  save("internet-health",[&](Canvas& c){internet_health::renderHome(c,*health,healthDetail.get(),"JP",false,0,true,
+    healthNow,true);});
   save("internet-health-ipv4",[&](Canvas& c){internet_health::renderHome(c,*health,healthDetail.get(),"JP",false,0,true,
     healthNow,true);});
   save("internet-health-ipv6",[&](Canvas& c){internet_health::renderHome(c,*health,healthDetail.get(),"JP",true,2,true,
     healthNow,true);});
+  save("internet-health-detail",[&](Canvas& c){internet_health::renderWorld(c,*health,healthDetail.get(),"JP",false,0,true,
+    healthNow);});
   save("internet-health-detail-ipv4",[&](Canvas& c){internet_health::renderWorld(c,*health,healthDetail.get(),"JP",false,0,true,
     healthNow);});
   save("internet-health-ipv6-detail",[&](Canvas& c){internet_health::renderWorld(c,*health,healthDetail.get(),"JP",true,2,true,

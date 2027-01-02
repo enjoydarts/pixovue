@@ -94,11 +94,13 @@ inline std::string duration(double seconds) {
 inline std::string duration(const Optional<double>& seconds) {
   return seconds.valid?duration(seconds.value):"未確認";
 }
-inline void viewHeader(Canvas& c,std::string_view title,std::string_view subtitle,bool detail) {
-  const auto p=observatory::palette(Data{});
+inline bool darkTheme(const Data& d) {
+  return d.theme==Theme::Dark||(d.theme==Theme::Auto&&observatory::nightSky(d));
+}
+inline void viewHeader(Canvas& c,std::string_view title,std::string_view subtitle,bool detail,bool dark=true) {
+  const auto p=observatory::palette(dark);
   c.fill(p.bg);
   const int left=detail?184:48;
-  if(detail)drawClose(c);
   observatory::label(c,left,65,detail?670:900,title,34,p.ink);
   observatory::label(c,left,103,detail?800:1184,subtitle,22,p.muted);
   c.rect(48,123,1184,1,p.rule);
@@ -118,16 +120,16 @@ inline void detailLine(Canvas& c,int row,std::string_view title,std::string_view
   if(!context.empty())label(c,836,r.y+36,380,context,23);
   c.alphaRect(r.x,r.y+r.h,r.w,1,muted,42);
 }
-inline int largeValue(Canvas& c,std::string_view value,std::string_view unit,Color color=ink) {
+inline int largeValue(Canvas& c,std::string_view value,std::string_view unit,Color color=ink,
+                      int maxSpan=650) {
   constexpr int standard=224;
-  int size=standard;
-  // Extremely long amounts reclaim all of the content area and can put the
-  // unit below the value. Keep the decimal and every digit in the main face.
-  if(advance(value,size)>contentWidth)
-    size=std::min(standard,standard*contentWidth/advance(value,size));
-  while(size>1&&advance(value,size)>contentWidth)--size;
-  const bool unitFits=primaryLayout(value,unit,size,650).unitX+advance(unit,46)<=right;
-  const int rightX=primary(c,value,unitFits?unit:std::string_view{},374,size,650,color);
+  const int unitWidth=unit.empty()?0:advance(unit,46)+14;
+  const int valueWidth=std::max(1,maxSpan-unitWidth);
+  int size=advance(value,standard)>valueWidth?
+    std::max(1,standard*valueWidth/advance(value,standard)):standard;
+  while(size>1&&advance(value,size)>valueWidth)--size;
+  const bool unitFits=primaryLayout(value,unit,size,maxSpan).unitX+advance(unit,46)<=edge+maxSpan;
+  const int rightX=primary(c,value,unitFits?unit:std::string_view{},374,size,maxSpan,color);
   if(!unitFits&&!unit.empty())label(c,edge,414,220,unit,36,ink);
   return unitFits?rightX:right;
 }
@@ -262,7 +264,7 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
       "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
 
   if(ui.page==Page::JourneyMap) {
-    viewHeader(c,"移動の詳細　軌跡","GeoLogKit　・　"+fixText,true);
+    viewHeader(c,"移動の詳細　軌跡","GeoLogKit　・　"+fixText,true,darkTheme(d));
     constexpr Rect fullMap{64,144,512,512};
     const auto map=route(c,d,fullMap);
     if(!map.map&&!map.points)
@@ -285,7 +287,7 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
     return;
   }
   if(ui.page==Page::JourneyHistory) {
-    viewHeader(c,"移動の詳細　7日間","GeoLogKit　・　完了6日と当日暫定（JST）",true);
+    viewHeader(c,"移動の詳細　7日間","GeoLogKit　・　完了6日と当日暫定（JST）",true,darkTheme(d));
     const auto day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:-1;
     std::array<PlotPoint,7> points{};
     if(extras&&day>0)for(size_t i=0;i<extras->dayCount;++i) {
@@ -308,7 +310,7 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
     return;
   }
   if(ui.page==Page::JourneyLogger) {
-    viewHeader(c,"移動の詳細　ロガー","GeoLogKit　・　"+(logger?charging(logger):extrasStatus),true);
+    viewHeader(c,"移動の詳細　ロガー","GeoLogKit　・　"+(logger?charging(logger):extrasStatus),true,darkTheme(d));
     largeValue(c,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%");
     label(c,edge,459,730,"ロガーの電池",36,ink);
     label(c,760,203,448,"測位と信号",28,ink);
@@ -329,7 +331,7 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
   }
   const auto positionLabel=position.lastKnown?"最終確認地点　"+localTime(fix):
     position.known?fixText:observed;
-  viewHeader(c,"今日の移動","GeoLogKit　・　"+positionLabel,false);
+  viewHeader(c,"今日の移動","GeoLogKit　・　"+positionLabel,false,darkTheme(d));
   const std::string_view distanceStatus=extras&&extras->distanceStatusValid?extras->distanceStatus:"";
   const bool valid=d.journeyDistanceValid&&std::isfinite(d.journeyDistanceKm)&&
     distanceStatus!="no_fix"&&distanceStatus!="unknown";
@@ -340,8 +342,8 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
   const auto map=route(c,d,mapArea);
   if(!map.map&&!map.points)label(c,mapArea.x+20,mapArea.y+mapArea.h/2,540,
     d.journeyRouteStatus=="insufficient"?"有効な移動区間なし":"軌跡未取得",29,muted);
-  label(c,mapArea.x+10,mapArea.y+mapArea.h-10,mapArea.w-20,
-    map.map?"地図上の軌跡　・　空白は未測位":map.points?"地図未取得　・　模式図（地理座標ではない）":"軌跡未取得",18,muted);
+  label(c,mapArea.x+10,mapArea.y+mapArea.h+28,mapArea.w-20,
+    map.map?"地図上の軌跡　・　空白は未測位":map.points?"地図未取得　・　模式図（地理座標ではない）":"軌跡未取得",18,ink);
   const auto fact=[&](int x,int y,std::string_view name,std::string_view reading,Color color=ink){
     label(c,x,y,258,name,23,muted);
     label(c,x,y+39,258,reading,34,color);
@@ -365,8 +367,8 @@ inline TapAction rotationTap(int x,int y) {
   if(layout::column(2).contains(x,y))return TapAction::ToggleAutomatic;
   return TapAction::None;
 }
-inline void rotation(Canvas& c,const RotationView& v,bool notification=false) {
-  viewHeader(c,"スマートローテーション",v.enabled?"プロファイル設定　・　有効":"プロファイル設定　・　無効",true);
+inline void rotation(Canvas& c,const RotationView& v,bool notification=false,bool dark=true) {
+  viewHeader(c,"スマートローテーション",v.enabled?"プロファイル設定　・　有効":"プロファイル設定　・　無効",true,dark);
   const std::string_view profile=v.enabled?profileLabel(v.profile):"従来モード";
   const int rightX=primary(c,profile,{},374,160,709);
   label(c,edge,455,std::max(550,rightX-edge-20),
@@ -498,7 +500,7 @@ inline void drawInfraRows(Canvas& c,const MyInfraV2& data,Ui ui,const InfraRows&
   }
 }
 inline std::string infraCount(unsigned value) { return std::to_string(value)+" 件"; }
-inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool notification=false) {
+inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool notification=false,bool dark=true) {
   const auto view=infraRows(data,now,ui.page);
   const int known=view.attention+view.normal;
   const int total=known+view.unknown;
@@ -507,7 +509,7 @@ inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool no
   if(ui.page==Page::MyInfraService) {
     const MyInfraService* service=data&&ui.selected<data->serviceCount&&ui.selected<std::size(data->services)?
       &data->services[ui.selected]:nullptr;
-    viewHeader(c,"サービスの詳細",summary,true);
+    viewHeader(c,"サービスの詳細",summary,true,dark);
     if(service) {
       const auto state=view.states[ui.selected];
       label(c,edge,209,contentWidth,service->name,52,ink);
@@ -525,14 +527,14 @@ inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool no
   if(infraList(ui.page)) {
     const std::string title=ui.page==Page::MyInfraAttention?"要確認のサービス":
       ui.page==Page::MyInfraNormal?"正常のサービス":"未確認のサービス";
-    viewHeader(c,title,summary,true);
+    viewHeader(c,title,summary,true,dark);
     if(data&&view.size)drawInfraRows(c,*data,ui,view,now);
     else label(c,edge,322,contentWidth,view.fresh?"該当サービスなし":"一覧未取得",42);
     attribution(c,"Pixovue　・　サービス行をタップして詳細表示",notification);
     return;
   }
   viewHeader(c,"自分のサービス",data?"要確認のサービス　・　監視対象 "+infraCount(total)+"　・　"+summary:
-    std::string_view(summary),false);
+    std::string_view(summary),false,dark);
   largeValue(c,known?std::to_string(view.attention):"--","件",view.attention?caution:ink);
   if(view.attention&&data) {
     const auto& first=data->services[view.indices[0]];
@@ -667,7 +669,7 @@ inline void costBars(Canvas& c,const CostV2* source,int64_t day,Rect area) {
     high=std::max(high,item.value);++present;
   }
   label(c,area.x,area.y-20,area.w,"日別の推定費用　/　USD",24,muted);
-  if(!present||high<=0){label(c,area.x,area.y+area.h/2,area.w,"日別履歴を蓄積中",30,muted);return;}
+  if(!present||high<=0){c.text(area.x+area.w/2,area.y+area.h/2,24,"日別履歴を蓄積中",muted,false,true);return;}
   const int top=area.y+14,bottom=area.y+area.h-22;
   const int left=area.x+62,right=area.x+area.w-10;
   for(int i=0;i<3;++i){
@@ -734,7 +736,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
   const std::string budgetText=budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+
     number(d.monthUsd*100/ui.costBudgetUsd)+"%":"API推定費用";
   if(ui.page==Page::CostHistory) {
-    viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope,true);
+    viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope,true,darkTheme(d));
     costTrend(c,d,source,day,{142,222,1046,230},176,true,29);
     divider(c);
     column(c,0,3,"前日同時刻比",signedPercent(previous),source?
@@ -743,7 +745,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
       amount(source->sameCutoff7d.usd):"比較対象未取得");
     column(c,2,3,"月末見込み",amount(projected),projected.valid?"今月確定分と7日平均":"完了日の実績が必要");
   } else if(ui.page==Page::CostProviders) {
-    viewHeader(c,"Sifto　プロバイダー別費用",asOf+"　・　"+scope,true);
+    viewHeader(c,"Sifto　プロバイダー別費用",asOf+"　・　"+scope,true,darkTheme(d));
     label(c,edge,172,contentWidth,source?coverage(source->coverage):"内訳未取得",26);
     if(source&&source->providerCount)
       for(size_t i=0;i<std::min<size_t>(source->providerCount,std::size(source->providers));++i) {
@@ -755,7 +757,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     label(c,edge,687,contentWidth,valid?"今日 "+std::to_string(d.todayCalls)+" 回　・　今月 "+
       std::to_string(d.monthCalls)+" 回":"API呼び出し回数未取得",27);
   } else if(ui.page==Page::CostEvaluation) {
-    viewHeader(c,"Sifto　評価と処理",asOf+"　・　"+scope,true);
+    viewHeader(c,"Sifto　評価と処理",asOf+"　・　"+scope,true,darkTheme(d));
     if(source) {
       detailLine(c,0,"今日の処理記事",quantity(today," 件"),"完了記事");
       detailLine(c,1,"今月の処理記事",quantity(source->articles.monthSummarized," 件"));
@@ -776,8 +778,8 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
       label(c,edge,323,contentWidth,"評価・処理の集計データ未取得",38);
     }
   } else {
-    viewHeader(c,"Sifto 利用コスト",subtitle,false);
-    largeValue(c,valid?usd(d.todayUsd):"--","USD");
+    viewHeader(c,"Sifto 利用コスト",subtitle,false,darkTheme(d));
+    largeValue(c,valid?usd(d.todayUsd):"--","USD",ink,616);
     label(c,edge,428,550,previous.valid?"前日同時刻比　"+signedPercent(previous):
       valid?"前日同時刻比　保留":"費用の集計未取得",28,info);
     costBars(c,source,day,{680,218,535,228});
@@ -806,7 +808,7 @@ inline int altitudeBasis(const ElevationProfile* profile,uint8_t selected) {
   }
   return orthometric?2:terrain?3:1;
 }
-inline void journeyAltitude(Canvas& c,const ElevationProfile* profile,Ui ui={},bool notification=false) {
+inline void journeyAltitude(Canvas& c,const ElevationProfile* profile,Ui ui={},bool notification=false,bool dark=true) {
   const bool fresh=profile&&current(profile->meta,ui.nowEpoch);
   const bool allowed=altitudeAvailable(profile,ui);
   const int index=altitudeBasis(allowed?profile:nullptr,ui.selected);
@@ -814,7 +816,7 @@ inline void journeyAltitude(Canvas& c,const ElevationProfile* profile,Ui ui={},b
   const auto basis=names[index-1];
   const std::string date=profile&&profile->date[0]?std::string(profile->date):
     ui.nowEpoch>0?dayLabel((ui.nowEpoch+9*3600)/86400,true):"対象日未確認";
-  viewHeader(c,"移動の詳細　標高","GeoLogKit　・　"+date+"（JST）　・　"+std::string(basis),true);
+  viewHeader(c,"移動の詳細　標高","GeoLogKit　・　"+date+"（JST）　・　"+std::string(basis),true,dark);
   std::array<PlotPoint,96> points{};
   double highest=-INFINITY;
   int64_t start=0,end=0;

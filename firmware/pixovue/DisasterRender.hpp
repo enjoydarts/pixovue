@@ -118,6 +118,7 @@ struct EewNotice {
   uint32_t received = 0;
   size_t activeCount = 0;
   uint64_t serial=0;
+  char receivedTime[9]{};
   bool muted=false,training=false;
 };
 
@@ -181,8 +182,10 @@ inline void bulletin(Canvas& c,const EewNotice& e,bool connected,bool major,
   const auto accent=e.canceled?p.accent:forecast?p.warn:p.alert;
   const auto target=e.target==eew::Target::In?"監視地域が対象です":e.target==eew::Target::Out?
     "監視地域外の発表":"監視地域を確認できません";
-  observatory::header(c,p,portrait,"防災","気象庁発表　"+stamp+
-    (e.serial?"　 第"+std::to_string(e.serial)+"報":std::string{}));
+  const auto report=(e.canceled?"取消前の発表　":"気象庁発表　")+stamp+
+    (e.serial?"　第"+std::to_string(e.serial)+"報":std::string{});
+  observatory::header(c,p,portrait,"防災",report+
+    (e.receivedTime[0]?std::string("　受信 ")+e.receivedTime:std::string{}));
   c.rect(0,132,c.width(),50,e.canceled?p.soft:p.danger);
   observatory::label(c,48,167,w,e.training?"訓練・合成データ　実際の警報ではありません":
     e.canceled?"発表取消":target,25,accent);
@@ -211,7 +214,7 @@ inline void bulletin(Canvas& c,const EewNotice& e,bool connected,bool major,
     observatory::label(c,x+114,y+40,span-114,value,25,color,false,true);
   };
   row(0,"対象",e.canceled?"発表取消":target,p.ink);
-  row(1,"受信",connected?(gap?"接続中・未受信区間あり":"接続中"):"切断・復旧待ち",connected&&!gap?p.secondary:p.warn);
+  row(1,"通信",connected?(gap?"接続中・未受信区間あり":"接続中"):"切断・復旧待ち",connected&&!gap?p.secondary:p.warn);
   if(e.activeCount>1)row(2,"速報",std::to_string(e.activeCount)+" 件の速報",p.accent);
   if(major){
     const int y=portrait?783:578;

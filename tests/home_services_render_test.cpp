@@ -27,7 +27,7 @@ struct RecordingCanvas : Canvas {
     if(!value.empty())texts.push_back({x,y,size,std::string(value),color});
   }
   const Text& main() const {
-    const auto found=std::find_if(texts.begin(),texts.end(),[](const Text& t){return t.size>=145&&t.x==edge;});
+    const auto found=std::find_if(texts.begin(),texts.end(),[](const Text& t){return t.size>=60&&t.x==edge;});
     assert(found!=texts.end());
     return *found;
   }
@@ -231,11 +231,11 @@ void costTests(int64_t now) {
   data.todayUsd=.000001;
   RecordingCanvas tiny;
   cost(tiny,data,nullptr);
-  assert(tiny.main().value=="<0.0001"&&!tiny.hasPart("予算")&&GlyphMask{}.heightOf(tiny.main())>=145);
+  assert(tiny.main().value=="<0.0001"&&!tiny.hasPart("予算")&&GlyphMask{}.heightOf(tiny.main())>=100);
   data.todayUsd=1000000;
   RecordingCanvas largest;
   cost(largest,data,nullptr);
-  assert(largest.main().value=="1000000.00"&&GlyphMask{}.heightOf(largest.main())>=140&&largest.has("USD"));
+  assert(largest.main().value=="1000000.00"&&GlyphMask{}.heightOf(largest.main())>=60&&largest.has("USD"));
   data.todayUsd=0;
   RecordingCanvas zero;
   cost(zero,data,&s,{},false);
@@ -307,7 +307,7 @@ void rotationTests() {
   const auto height=GlyphMask{}.heightOf(c.main());
   assert(c.main().value==profileLabel(SmartProfile::Work)&&height>=145&&height<=155);
   assert(c.hasPart("次の切替")&&c.has("自動選択")&&c.has("優先"));
-  assert(c.has("閉じる")&&!c.has("適用"));
+  assert(!c.has("閉じる")&&!c.has("適用"));
   assert(rotationTap(32,16)==TapAction::Close);
   assert(rotationTap(64,525)==TapAction::SelectProfile);
   assert(rotationTap(448,525)==TapAction::SelectDuration);

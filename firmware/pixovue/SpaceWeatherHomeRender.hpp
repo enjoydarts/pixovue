@@ -183,7 +183,8 @@ inline void drawPrimary(Canvas& canvas,const Model& model,const observatory::Pal
   const int unitWidth=primary.unit[0]?observatory::measure(primary.unit,26):0;
   const int valueWidth=420-unitWidth;
   observatory::label(canvas,48,348,valueWidth,primary.value[0]?primary.value:"--",128,color);
-  if(primary.unit[0])observatory::label(canvas,48+valueWidth,348,unitWidth+18,primary.unit,26,p.muted);
+  if(primary.unit[0]&&primary.family!=Family::Geomagnetic)
+    observatory::label(canvas,48+valueWidth,348,unitWidth+18,primary.unit,26,p.muted);
   observatory::label(canvas,48,394,560,primary.source,18,p.muted);
   const auto at=localTime(primary.observedAt);
   if(!at.empty()) {
@@ -205,6 +206,7 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   if(!now)now=primary.observedAt;
   const int64_t window=(flare||proton)?24*3600:48*3600;
   int64_t end=now;
+  end=now+12*3600;
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
     if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now&&model.trend[i].at<=now+72*3600)
       end=std::max(end,model.trend[i].at);
@@ -215,6 +217,7 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   observatory::label(c,left,192,right-left,primary.family==Family::Flare?"X線の推移 / 24時間":
     primary.family==Family::Radiation?"陽子フラックスの推移 / 24時間":
     primary.family==Family::Geomagnetic?"地磁気活動の推移 / Kp":"観測推移",23,p.muted);
+  observatory::label(c,right-250,192,250,"実測 / 予報",15,p.faint,false,true);
   const auto yAt=[&](float raw){
     float value=raw;
     if(logarithmic){if(raw<=0)return bottom;value=std::log10(raw);}
@@ -252,11 +255,9 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
   for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);c.line({x,bottom},{x,bottom+5},p.rule,1);
-    observatory::label(c,x-48,604,96,localTime(ticks[i]),15,p.faint,i==1,i==2);}
+    const int labelX=i==0?left:i==1?x-48:right-96;
+    observatory::label(c,labelX,604,96,localTime(ticks[i]),15,p.faint,i==1,i==2);}
   c.line({left,bottom},{right,bottom},p.rule,1);
-  c.line({left,632},{left+35,632},p.secondary,3);observatory::label(c,left+44,638,130,"観測",15,p.muted);
-  observatory::dashed(c,{left+178,632},{left+213,632},p.accent,2);observatory::label(c,left+222,638,150,"予報",15,p.muted);
-  observatory::label(c,right-150,638,150,observed?std::to_string(observed)+"点":"観測なし",14,p.faint,false,true);
   (void)forecast;
 }
 

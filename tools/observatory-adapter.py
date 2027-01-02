@@ -46,11 +46,15 @@ alerts = alerts.replace("notice.canceled=true;", """
   notice.muted=false;
 #endif
   std::strcpy(notice.hypocenter,"別の訓練用震央");
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+  notice.serial=1;std::strcpy(notice.receivedTime,"13:44");
+#endif
   save("earthquake-next",[&](Canvas& c){demo::eewDetail(c,notice,true,false,"12/20 13:44",false);});
   notice.canceled=true;notice.activeCount=0;""")
 alerts = alerts.replace("notice.target=", """
 #ifdef PIXOVUE_OBSERVATORY_AFTER
-  notice.training=true;
+  notice.training=true;notice.serial=3;
+  std::strcpy(notice.receivedTime,"13:41");
 #endif
   notice.target=""")
 alerts = alerts.replace('  save("tsunami-areas"', """
@@ -66,3 +70,11 @@ for name, following in [("drawHistoryList","drawQuakeMap"),("drawTsunamiHistory"
     (out / (name + ".inc")).write_text(code)
 typhoon = section(app, '      if(!fresh)c.text(70,175', '    }\n    c.text(70,710')
 (out / 'typhoon.inc').write_text(typhoon)
+
+if "ObservatoryUpdate.hpp" not in app:
+    ota = method("drawOtaInstallScreen", "drawProfile")
+    draw = section(ota, "      home::background(canvas", "    if (!(first ? submitFrame()")
+    draw = draw.replace("progress.stage == ota::Stage::Downloading", "downloading")
+    draw = draw.replace("otaStageText(progress.stage)", '"イメージを検証中"')
+    draw = draw.replace("offer.version", '"2.16.0"')
+    (out / "ota-legacy.inc").write_text(section(ota, "    const auto bg =", "    DisplayCanvas") + "{\n" + draw)

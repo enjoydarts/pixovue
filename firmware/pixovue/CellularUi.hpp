@@ -15,12 +15,12 @@ enum class FixState : uint8_t { Unknown, Locating, Current, Previous, NoFix, Uns
 struct CommunicationView {
   ActiveLink active = ActiveLink::Offline;
   const char* status = "未接続";
-  const char* failure = "—";
+  const char* failure = "未取得";
   int signalDbm = 0;
   bool signalKnown = false;
   uint32_t retrySeconds = 0;
   uint64_t usageBytes = 0;
-  const char* lastSuccess = "—";
+  const char* lastSuccess = "未取得";
   bool supported = false;
   bool dialLocked = false;
   UsageState usage = UsageState::Normal;
@@ -151,8 +151,8 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
     const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*704):0;
     if(filled)c.rect(48,408,filled,4,usageColor);
     c.text(48,486,29,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
-    c.text(48,520,20,std::string("次回試行 ")+(view.retrySeconds?retry:"—")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"—"),settings_style::muted);
-    c.text(48,548,19,std::string("候補回線 ")+(view.failure?view.failure:"—"),settings_style::faint);
+    c.text(48,520,20,std::string("次回試行 ")+(view.retrySeconds?retry:"未定")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"未取得"),settings_style::muted);
+    c.text(48,548,19,std::string("候補回線 ")+(view.failure?view.failure:"未取得"),settings_style::faint);
   } else {
     const Color usageColor=view.usage==UsageState::Normal?settings_style::ink:warning;
     c.text(48,308,112,amount,usageColor);
@@ -161,14 +161,17 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
     c.rect(48,390,536,5,settings_style::rule);
     const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*536):0;
     if(filled)c.rect(48,390,filled,5,usageColor);
-    for(const auto mark:{2.0,2.5,2.8}) {
+    constexpr double marks[]={2.0,2.5,2.8};
+    constexpr const char* markLabels[]={"2.0","2.5","2.8"};
+    for(int i=0;i<3;++i) {
+      const double mark=marks[i];
       const int x=48+int(536*mark/3.0);
       c.circle({x,392},5,settings_style::accent);
-      c.text(x,420,18,std::to_string(mark),settings_style::muted,false,true);
+      c.text(x,420,18,markLabels[i],settings_style::muted,false,true);
     }
     c.text(48,494,24,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
-    c.text(48,526,19,std::string("次回試行 ")+(view.retrySeconds?retry:"—")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"—"),settings_style::muted);
-    c.text(48,555,19,std::string("候補回線 ")+(view.failure?view.failure:"—"),settings_style::faint);
+    c.text(48,526,19,std::string("次回試行 ")+(view.retrySeconds?retry:"未定")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"未取得"),settings_style::muted);
+    c.text(48,555,19,std::string("候補回線 ")+(view.failure?view.failure:"未取得"),settings_style::faint);
   }
   drawControl(c,portrait,0,"回線",mode);
   drawControl(c,portrait,1,"APN",preset);
@@ -202,10 +205,10 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
     else settings_style::row(c,180+index*64,name,value,48,584);
   };
   stat(0,"状態",state);
-  stat(1,"衛星数",haveFix?satellites:"—");
-  stat(2,"HDOP",haveFix&&std::isfinite(view.hdop)?hdop:"—");
+  stat(1,"衛星数",haveFix?satellites:"未取得");
+  stat(2,"HDOP",haveFix&&std::isfinite(view.hdop)?hdop:"未取得");
   stat(3,"測位経過",elapsed);
-  stat(4,"最終測位",haveFix?age:"—");
+  stat(4,"最終測位",haveFix?age:"未取得");
   if (view.showCoordinates && view.supported && haveFix &&
       std::isfinite(view.latitude) && std::abs(view.latitude) <= 90 &&
       std::isfinite(view.longitude) && std::abs(view.longitude) <= 180) {

@@ -4,6 +4,7 @@
 #include "InfraWorldMap.hpp"
 #include "InfraBrandLogos.hpp"
 #include "HomeRender.hpp"
+#include "ObservatoryStyle.hpp"
 #include <cstdlib>
 #include <ctime>
 
@@ -51,6 +52,7 @@ inline Color serviceColor(const Service& s){
   if(s.observationKind[0]&&strcmp(s.observationKind,"official_status")&&strcmp(s.observationKind,"official_incident"))return rgb(0x788899);
   return severityColor(s.severity);
 }
+inline bool serviceSnapshotCurrent(const Snapshot& s);
 inline const char* qualityLabel(const char* s) {
   return !strcmp(s,"fresh")?"確認済み":!strcmp(s,"partial")?"一部未取得":!strcmp(s,"stale")?"更新停止":
          !strcmp(s,"unavailable")?"取得失敗":"状態不明";
@@ -83,39 +85,47 @@ inline void navButton(Canvas& c,home::Rect rect,const char* label) {
   c.text(rect.x+rect.w/2,rect.y+35,20,label,ink,false,true);
 }
 inline void shell(Canvas& c,const char* title,const char* quality,const char* at,int w,int h) {
-  home::background(c,home::Tone::Blue);
-  home::label(c,184,60,254,title,34,ink);
-  home::label(c,184,88,w-216,std::string(qualityLabel(quality))+"　最終確認 "+timestamp(at),18,sub);
-  c.alphaRect(32,h-96,w-64,1,sub,38);
+  const auto p=observatory::palette(true);
+  std::string subtitle=quality?quality:"状態未確認";
+  if(at&&*at)subtitle+="　・　"+timestamp(at);
+  observatory::header(c,p,false,title,subtitle,quality&&!strcmp(quality,"stale"));
+  (void)w;(void)h;
 }
 inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset=0,const uint8_t* const* cached=nullptr,const size_t* cachedSize=nullptr,bool stale=false) {
-  shell(c,"サービス稼働",stale?"stale":s.quality,s.lastSuccess,w,h);
-  navButton(c,awsLink,"AWS");
-  if(!s.available||!s.serviceCount){c.text(64,170,36,s.available?"登録サービスなし":"サービス状況を取得できません",ink);return;}
-  const Service* important=nullptr;
-  for(size_t i=0;i<s.serviceCount;++i)if(!strcmp(s.services[i].severity,"major_outage")&&strcmp(s.services[i].observationKind,"fetch_error")&&strcmp(s.services[i].observationKind,"stale")){important=&s.services[i];break;}
-  for(size_t i=0;i<12&&offset+i<s.serviceCount;++i){
-    const auto& q=s.services[offset+i];const int col=int(i%4),row=int(i/4),x=32+col*308,y=96+row*200;
-    bool drawn=false;
-    const uint8_t* logo=cached&&cachedSize?cached[i]:nullptr;const size_t size=cached&&cachedSize?cachedSize[i]:0;
-    if(logo&&size){drawn=c.logoPng(x+16,y+16,56,logo,size);}
-    if(!drawn){if(const auto* brand=logos::find(q.id)){c.rect(x+12,y+12,64,64,rgb(0xe8eef1));drawn=c.logoPng(x+16,y+16,56,brand->png,brand->size);}}
-    if(!drawn){c.circle({x+44,y+42},30,home::info);const auto label=std::string(q.id).substr(0,3);c.text(x+44,y+49,20,label,background,false,true);}
-    paragraph(c,x+88,y+36,24,192,2,q.name[0]?q.name:q.id,ink);
-    c.circle({x+23,y+103},8,serviceColor(q));c.text(x+42,y+111,q.observationKind[0]?21:26,serviceLabel(q),ink);
-    const char* displayScope=q.observationScope[0]?q.observationScope:q.scope[0]?q.scope:"対象範囲未確認";
-    paragraph(c,x+16,y+143,19,260,1,displayScope,sub);
-    std::string footer=stale?"更新停止":std::string(qualityLabel(q.quality))+" "+timestamp(q.observationAt[0]?q.observationAt:q.lastSuccess);
-    if(!stale&&q.passiveStatus[0]&&strcmp(q.observationKind,"passive"))footer=std::string(!strcmp(q.passiveStatus,"responding")?"API実績あり":"実測異常")+" "+timestamp(q.passiveAt);
-    c.text(x+16,y+174,18,footer,stale||!strcmp(q.quality,"stale")?home::caution:ink);
-    if(i<11&&offset+i+1<s.serviceCount)c.alphaRect(x+8,y+188,276,1,sub,32);
+  const auto p=observatory::palette(true);
+  const bool known=!stale&&serviceSnapshotCurrent(s);
+  observatory::header(c,p,false,"サービス稼働",stale?"一覧　・　更新停止":known?std::string("一覧　・　更新 ")+timestamp(s.lastSuccess):"一覧　・　状態未確認",!known,true);
+  observatory::label(c,48,183,w-96,"サービス一覧",25,p.ink);
+  if(!s.available||!s.serviceCount){
+    observatory::label(c,48,287,w-96,s.available?"登録サービスなし":"サービス状況を取得できません",25,p.warn);
+    observatory::footer(c,p,false,false,"サービス公式情報");return;
   }
-  if(important)paragraph(c,32,h-62,20,500,1,std::string(important->name)+"　重大障害",rgb(0xee9294));
-  if(s.serviceCount>12)c.text(w-32,h-62,20,std::to_string(offset/12+1)+" / "+std::to_string((s.serviceCount+11)/12)+"　次の一覧",accent,true);
-
+  const size_t shown=std::min<size_t>(6,offset<s.serviceCount?s.serviceCount-offset:0);
+  for(size_t i=0;i<shown;++i){
+    const auto& service=s.services[offset+i];const int y=218+int(i)*70;
+    c.line({48,y},{w-48,y},p.rule,1);
+    const uint8_t* logo=cached?cached[i]:nullptr;const size_t bytes=cachedSize?cachedSize[i]:0;
+    bool drawn=logo&&bytes&&c.logoPng(54,y+13,38,logo,bytes);
+    if(!drawn)if(const auto* brand=logos::find(service.id))drawn=c.logoPng(54,y+13,38,brand->png,brand->size);
+    const int textX=drawn?108:48;
+    observatory::label(c,textX,y+31,650-textX,service.name[0]?service.name:service.id,22,p.ink);
+    observatory::label(c,textX,y+55,650-textX,service.observationScope[0]?service.observationScope:
+      service.scope[0]?service.scope:"対象範囲未確認",15,p.muted);
+    const bool unknown=!strcmp(service.severity,"unknown")||!strcmp(service.quality,"unavailable")||stale;
+    observatory::label(c,790,y+34,w-838,stale?"更新停止":serviceLabel(service),20,
+      unknown?p.warn:serviceColor(service),false,true);
+  }
+  c.line({48,638},{w-48,638},p.rule,1);
+  if(s.serviceCount>6)observatory::label(c,48,693,300,std::to_string(offset/6+1)+" / "+
+    std::to_string((s.serviceCount+5)/6)+"　一覧",16,p.muted);
+  observatory::label(c,455,693,370,"戻る",18,p.accent,true);
+  observatory::label(c,855,693,377,s.serviceCount>offset+shown?"次へ":"先頭へ",18,p.accent,true);
+  observatory::footer(c,p,false,false,"サービス提供元の公式情報　・　範囲と更新時刻は行ごとに異なります");
+  (void)h;
 }
 inline int serviceCardAt(int x,int y) {
-  for(int i=0;i<12;++i){const int left=32+(i%4)*308,top=96+(i/4)*200;if(x>=left&&x<left+292&&y>=top&&y<top+188)return i;}
+  if(x<48||x>=1232)return -1;
+  for(int i=0;i<6;++i){const int top=218+i*70;if(y>=top&&y<top+70)return i;}
   return -1;
 }
 inline const char* awsRegionLabel(const Region& region) {
@@ -128,32 +138,32 @@ inline size_t nextAwsPage(size_t offset,size_t count) {
   return offset+6<count?offset+6:0;
 }
 inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,size_t offset=0) {
+  const auto p=observatory::palette(true);
   if(offset>=s.regionCount)offset=0;
-  const Region* first=s.regionCount?&s.regions[0]:nullptr;
-  shell(c,"AWS　リージョン",stale?"stale":first?first->quality:s.quality,first?first->lastSuccess:s.lastSuccess,w,h);
-  if(!s.available||!s.regionCount){c.text(64,170,30,"AWS の地域状況を取得できません",ink);return;}
-  const size_t count=std::min<size_t>(6,s.regionCount-offset);
-  for(size_t i=0;i<count;++i){
-    const auto& r=s.regions[offset+i];const int col=int(i%2),row=int(i/2),x=32+col*608,y=96+row*200;
-    c.circle({x+30,y+35},12,severityColor(r.severity));
-    paragraph(c,x+54,y+44,30,510,1,r.name,ink);c.text(x+54,y+75,20,r.id,ink);
-    paragraph(c,x+20,y+123,27,548,1,awsRegionLabel(r),ink);
-    paragraph(c,x+20,y+163,19,395,1,std::to_string(r.affected)+" 影響サービス　取得対象 "+std::to_string(r.covered),sub);
-    c.text(x+570,y+163,19,stale?"更新停止":qualityLabel(r.quality),sub,true);
+  const Region* first=s.regionCount?&s.regions[offset]:nullptr;
+  observatory::header(c,p,false,"サービス稼働",std::string("AWS リージョン　・　")+
+    (stale?"更新停止":first?std::string(qualityLabel(first->quality))+"　"+timestamp(first->lastSuccess):"状態未確認"),stale||!first,true);
+  observatory::label(c,48,183,w-96,"AWS リージョン",25,p.ink);
+  if(!s.available||!s.regionCount){observatory::label(c,48,276,w-96,"AWS の地域状況を取得できません",24,p.warn);
+    observatory::footer(c,p,false,false,"AWS Health　・　公式ステータス");return;}
+  const size_t shown=std::min<size_t>(4,s.regionCount-offset);
+  for(size_t i=0;i<shown;++i){const auto& region=s.regions[offset+i];const int y=218+int(i)*100;
+    c.line({48,y},{w-48,y},p.rule,1);
+    observatory::label(c,48,y+31,810,region.id,23,p.ink);
+    observatory::label(c,930,y+31,w-978,severityLabel(region.severity),22,severityColor(region.severity),false,true);
+    observatory::label(c,48,y+65,810,region.name,16,p.muted);
+    observatory::label(c,930,y+65,w-978,stale?"更新停止":qualityLabel(region.quality),15,p.faint,false,true);
   }
-  if(s.regionCount>6){
-    const auto& global=s.regions[6];c.text(32,h-62,20,std::string("グローバル　")+awsRegionLabel(global),severityColor(global.severity));
-  }
-  if(s.regionCount>7&&s.regions[7].eventId[0])paragraph(c,376,h-62,18,300,1,std::string("未特定　")+severityLabel(s.regions[7].severity),severityColor(s.regions[7].severity));
-  if(s.regionCount>8){
-    const Region* major=nullptr;for(size_t i=8;i<s.regionCount;++i)if(!strcmp(s.regions[i].severity,"major_outage")){major=&s.regions[i];break;}
-    if(offset==0){paragraph(c,w-390,h-62,18,358,1,std::string("その他 ")+std::to_string(s.regionCount-8)+"地域　"+(major?"重大障害":"障害公表あり"),major?severityColor(major->severity):accent);}
-    else {c.text(w-32,h-62,22,nextAwsPage(offset,s.regionCount)?"次の地域一覧":"優先6地域に戻る",accent,true);}
-  }
-  navButton(c,returnLink,"一覧に戻る");
+  c.line({48,618},{w-48,618},p.rule,1);
+  observatory::label(c,48,690,300,"前へ",18,p.accent,true);
+  observatory::label(c,455,690,370,"戻る",18,p.accent,true);
+  observatory::label(c,855,690,377,nextAwsPage(offset,s.regionCount)?"次へ":"優先地域へ",18,p.accent,true);
+  observatory::footer(c,p,false,false,"AWS Health　・　公式ステータス");
+  (void)h;
 }
 inline int awsCardAt(int x,int y) {
-  for(int i=0;i<6;++i){const int left=32+(i%2)*608,top=96+(i/2)*200;if(x>=left&&x<left+592&&y>=top&&y<top+188)return i;}
+  if(x<48||x>=1232)return -1;
+  for(int i=0;i<4;++i){const int top=218+i*100;if(y>=top&&y<top+100)return i;}
   return -1;
 }
 struct WorldRow {const Event* event;size_t index;};
@@ -171,83 +181,70 @@ inline const char* worldEventState(const Event& event){
   if(event.endedAt[0]||!strcmp(event.phase,"resolved"))return "復旧";
   return phaseLabel(event.phase);
 }
-inline constexpr int worldMapX=424;
+inline constexpr int worldMapX=48;
 inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* country="",bool stale=false,size_t offset=0) {
-  shell(c,"世界の通信障害",stale?"stale":s.worldQuality,s.worldLastSuccess,w,h);
-  infra_world::renderWorldMap(c,s,worldMapX,96,824,h-192);
-  c.rect(411,96,2,h-192,rgb(0x415269));
+  const auto p=observatory::palette(true);
+  observatory::header(c,p,false,"世界の通信障害",stale?"世界の掲載観測　・　更新停止":
+    std::string("世界の掲載観測　・　")+timestamp(s.worldLastSuccess),stale||!s.worldLastSuccess[0],true);
+  constexpr int mapX=48,mapY=165,mapW=760,mapH=470;
+  infra_world::renderWorldMap(c,s,mapX,mapY,mapW,mapH);
   WorldRow rows[infra::kEvents]{};const size_t count=worldRows(s,country,rows,infra::kEvents);
-  const size_t shown=std::min<size_t>(5,count>offset?count-offset:0);
-  for(size_t i=0;i<shown;++i){
-    const auto& e=*rows[offset+i].event;
-    const bool anomaly=!strcmp(e.kind,"anomaly"),provider=!strcmp(e.kind,"provider");
-    const int y=100+int(i)*108;
-    const Color marker=e.endedAt[0]?rgb(0x7cbfb9):provider?rgb(0x9d8aef):anomaly?rgb(0xf0d35e):severityColor(e.severity);
-    c.circle({55,y+23},9,marker);
-    c.text(73,y+29,20,provider?"公式地域障害":anomaly?(e.relatedReport?"Radar関連異常":"Radar通信異常"):"Radar障害",ink);
-    paragraph(c,48,y+57,18,336,1,e.title,ink);
-    std::string state=worldEventState(e);
-    if(anomaly&&e.endedAt[0]&&!strcmp(e.verification,"UNVERIFIED"))state+="・未検証";
-    std::string countries;for(size_t k=0;k<e.countryCount&&k<3;++k){if(k)countries+="/";countries+=e.countries[k];}
-    const std::string when=timestamp(e.endedAt[0]?e.endedAt:e.updatedAt);
-    paragraph(c,48,y+83,15,336,1,countries+"　"+state+"　"+when,sub);
+  const size_t shown=std::min<size_t>(2,count>offset?count-offset:0);
+  for(size_t i=0;i<shown;++i){const auto& e=*rows[offset+i].event;const int y=196+int(i)*150;
+    c.line({840,y-20},{w-48,y-20},p.rule,1);
+    const bool provider=!strcmp(e.kind,"provider"),anomaly=!strcmp(e.kind,"anomaly");
+    const Color type=provider?p.accent:anomaly?p.warn:severityColor(e.severity);
+    observatory::label(c,840,y+9,240,e.countryCount?e.countries[0]:"地域未特定",23,p.ink);
+    observatory::label(c,1080,y+9,w-1128,provider?"公式発表":anomaly?"Radar異常":"Radar障害",16,type,false,true);
+    observatory::label(c,840,y+42,w-888,e.title,18,p.ink);
+    const std::string state=worldEventState(e);
+    observatory::label(c,840,y+71,w-888,state+"　"+timestamp(e.endedAt[0]?e.endedAt:e.updatedAt),15,p.muted);
+    std::string countries;for(size_t k=0;k<e.countryCount&&k<3;++k){if(k)countries+=" / ";countries+=e.countries[k];}
+    if(!countries.empty())observatory::label(c,840,y+98,w-888,countries,14,p.faint);
   }
-  const size_t active=std::count_if(rows,rows+count,[](const WorldRow& row){return !row.event->endedAt[0];});
-  if(!count)c.text(48,172,20,country&&*country?"選択地域の公表なし":!strcmp(s.worldQuality,"fresh")?"対象の進行中・過去7日公表なし": "Radar情報を取得できていません",sub);
-  const std::string countLabel="進行中公表 "+std::to_string(active)+"　終了7日 "+std::to_string(count-active);
-  paragraph(c,32,690,17,300,1,countLabel,accent);
-  if(count>5)c.text(400,690,18,std::to_string(offset/5+1)+" / "+std::to_string((count+4)/5),accent,true);
-  c.circle({worldMapX+12,h-67},7,rgb(0xc74e55));c.text(worldMapX+26,h-62,18,"通信障害",sub);
-  c.circle({worldMapX+170,h-67},7,rgb(0xf0d06a));c.text(worldMapX+184,h-62,18,"通信異常",sub);
-  c.circle({worldMapX+328,h-67},7,rgb(0x9d8aef));c.text(worldMapX+342,h-62,18,"公式地域障害",sub);
-  c.circle({worldMapX+528,h-67},7,rgb(0x7cbfb9));c.text(worldMapX+542,h-62,18,"終了7日以内",sub);
-  paragraph(c,32,h-62,18,340,1,country&&*country?std::string("絞込 ")+country:"国を選択して絞込",accent);
+  if(!count)observatory::label(c,840,258,w-888,country&&*country?"選択地域の掲載なし":
+    "進行中・過去7日の掲載なし",20,p.muted);
+  c.line({48,649},{w-48,649},p.rule,1);
+  observatory::label(c,48,692,365,country&&*country?std::string("絞込　")+country:"地域別一覧",18,p.accent);
+  observatory::label(c,455,692,370,"戻る",18,p.accent,true);
+  observatory::label(c,855,692,377,count>offset+shown?"次へ":"終了",18,p.accent,true);
+  observatory::footer(c,p,false,false,"公式発表 / Cloudflare Radar　・　対象期間内の掲載情報");
+  (void)h;
 }
 inline int worldCardAt(int x,int y) {
-  for(int i=0;i<5;++i){const int top=100+i*108;if(x>=32&&x<400&&y>=top&&y<top+100)return i;}
+  for(int i=0;i<2;++i){const int top=196+i*150;if(x>=840&&x<1232&&y>=top&&y<top+136)return i;}
   return -1;
 }
 inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {
+  const auto p=observatory::palette(true);
+  observatory::header(c,p,false,"サービス稼働","障害の詳細　・　公式発表",failed,true);
+  observatory::label(c,48,184,w-96,"障害の詳細",28,p.ink);
+  observatory::label(c,48,272,w-96,failed?"詳細を取得できませんでした":"公式発表の内容を取得しています",26,failed?p.warn:p.muted);
+  observatory::footer(c,p,false,false,"サービス提供元の公式情報");
   (void)h;
-  home::background(c,home::Tone::Blue);home::label(c,184,64,w-216,"障害の詳細",34,ink);
-  home::label(c,184,88,w-216,failed?"接続を確認して再取得します":"公式発表の内容を取得しています",20,sub);
-  c.text(52,180,34,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",ink);
-  c.text(52,240,24,failed?"接続を確認して再取得します":"公式発表の内容を取得しています",sub);
-  navButton(c,returnLink,"戻る");
 }
 inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,bool ready) {
   return ready&&detail&&selectedId&&selectedId[0]&&strcmp(detail->event.id,selectedId)==0;
 }
 inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
-  shell(c,"障害の詳細","fresh",d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt,w,h);
-  const int split=w/2, left=52, right=split+36;
-  const int col=split-left-26;
-  c.rect(split,130,2,h-255,rgb(0x384f63));
-  c.circle({left+10,140},10,severityColor(d.event.severity));
-  home::label(c,left+34,152,col-34,severityLabel(d.event.severity),34,mix(severityColor(d.event.severity),ink,.45f));
-  paragraph(c,left,206,30,col,2,d.event.title,ink);
-  c.text(left,294,23,std::string("進行状況　")+phaseLabel(d.event.phase),sub);
-  c.text(left,352,22,"継続時間",sub);
-  home::label(c,left+135,354,col-135,elapsed(d.event),39,ink);
-  std::string published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
-  if(!published.empty())paragraph(c,left,400,20,col,1,std::string(d.event.providerTimeLabel[0]?"公式発表　":"掲載日　")+published,sub);
-  else home::label(c,left,400,col,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),20,sub);
-  c.text(left,464,22,"対象地域",accent);
-  std::string region;for(size_t i=0;i<d.event.regionCount;++i){if(i)region+=" / ";region+=d.event.regions[i];}
-  paragraph(c,left,502,24,col,2,region.empty()?"地域未特定":region,ink);
-  c.text(left,589,22,"対象サービス",accent);
-  std::string services;for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
-  paragraph(c,left,627,24,col,2,services.empty()?"対象未確認":services,ink);
-  c.text(right,152,29,"更新履歴",ink);
-  if(!d.count)c.text(right,215,23,"更新履歴なし",sub);
-  for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
-    const int y=202+int(i)*169;
-    c.text(right,y,21,timestamp(d.updates[i].at),accent);
-    paragraph(c,right,y+38,23,w-right-left,4,d.updates[i].text,ink);
+  const auto p=observatory::palette(true);
+  observatory::header(c,p,false,"サービス稼働","障害の詳細　・　"+
+    timestamp(d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt),false,true);
+  observatory::label(c,48,183,w-96,"障害の更新履歴",25,p.ink);
+  if(!d.count)observatory::label(c,48,236,w-96,"更新履歴なし",20,p.muted);
+  for(size_t i=0;i<std::min<size_t>(d.count,4);++i){
+    const auto& update=d.updates[i];const int y=218+int(i)*101;
+    c.line({48,y},{w-48,y},p.rule,1);
+    observatory::label(c,48,y+32,250,timestamp(update.at),20,p.ink);
+    observatory::label(c,1110,y+32,w-1158,phaseLabel(d.event.phase),17,severityColor(d.event.severity),false,true);
+    observatory::label(c,48,y+65,w-96,update.text,18,p.muted);
   }
-  if(d.event.sourceUrl[0])home::label(c,left,h-60,w-360,std::string("公式情報　")+d.event.sourceUrl,20,sub);
-  if(d.nextCursor[0])navButton(c,{w-262,h-97,230,50},"次の更新");
-  navButton(c,returnLink,"戻る");
+  c.line({48,638},{w-48,638},p.rule,1);
+  observatory::label(c,48,690,365,"対象地域　"+(d.event.regionCount?std::string(d.event.regions[0]):"未確認"),16,p.muted);
+  observatory::label(c,455,690,370,"戻る",18,p.accent,true);
+  observatory::label(c,855,690,377,d.nextCursor[0]?"次の更新":"履歴",18,p.accent,true);
+  observatory::footer(c,p,false,false,d.event.sourceUrl[0]?std::string("公式情報　")+d.event.sourceUrl:"サービス提供元の公式情報");
+  (void)h;
 }
 inline bool currentServiceIncident(const Service& service) {
   const bool explicitIncident=!strcmp(service.observationKind,"official_incident");
@@ -297,73 +294,102 @@ inline IncidentCounts incidentCounts(const Snapshot& s,bool known) {
   return counts;
 }
 inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVisible=false,size_t page=0,bool stale=false,const uint8_t* logo=nullptr,size_t logoBytes=0){
-  using namespace pixovue::home;
-  pixovue::home::background(c,Tone::Blue);
+  const auto p=observatory::palette(true);
   if(view==View::World){
-    const bool known=s.worldLastSuccess[0]!=0;size_t official=0,radar=0,endedOfficial=0,endedRadar=0;
-    for(size_t i=0;i<s.eventCount;++i){const auto& e=s.events[i];const bool provider=!strcmp(e.kind,"provider");if(e.endedAt[0]){if(provider)++endedOfficial;else ++endedRadar;}else{if(provider)++official;else ++radar;}}
-    header(c,"世界の通信・地域障害",known?std::string("公式発表 / Cloudflare Radar / ")+timestamp(s.worldLastSuccess):"公式発表とRadarの観測");
-    infra_world::renderWorldMap(c,s,596,124,620,372);const size_t active=official+radar;
-    metric(c,known?std::to_string(active):"未取得",known?"件":"",64,367,520,176,known?(active?issue:normal):muted);
-    label(c,70,430,520,known?"進行中の公表・異常":"世界情報を取得できません",28);divider(c);
-    column(c,0,3,"公式発表",known?std::to_string(official)+"件":"未取得",known?std::to_string(endedOfficial)+"件 終了":"状態未確認",official?issue:known?ink:muted);
-    column(c,1,3,"Radar観測",known?std::to_string(radar)+"件":"未取得",known?std::to_string(endedRadar)+"件 終了":"状態未確認",radar?caution:known?ink:muted);
-    column(c,2,3,"対象",known?std::to_string(s.eventCount)+"件":"未取得",known?qualityLabel(s.worldQuality):"世界情報未取得",known?ink:muted);
-    footer(c,"公式発表 / Cloudflare Radarの観測情報",notificationVisible);return true;
+    const bool known=s.worldLastSuccess[0]!=0&&!stale;
+    size_t official=0,radar=0,ended=0;
+    for(size_t i=0;i<s.eventCount;++i){const auto& e=s.events[i];if(e.endedAt[0])++ended;else if(!strcmp(e.kind,"provider"))++official;else ++radar;}
+    observatory::header(c,p,false,"世界の通信障害",known?std::string("掲載観測　・　")+timestamp(s.worldLastSuccess):"掲載観測　・　世界情報未取得",!known);
+    infra_world::renderWorldMap(c,s,48,165,760,470);
+    WorldRow rows[infra::kEvents]{};const size_t count=worldRows(s,"",rows,infra::kEvents);
+    for(size_t i=0;i<std::min<size_t>(2,count);++i){
+      const auto& e=*rows[i].event;const int y=194+int(i)*135;
+      c.line({840,y-22},{1232,y-22},p.rule,1);
+      const Color tone=severityColor(e.severity);
+      observatory::label(c,840,y+8,270,e.countryCount?e.countries[0]:"地域未特定",23,p.ink);
+      observatory::label(c,1110,y+8,122,severityLabel(e.severity),20,tone,false,true);
+      observatory::label(c,840,y+40,392,e.title,17,p.muted);
+      observatory::label(c,840,y+70,392,std::string(e.kind[0]?e.kind:"掲載事象")+"　"+timestamp(e.updatedAt),15,p.faint);
+    }
+    if(!count)observatory::label(c,840,252,392,known?"進行中・過去7日の掲載なし":"通信障害情報を取得できません",20,known?p.muted:p.warn);
+    c.line({48,649},{1232,649},p.rule,1);
+    observatory::label(c,48,692,365,"進行中　公式 "+std::to_string(official)+"　Radar "+std::to_string(radar),17,p.muted);
+    observatory::label(c,455,692,370,"終了7日以内　"+std::to_string(ended),17,p.muted,true);
+    observatory::label(c,855,692,377,"地域別一覧",19,p.accent,true);
+    observatory::footer(c,p,false,notificationVisible,"公式発表 / Cloudflare Radar　・　対象期間内の掲載情報");
+    return true;
   }
   if(view==View::Aws){
-    size_t major=0,affected=0;for(size_t i=0;i<s.regionCount;++i){major+=!strcmp(s.regions[i].severity,"major_outage");affected+=s.regions[i].affected;}
-    header(c,"AWS リージョン",s.available?qualityLabel(s.quality):"状況を取得できません");
-    const bool known=s.available&&s.regionCount;metric(c,known?std::to_string(major):"—",known?"件":"",64,367,500,190,major?issue:known?normal:muted);label(c,70,430,500,known?"重大障害":"状態未確認",28);
-    c.circle({1010,290},104,rgb(0x263b4a));c.circle({1010,290},73,rgb(0x3a5968));c.text(1010,318,42,"AWS",ink,false,true);divider(c);
-    column(c,0,3,"リージョン",known?std::to_string(s.regionCount):"—",known?"確認対象":"取得できません",known?ink:muted);column(c,1,3,"影響",known?std::to_string(affected):"—",known?"影響サービス":"データ未取得",known?ink:muted);column(c,2,3,"重大障害",known?std::to_string(major):"—",known?qualityLabel(s.quality):"状態未確認",major?issue:known?normal:muted);
-    footer(c,"AWS Health / 公式ステータス",notificationVisible);return true;
+    size_t major=0,affected=0;
+    for(size_t i=0;i<s.regionCount;++i){major+=!strcmp(s.regions[i].severity,"major_outage");affected+=s.regions[i].affected;}
+    const bool known=s.available&&s.regionCount&&!stale;
+    observatory::header(c,p,false,"サービス稼働",known?"AWSリージョン　・　"+timestamp(s.regions[0].lastSuccess):"AWSリージョン　・　状態未確認",!known);
+    observatory::label(c,48,193,520,"対象リージョンの重大障害",23,p.muted);
+    observatory::label(c,48,355,290,known?std::to_string(major):"--",126,major?p.alert:p.ink);
+    observatory::label(c,312,355,160,known?"件":"",24,p.muted);
+    observatory::label(c,48,410,500,known?"影響サービス　"+std::to_string(affected):"AWS Health の状況を確認できません",19,known?p.muted:p.warn);
+    for(size_t i=0;i<std::min<size_t>(3,s.regionCount);++i){
+      const auto& region=s.regions[i];const int y=186+int(i)*124;
+      c.line({620,y-14},{1232,y-14},p.rule,1);
+      observatory::label(c,620,y+14,380,region.name,23,p.ink);
+      observatory::label(c,1000,y+14,232,severityLabel(region.severity),21,severityColor(region.severity),false,true);
+      observatory::label(c,620,y+43,612,region.id+std::string("　・　対象 ")+std::to_string(region.covered)+"　影響 "+std::to_string(region.affected),15,p.muted);
+    }
+    c.line({48,649},{1232,649},p.rule,1);
+    observatory::label(c,48,692,1184,"AWSリージョン一覧　・　稼働状態は提供元の公表範囲",19,p.accent,true);
+    observatory::footer(c,p,false,notificationVisible,"AWS Health　・　公式ステータス");
+    return true;
   }
   stale=stale||!strcmp(s.quality,"stale");
   const bool known=!stale&&serviceSnapshotCurrent(s);
-  const size_t incidents=known?incidentCount(s):0;
-  const auto* incident=page&&page<=incidents?incidentAt(s,page-1):nullptr;
-  const auto ring=[&](Color color){serviceRing(c,{960,292},color);};
+  const IncidentCounts counts=incidentCounts(s,known);
+  const size_t incidents=counts.total();
+  const Service* incident=page&&page<=incidents?incidentAt(s,page-1):nullptr;
+  std::string subtitle=stale?"更新停止　・　最新状態を確認できません":known?"更新 "+timestamp(s.lastSuccess)+"　・　掲載情報":"掲載サービスの状態未確認";
+  observatory::header(c,p,false,"サービス稼働",subtitle,!known);
+  const Color tone=!known?p.muted:counts.major?p.alert:incidents?p.warn:p.secondary;
   if(incident){
-    const auto tone=!strcmp(incident->severity,"major_outage")?issue:caution;
-    header(c,"サービス稼働","進行中の障害　"+std::to_string(page)+" / "+std::to_string(incidents));
-    home::label(c,64,304,690,incident->name,90,ink);
-    home::label(c,64,423,690,severityLabel(incident->severity),64,tone);
-    if(!logo||!logoBytes)if(const auto* brand=logos::find(incident->id)){
-      logo=brand->png;logoBytes=brand->size;
-      const auto color=rgb(std::strtoul(brand->hex,nullptr,16));
-      // Dark built-in marks need contrast against the navy background.
-      if(54*color.r+183*color.g+19*color.b < 64*256)c.circle({960,292},76,rgb(0x6b8298));
-    }
-    if(!logo||!logoBytes||!c.logoPng(896,228,128,logo,logoBytes)){
-      ring(tone);
-      c.circle({960,292},118,rgb(0x263b4a));
-      c.text(960,333,108,"!",tone,false,true);
-    }
-    divider(c);
-    const char* impact=incident->observationScope[0]?incident->observationScope:incident->scope;
-    column(c,0,3,"影響範囲",impact[0]?impact:"未確認","公式発表");
-    column(c,1,3,"最終確認",timestamp(incident->observationAt[0]?incident->observationAt:incident->lastSuccess),"JST");
-    column(c,2,3,"監視対象",std::to_string(s.serviceCount),"サービス");
-    footer(c,"サービス提供元の公式発表",notificationVisible);
-    return true;
+    observatory::label(c,48,193,540,"進行中の障害",22,p.muted);
+    observatory::label(c,48,308,520,incident->name,42,p.ink);
+    observatory::label(c,48,376,520,severityLabel(incident->severity),35,severityColor(incident->severity));
+    if((!logo||!logoBytes)&&logos::find(incident->id)){const auto* brand=logos::find(incident->id);logo=brand->png;logoBytes=brand->size;}
+    if(logo&&logoBytes)c.logoPng(650,195,128,logo,logoBytes);
+    observatory::label(c,48,462,520,incident->observationScope[0]?incident->observationScope:incident->scope,19,p.muted);
+  }else{
+    observatory::label(c,48,193,540,"掲載サービスの障害・性能低下",23,p.muted);
+    observatory::label(c,48,349,280,known?std::to_string(incidents):"--",126,tone);
+    observatory::label(c,318,349,140,known?"件":"",24,p.muted);
+    observatory::label(c,48,404,540,stale?"最新のサービス状況を確認できません":known?"公表中の状態":"サービスデータを取得できません",21,known?p.muted:p.warn);
   }
-  const auto summary=incidentCounts(s,known);
-  const auto major=summary.major,partial=summary.partial;
-  header(c,"サービス稼働",stale?"更新停止":known?"最終確認 "+timestamp(s.lastSuccess)+" JST":"状態未確認");
-  const auto tone=!known?muted:major?issue:incidents?caution:normal;
-  metric(c,known?std::to_string(incidents):"--",known?"件":"",64,365,600,198,tone);
-  home::label(c,64,442,675,stale?"最新のサービス状況を確認できません":
-              known?"障害・性能低下を公表中":"サービスデータを取得できません",34,ink);
-  ring(tone);
-  c.text(960,257,28,"監視対象",muted,false,true);
-  c.text(960,358,88,s.serviceCount?std::to_string(s.serviceCount):"--",ink,false,true);
-  divider(c);
-  const char* kinds[]={"重大障害","一部障害","性能低下"};
-  const size_t counts[]={major,partial,summary.degraded};
-  for(int i=0;i<3;++i)column(c,i,3,kinds[i],known?std::to_string(counts[i])+"件":"未確認",{},
-                            counts[i]?(i?caution:issue):ink);
-  footer(c,"サービス提供元の公開情報 / 状態が未公表の場合があります",notificationVisible);
+  const Service* listed[3]{};size_t listedCount=0;
+  if(known)for(size_t i=0;i<s.serviceCount&&listedCount<3;++i){
+    const auto& item=s.services[i];
+    if(item.observationKind[0]&&!strcmp(item.observationKind,"stale"))continue;
+    listed[listedCount++]=&item;
+  }
+  for(size_t i=0;i<listedCount;++i){const auto& item=*listed[i];const int y=198+int(i)*126;
+    c.line({620,y-16},{1232,y-16},p.rule,1);
+    observatory::label(c,620,y+14,370,item.name,23,p.ink);
+    observatory::label(c,990,y+14,242,serviceLabel(item),20,serviceColor(item),false,true);
+    observatory::label(c,620,y+43,612,item.observationScope[0]?item.observationScope:item.scope,16,p.muted);
+  }
+  if(!listedCount)observatory::label(c,620,252,612,stale?"更新停止":"公表情報を取得できません",20,p.warn);
+  c.line({48,514},{1232,514},p.rule,1);
+  const std::array<std::pair<std::string_view,size_t>,3> summary{{
+    {"重大障害",counts.major},{"一部障害・性能低下",counts.partial+counts.degraded},{"状態未確認",known?s.serviceCount? s.serviceCount-counts.total():0:0},
+  }};
+  for(size_t i=0;i<summary.size();++i){const int x=48+int(i)*395;
+    if(i)c.line({x,534},{x,633},p.rule,1);
+    observatory::label(c,x,560,365,summary[i].first,17,p.muted);
+    observatory::label(c,x,615,365,known?std::to_string(summary[i].second)+" 件":"未確認",29,
+      i==0&&summary[i].second?p.alert:i==1&&summary[i].second?p.warn:p.ink);
+  }
+  c.line({48,649},{1232,649},p.rule,1);
+  constexpr const char* actions[]={"サービス一覧","AWS","障害詳細"};
+  for(int i=0;i<3;++i){const int x=48+i*395;if(i)c.line({x,663},{x,708},p.rule,1);
+    observatory::label(c,x,694,395,actions[i],19,p.accent,true);}
+  observatory::footer(c,p,false,notificationVisible,"サービス公式情報　・　状態が未公表のサービスがあります");
   return true;
 }
+
 }

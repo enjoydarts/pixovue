@@ -3,6 +3,10 @@
 #define PIXOVUE_ALL_SCREENS 1
 #include "observatory-preview.cpp"
 #include <set>
+#include "WifiSettings.hpp"
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+#include "ObservatoryUpdate.hpp"
+#endif
 #if !defined(PIXOVUE_REVIEW_CORE)
 #include "observatory-settings-preview.hpp"
 #include "observatory-monitor-preview.hpp"
@@ -114,6 +118,12 @@ template<class Save> void fixtures(Save save,bool vertical,bool low) {
 #endif
     });
   }
+  for(int i=0;i<3;++i)save("diagnostic-"+std::to_string(i+1),[&](Canvas& c){
+    DiagnosticInfo info;
+    info.colorBits=low?16:24;
+    info.framebufferBytes=800*1280*(low?2:3);
+    renderDiagnostic(c,i,c.width(),c.height(),info);
+  });
   if(vertical){
     portraitSettingsPreviews([&](const std::string& name,auto renderPage){
       save(name,renderPage);
@@ -126,6 +136,35 @@ template<class Save> void fixtures(Save save,bool vertical,bool low) {
 #endif
   }else{
 #ifndef PIXOVUE_REVIEW_CORE
+    for(bool downloading:{true,false})
+      save(downloading?"settings-ota-install":"settings-ota-verify",[&](Canvas& canvas){
+        const unsigned percent=downloading?46:100;
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+        observatory::drawOtaInstall(canvas,"2.16.0",downloading?"ダウンロード・書き込み中":"イメージを検証中",
+                                     percent,downloading,true);
+#else
+#include "ota-legacy.inc"
+#endif
+      });
+    for(std::string_view id:{"list","no-networks","connecting","keyboard","symbols"}){
+      save("settings-wifi-"+std::string(id),[&](Canvas& c){
+        lgfx::LGFXBase display{c};
+        miruba::WifiSettings wifi;
+        wifi.setScreen(tab5::d1001Screen,false);
+        constexpr miruba::WifiAccessPoint nets[]={{"Pixovue Home",-45,true,true},{"Studio Guest",-67,true,false},
+          {"Legacy Setup",-72,false,false},{"Workshop",-79,true,false},{"Public Wi-Fi",-84,true,false}};
+        std::copy(std::begin(nets),std::end(nets),wifi.networks);
+        wifi.count=id=="no-networks"?0:std::size(nets);
+        wifi.showList();
+        if(id=="connecting")wifi.page=miruba::WifiSettings::Page::Connecting;
+        if(id=="keyboard"||id=="symbols"){
+          wifi.choose(0);
+          for(int i=0;i<10;++i)wifi.keyEvent(4,0);
+          wifi.tap(80,id=="symbols"?598:521);
+        }
+        wifi.draw(display,c);
+      });
+    }
     observatorySettingsPreviews(save);
     observatoryMonitorPreviews(save);
     observatoryServicePreviews(save);
@@ -162,7 +201,11 @@ int main(int argc,char** argv){
 #endif
       }
       paint(canvas);
-      if(detail){
+      bool externalClose=detail;
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+      externalClose=externalClose||(!vertical&&name=="settings-profile");
+#endif
+      if(externalClose){
         if(vertical){disaster_render::portrait::drawBack(canvas);canvas.action(disaster_render::portrait::detailBack,"return");}
         else {home::drawClose(canvas);canvas.action(home::closeRegion,"return");}
       }

@@ -260,7 +260,8 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
   const Color valueColor=primary.state==spacehome::ValueState::Current?p.ink:p.muted;
   observatory::label(c,48,165,704,primary.summary,25,p.muted);
   observatory::label(c,48,345,480,primary.value[0]?primary.value:"--",142,valueColor);
-  if(primary.unit[0])observatory::label(c,480,345,272,primary.unit,24,p.muted);
+  if(primary.unit[0]&&primary.family!=spacehome::Family::Geomagnetic)
+    observatory::label(c,480,345,272,primary.unit,24,p.muted);
   observatory::label(c,48,402,704,selectedRow.status[0]?selectedRow.status:
     primary.state==spacehome::ValueState::Current?"観測":"現況未確認",22,p.secondary);
   if(primary.observedAt)observatory::label(c,48,431,704,
@@ -288,7 +289,7 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
   const bool kp=primary.family==spacehome::Family::Geomagnetic;
   const bool logarithmic=flareFamily||proton;
   const int64_t window=(flareFamily||proton)?24*3600:48*3600;
-  int64_t end=now;
+  int64_t end=now+12*3600;
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
     if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now)end=std::max(end,model.trend[i].at);
   const int64_t start=now-window;
@@ -317,7 +318,8 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
   if(!observed&&!forecast)observatory::label(c,left,880,right-left,"履歴未取得",20,p.muted,true);
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
-  for(size_t i=0;i<ticks.size();++i)observatory::label(c,xAt(ticks[i])-48,1044,96,spacehome::localTime(ticks[i]),15,p.faint,i==1,i==2);
+  for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);const int labelX=i==0?left:i==1?x-48:right-96;
+    observatory::label(c,labelX,1044,96,spacehome::localTime(ticks[i]),15,p.faint,i==1,i==2);}
   c.line({left,bottom},{right,bottom},p.rule,1);
   constexpr spacehome::Family otherFamilies[]={spacehome::Family::Radio,spacehome::Family::Geomagnetic,spacehome::Family::Ionosphere};
   constexpr int rowXs[]={48,286,524};

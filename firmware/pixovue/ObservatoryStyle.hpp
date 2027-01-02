@@ -28,11 +28,13 @@ inline void label(Canvas& c,int x,int baseline,int width,std::string_view value,
 }
 
 inline void header(Canvas& c,const Palette& p,bool portrait,std::string_view title,
-                   std::string_view subtitle,bool warning=false) {
+                   std::string_view subtitle,bool warning=false,bool detail=false) {
   const int width=portrait?704:1184;
+  const int left=detail?184:48;
+  const int available=width-(left-48);
   c.fill(p.bg);
-  label(c,48,65,width-300,title,32,p.ink);
-  label(c,48,104,width,subtitle,23,warning?p.warn:p.muted);
+  label(c,left,65,available-300,title,32,p.ink);
+  label(c,left,104,available,subtitle,23,warning?p.warn:p.muted);
   c.rect(48,123,width,1,p.rule);
 }
 

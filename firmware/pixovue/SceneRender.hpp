@@ -311,7 +311,7 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
     observatory::footer(c,p,false,notificationVisible,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT");
     return;
   }
-  world(c,colors,area,dark,true);
+  world(c,colors,area,dark);
   if(ui.view==2){
     observatory::header(c,p,false,"昼夜境界","太陽位置から算出　・　Natural Earth / Equal Earth");
     solarOverlay(c,area,now);

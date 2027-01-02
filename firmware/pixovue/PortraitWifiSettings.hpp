@@ -60,7 +60,7 @@ inline void list(Canvas& c,const WifiAccessPoint* networks,unsigned count,unsign
     c.rect(r.x,r.y+r.h-1,r.w,1,style::rule);
     if(chosen)c.rect(r.x+7,r.y+10,4,r.h-20,style::accent);
     pixovue::home::label(c,r.x+22,r.y+32,548,network.ssid,25,network.supported?style::ink:style::faint);
-    c.text(r.x+22,r.y+58,19,std::to_string(network.rssi)+" dBm",style::faint);
+    c.text(r.x+22,r.y+58,19,std::to_string(network.rssi)+" dBm",style::ink);
     if (!network.supported || network.saved)
       c.text(r.x+r.w-20,r.y+46,22,network.supported?"保存済み":"非対応",
              network.supported?style::secondary:style::faint,true);

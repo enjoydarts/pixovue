@@ -386,14 +386,11 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     "これは実在の風景を記録したものではなく、単純な図形と限られた色で遠近感や光の表現を試した展示見本です。");
   // The four labels are the reader's successive positions in this long work.
   if(all&&!portrait){
-    const std::string text=data.descriptionLong;
-    const auto len=std::min(text.size(),sizeof(data.descriptionLong)-text.size()-1);
-    size_t end=len;
-    while(end&&(static_cast<unsigned char>(text[end])&0xc0)==0x80)--end;
-    std::strncat(data.descriptionLong,text.c_str(),end);
-    // Explicit paragraph breaks make four positions available at either width.
-    for(size_t pos=0;data.descriptionLong[pos];++pos)
-      if(!std::strncmp(data.descriptionLong+pos,"。",3))std::memcpy(data.descriptionLong+pos,"  \n",3);
+    // Exercise four pages within the same fixed-size payload in both revisions.
+    std::string text="朝の光を受けた山と湖を描いています。";
+    const std::string paragraph="Morning by the Lake. Warm sunlight comes across the water and lights up the mountains. Look at the reflection of the trees in the lake and the soft blue shadows on the far shore. ";
+    while(text.size()+paragraph.size()<sizeof(data.descriptionLong))text+=paragraph;
+    std::snprintf(data.descriptionLong,sizeof(data.descriptionLong),"%s",text.c_str());
   }
   size_t pages=1;
   for(size_t page=0;page<pages&&(!all||page<4);++page){
@@ -668,7 +665,7 @@ static std::string fixtureTimestamp(time_t epoch) {
   return text;
 }
 static void trainingOverlay(Preview& preview, const StatusOverlayState& status) {
-  preview.text(70, 38, 25, "開発用の合成データ・訓練表示", rgb(0xefd09b));
+  preview.text(460, 32, 19, "開発用の合成データ・訓練表示", rgb(0xefd09b));
   drawStatusOverlay(preview, status, 1280, 800);
 }
 static bool disasterScreenshots(const std::string& output, const StatusOverlayState& status) {

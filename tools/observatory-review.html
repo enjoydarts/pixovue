@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixovue D1001 ・ Observatory 画面比較</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101817;color:#f1f0e9;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif}
+main{max-width:2100px;margin:auto;padding:28px clamp(16px,3vw,60px)}
+h1,h2,p,figure{margin:0}h1{font-size:clamp(22px,3vw,35px);font-weight:540}h2{font-size:24px}
+nav,section,.top,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top{justify-content:space-between;border-bottom:1px solid #344540;padding-bottom:18px}nav{padding:20px 0}section{margin:8px 0 20px}
+select,button,a{font:inherit;color:inherit;outline-offset:4px}select,button{border:1px solid #485950;background:#182622;border-radius:5px;min-height:46px;padding:6px 14px;max-width:100%;cursor:pointer}
+select#scene{width:340px;flex:auto}button[aria-pressed=true],button:hover{background:#d4b887;color:#101817}
+a,figcaption,.eyebrow{color:#d4b887}a{margin-right:14px;text-underline-offset:5px}
+small,p,output{color:#b4c1bb;font-size:14px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:18px}
+#grid.single{grid-template-columns:minmax(0,1fr);justify-items:center}figure{width:100%}figcaption{margin-bottom:8px;font-size:15px}
+img{display:block;width:100%;outline:1px solid #344540;cursor:zoom-in}
+figure a{margin:0}#grid.single figure{max-width:1280px}#grid.single.portrait figure{max-width:800px}
+footer{justify-content:space-between;margin-top:20px;padding-top:15px;border-top:1px solid #344540}
+#note{color:#e8c18d}#counter{margin-left:auto}
+@media(max-width:900px){#grid{grid-template-columns:1fr}main{padding:16px}nav,section{gap:8px}select#scene{width:100%;order:-1}}
+</style>
+<main>
+<header class="top"><div><div class="eyebrow">Pixovue　D1001　/　Observatory</div><h1>全画面の比較</h1></div>
+<div><a href="cases.csv">対応表</a><a href="sha256.csv">画像の検証記録</a></div></header>
+<nav aria-label="画面を選ぶ">
+<select aria-label="グループ" id="group"><option value="">全192ケース</option><option value="home">ホーム25画面</option><option value="extra">追加20ケース</option></select>
+<button id="prev" aria-label="前の画面">←</button>
+<select id="scene" aria-label="画面"></select>
+<button id="next" aria-label="次の画面">→</button>
+<select id="layout" aria-label="向き"><option value="landscape">横 1280 × 800</option><option value="portrait">縦 800 × 1280</option></select>
+<select id="depth" aria-label="色深度"><option value="rgb888">RGB888</option><option value="rgb565">RGB565</option></select>
+</nav>
+<section><h2 id="title"></h2><small id="meta"></small><output id="counter"></output>
+<button id="mode" aria-pressed="false">新版のみ</button></section>
+<div id="grid"></div>
+<p id="note"></p>
+<p>画像を選ぶと原寸のPNGが開きます。左右キーで画面を切り替えられます。</p>
+<footer><p>端末用の描画コードで生成した比較画像です。防災を含め、表示値はすべて試験用です。</p>
+<p>横は0°・180°、縦は90°・270°の共通の論理画面です。</p></footer>
+</main>
+<script>
+'use strict';
+const entries=/*MANIFEST*/[];
+const el=id=>document.getElementById(id);
+const group=el('group'),scene=el('scene'),layout=el('layout'),depth=el('depth'),grid=el('grid');
+for(const g of new Set(entries.map(e=>e.group)))group.add(new Option(g,g));
+const params=new URLSearchParams(location.hash.slice(1));
+layout.value=params.get('layout')==='portrait'?'portrait':'landscape';
+depth.value=params.get('depth')==='rgb565'?'rgb565':'rgb888';
+let single=params.get('mode')==='after';
+function render(){
+ const e=entries.find(r=>r.id===scene.value),o=layout.value,d=depth.value;
+ const path=d+'/'+o+'/'+e.id+'.png',preview=d==='rgb565'&&e['rgb565_'+o];
+ el('title').textContent=e.title;
+ el('meta').textContent=e.group+'　/　'+e.id;
+ el('counter').textContent=(scene.selectedIndex+1)+' / '+scene.length;
+ el('mode').setAttribute('aria-pressed',String(single));
+ el('mode').textContent=single?'3枚を比較':'新版のみ';
+ grid.className=o+(single?' single':'');
+ grid.replaceChildren();
+ const list=[['旧版','before/'+path],[preview?'設計見本　RGB565':'設計見本　RGB888',preview||e[o]],['新版','after/'+path]];
+ for(const [caption,src] of single?list.slice(-1):list){
+  const f=document.createElement('figure'),label=document.createElement('figcaption'),a=document.createElement('a'),img=new Image();
+  label.textContent=caption;a.href=src;a.target='_blank';a.rel='noopener';
+  img.alt=e.title+'　'+caption;img.src=src;a.append(img);f.append(label,a);grid.append(f);
+ }
+ el('note').textContent=e[o+'_note'];
+ history.replaceState(null,'','#'+new URLSearchParams({id:e.id,layout:o,depth:d,mode:single?'after':'compare'}));
+}
+function populate(id){
+ const g=group.value;
+ scene.replaceChildren();
+ for(const e of entries)if(!g||g===e.group||(g==='home'&&e.main==='True')||(g==='extra'&&e.kind!=='原典 fixture'))
+   scene.add(new Option(e.title+'　'+e.id,e.id));
+ if([...scene.options].some(o=>o.value===id))scene.value=id;
+ render();
+}
+function advance(by){scene.selectedIndex=(scene.selectedIndex+by+scene.length)%scene.length;render()}
+el('prev').onclick=()=>advance(-1);el('next').onclick=()=>advance(1);
+group.onchange=()=>populate(scene.value);
+for(const input of [scene,layout,depth])input.onchange=render;
+el('mode').onclick=()=>{single=!single;render()};
+document.addEventListener('keydown',ev=>{
+ if(ev.target.tagName==='SELECT'||ev.altKey||ev.ctrlKey||ev.metaKey)return;
+ if(ev.key==='ArrowLeft')advance(-1);
+ if(ev.key==='ArrowRight')advance(1);
+});
+populate(params.get('id'));
+</script>
+</html>

@@ -114,11 +114,11 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       const auto plus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Increase,index,800);
       const auto up=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveUp,index,800);
       const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,index,800);
-      for(const auto button:{minus,plus,up,down})panel(c,button.x,button.y,button.w,button.h,rgb(0x26394a));
+      for(const auto button:{minus,plus,up,down})panel(c,button.x,button.y,button.w,button.h,surface);
       c.text(minus.x+minus.w/2,minus.y+minus.h/2+10,26,"−",ink,false,true);
       c.text(plus.x+plus.w/2,plus.y+plus.h/2+10,26,"＋",ink,false,true);
-      c.text(up.x+up.w/2,up.y+up.h/2+10,24,"↑",index==0?rgb(0x9ab2c5):sub,false,true);
-      c.text(down.x+down.w/2,down.y+down.h/2+10,24,"↓",index==int(kRotationCount)-1?rgb(0x9ab2c5):sub,false,true);
+      c.text(up.x+up.w/2,up.y+up.h/2+10,24,"↑",index==0?faint:sub,false,true);
+      c.text(down.x+down.w/2,down.y+down.h/2+10,24,"↓",index==int(kRotationCount)-1?faint:sub,false,true);
     };
     if(settingsPage_==12){
       menu(c);
@@ -371,9 +371,9 @@ inline void updatePage(Canvas& c,const UpdateState& state) {
       }
       if (state.confirm || state.rollback) {
         settings_style::panel(c,360, 252, 620, 250, rgb(0x25344a));
-        c.text(400, 310, 30, state.rollback ? "前の版へ戻しますか？" : "この版をインストールしますか？", ink);
-        home::label(c,400,360,540,state.rollback ? std::string("戻す版　") + state.previous : std::string("更新先　") + state.offer.version + "　" + state.offer.profile,26,sub);
-        updateButton(home::update::confirm, rgb(0x315b4f)); c.text(432, 443, 28, "実行する", accent);
+        c.text(400, 335, 30, state.rollback ? "前の版へ戻しますか？" : "この版をインストールしますか？", ink);
+        home::label(c,400,382,540,state.rollback ? std::string("戻す版　") + state.previous : std::string("更新先　") + state.offer.version + "　" + state.offer.profile,26,sub);
+        updateButton(home::update::confirm, rgb(0x315b4f)); c.text(432, 443, 28, "実行する", ink);
         updateButton(home::update::cancel, rgb(0x414957)); c.text(692, 443, 28, "キャンセル", ink);
       }
 }

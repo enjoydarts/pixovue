@@ -256,7 +256,7 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
   return true;
 }
 
-inline constexpr Rect internetMap{edge,412,width,(width*3+2)/5};
+inline constexpr Rect internetMap{edge,165,width,400};
 inline constexpr Rect internetTabs{edge,204,width,56};
 inline int homeRootActionAt(int x,int y,size_t current) {
   return internet_health::otherRoot(current,homeRegionAt(SceneId::InternetHealth,x,y)-3);
@@ -270,53 +270,71 @@ inline internet_health::MapControlHit internetMapControlAt(int x,int y) {
 inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,const internet_health::WorldDetail* detail,
                            const char* country,bool ipv6,size_t root,bool trusted,int64_t now,bool detailView,
                            bool notification=false) {
-  (void)notification;
   using namespace internet_health;
-  home::background(c,Tone::Blue,true);
-  const auto p=controls::palette(true);
   constexpr const char* labels[]={"Root A","Root F","Root K"};
+  const auto p=observatory::palette(true);
   const auto rootIndex=std::min(root,kRoots-1);
-  const auto* summary=find(d,country);
-  const auto* sf=summary?(ipv6?&summary->v6:&summary->v4):nullptr;
+  const auto* selected=country&&*country?find(d,country):nullptr;
+  const auto* sf=selected?(ipv6?&selected->v6:&selected->v4):nullptr;
   const auto* df=detail&&country&&!strcmp(detail->code,country)?(ipv6?&detail->v6:&detail->v4):nullptr;
   const bool matching=trusted&&df&&df->supported&&sf&&sf->supported&&sf->windowEnd&&sf->windowEnd==df->windowEnd;
-  const auto* probe=matching?&df->region.roots[rootIndex]:nullptr;
+  const Root* probe=matching?&df->region.roots[rootIndex]:nullptr;
   const bool stale=sf&&sf->windowEnd&&now-sf->windowEnd>1800;
-  const auto time=sf&&sf->windowEnd?atText(sf->windowEnd):"時刻未確認";
-  const std::string_view location=country&&*country?(!strcmp(country,"JP")?"日本":country):"国未選択";
-  const std::string status=!trusted?"時刻未同期 / 状態未確認":d.unavailable?"世界一覧を取得中":
-    !sf||!sf->supported?"このAFの観測なし":stale?"過去の観測":matching?familyStateText(df->region):
-    sf->quality==Quality::Partial?"一部取得":"国別詳細を取得中";
-  title(c,"通信実測",std::string(location)+"　・　"+(ipv6?"IPv6":"IPv4")+"　・　"+labels[rootIndex],detailView);
+  const auto window=sf&&sf->windowEnd?atText(sf->windowEnd):"時刻未確認";
+  const std::string titleText=detailView?"国別詳細":"世界の観測　・　RIPE Atlas";
+  observatory::header(c,p,true,"通信実測",titleText+(d.synthetic?"　・　合成データ":""),!trusted||d.unavailable,detailView);
+  worldMap(c,d,country,ipv6,now,internetMap.x,internetMap.y,internetMap.w,internetMap.h);
   if(detailView){
-    for(int i=0;i<4;++i)
-      tabButton(c,p,controls::rowButton(internetTabs,i,4,10),i==0?(ipv6?"IPv6":"IPv4"):labels[i-1],
-                       i==0||size_t(i-1)==rootIndex);
-    value(c,edge,357,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",88);
-    centered(c,393,status+"　"+time,24,stale?caution:info);
-    worldMap(c,d,country,ipv6,now,internetMap.x,internetMap.y,internetMap.w,internetMap.h);
-    label(c,edge,893,width,"観測 "+std::to_string(recentReportingCountries(d,ipv6,now))+" / "+std::to_string(d.count)+
-      "　・　選択した国の RTT 中央値",23,info);
-    for(int i=0;i<3;++i){
-      const auto* item=matching?&df->region.roots[i]:nullptr;
-      column(c,tile(i,3,908,153),labels[i],item&&item->hasP50?std::to_string(int(item->p50+.5f))+" ms":"未取得",
-        item?"P95 "+(item->hasP95?std::to_string(int(item->p95+.5f))+" ms":"--")+"　損失 "+lossText(item):"観測値未取得",
-        size_t(i)==rootIndex?info:ink);
+    const std::string status=!trusted?"時刻未同期":d.unavailable?"世界一覧を取得中":!sf||!sf->supported?"このAFの観測なし":
+      stale?"過去の観測":matching?familyStateText(df->region):"国別詳細を取得中";
+    const int x=48,w=704;
+    c.line({x,607},{x+w,607},p.rule,1);
+    observatory::label(c,x,642,w-150,std::string(country&&*country?country:"国未選択")+"　・　"+
+      (ipv6?"IPv6":"IPv4")+"　・　Root "+labels[rootIndex],21,p.ink);
+    observatory::label(c,x+w-150,642,150,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f))+" ms":"未取得",23,
+      probe&&probe->hasP50?p.ink:p.warn,false,true);
+    observatory::label(c,x,672,w,status+"　・　"+window,16,p.muted);
+    const std::array<std::pair<std::string_view,std::string>,3> facts{{
+      {"損失率",probe&&probe->sent?lossText(probe):"未取得"},
+      {"集計終了",window},
+      {"観測範囲","国・地域の代表点"},
+    }};
+    for(size_t i=0;i<facts.size();++i){const int y=730+int(i)*98;
+      c.line({x,y-18},{x+w,y-18},p.rule,1);
+      observatory::label(c,x,y+13,270,facts[i].first,21,p.ink);
+      observatory::label(c,x+270,y+13,w-270,facts[i].second,22,p.ink,false,true);
     }
   }else{
-    value(c,edge,303,width,probe&&probe->hasP50?std::to_string(int(probe->p50+.5f)):"--","ms",161);
-    centered(c,359,status+"　・　往復時間の中央値",28,stale?caution:info);
-    worldMap(c,d,country,ipv6,now,edge,384,width,437);
-    column(c,detailTile(0,4),"パケット損失",probe&&probe->sent?lossText(probe):"未取得");
-    column(c,detailTile(1,4),"プローブ",probe?std::to_string(probe->reporting)+" / "+
-      std::to_string(probe->expected):"未取得");
-    for(int i=0;i<2;++i){
-      const int index=otherRoot(rootIndex,i);
-      const auto* item=matching?&df->region.roots[index]:nullptr;
-      column(c,detailTile(i+2,4),labels[index],item&&item->hasP50?std::to_string(int(item->p50+.5f))+" ms":"未取得");
+    const char* first=country&&*country?country:"JP";
+    const auto* firstRow=find(d,first);
+    const auto* firstSummary=firstRow?(ipv6?&firstRow->v6:&firstRow->v4):nullptr;
+    const auto* firstDetail=detail&&first&&!strcmp(detail->code,first)?(ipv6?&detail->v6:&detail->v4):nullptr;
+    const bool firstMatch=trusted&&firstSummary&&firstSummary->supported&&firstDetail&&firstDetail->supported&&
+      firstSummary->windowEnd==firstDetail->windowEnd;
+    const Root* firstProbe=firstMatch?&firstDetail->region.roots[rootIndex]:nullptr;
+    const int y0=608;
+    const std::array<const char*,2> countries{{first,"AU"}};
+    for(size_t i=0;i<countries.size();++i){
+      const char* code=countries[i];const auto* row=find(d,code);const auto* f=row?(ipv6?&row->v6:&row->v4):nullptr;
+      const bool isSelected=code&&country&&!strcmp(code,country);
+      const bool haveDetail=isSelected&&firstMatch;
+      const Root* r=haveDetail?firstProbe:nullptr;
+      const int y=y0+int(i)*100;
+      c.line({48,y},{752,y},p.rule,1);
+      observatory::label(c,48,y+31,430,std::string(code?code:"--")+"　・　"+(ipv6?"IPv6":"IPv4")+"　・　DNS",21,p.ink);
+      observatory::label(c,480,y+31,272,r&&r->hasP50?std::to_string(int(r->p50+.5f))+" ms":"詳細未取得",21,
+        r&&r->hasP50?p.ink:p.muted,false,true);
+      const std::string sub=f&&f->supported?std::to_string(f->reporting)+" 観測点　・　"+
+        (f->windowEnd&&now-f->windowEnd>1800?"過去の観測":f->quality==Quality::Partial?"一部取得":
+         f->quality==Quality::Fresh?"観測対象":"状態未判定"):"このAFの観測なし";
+      observatory::label(c,48,y+61,704,sub,16,f&&f->supported?p.muted:p.warn);
     }
   }
-  footer(c,std::string("RIPE Atlas (RIPE NCC)　")+time+"　・　公開Probeによる観測値"+
-    (d.synthetic?"　合成データ":""));
+  c.line({48,1096},{752,1096},p.rule,1);
+  constexpr const char* actions[]={"IPv4","IPv6","ルートDNS"};
+  for(int i=0;i<3;++i){const int x=48+i*235;if(i)c.line({x,1107},{x,1151},p.rule,1);
+    observatory::label(c,x,1137,235,actions[i],18,p.accent,true);}
+  observatory::footer(c,p,true,notification,"RIPE Atlas (RIPE NCC)　・　公開Probeによる観測値。障害判定ではありません");
 }
+
 } // namespace pixovue::portrait

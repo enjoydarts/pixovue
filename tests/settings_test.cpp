@@ -138,8 +138,10 @@ static void portraitSettingsInput(const Settings& defaults) {
     const auto footer=mapTouch(page,80,kFooterTop+12,defaults);
     assert(settings_navigation::footerActionAt(footer.x,footer.y,800)==0);
     const auto status=mapTouch(page,80,748,defaults);
-    const auto expected=cellular::ui::control(2,false,page);
-    assert(status.x==expected.x+expected.w/2 && status.y==expected.y+expected.h/2);
+    if(page==settings_navigation::kCommunicationPage) {
+      const auto expected=cellular::ui::control(2,false,page);
+      assert(status.x==expected.x+expected.w/2 && status.y==expected.y+expected.h/2);
+    } else assert(status.x<0);
     assert(settings_navigation::footerActionAt(status.x,status.y,800)<0);
     const int rows=page==settings_navigation::kCommunicationPage?6:4;
     for(int i=0;i<rows;++i) {
@@ -153,7 +155,7 @@ static void portraitSettingsInput(const Settings& defaults) {
   }
   auto draft=defaults.cellular;
   const auto communication=cellular::ui::control(5,true);
-  const auto location=cellular::ui::control(3,true);
+  const auto location=cellular::ui::control(3,true,settings_navigation::kLocationPage);
   assert(cellular::ui::edit(settings_navigation::kCommunicationPage,communication.x+2,communication.y+1,draft,true)==cellular::ui::Action::PauseLte);
   assert(cellular::ui::edit(settings_navigation::kLocationPage,location.x+2,location.y+1,draft,true)==cellular::ui::Action::ToggleLocationDetails);
 
@@ -236,12 +238,16 @@ int main() {
     assert(cellularStore.save(next));
 
     auto draft = cellularStore.load();
-    assert(ui::edit(settings_navigation::kCommunicationPage, 80, 144, draft.cellular) == ui::Action::Changed);
+    const auto comm0=ui::control(0,false,settings_navigation::kCommunicationPage);
+    const auto comm5=ui::control(5,false,settings_navigation::kCommunicationPage);
+    const auto location1=ui::control(1,false,settings_navigation::kLocationPage);
+    const auto location3=ui::control(3,false,settings_navigation::kLocationPage);
+    assert(ui::edit(settings_navigation::kCommunicationPage,comm0.x+2,comm0.y+2,draft.cellular) == ui::Action::Changed);
     assert(draft.cellular.mode == LinkMode::LteOnly && cellularStore.load().cellular.mode == LinkMode::Automatic);
-    assert(ui::edit(settings_navigation::kCommunicationPage, 80, 144 + 5 * 68, draft.cellular) == ui::Action::PauseLte);
+    assert(ui::edit(settings_navigation::kCommunicationPage,comm5.x+2,comm5.y+2,draft.cellular) == ui::Action::PauseLte);
     assert(draft.cellular.ltePaused && !cellularStore.load().cellular.ltePaused);
-    assert(ui::edit(settings_navigation::kLocationPage, 80, 144 + 68, draft.cellular) == ui::Action::LocateOnce);
-    assert(ui::edit(settings_navigation::kLocationPage, 80, 144 + 3 * 68, draft.cellular) == ui::Action::ToggleLocationDetails);
+    assert(ui::edit(settings_navigation::kLocationPage,location1.x+2,location1.y+2,draft.cellular) == ui::Action::LocateOnce);
+    assert(ui::edit(settings_navigation::kLocationPage,location3.x+2,location3.y+2,draft.cellular) == ui::Action::ToggleLocationDetails);
     assert(cellularStore.save(draft));
     assert(cellularStore.load().cellular.ltePaused);
     credentials = cellularStore.loadCellularCredentials();

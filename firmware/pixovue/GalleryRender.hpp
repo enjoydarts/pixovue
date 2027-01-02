@@ -55,23 +55,27 @@ inline int descriptionPageAt(int x,int y) {
 // page begins at the very next byte, even for an unusually long sentence.
 inline std::vector<size_t> descriptionBreaks(std::string_view text,int width,int font,size_t linesPerPage){
   std::vector<size_t> breaks{0};
-  const auto lines=uitext::wrapPixels(text,width,font,1000);
-  size_t bytes=0,lastStop=0,linesAfterStop=0,used=0;
-  for(size_t i=0;i<lines.size();++i){
-    const auto& line=lines[i];
-    const auto stop=line.rfind("。");
-    if(stop!=std::string::npos){
-      lastStop=bytes+stop+std::strlen("。");
-      linesAfterStop=lastStop==bytes+line.size()?0:1;
-    }else ++linesAfterStop;
-    bytes+=line.size();
-    if(++used==linesPerPage&&i+1<lines.size()){
-      const bool canBreak=lastStop>breaks.back()&&linesAfterStop<=2&&linesAfterStop<linesPerPage;
-      breaks.push_back(canBreak?lastStop:bytes);
-      used=canBreak?linesAfterStop:0;
+  linesPerPage=std::max<size_t>(1,linesPerPage);
+  size_t pos=0;
+  while(pos<text.size()){
+    size_t lastStop=0,stopLine=0;
+    for(size_t line=0;line<linesPerPage&&pos<text.size();++line){
+      const auto end=uitext::lineEnd(text,pos,width,font);
+      const auto stop=text.substr(pos,end-pos).rfind("。");
+      if(stop!=std::string_view::npos){
+        lastStop=pos+stop+std::strlen("。");
+        stopLine=line;
+      }
+      pos=end;
+      if(pos<text.size()&&text[pos]=='\n'){
+        if(lastStop==pos)++lastStop;
+        ++pos;
+      }
     }
+    if(pos<text.size()&&lastStop>breaks.back()&&stopLine+3>=linesPerPage)pos=lastStop;
+    breaks.push_back(pos);
   }
-  breaks.push_back(text.size());
+  if(breaks.size()==1)breaks.push_back(0);
   return breaks;
 }
 

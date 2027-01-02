@@ -72,6 +72,7 @@
 #include "CellularRuntime.hpp"
 #include "CellularControls.hpp"
 #include "PortraitSettings.hpp"
+#include "ObservatoryUpdate.hpp"
 #include "PortraitDisaster.hpp"
 #include "PortraitScenes.hpp"
 
@@ -3287,6 +3288,12 @@ class App {
       eewNotice_.serial=version.serial;
       break;
     }
+    // The receiver records a monotonic timestamp. Convert the age against
+    // the same trusted wall-clock snapshot used when selecting this bulletin.
+    const auto elapsed=uint32_t(mono-selected.receivedMs);
+    eewNotice_.receivedTime[0]=0;
+    if(elapsed<=eew::State::EventTtlMs&&now>0)
+      strlcpy(eewNotice_.receivedTime,clockText(now-elapsed/1000).c_str(),sizeof(eewNotice_.receivedTime));
     eewNotice_.reportedAt=selected.reportEpoch;eewNotice_.received=selected.receivedMs;eewNotice_.activeCount=selected.activeCount;++eewGeneration_;
   }
   static void eewConnection(void* context,bool connected,const char* reason) {
@@ -4914,7 +4921,7 @@ class App {
     return true;
   }
   home::Rect otaCancelButton() const {
-    return portraitDisplay() ? portrait_settings::kOtaStop : home::Rect{450,572,380,68};
+    return portraitDisplay() ? portrait_settings::kOtaStop : observatory::kOtaStop;
   }
   void drawOtaInstallScreen(uint32_t now) {
     if (!canDraw(now)) return;
@@ -4929,40 +4936,20 @@ class App {
     const bool stageChanged = progress.stage != otaScreenStage_;
     if (!first && !stageChanged && (now - otaScreenAt_ < 1500 || percent == otaScreenPercent_)) return;
 
-    const auto bg = rgb(0x14253a), ink = home::ink, sub = home::muted, accent = home::normal;
     DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering,
                          controller_.scene(), false);
-    if(portraitDisplay()){
-      if(first){
-        renderResources_.invalidateClock();
-        renderResources_.invalidateStatus();
-        deviceStatusDrawn_=false;
-      }
-      const auto b=portrait_settings::kOtaProgress;
-      portrait_settings::drawOtaInstall(canvas,offer.version,otaStageText(progress.stage),percent,
-                                        progress.stage==ota::Stage::Downloading,first);
-      if(!(first?submitFrame():submitFrame(b.x,b.y,b.w,b.h)))return;
-    } else {
-    if (first) {
+    if(first){
       renderResources_.invalidateClock();
       renderResources_.invalidateStatus();
-      deviceStatusDrawn_ = false;
-      home::background(canvas,home::Tone::Blue);
-      canvas.text(640, 178, 56, "ファームウェアを更新中", ink, false, true);
-      canvas.text(640, 244, 36, std::string("Pixovue v") + offer.version, sub, false, true);
-      canvas.text(640, 715, 32, "電源を切らずにお待ちください", ink, false, true);
+      deviceStatusDrawn_=false;
     }
-    canvas.rect(100, 300, 1080, 350, bg);
-    canvas.text(640, 368, 36, progress.stage == ota::Stage::Downloading ? "ダウンロード・書き込み中" : otaStageText(progress.stage), sub, false, true);
-    canvas.rect(160, 418, 960, 32, rgb(0x394955));
-    if (percent) canvas.rect(160, 418, 960 * percent / 100, 32, accent);
-    canvas.text(640, 520, 48, std::to_string(percent) + "%", ink, false, true);
-    if (progress.stage == ota::Stage::Downloading) {
-      home::surface(canvas,450,572,380,68,rgb(0x304b60));
-      canvas.text(640, 620, 30, "更新を中止", ink, false, true);
-    }
-    if (!(first ? submitFrame() : submitFrame(100,300,1080,350))) return;
-    }
+    const bool vertical=portraitDisplay();
+    const bool downloading=progress.stage==ota::Stage::Downloading;
+    const auto b=vertical?portrait_settings::kOtaProgress:observatory::kOtaProgress;
+    const auto draw=vertical?portrait_settings::drawOtaInstall:observatory::drawOtaInstall;
+    draw(canvas,offer.version,downloading?"ダウンロード・書き込み中":otaStageText(progress.stage),
+         percent,downloading,first);
+    if(!(first?submitFrame():submitFrame(b.x,b.y,b.w,b.h)))return;
     renderedView_ = "ota";
     otaScreenDrawn_ = true;
     otaScreenReady_ = true;
@@ -4991,9 +4978,13 @@ class App {
       if(id<kSceneCount&&e.enabled&&available_[id]&&preview.priority[id]&&view.candidateCount<view.candidates.size())
         view.candidates[view.candidateCount++]=settings_style::settingsSceneLabel(e.id);
     }
-    home::background(c,home::Tone::Green,draft_.theme==Theme::Dark||(draft_.theme==Theme::Auto&&controller_.scheduledNight()));
+    const bool dark=draft_.theme==Theme::Dark||(draft_.theme==Theme::Auto&&controller_.scheduledNight());
+    home::background(c,home::Tone::Green,dark);
     if (portraitDisplay()) portrait_settings::profile(c,view);
-    else v2::rotation(c,view);
+    else {
+      v2::rotation(c,view,false,dark);
+      home::drawClose(c);
+    }
   }
   void editProfile(int x,int y){
     auto& cfg=draft_.smartRotation;
@@ -5697,14 +5688,14 @@ class App {
         }
       }
       if(portraitDisplay())portrait::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_,dark);
-      else v2::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_);
+      else v2::myInfra(c,allowed?own.get():nullptr,stamp,serviceUi_,disasterBanner_,dark);
     }
     else if(scene==SceneId::Cost){
       if(portraitDisplay())portrait::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_,dark);
       else v2::cost(c,data,allowed?cost.get():nullptr,serviceUi_,disasterBanner_);
     }else if(serviceUi_.page==v2::Page::JourneyAltitude){
       if(portraitDisplay())portrait::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_,dark);
-      else v2::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_);
+      else v2::journeyAltitude(c,allowed&&elevationEnabled_?altitude.get():nullptr,serviceUi_,disasterBanner_,dark);
     }else if(portraitDisplay())portrait::journey(c,data,allowed?journey.get():nullptr,serviceUi_,disasterBanner_,dark);
     else v2::journey(c,data,allowed?journey.get():nullptr,serviceUi_,disasterBanner_);
   }
@@ -6134,8 +6125,11 @@ class App {
         ;
     if(platform_.canRender()){
       DisplayCanvas boot(platform_,renderResources_,settings_.renderQuality,settings_.dithering);
+      const auto wifi=WiFi.status();
+      const bool failed=config_.wifiCount&&(wifi==WL_NO_SSID_AVAIL||wifi==WL_CONNECT_FAILED||wifi==WL_CONNECTION_LOST);
       portrait::startup(boot,setupRequired?portrait::Startup::Initial:
-          WiFi.status()==WL_CONNECTED?portrait::Startup::WaitingForTime:portrait::Startup::Connecting,portraitDisplay());
+          wifi==WL_CONNECTED?portrait::Startup::WaitingForTime:
+          failed?portrait::Startup::Offline:portrait::Startup::Connecting,portraitDisplay());
       submitFrame();
     }
 #endif
@@ -6376,7 +6370,7 @@ class App {
       bool spaceVisualShown=false;takeMutex(lock_,portMAX_DELAY);spaceVisualShown=spaceAlertsVisualPending_&&spaceAlertsVisualShown_;giveMutex(lock_);
       if(spaceVisualShown){const bool closeTap=touchTravel_<24&&now-downAt_<800&&(portrait?
           spacealert::render::portraitClose.contains(touch.x,touch.y):
-          touch.x>=1034&&touch.x<1162&&touch.y>=216&&touch.y<252);if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
+          spacealert::render::landscapeClose.contains(touch.x,touch.y));if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
       const auto map=portrait::internetMap;
@@ -6391,10 +6385,13 @@ class App {
       if (touchScene==SceneId::News && shortStationaryTap && releaseGesture==Gesture::TogglePause &&
           !settingsOpen_ && !diagnosticOpen_ && !disasterDetail_ && !eewDetail_ &&
           wifiUi_.page==miruba::WifiSettings::Page::Closed && !otaInstallScreen_.load() &&
-          turnNewsPage(portrait,touch.x,touch.y)) {
+          (news_layout::pageButton(portrait,false).contains(touch.x,touch.y)||
+           news_layout::pageButton(portrait,true).contains(touch.x,touch.y))) {
         clockTapCandidate_=false;
-        controller_.restartSceneTimer(now);
-        dirty_=true;
+        if(turnNewsPage(portrait,touch.x,touch.y)){
+          controller_.restartSceneTimer(now);
+          dirty_=true;
+        }
         return;
       }
       if (!shortStationaryTap) {
@@ -7317,7 +7314,7 @@ class App {
         if(portraitDisplay()){
           if(!settingsOpen_&&!disasterBanner_&&wifiUi_.page==miruba::WifiSettings::Page::Closed)
             canvas.text(764,1245,18,"合成データ・訓練表示",home::caution,true);
-        }else if(disasterDetail_||eewDetail_)canvas.text(70,38,25,"開発用の合成データ・訓練表示",rgb(0xefd09b));
+        }else if(disasterDetail_||eewDetail_)canvas.text(460,32,19,"開発用の合成データ・訓練表示",rgb(0xefd09b));
         else if(homeView && scene!=SceneId::InternetHealth && scene!=SceneId::SpaceWeather)
           canvas.text(1216,disasterBanner_?739:757,20,"合成データ",home::caution,true);
         else if(!ui && !homeView && !controller_.night() && scene!=SceneId::InternetHealth)

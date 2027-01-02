@@ -140,11 +140,15 @@ void earthquakeAlert() {
   notice.kind = eew::Kind::Forecast;
   notice.target = eew::Target::In;
   notice.activeCount = 2;
+  notice.serial=3;
+  std::strcpy(notice.receivedTime,"12:35");
   std::strcpy(notice.intensity, "5-");
   portrait::eewDetail(canvas, notice, true, true, "12:34", true);
 
   assert(canvas.draws("監視地域が対象"));
   assert(canvas.draws("予想震度"));
+  assert(canvas.draws("第3報"));
+  assert(canvas.draws("受信 12:35"));
   assert(canvas.draws("未受信区間"));
   assert(canvas.draws("津波情報発表中"));
   for (const auto& button : {portrait::mute, portrait::nextEew, portrait::closeEew})
