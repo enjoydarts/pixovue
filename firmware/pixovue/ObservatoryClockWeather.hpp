@@ -272,7 +272,7 @@ inline void weather(Canvas& c,const Data& d,bool portrait,bool banner) {
     d.condition.empty()?"天気未取得":d.condition;
   label(c,48,y+51,portrait?704:537,condition,34,valid?p.muted:p.warn);
   const auto& today=d.forecast.front();
-  const auto degrees=[&](float v){return fresh&&today.valid&&std::isfinite(v)?number(v)+"°":"--";};
+  const auto dailyTemperature=[&](float v){return fresh&&today.valid&&std::isfinite(v)?number(v)+"°":"--";};
   const auto humidity=fresh&&d.weatherHumidityValid&&d.weatherHumidity>=0&&d.weatherHumidity<=100?
     number(d.weatherHumidity)+"%":"--";
   const bool wind=fresh&&std::isfinite(d.weatherWindSpeed);
@@ -284,7 +284,7 @@ inline void weather(Canvas& c,const Data& d,bool portrait,bool banner) {
     label(c,x,y,w,name,22,p.muted);
     label(c,x,y+(portrait?49:47),w,text,42,p.ink);
   };
-  measureAt(48,portrait?485:467,"最高 / 最低",degrees(today.high)+" / "+degrees(today.low));
+  measureAt(48,portrait?485:467,"最高 / 最低",dailyTemperature(today.high)+" / "+dailyTemperature(today.low));
   measureAt(portrait?282:319,portrait?485:467,"湿度",humidity);
   measureAt(portrait?518:48,portrait?485:572,"風速  "+direction,wind?number(d.weatherWindSpeed,1)+" m/s":"--");
   const auto pressure=fresh&&std::isfinite(d.weatherPressure)?number(d.weatherPressure)+" hPa":"--";
