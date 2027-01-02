@@ -157,10 +157,17 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
     for(int i=0;i<3;++i)trace(portrait::costMetric(i),i?"evaluation":"providers");
   }else if(name=="space-weather"){
     trace(portrait::spacePrimary,"primary");
+#if defined(PIXOVUE_ALL_SCREENS) && !defined(PIXOVUE_OBSERVATORY_AFTER)
     const auto rows=portrait::spaceRows,aux=portrait::spaceAux;
     for(int i=0;i<4;++i)c.action({rows.x,rows.y+i*rows.h/4,rows.w,rows.h/4},"indicator");
     for(int i=0;i<3;++i)c.action({aux.x+i*aux.w/3,aux.y,aux.w/3,aux.h},"auxiliary");
     trace(portrait::spaceHistory,"bulletin-history");
+#else
+    trace(portrait::spaceChart,"trend");
+    for(auto box:portrait::spaceMetrics)trace(box,"metric");
+    for(auto box:portrait::spaceFamilies)trace(box,"indicator");
+    for(auto box:portrait::spaceNavigation)trace(box,"navigation");
+#endif
   }
   else if(name=="news-multipart"){
     trace(news_layout::pageButton(true,false),"previous-part");
