@@ -249,7 +249,7 @@ inline const dailydata::FuelProduct* fuelProduct(const dailydata::FuelProduct* v
   for(size_t i=0;i<count;++i)if(static_cast<int>(values[i].product)==id)return values+i;
   return nullptr;
 }
-inline constexpr Rect fuelProductsRow{80,137,1120,48},fuelPeriodRow{780,212,420,40};
+inline constexpr Rect fuelProductsRow{80,137,1120,48},fuelPeriodRow{780,212,420,44};
 inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& s,const FuelUi& ui,int64_t now,bool dark){
   const auto p=observatoryPalette(dark);observatoryHeading(c,p,"燃料価格","資源エネルギー庁　/　給油所小売価格調査・週次平均",true);
   freshness(c,p,s.meta,now);
@@ -768,7 +768,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
       const bool yoy=cpi&&ui.cpiMetric==1;
       const auto fittedTitle=scenerender::fitText(chosen->itemLabel,420,36,22,20);
       c.text(80,220,fittedTitle.size,fittedTitle.value,p.ink);
-      if(cpi){button(c,p,scenerender::rowButton({80,249,264,42},0,2,8),"指数",!yoy);button(c,p,scenerender::rowButton({80,249,264,42},1,2,8),"前年比",yoy);}
+      if(cpi){button(c,p,scenerender::rowButton({80,249,264,44},0,2,8),"指数",!yoy);button(c,p,scenerender::rowButton({80,249,264,44},1,2,8),"前年比",yoy);}
       const double currentValue=yoy?chosen->yearOverYearPct:chosen->value;
       const bool currentValid=yoy?chosen->yearOverYearValid:chosen->valueValid;
       const auto valueText=amount(currentValue,currentValid);
@@ -790,7 +790,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
       constexpr int dailyWindows[]={7,14,30},weeklyWindows[]={13,26,52},monthlyWindows[]={12,24};
       const int* windows=daily?dailyWindows:weekly?weeklyWindows:monthlyWindows;
       const int options=daily||weekly?3:2;const int period=std::clamp(ui.period,0,options-1),window=windows[period];
-      const Rect periods{780,198,420,42};
+      const Rect periods{780,198,420,44};
       for(int i=0;i<options;++i){const auto label=std::to_string(windows[i])+(daily?"日":weekly?"週":"か月");button(c,p,scenerender::rowButton(periods,i,options,8),label.c_str(),period==i);}
       const bool matching=cpi?s.cpiSelectedSeriesValid&&!std::strcmp(s.cpiSelectedSeriesId,chosen->seriesId):s.selectedSeries.definitionValid&&!std::strcmp(s.selectedSeries.definition.seriesId,chosen->seriesId);
       if(matching)for(int i=0;i<n;++i){const bool valid=yoy?raw[i].yearOverYearValid:raw[i].valueValid;points[samples++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,valid};}
@@ -814,7 +814,7 @@ inline void cost(Canvas& c,const dailydata::CostOfLiving& s,const CostUi& ui,int
 }
 inline bool touchCost(const dailydata::CostOfLiving& s,CostUi& ui,int x,int y){
   if(const int tab=scenerender::tabAt(x,y,3);tab>=0){ui.view=tab;ui.selected=0;return true;}
-  if(ui.view==2){const int metric=scenerender::rowButtonAt({80,249,264,42},x,y,2,8);if(metric>=0){ui.cpiMetric=metric;return true;}}
+  if(ui.view==2){const int metric=scenerender::rowButtonAt({80,249,264,44},x,y,2,8);if(metric>=0){ui.cpiMetric=metric;return true;}}
   if(ui.view==0){
     for(int row=0;row<2;++row)for(int column=0;column<3;++column){
       const int index=row*3+column;
@@ -822,7 +822,7 @@ inline bool touchCost(const dailydata::CostOfLiving& s,CostUi& ui,int x,int y){
     }
   }
   if(ui.view!=0){const int count=ui.view==2?s.cpiSeriesCount:s.cardCount;const int selected=scenerender::rowButtonAt({32,132,1216,44},x,y,count);if(selected>=0){ui.selected=selected;return true;}}
-  if(ui.view!=0){const int options=ui.view==2&&s.cpiSeriesCount?2:3;const int period=scenerender::rowButtonAt({780,198,420,42},x,y,options,8);if(period>=0){ui.period=period;return true;}}
+  if(ui.view!=0){const int options=ui.view==2&&s.cpiSeriesCount?2:3;const int period=scenerender::rowButtonAt({780,198,420,44},x,y,options,8);if(period>=0){ui.period=period;return true;}}
   return false;
 }
 

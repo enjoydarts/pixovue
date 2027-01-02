@@ -29,10 +29,11 @@ inline constexpr Rect railPrimary{48,150,704,500};
 inline constexpr Rect railNext(int i){return {48,677+160*i,704,160};}
 inline constexpr Rect costPrimary{48,150,704,810};
 inline constexpr Rect costMetric(int i){return {48+240*i,995,224,165};}
-inline constexpr Rect spacePrimary{48,150,704,570};
-inline constexpr Rect spaceRows{48,742,704,304};
-inline constexpr Rect spaceAux{48,1058,510,92};
-inline constexpr Rect spaceHistory{575,1076,177,76};
+inline constexpr Rect spacePrimary{48,150,704,286};
+inline constexpr Rect spaceChart{48,680,704,368};
+inline constexpr std::array<Rect,4> spaceMetrics{{{48,448,352,96},{400,448,352,96},{48,560,352,96},{400,560,352,96}}};
+inline constexpr std::array<Rect,3> spaceFamilies{{{48,1048,238,46},{286,1048,238,46},{524,1048,228,46}}};
+inline constexpr std::array<Rect,3> spaceNavigation{{{48,1096,235,56},{283,1096,235,56},{518,1096,234,56}}};
 
 inline void label(Canvas& c,int x,int baseline,int w,std::string_view value,
                   int preferred=28,Color color=muted,bool alignRight=false) {

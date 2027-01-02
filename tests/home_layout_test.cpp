@@ -99,13 +99,19 @@ int main() {
     assert(!state.activeFor(scene));
     assert(state.enter(scene)==hasDetail(scene));
     assert(state.activeFor(scene)==hasDetail(scene));
-    for(int x:{63,64,640,1215,1216}) for(int y:{144,145,300,484,485}) {
-      const bool hit = x>=64 && x<1216 && y>=145 && y<485;
+    const bool infra=scene==SceneId::Infra||scene==SceneId::InfraWorld;
+    for(int x:{47,48,63,64,640,1215,1216,1231,1232}) for(int y:{144,145,300,484,485}) {
+      const bool hit = infra ? x>=48&&x<1232&&y>=145 : x>=64&&x<1216&&y>=145&&y<485;
       assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene) && scene!=SceneId::SpaceWeather &&
         !usesServiceLayout(scene)?0:-1));
     }
     const int n=detailColumns(scene);
-    if(!n) assert(detailRegionAt(scene,64,600)==-1);
+    if(!n)assert(detailRegionAt(scene,64,600)==(infra?0:-1));
+    if(infra){
+      assert(detailRegionAt(scene,640,693)==0);
+      assert(detailRegionAt(scene,1231,709)==0);
+      assert(detailRegionAt(scene,640,710)==-1);
+    }
     for(int j=0;j<n;++j){
       auto box=columnRect(j,n);
       for(int y:{525,600,702}){

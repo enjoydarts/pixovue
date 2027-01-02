@@ -29,7 +29,7 @@ class RecordingCanvas final : public Canvas {
   }
   void alphaRect(int x,int y,int w,int h,Color color,uint8_t) override {rect(x,y,w,h,color);}
   bool hasButton(int x,int y,int w,int h) const {
-    return hasRect(x+8,y,w-16,h)&&hasRect(x,y+8,w,h-16);
+    return hasRect(x,y,w,h);
   }
   void line(Point,Point,Color,int) override {++lineCount;}
   void circle(Point,int,Color) override {}
@@ -383,8 +383,8 @@ int main() {
   RecordingCanvas waiting;
   daily_render::RailUi mapUi;RecordingCanvas railMapCanvas;
   daily_render::railway(railMapCanvas,*railway,mapUi,now,false);
-  assert(railMapCanvas.hasRect(768,130,480,500)&&railMapCanvas.hasRect(558,130,210,500));
-  assert(railMapCanvas.hasRect(32,130,502,500));
+  assert(railMapCanvas.hasRect(768,165,480,460)&&railMapCanvas.hasRect(558,165,210,460));
+  assert(railMapCanvas.hasRect(32,165,502,460));
   daily_render::railway(waiting,*railway,railUi,now,false);
   assert(waiting.contains("路線一覧を取得中")&&!waiting.contains("合成鉄道本線"));
   railway->region.page=1;
@@ -413,17 +413,17 @@ int main() {
   for(size_t i=0;i<4;++i){fuel->products[i].product=fuel->national[i].product=fuelKinds[i];fuel->products[i].value=fuel->national[i].value=fuelMax[i];fuel->products[i].valueValid=fuel->national[i].valueValid=true;
     std::strcpy(fuel->products[i].unit,i==3?"円/18L":"円/L");std::strcpy(fuel->national[i].unit,i==3?"円/18L":"円/L");}
   daily_render::FuelUi fuelUi;
-  fuelUi.product=0;assert(!daily_render::touchFuel(fuelUi,79,135));
-  assert(daily_render::touchFuel(fuelUi,363,135)&&fuelUi.product==1);
+  fuelUi.product=0;assert(!daily_render::touchFuel(fuelUi,79,161));
+  assert(daily_render::touchFuel(fuelUi,363,161)&&fuelUi.product==1);
   daily_render::FuelUi compareUi;compareUi.view=1;
-  assert(!daily_render::touchFuel(compareUi,798,110));
-  assert(daily_render::touchFuel(compareUi,802,110)&&compareUi.product==1);
+  assert(!daily_render::touchFuel(compareUi,794,158));
+  assert(daily_render::touchFuel(compareUi,802,158)&&compareUi.product==1);
   RecordingCanvas fuelCanvas;
   daily_render::fuelPrices(fuelCanvas,*fuel,fuelUi,now,false);
   assert(daily_render::fuelHomeProductAt(fuelUi,0)==1&&daily_render::fuelHomeProductAt(fuelUi,1)==0);
   RecordingCanvas fuelHomeCanvas;daily_render::fuelHome(fuelHomeCanvas,*fuel,fuelUi,now,false);
   assert(fuelHomeCanvas.contains("燃料価格")&&fuelHomeCanvas.contains("全国平均")&&fuelHomeCanvas.contains("旧情報"));
-  assert(fuelCanvas.hasButton(780,186,135,40)&&fuelCanvas.hasButton(1066,186,134,40));
+  assert(fuelCanvas.hasButton(780,212,135,44)&&fuelCanvas.hasButton(1066,212,134,44));
   assert(fuelCanvas.contains("171.0")&&fuelCanvas.contains("旧情報"));
   for(int i=0;i<4;++i){daily_render::FuelUi maxUi;maxUi.product=i;RecordingCanvas maxCanvas;daily_render::fuelPrices(maxCanvas,*fuel,maxUi,now,false);
     const std::string value=i==3?"10000":i==0?"171.0":"500.0";const std::string unit=i==3?"円/18L":"円/L";
@@ -432,8 +432,8 @@ int main() {
   }
   assert(fuelCanvas.contains("週次価格推移"));
   assert(!fuelCanvas.hasTextAt("500.0",270));
-  assert(daily_render::touchFuel(fuelUi,1050,135)&&fuelUi.product==3);
-  assert(daily_render::touchFuel(fuelUi,875,206)&&fuelUi.period==0);
+  assert(daily_render::touchFuel(fuelUi,1050,161)&&fuelUi.product==3);
+  assert(daily_render::touchFuel(fuelUi,875,234)&&fuelUi.period==0);
 
   auto costData=std::make_unique<dailydata::CostOfLiving>();
   costData->cardCount=1;auto& card=costData->cards[0];card.frequency=dailydata::Frequency::Daily;
@@ -465,7 +465,7 @@ int main() {
   costUi.view=0;
   assert(!daily_render::touchCost(*costData,costUi,435,200)&&!daily_render::touchCost(*costData,costUi,100,375));
   assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
-  assert(daily_render::touchCost(*costData,costUi,870,195)&&costUi.period==0);
+  assert(daily_render::touchCost(*costData,costUi,870,216)&&costUi.period==0);
   costUi.view=1;RecordingCanvas retailTrend;
   daily_render::cost(retailTrend,*costData,costUi,now,true);
   assert(retailTrend.contains("比較できる履歴なし"));
@@ -504,8 +504,8 @@ int main() {
   assert(!daily_render::touchCost(*costData,costUi,1248,140));
   costUi.selected=0;
   daily_render::cost(cpiCanvas,*costData,costUi,now,true);
-  assert(cpiCanvas.hasButton(80,249,128,42)&&cpiCanvas.hasButton(216,249,128,42));
-  assert(cpiCanvas.hasButton(780,186,206,42)&&cpiCanvas.hasButton(994,186,206,42));
+  assert(cpiCanvas.hasButton(80,249,128,44)&&cpiCanvas.hasButton(216,249,128,44));
+  assert(cpiCanvas.hasButton(780,198,206,44)&&cpiCanvas.hasButton(994,198,206,44));
   assert(cpiCanvas.hasTextAt("消費者物価指数",558));
   assert(cpiCanvas.contains("111.2")&&cpiCanvas.contains("2025 年基準")&&cpiCanvas.contains("指数"));
   assert(cpiCanvas.contains("e-Stat")&&cpiCanvas.contains("公表 2026/12/23")&&!cpiCanvas.contains("MAFF卸売統計"));

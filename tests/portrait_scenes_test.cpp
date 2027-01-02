@@ -358,8 +358,10 @@ int main() {
       if(i==n-1)assert(right.x+right.w==portrait::right);
     }
   }
-  assert(portrait::spaceRows.y+portrait::spaceRows.h+12<=portrait::spaceAux.y);
-  assert(portrait::spaceAux.x+portrait::spaceAux.w+12<=portrait::spaceHistory.x);
+  assert(portrait::spacePrimary.y+portrait::spacePrimary.h<=portrait::spaceMetrics[0].y);
+  assert(portrait::spaceMetrics[3].y+portrait::spaceMetrics[3].h<=portrait::spaceChart.y);
+  assert(portrait::spaceChart.y+portrait::spaceChart.h<=portrait::spaceFamilies[0].y);
+  assert(portrait::spaceFamilies[2].y+portrait::spaceFamilies[2].h<=portrait::spaceNavigation[0].y);
   assert(portrait::detailsTabs.y+portrait::detailsTabs.h+14<=portrait::footerRule);
   assert(portrait::pageBack.y+portrait::pageBack.h+14<=portrait::detailsTabs.y);
   assert(portrait::railRow(4).y+portrait::railRow(4).h+12<=portrait::pageBack.y);
@@ -375,8 +377,7 @@ int main() {
   using Target=spacehome::DetailTarget;
   const Target aux[]={Target::Wind,Target::Magnetic,Target::Radiation};
   for(int i=0;i<3;++i){
-    const auto& a=portrait::spaceAux;
-    const auto pt=middle(controls::Rect{a.x+i*a.w/3,a.y,a.w/3,a.h});
+    const auto pt=middle(portrait::spaceMetrics[i+1]);
     assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,pt.x,pt.y)==aux[i]);
     const auto rail=portrait::railNext(i);
     assert(portrait::homeRegionAt(SceneId::Transit,rail.x,rail.y)==i+1);
@@ -387,15 +388,21 @@ int main() {
   }
   for(int selected=0;selected<5;++selected){
     const auto family=static_cast<spacehome::Family>(selected);
-    assert(portrait::spaceDetailAt(family,true,true,400,570)==spacehome::detailTarget(family));
-    for(int row=0;row<4;++row){
-      const auto expected=static_cast<spacehome::Family>(row+(row>=selected));
-      const int y=portrait::spaceRows.y+row*portrait::spaceRows.h/4;
-      assert(portrait::spaceDetailAt(family,true,true,55,y)==spacehome::detailTarget(expected));
+    for(auto box:{portrait::spacePrimary,portrait::spaceChart,portrait::spaceNavigation[0]}){
+      const auto pt=middle(box);
+      assert(portrait::spaceDetailAt(family,true,true,pt.x,pt.y)==spacehome::detailTarget(family));
     }
   }
-  const auto history=middle(portrait::spaceHistory);
-  assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,history.x,history.y)==spacehome::DetailTarget::AlertsHistory);
+  const Target indicators[]={Target::Radio,Target::Geomagnetic,Target::Ionosphere};
+  for(int i=0;i<3;++i){
+    const auto b=portrait::spaceFamilies[i];
+    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,b.x,b.y)==indicators[i]);
+    assert(portrait::spaceDetailAt(spacehome::Family::Flare,true,true,b.x+b.w-1,b.y+b.h-1)==indicators[i]);
+  }
+  const auto history=middle(portrait::spaceNavigation[2]);
+  assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,history.x,history.y)==Target::AlertsHistory);
+  assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,20,history.y)==Target::None);
+  assert(portrait::spaceDetailAt(spacehome::Family::Radio,true,true,752,history.y)==Target::None);
 
   BoundsCanvas c;
   const auto now=data.nowEpoch;

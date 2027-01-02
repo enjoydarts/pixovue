@@ -227,23 +227,17 @@ inline void air(Canvas& c,const scenedata::AirQuality& d,const scenerender::AirU
 
 inline spacehome::DetailTarget spaceDetailAt(spacehome::Family family,bool primary,bool proton,int x,int y) {
   using Target=spacehome::DetailTarget;
-  if(Rect{48,150,704,286}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
-  const std::array<Rect,4> metrics{{{48,448,352,96},{400,448,352,96},{48,560,352,96},{400,560,352,96}}};
-  for(size_t i=0;i<metrics.size();++i)if(metrics[i].contains(x,y)){
-    if(i==0)return Target::Flare;
-    if(i==1)return Target::Wind;
-    if(i==2)return Target::Magnetic;
-    return proton?Target::Radiation:Target::None;
-  }
-  if(Rect{48,680,704,398}.contains(x,y))return primary?spacehome::detailTarget(family):Target::None;
-  if(x>=48&&x<286&&y>=1048&&y<1094)return Target::Radio;
-  if(x>=286&&x<524&&y>=1048&&y<1094)return Target::Geomagnetic;
-  if(x>=524&&x<752&&y>=1048&&y<1094)return Target::Ionosphere;
-  if(y>=1096&&y<1152){
-    if(x<283)return primary?spacehome::detailTarget(family):Target::None;
-    if(x<518)return Target::Aurora;
-    return Target::AlertsHistory;
-  }
+  if(spacePrimary.contains(x,y)||spaceChart.contains(x,y)||spaceNavigation[0].contains(x,y))
+    return primary?spacehome::detailTarget(family):Target::None;
+  if(spaceMetrics[0].contains(x,y))return Target::Flare;
+  if(spaceMetrics[1].contains(x,y))return Target::Wind;
+  if(spaceMetrics[2].contains(x,y))return Target::Magnetic;
+  if(spaceMetrics[3].contains(x,y))return proton?Target::Radiation:Target::None;
+  if(spaceFamilies[0].contains(x,y))return Target::Radio;
+  if(spaceFamilies[1].contains(x,y))return Target::Geomagnetic;
+  if(spaceFamilies[2].contains(x,y))return Target::Ionosphere;
+  if(spaceNavigation[1].contains(x,y))return Target::Aurora;
+  if(spaceNavigation[2].contains(x,y))return Target::AlertsHistory;
   return Target::None;
 }
 inline bool touchSpace(scenerender::SpaceUi& ui,int x,int y) {
@@ -276,12 +270,12 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
     {model.auxiliary[1].label,model.auxiliary[1].value,model.auxiliary[1].unit,model.auxiliary[1].state},
     {model.auxiliary[2].label,model.auxiliary[2].value,model.auxiliary[2].unit,model.auxiliary[2].state},
   }};
-  constexpr int xs[]={48,400,48,400},ys[]={482,482,594,594};
   for(size_t i=0;i<items.size();++i){
     const auto& item=items[i];
     const auto color=item.state==spacehome::ValueState::Current?p.ink:p.muted;
-    observatory::label(c,xs[i],ys[i],352,item.label,22,p.muted);
-    observatory::label(c,xs[i],ys[i]+48,352,std::string(item.value)+(item.unit.empty()?"":" "+std::string(item.unit)),31,color);
+    const auto b=spaceMetrics[i];
+    observatory::label(c,b.x,b.y+34,b.w,item.label,22,p.muted);
+    observatory::label(c,b.x,b.y+82,b.w,std::string(item.value)+(item.unit.empty()?"":" "+std::string(item.unit)),31,color);
   }
 
   const bool flareFamily=primary.family==spacehome::Family::Flare||primary.family==spacehome::Family::Radio;
@@ -318,20 +312,22 @@ inline void spaceHome(Canvas& c,const spacehome::Model& model,int64_t now,bool d
   if(!observed&&!forecast)observatory::label(c,left,880,right-left,"履歴未取得",20,p.muted,true);
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
-  const std::array<std::string,3> tickLabels{{flareFamily||proton?"−24h":"−48h","現在 "+spacehome::localTime(now),"＋12h"}};
+  const std::array<std::string,3> tickLabels{{flareFamily||proton?"−24h":"−48h","現在 "+spacehome::localTime(now),"＋"+number(float(end-now)/3600,(end-now)%3600?1:0)+"h"}};
   for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);const int labelX=i==0?left:i==1?x-136:right-96;
     observatory::label(c,labelX,1044,i==1?128:96,tickLabels[i],15,p.faint,false,i!=0);}
   c.line({left,bottom},{right,bottom},p.rule,1);
   constexpr spacehome::Family otherFamilies[]={spacehome::Family::Radio,spacehome::Family::Geomagnetic,spacehome::Family::Ionosphere};
-  constexpr int rowXs[]={48,286,524};
   for(size_t i=0;i<std::size(otherFamilies);++i){
     const auto* row=spacehome::rowForFamily(model,otherFamilies[i]);
-    if(row)observatory::label(c,rowXs[i],1080,228,std::string(row->label)+"　"+row->value,14,p.faint);
+    if(row)observatory::label(c,spaceFamilies[i].x,spaceFamilies[i].y+32,spaceFamilies[i].w-6,std::string(row->label)+"　"+row->value,14,p.faint);
   }
   c.line({48,1096},{752,1096},p.rule,1);
   constexpr const char* actions[]={"観測","オーロラ","速報"};
-  for(int i=0;i<3;++i){const int x=48+i*235;if(i)c.line({x,1107},{x,1151},p.rule,1);
-    observatory::label(c,x,1137,235,actions[i],18,p.accent,true);}
+  for(int i=0;i<3;++i){
+    const auto b=spaceNavigation[i];
+    if(i)c.line({b.x,b.y+11},{b.x,b.y+b.h-1},p.rule,1);
+    observatory::label(c,b.x,b.y+41,b.w,actions[i],18,p.accent,true);
+  }
   observatory::footer(c,p,true,notification,std::string(model.footerLeft)+"　"+model.footerRight+(model.synthetic?"　合成データ":""));
 }
 inline void spaceDomestic(Canvas& c,const Palette& p,const spacealert::NictPublicSnapshot& n,int64_t now) {

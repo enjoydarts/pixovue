@@ -1037,7 +1037,7 @@ static bool spaceAlertScreenshots(const std::string& input,const std::string& ou
       drawStatusOverlay(overview,status,1280,800);
       if(!overview.save(output+"/space-weather-overview"+suffix))return false;
       Preview interrupt(low);
-      scenerender::spaceHome(interrupt,observations,{},now,dark,false,&snapshot);
+      // The interrupt repaints the entire display. Record only visible text.
       spacealert::render::interrupt(interrupt,snapshot.active[1]);
       drawStatusOverlay(interrupt,status,1280,800);
       if(!interrupt.save(output+"/space-weather-interrupt"+suffix))return false;
