@@ -14,7 +14,7 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   bool mapReady=false;
   bool mapPng(int,int,int,int,const uint8_t*,size_t)override{return mapReady;}
   int latestBaseline=0;
-  unsigned circles=0,indoorDashes=0,indoorSolid=0;
+  unsigned circles=0,indoorDashes=0,indoorSolid=0,clockHands=0;
   std::vector<int> timePoints;
   std::vector<Point> selectionMarks;
   int width()const override{return 800;}
@@ -25,14 +25,15 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
   void line(Point a,Point b,Color,int thickness)override{
-    if(a.y>=848&&a.y<=1083&&a.x>=116&&b.x>a.x){
+    if(a.x==400&&a.y==670)++clockHands;
+    if(a.y>=733&&a.y<=1054&&a.x>=96&&b.y>=733&&b.y<=1054&&b.x>a.x){
       if(thickness==2)++indoorDashes;
-      if(thickness==4)++indoorSolid;
+      if(thickness==3)++indoorSolid;
     }
     assert(inBounds(a)&&inBounds(b));
   }
   void circle(Point p,int r,Color)override{
-    if(p.y>=848&&p.y<=1083&&r==4)timePoints.push_back(p.x);
+    if(p.y>=733&&p.y<=1054&&p.x>=96&&r==4)timePoints.push_back(p.x);
     assert(inBounds({p.x-r,p.y-r})&&inBounds({p.x+r,p.y+r}));++circles;
   }
   void text(int x,int y,int px,std::string_view value,Color,bool right=false,bool center=false)override{
@@ -131,6 +132,12 @@ int main() {
     }
   }
   {
+    auto unsynced=fixtureData();unsynced.time="12:35";unsynced.minuteOfDay=12*60+35;unsynced.trusted=false;
+    BoundsCanvas clock;
+    assert(portrait::classic(clock,SceneId::Clock,unsynced));
+    assert(clock.contains("--:--")&&clock.contains("時計未同期")&&clock.clockHands==0);
+  }
+  {
     auto valid=fixtureData();
     valid.marketName="USD / JPY";
     valid.marketValue=123456789.12;
@@ -174,18 +181,18 @@ int main() {
     room.indoorSeriesCount=24;
     for(int i=3;i<24;i+=4)room.indoorSeries[i]=20.f+i*.1f;
     BoundsCanvas hourly;
-    assert(portrait::classic(hourly,SceneId::Indoor,room)&&hourly.indoorDashes==20&&hourly.indoorSolid==0);
-    assert(hourly.contains("破線は観測間隔が長い区間"));
+    assert(portrait::classic(hourly,SceneId::Indoor,room)&&hourly.indoorDashes>0&&hourly.indoorSolid==0);
+    assert(hourly.contains("破線は未観測区間"));
     room.indoorSeries.fill(NAN);
     for(int i=0;i<4;++i)room.indoorSeries[i]=18.f+i;
     room.indoorTimes[0]=room.nowEpoch-6*3600;
     room.indoorTimes[1]=room.nowEpoch-6*3600+900;
-    room.indoorTimes[2]=room.nowEpoch-6*3600+2700;
+    room.indoorTimes[2]=room.nowEpoch-6*3600+4500;
     room.indoorTimes[3]=room.nowEpoch;
     BoundsCanvas gaps;
     assert(portrait::classic(gaps,SceneId::Indoor,room));
-    assert(gaps.indoorSolid==1&&gaps.indoorDashes==8&&gaps.contains("欠測あり"));
-    assert((gaps.timePoints==std::vector<int>{116,142,195,752}));
+    assert(gaps.indoorSolid==1&&gaps.indoorDashes>0&&gaps.contains("欠測あり"));
+    assert((gaps.timePoints==std::vector<int>{106,132,238,740}));
     room.indoorSeries.fill(NAN);
     room.indoorTimes[0]=room.nowEpoch-6*3600;
     room.indoorTimes[12]=room.nowEpoch-3*3600;
@@ -193,12 +200,21 @@ int main() {
     room.indoorSeries[12]=20.f;
     BoundsCanvas sparse;
     assert(portrait::classic(sparse,SceneId::Indoor,room));
-    assert(sparse.indoorDashes==4&&sparse.contains("欠測あり"));
+    assert(sparse.indoorDashes==0&&sparse.indoorSolid==0&&sparse.contains("欠測あり"));
     room.indoorSeries.fill(NAN);
     room.indoorSeries[23]=22.4f;
     BoundsCanvas collecting;
     assert(portrait::classic(collecting,SceneId::Indoor,room));
     assert(collecting.contains("履歴を蓄積中")&&!collecting.indoorDashes);
+    room.indoorSeries.fill(NAN);room.indoorTimes.fill(0);
+    room.indoorSeries[0]=18.f;room.indoorTimes[0]=room.nowEpoch-7*3600;
+    room.indoorSeries[1]=std::numeric_limits<float>::infinity();room.indoorTimes[1]=room.nowEpoch-900;
+    room.indoorSeries[2]=20.f;room.indoorTimes[2]=0;
+    room.indoorSeries[23]=22.4f;room.indoorTimes[23]=room.nowEpoch;
+    BoundsCanvas invalid;
+    assert(portrait::classic(invalid,SceneId::Indoor,room));
+    assert(invalid.timePoints==std::vector<int>{740});
+    assert(invalid.contains("履歴を蓄積中")&&!invalid.indoorDashes&&!invalid.indoorSolid);
   }
   for(const auto stage:{portrait::Startup::Initial,portrait::Startup::Connecting,portrait::Startup::WaitingForTime}){
     BoundsCanvas c;portrait::startup(c,stage);

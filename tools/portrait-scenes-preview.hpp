@@ -38,6 +38,7 @@ inline Data classicData() {
     d.weatherHours[i]={std::to_string(i),float(temp[i]),float(rain[i]),true,i<4?2:63,
       pixovue::classic::nextHour(d.nowEpoch)+int64_t(i)*3600,true,i<4};
   }
+  d.indoorComparison=home::ComparisonStatus::Ready;
   d.indoorOutdoorDelta=8.4;
   d.journeyDistanceValid=true;
   d.journeyDistanceKm=32.8;

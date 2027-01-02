@@ -20,14 +20,18 @@ struct Sample : Canvas {
   void clockBackdrop() override { ++captures; }
   void fill(Color) override {}
   void rect(int,int,int,int,Color) override {}
-  int dashed=0,solid=0;
+  int dashed=0,solid=0,indoorPoints=0,clockHands=0;
   void line(Point a,Point b,Color,int w) override {
-    if(a.x>=378 && a.y>=547 && b.y>=547 && a.x<b.x) {
-      dashed+=w==2 && b.x-a.x<16;
-      solid+=w==4;
+    if(a.x==286&&a.y==346)++clockHands;
+    if(a.x>=740&&a.x<=1210&&b.x>=740&&b.x<=1210&&a.y>=220&&a.y<=590&&b.y>=220&&b.y<=590) {
+      if(w==2)++dashed;
+      if(w==3)++solid;
     }
   }
-  void circle(Point,int r,Color) override { if(r==7)++markers; }
+  void circle(Point p,int r,Color) override {
+    if(r==7)++markers;
+    if(r==4&&p.x>=740&&p.x<=1210&&p.y>=220&&p.y<=590)++indoorPoints;
+  }
   bool mapPng(int,int,int,int,const uint8_t* data,size_t size) override { return data&&size; }
   void text(int x,int y,int size,std::string_view value,Color,bool,bool) override {
     baselines.push_back(y);
@@ -157,30 +161,54 @@ int main() {
   incident.traffic="通行止め 上り\n柏インターチェンジ → 三郷ジャンクション\n事故により合流地点付近で車線規制中です。\n渋滞 2.4 km　遅延 8分";
   assert(renderHome(traffic,SceneId::Traffic,incident));
   assert(std::find(traffic.textRuns.begin(),traffic.textRuns.end(),"渋滞 2.4 km　遅延 8分")!=traffic.textRuns.end());
+  const auto history=[&](std::initializer_list<std::pair<int64_t,float>> rows){
+    auto sample=fixtureData();sample.indoorSeries.fill(NAN);sample.indoorTimes.fill(0);
+    sample.indoorSeriesCount=sample.indoorSeries.size();
+    size_t i=0;for(const auto& row:rows){sample.indoorTimes[i]=sample.nowEpoch-row.first;sample.indoorSeries[i]=row.second;++i;}
+    return sample;
+  };
+  auto recent=history({{900,20.f},{0,21.f}});
   Sample indoor;
-  data.indoorSeries.fill(NAN);
-  data.indoorSeriesCount=24;
-  for(int i=3;i<24;i+=4)data.indoorSeries[i]=20.f+i*.1f;
-  assert(renderHome(indoor,SceneId::Indoor,data));
-  assert(indoor.dashed==40 && indoor.solid==0);
-  assert(std::find(indoor.textRuns.begin(),indoor.textRuns.end(),"破線は未観測区間")!=indoor.textRuns.end());
-  auto gap=data;
-  gap.indoorSeries[7]=NAN;
+  assert(renderHome(indoor,SceneId::Indoor,recent));
+  assert(indoor.solid==1&&indoor.dashed==0&&indoor.indoorPoints==2);
+  auto hourly=history({{3600,20.f},{0,21.f}});
+  Sample dashed;
+  assert(renderHome(dashed,SceneId::Indoor,hourly));
+  assert(dashed.dashed>0&&dashed.solid==0&&dashed.indoorPoints==2);
+  assert(std::find(dashed.textRuns.begin(),dashed.textRuns.end(),"破線は未観測区間")!=dashed.textRuns.end());
+  auto missingHistory=history({{3601,20.f},{0,21.f}});
   Sample missing;
-  assert(renderHome(missing,SceneId::Indoor,gap)&&missing.dashed==40&&missing.solid==0);
-  assert(std::find(missing.textRuns.begin(),missing.textRuns.end(),"破線は未観測区間")!=missing.textRuns.end());
-  data.indoorSeries[5]=20.6f;
-  indoor.dashed=0;
-  assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.dashed==40&&indoor.solid==0);
-  data.indoorSeries[5]=NAN;
-  data.indoorSeries[4]=20.5f;
-  assert(renderHome(indoor,SceneId::Indoor,data)&&indoor.solid==1);
+  assert(renderHome(missing,SceneId::Indoor,missingHistory));
+  assert(missing.dashed==0&&missing.solid==0&&missing.indoorPoints==2);
+  assert(std::find(missing.textRuns.begin(),missing.textRuns.end(),"欠測あり")!=missing.textRuns.end());
+  auto collectingHistory=history({{0,22.4f}});
+  Sample collecting;
+  assert(renderHome(collecting,SceneId::Indoor,collectingHistory));
+  assert(collecting.indoorPoints==1&&collecting.dashed==0&&collecting.solid==0);
+  assert(std::find(collecting.textRuns.begin(),collecting.textRuns.end(),"履歴を蓄積中")!=collecting.textRuns.end());
+  auto invalidHistory=history({{7*3600,18.f},{900,22.4f},{0,20.f},{0,22.4f}});
+  invalidHistory.indoorSeries[0]=NAN;
+  invalidHistory.indoorSeries[1]=std::numeric_limits<float>::infinity();
+  invalidHistory.indoorSeries[2]=20.f;invalidHistory.indoorTimes[2]=0;
+  Sample invalid;
+  assert(renderHome(invalid,SceneId::Indoor,invalidHistory));
+  assert(invalid.indoorPoints==1&&invalid.dashed==0&&invalid.solid==0);
   assert(renderHome(c,SceneId::Clock,data));
   assert(c.captures==1);
   c.textRuns.clear();
-  data.time="23:59";
+  data.time="23:59";data.date="2026年12月31日";data.minuteOfDay=23*60+59;
   drawHomeTime(c,data);
-  assert(c.captures==1 && c.textRuns.size()==1 && c.textRuns.front()==data.time);
+  assert(c.captures==1&&std::find(c.textRuns.begin(),c.textRuns.end(),data.time)!=c.textRuns.end());
+  assert(std::find(c.textRuns.begin(),c.textRuns.end(),data.date)!=c.textRuns.end());
+  assert(landscapeClockTimeRect.contains(landscapeClockDigits.x,landscapeClockDigits.y));
+  assert(landscapeClockTimeRect.contains(landscapeClockDigits.x+landscapeClockDigits.w-1,
+                                        landscapeClockDigits.y+landscapeClockDigits.h-1));
+  auto unsynced=data;unsynced.time="12:35";unsynced.trusted=false;unsynced.minuteOfDay=12*60+35;
+  Sample noClock;
+  assert(renderHome(noClock,SceneId::Clock,unsynced));
+  assert(noClock.clockHands==0);
+  assert(std::find(noClock.textRuns.begin(),noClock.textRuns.end(),"--:--")!=noClock.textRuns.end());
+  assert(std::find(noClock.textRuns.begin(),noClock.textRuns.end(),"時計未同期")!=noClock.textRuns.end());
   for(int i=0;i<=int(SceneId::Night);++i)assert(renderHome(c,SceneId(i),data));
   assert(!renderHome(c,SceneId::Earth,data));
   c.markers=0;

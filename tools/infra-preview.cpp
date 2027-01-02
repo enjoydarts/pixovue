@@ -143,9 +143,17 @@ struct Preview final : Canvas, aa::PixelWriter {
       for(int xx=std::max(x,0);xx<std::min(x+w,W);++xx)aa::blend(*this,xx,yy,{c.r,c.g,c.b},alpha);
   }
   void text(int x,int y,int px,std::string_view value,Color c,bool right=false,bool center=false)override{
+    drawText(x,y,px,value,c,right,center,false);
+  }
+#if __has_include("ObservatoryStyle.hpp")
+  void gaugeNumber(int x,int y,int px,std::string_view value,Color c) override {
+    drawText(x,y,px,value,c,false,true,true);
+  }
+#endif
+  void drawText(int x,int y,int px,std::string_view value,Color c,bool right,bool center,bool numeral){
     int span=right?x-24:center?2*std::min(x,W-x)-24:W-x-24;
     if(span<=0||value.empty())return;
-    std::string text(value);int source=px>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
+    std::string text(value);int source=numeral||px>=100?aa::SmoothFont::kClockSize:aa::SmoothFont::kUiSize;
     auto metric=aa::SmoothFont::measureScaled(text,px,source);
     if(!metric.complete&&source==aa::SmoothFont::kClockSize){
       source=aa::SmoothFont::kUiSize;
@@ -159,7 +167,7 @@ struct Preview final : Canvas, aa::PixelWriter {
       if(measured.empty())measured.resize(W*H);
       ++run;
       measuring=true;textOutside=false;textInk=c;worstContrast=std::numeric_limits<double>::infinity();leftBound=W;topBound=H;rightBound=-1;bottomBound=-1;}
-    aa::SmoothFont::drawScaled(*this,left,px>=100?y:y-std::max(2,px/9),text,px,source,{c.r,c.g,c.b});
+    aa::SmoothFont::drawScaled(*this,left,numeral||px>=100?y:y-std::max(2,px/9),text,px,source,{c.r,c.g,c.b});
     if(tracing){
       measuring=false;
       const bool drawn=rightBound>=leftBound&&bottomBound>=topBound;

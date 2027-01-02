@@ -1,6 +1,7 @@
 #include "ClassicHome.hpp"
 #include "ClassicHomeModel.hpp"
 #include "Diagnostic.hpp"
+#include "ObservatoryIndoor.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -48,6 +49,28 @@ struct Mock : Canvas {
     return mapAvailable;
   }
 };
+// Check the actual drawing calls. Text-only clipping checks cannot catch an
+// icon painted on top of a signed temperature or the Celsius suffix.
+struct WeatherBounds : Mock {
+  int unitEnd=0,iconStart=10000;
+  void text(int x,int y,int px,std::string_view value,Color color,bool right,bool center)override{
+    Mock::text(x,y,px,value,color,right,center);
+    if(value=="°C"&&y<365)unitEnd=x+home::advance(value,px);
+  }
+  void sample(int x,int y){
+    if(y>140&&y<355&&x<(w==800?790:615))iconStart=std::min(iconStart,x);
+  }
+  void circle(Point p,int r,Color color)override{
+    sample(p.x-r,p.y);Mock::circle(p,r,color);
+  }
+  void line(Point a,Point b,Color color,int thickness)override{
+    sample(a.x-thickness,a.y);sample(b.x-thickness,b.y);
+    Mock::line(a,b,color,thickness);
+  }
+  void rect(int x,int y,int width,int height,Color color)override{
+    sample(x,y);Mock::rect(x,y,width,height,color);
+  }
+};
 int main() {
   Mock c;
   std::set<uint64_t> weatherShapes;
@@ -56,6 +79,14 @@ int main() {
     c.shape = 0;
     weatherIcon(c, {200, 200}, 100, code, false, rgb(0x142433));
     weatherShapes.insert(c.shape);
+    for(bool portrait:{false,true})for(float reading:{-19.8f,-32.f,0.f,42.1f}){
+      WeatherBounds bounds;
+      if(portrait){bounds.w=800;bounds.h=1280;}
+      auto data=fixtureData();
+      data.weatherCode=code;data.temperature=reading;data.weatherHumidity=100;
+      observatory::weather(bounds,data,portrait,true);
+      assert(bounds.unitEnd>0&&bounds.iconStart<10000&&bounds.iconStart>bounds.unitEnd);
+    }
   }
   assert(weatherShapes.size() >= 25);
   c.shape = 0;
@@ -97,9 +128,9 @@ int main() {
 
   c.texts.clear();
   assert(renderHome(c,SceneId::Weather,homeData));
-  assert(visible("合成北市") && visible("現在気温") && visible("-12") && visible("°C"));
+  assert(visible("合成北市") && visible("晴れ") && visible("-12") && visible("°C"));
   assert(visible("13:30") && visible("13:35") && visible("19〜20時") && visible("取得分"));
-  assert(visible("0-100%") && !visible("北の風"));
+  assert(visible("60%") && visible("80%") && !visible("北の風"));
   homeData.weatherHours[1].rainPct=homeData.weatherHours[2].rainPct=homeData.weatherHours[3].rainPct=0;
   assert(classic::rainPeak(classic::hourWindow(homeData)).index==0);
   c.texts.clear();
@@ -107,8 +138,8 @@ int main() {
   assert(visible("0%") && visible("表示期間内"));
   c.texts.clear();
   assert(renderHome(c,SceneId::Clock,homeData));
-  assert(visible("14時") && visible("15時") && visible("16時") && visible("17時") && visible("予報なし"));
-  assert(!visible("20時"));
+  assert(visible("14:00") && visible("15:00") && visible("16:00") && visible("17:00") && visible("予報なし"));
+  assert(!visible("20:00"));
   auto evening=*hours[6];
   assert(classic::isNight(evening));
   evening.daylightKnown=evening.daylight=true;
@@ -148,43 +179,75 @@ int main() {
   assert(renderHome(c,SceneId::Forecast,homeData)&&!visible("一部未取得"));
 
   Data indoor{};
+  indoor.nowEpoch=homeData.nowEpoch;
+  indoor.indoorObserved="13:40 観測";
   indoor.indoorValid=true;
   indoor.indoorTemperature=22.4f;
   indoor.humidityValid=true;
   indoor.humidity=53;
   indoor.indoorSeries.fill(NAN);
   indoor.indoorSeries[23]=22.4f;
+  indoor.indoorTimes[23]=indoor.nowEpoch-60;
   indoor.indoorSeriesCount=24;
   c.texts.clear();
   assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("13:40") && visible("22.4") && visible("°C") && visible("53") && visible("%"));
   assert(visible("履歴を蓄積中"));
   indoor.indoorSeries.fill(NAN);
+  indoor.indoorTimes.fill(0);
   indoor.indoorSeries[0]=21;
   indoor.indoorSeries[2]=21.5f;
   indoor.indoorSeries[10]=22;
+  indoor.indoorTimes[0]=indoor.nowEpoch-4*3600;
+  indoor.indoorTimes[2]=indoor.nowEpoch-3*3600-30*60;
+  indoor.indoorTimes[10]=indoor.nowEpoch-3600;
   indoor.indoorSeriesCount=24;
-  const auto history=classic::indoorHistory(indoor);
-  assert(history.count==3 && history.minimum==21 && history.maximum==22);
-  assert(history.dashed && history.missing && history.high-history.low>=3);
   c.texts.clear();
   assert(renderHome(c,SceneId::Indoor,indoor));
-  assert(visible("22.4") && visible("53%") && visible("屋外との比較は保留"));
-  assert(visible("未観測") && visible("破線") && visible("最低 21.0°C"));
-  indoor.indoorComparison=home::ComparisonStatus::MissingWeather;
-  c.texts.clear();
-  assert(renderHome(c,SceneId::Indoor,indoor)&&visible("外気温未取得")&&!visible("保留"));
-  indoor.indoorOutdoorDelta=-2;
+  assert(visible("22.4") && visible("53") && visible("屋外との比較は保留"));
+  assert(visible("破線は未観測区間　・　欠測あり"));
+  const auto latestTemperature = std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call) {
+    return call.value=="22.0";
+  });
+  assert(latestTemperature!=c.texts.end());
+  const int latestPointX=746+(1198-746)*(indoor.indoorTimes[10]-(indoor.nowEpoch-6*3600))/21600;
+  assert(latestTemperature->x==latestPointX-4);
+
+  indoor.indoorComparison=home::ComparisonStatus::Ready;
+  indoor.weatherValid=true;
+  indoor.temperature=15.2f;
+  indoor.indoorOutdoorDelta=8.4f;
   c.texts.clear();
   assert(renderHome(c,SceneId::Indoor,indoor));
-  assert(visible("室内が 2.0° 低い") && visible("推定差"));
+  assert(visible("+8.4°C") && visible("外気は Open-Meteo モデル値"));
   indoor.indoorOutdoorDelta=0;
   c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor) && visible("0.0°C"));
+
+  indoor.indoorComparison=home::ComparisonStatus::MissingWeather;
+  indoor.indoorOutdoorDelta=-2;
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor)&&visible("外気温未取得")&&!visible("-2.0°C"));
+  indoor.indoorComparison=home::ComparisonStatus::ChangedSite;
+  c.texts.clear();
   assert(renderHome(c,SceneId::Indoor,indoor));
-  assert(visible("同じ温度"));
+  assert(visible("地点が変わりました") && !visible("-2.0°C"));
+  indoor.indoorComparison=home::ComparisonStatus::Ready;
+  indoor.indoorStale=true;
+  indoor.indoorObserved="13:40 旧データ";
+  c.texts.clear();
+  assert(renderHome(c,SceneId::Indoor,indoor));
+  assert(visible("旧データ") && !visible("-2.0°C"));
+  indoor.indoorStale=false;
+  indoor.indoorObserved="13:40 観測";
   indoor.indoorValid=false;
   c.texts.clear();
   assert(renderHome(c,SceneId::Indoor,indoor));
-  assert(visible("室温未取得") && visible("53%") && !visible("同じ温度"));
+  assert(visible("室温未取得") && visible("53") && !visible("0.0°C"));
+  c.w=800;c.h=1280;c.texts.clear();
+  observatory::indoor(c,indoor,true,false);
+  assert(visible("室内環境") && visible("13:40") && visible("53") && visible("%"));
+  c.w=1280;c.h=800;
   std::array<float, 24> sparseIndoor;
   sparseIndoor.fill(NAN);
   sparseIndoor[3] = 18.0f;

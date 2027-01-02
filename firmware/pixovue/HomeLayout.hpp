@@ -12,7 +12,11 @@ inline constexpr Rect check{80,352,320,70},install{430,352,360,70},rollback{820,
 inline constexpr Rect stop{80,568,340,64},confirm{400,400,220,62},cancel{660,400,220,62};
 }
 inline constexpr Rect primaryRegion{64,145,1152,340};
-inline constexpr Rect portraitClockTimeRect{60,150,680,260};
+// Clock digits + date and the inner disk share one aligned LCD transfer.
+inline constexpr Rect landscapeClockDigits{536,136,528,300};
+inline constexpr Rect portraitClockDigits{136,124,528,328};
+inline constexpr Rect landscapeClockTimeRect{120,136,944,376};
+inline constexpr Rect portraitClockTimeRect{136,124,528,712};
 inline constexpr Rect portraitNightTimeRect{60,323,680,260};
 inline constexpr Rect lowerRegion{64,525,1152,178};
 inline constexpr Rect closeRegion{32,16,128,68};

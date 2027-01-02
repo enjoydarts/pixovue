@@ -309,11 +309,17 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   void text(int x, int y, int px, std::string_view value, Color c, bool right = false,
             bool center = false) override {
+    drawText(x,y,px,value,c,right,center,false);
+  }
+  void gaugeNumber(int x,int y,int px,std::string_view value,Color c) override {
+    drawText(x,y,px,value,c,false,true,true);
+  }
+  void drawText(int x,int y,int px,std::string_view value,Color c,bool right,bool center,bool numeral) {
     std::string str(value);
     const int span = right ? x - 24 : center ? 2 * std::min(x, width() - x) - 24 : width() - x - 24;
     if (span <= 0 || str.empty()) return;
     if (!performance()) {
-      int source = px >= 100 ? aa::SmoothFont::kClockSize : aa::SmoothFont::kUiSize;
+      int source = numeral || px >= 100 ? aa::SmoothFont::kClockSize : aa::SmoothFont::kUiSize;
       auto metric = aa::SmoothFont::measureScaled(str, px, source);
       if (!metric.complete && source == aa::SmoothFont::kClockSize) {
         source = aa::SmoothFont::kUiSize;
@@ -332,7 +338,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
           metric = aa::SmoothFont::measureScaled(str, px, source);
         }
         const int left = right ? x - metric.advance : center ? x - metric.advance / 2 : x;
-        const int baseline = px >= 100 ? y : y - std::max(2, px / 9);
+        const int baseline = numeral || px >= 100 ? y : y - std::max(2, px / 9);
         if (px == source)
           aa::SmoothFont::drawText(*this, left, baseline, str, source, {c.r, c.g, c.b});
         else
@@ -394,14 +400,17 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   void clockBackdrop() override {
     if (!cacheClock_) return;
     auto& r = resources_;
-    r.patchW = scene_ == SceneId::Night ? std::min(width() - 128, 720) : std::min(width() - 128, 800);
-    r.patchX = scene_ == SceneId::Night ? (width() - r.patchW) / 2 : 48;
-    r.patchY = scene_ == SceneId::Night ? height() / 2 - 180 : 140;
-    r.patchH = scene_ == SceneId::Night ? 320 : 286;
-    if (isPortrait(platform_.orientation())) {
-      const auto box = scene_==SceneId::Night ? home::portraitNightTimeRect : home::portraitClockTimeRect;
+    const bool portrait=isPortrait(platform_.orientation());
+    if(scene_==SceneId::Clock) {
+      // The dial interior and digits repaint their own uniform backgrounds.
+      // Never allocate a backdrop for the bounding box of both regions.
+      const auto box=portrait?home::portraitClockTimeRect:home::landscapeClockTimeRect;
       r.patchX=box.x; r.patchY=box.y; r.patchW=box.w; r.patchH=box.h;
+      r.clockValid=true;
+      return;
     }
+    const auto box=portrait?home::portraitNightTimeRect:home::Rect{(width()-720)/2,height()/2-180,720,320};
+    r.patchX=box.x; r.patchY=box.y; r.patchW=box.w; r.patchH=box.h;
     const size_t need = size_t(r.patchW) * r.patchH * platform_.bytesPerPixel();
     if (need > r.clockCapacity) {
       if (r.clockBase) heap_caps_free(r.clockBase);
@@ -416,6 +425,7 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   }
   bool restoreClock() {
     const auto& r = resources_;
+    if(scene_==SceneId::Clock)return r.clockValid;
     return r.clockValid && restoreFramebufferRegion(static_cast<uint8_t*>(platform_.framebuffer()),
         width(), height(), platform_.bytesPerPixel(), r.patchX, r.patchY, r.patchW, r.patchH,
         r.clockBase, r.clockCapacity, platform_.orientation());

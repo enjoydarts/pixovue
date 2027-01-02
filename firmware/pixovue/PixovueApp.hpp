@@ -440,6 +440,7 @@ class App {
   SceneId drawnHomeScene_ = SceneId::Night;
   int64_t homeCheckedAt_ = 0;
   uint64_t homeTimeKey_ = 0;
+  observatory::ClockKeys drawnClockKeys_{};
   std::array<int,4> targetsAtDown_{{-1,-1,-1,-1}};
   // Main task only. Copy under the publisher lock and format after release.
   miruba::WeatherData weatherFrame_{};
@@ -5740,7 +5741,8 @@ class App {
                       home::locationKey(now,outdoor->locationAt);
     return key ^ (uint64_t(ambientAuthBlocked_.load())<<63);
   }
-  uint64_t fingerprint(SceneId scene, const Data& d, uint32_t monitorRevision, int64_t monitorBucket) const {
+  uint64_t fingerprint(SceneId scene, const Data& d, uint32_t monitorRevision, int64_t monitorBucket,
+                       observatory::ClockKeys& clockKeys) const {
     PX_TIME(Fingerprint);
     uint64_t h = 1469598103934665603ULL;
     auto byte = [&](uint8_t v) { h = (h ^ v) * 1099511628211ULL; };
@@ -5756,20 +5758,29 @@ class App {
     byte(static_cast<unsigned>(scene));
     byte(static_cast<unsigned>(d.theme));
     if(home::usesServiceLayout(scene))numeric(serviceRevision_.load());
-    byte(themePhase(d.minuteOfDay));
+    const bool normalClock=scene==SceneId::Clock;
+    if(normalClock)byte(observatory::nightSky(d));
+    else byte(themePhase(d.minuteOfDay));
     if (scene==SceneId::Clock || scene==SceneId::Night || scene==SceneId::Weather || scene==SceneId::Forecast) {
+      const auto base=h;
       str(d.weatherLocation.status);
       byte(d.weatherLocation.warning);
+      byte(d.weatherLocation.lastKnown);
+      if(normalClock) {clockKeys.caption=h;h=base;}
+      byte(d.weatherLocation.expired);
       byte(d.weatherStale);
       numeric(d.weatherModelAt);
       numeric(d.weatherFetchedAt);
+      const auto weatherKey=h;
       numeric(d.nowEpoch/3600);
       byte(d.weatherForecastDays);
       if (scene!=SceneId::Forecast) {
-        const bool clock = scene==SceneId::Clock || scene==SceneId::Night;
+        const auto slots=classic::hourWindow(d);
+        const bool clock = normalClock || scene==SceneId::Night;
         const size_t count = clock ? d.hours.size() : d.weatherHours.size();
         for (size_t i=0; i<count; ++i) {
-          const auto& hour = clock ? d.hours[i] : d.weatherHours[i];
+          if(!slots[i]){byte(0);continue;}
+          const auto& hour=*slots[i];
           numeric(hour.validAt);
           numeric(hour.temp);
           numeric(hour.rainPct);
@@ -5779,11 +5790,20 @@ class App {
           byte(hour.daylight);
         }
       }
+      if(normalClock) {clockKeys.forecast=h;h=weatherKey;}
     }
     switch (scene) {
-      case SceneId::Clock:
-      case SceneId::Night:
+      case SceneId::Clock: {
+        const auto base=h;
         str(d.date);
+        str(d.time);
+        numeric(d.minuteOfDay);
+        clockKeys.time=h;
+        h=base;
+        [[fallthrough]];
+      }
+      case SceneId::Night:
+        if(!normalClock)str(d.date);
         str(d.location);
         str(d.condition);
         numeric(d.weatherCode);
@@ -5808,6 +5828,9 @@ class App {
         numeric(d.weatherPressure);
         numeric(d.weatherWindDirection);
         numeric(d.weatherWindSpeed);
+        byte(d.forecast.front().valid);
+        numeric(d.forecast.front().high);
+        numeric(d.forecast.front().low);
         break;
       case SceneId::Forecast:
         str(d.location);
@@ -5842,9 +5865,13 @@ class App {
         byte(static_cast<uint8_t>(d.indoorComparison));
         numeric(d.temperature);
         byte(d.indoorStale);
+        byte(d.weatherValid);
+        byte(d.weatherStale);
+        byte(d.weatherLocation.expired);
+        numeric(d.nowEpoch/60);
         for (size_t i = 0; i < d.indoorSeriesCount; ++i) {
           numeric(d.indoorSeries[i]);
-          if(portraitDisplay())numeric(d.indoorTimes[i]);
+          numeric(d.indoorTimes[i]);
         }
         byte(d.indoorValid);
         byte(d.humidityValid);
@@ -6994,32 +7021,32 @@ class App {
       auto data = snapshot(epoch);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 14);
       const bool dynamicMonitor = home::usesServiceLayout(scene) || scene==SceneId::AirQuality || scene==SceneId::OutdoorConditions;
-      const auto key = uint64_t(platform_.orientationGeneration()) ^ fingerprint(scene, data, monitorRevision, epoch/300) ^ (dynamicMonitor ? homeTimeKey_ : 0);
+      observatory::ClockKeys clockKeys;
+      const auto key = uint64_t(platform_.orientationGeneration()) ^ fingerprint(scene, data, monitorRevision, epoch/300,clockKeys) ^ (dynamicMonitor ? homeTimeKey_ : 0);
       resetDiagnostics_.setStage(static_cast<uint32_t>(scene), resetdiag::kFingerprintDoneStage);
       const bool unchanged =
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
-      if (unchanged && timed && minute != lastMinute_ && minute >= lastMinute_ &&
-          renderResources_.clockValid && !disasterDetail_ && !eewDetail_) {
+      const bool tick=timed && minute!=lastMinute_;
+      const bool clockPatch=scene==SceneId::Clock && drawnClockKeys_!=clockKeys;
+      const bool nightPatch=scene==SceneId::Night && tick && minute>=lastMinute_;
+      if (unchanged && (clockPatch||nightPatch) && renderResources_.clockValid &&
+          !disasterDetail_ && !eewDetail_) {
         DisplayCanvas canvas(platform_, renderResources_, settings_.renderQuality, settings_.dithering, scene,
                              true);
-        if (canvas.restoreClock()) {
-          const bool dark =
-              data.theme == Theme::Dark || (data.theme == Theme::Auto && (minute < 360 || minute >= 1200));
-          if (portraitDisplay()) portrait::drawClockTime(canvas,data,scene==SceneId::Night);
-          else if (scene == SceneId::Night)
-            canvas.text(canvas.width() / 2, canvas.height() / 2 + 100, 220, data.time, rgb(0xb48066), false,
-                        true);
-          else if (scene == SceneId::Clock)
-            drawHomeTime(canvas, data);
-          else
-            canvas.text(80, canvas.height() * 62 / 100, 268, data.time, ambientForeground(dark));
-          resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
-          if (!submitFrame(renderResources_.patchX,renderResources_.patchY,renderResources_.patchW,
-                           renderResources_.patchH)) return;
-          recordFrame(start, now);
+        home::Rect box{renderResources_.patchX,renderResources_.patchY,
+                       renderResources_.patchW,renderResources_.patchH};
+        if(clockPatch) {
+          box=observatory::clockPatch(canvas,data,portraitDisplay(),drawnClockKeys_,clockKeys);
+        }else{
+          if(!canvas.restoreClock()){dirty_=true;return;}
+          if(portraitDisplay())portrait::drawClockTime(canvas,data,true);
+          else canvas.text(canvas.width()/2,canvas.height()/2+100,220,data.time,rgb(0xb48066),false,true);
         }
-      } else if ((!unchanged || (timed && minute != lastMinute_) || earthSolarDue || galleryClockDue ||
+        resetDiagnostics_.setStage(static_cast<uint32_t>(scene), 16);
+        if (!submitFrame(box.x,box.y,box.w,box.h))return;
+        recordFrame(start,now);
+      } else if ((!unchanged || clockPatch || (tick && scene==SceneId::Night) || earthSolarDue || galleryClockDue ||
                   spaceHomeChanged || spaceDetailChanged || spaceVisualNeedsFrame) &&
                  !(patchSpaceHome&&drawSpaceHomePatch(start,now,minute))) {
         const auto priorView=renderedView_;
@@ -7312,6 +7339,7 @@ class App {
       lastRevision_ = revision;
       lastFrame_ = now;
       lastVisualKey_ = key;
+      if(scene==SceneId::Clock)drawnClockKeys_=clockKeys;
       lastPhase_ = themePhase(minute);
       lastTrusted_ = trusted_;
     }

@@ -75,6 +75,10 @@ struct Canvas {
   virtual void alphaRect(int x, int y, int w, int h, Color color, uint8_t alpha) {
     if (alpha >= 128) rect(x, y, w, h, color);
   }
+  // A medium-size gauge benefits from downscaling the existing numeral atlas.
+  virtual void gaugeNumber(int x,int y,int px,std::string_view value,Color c) {
+    text(x,y,px,value,c,false,true);
+  }
   virtual void clockBackdrop() {}
 #if defined(PIXOVUE_PORTRAIT_PREVIEW)
   virtual void traceAction(int,int,int,int,std::string_view) {}

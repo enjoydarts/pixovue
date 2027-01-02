@@ -3,6 +3,7 @@
 #undef main
 #include "FramebufferRegion.hpp"
 #include "PortraitScenes.hpp"
+#include "PortraitSettings.hpp"
 #include <array>
 #include <cassert>
 #include <cstring>
@@ -10,59 +11,176 @@
 struct ClockCanvas final : Canvas {
   Preview image;
   std::vector<aa::Rgb> background;
-  explicit ClockCanvas(bool low):image(low,true){}
-  int width()const override{return 800;}
-  int height()const override{return 1280;}
+  std::vector<home::Rect> cleared;
+  int captures=0;
+  explicit ClockCanvas(bool low,bool portrait):image(low,portrait){}
+  int width()const override{return image.width();}
+  int height()const override{return image.height();}
   void fill(Color c)override{image.fill(c);}
-  void rect(int x,int y,int w,int h,Color c)override{image.rect(x,y,w,h,c);}
+  void rect(int x,int y,int w,int h,Color c)override{cleared.push_back({x,y,w,h});image.rect(x,y,w,h,c);}
   void line(Point a,Point b,Color c,int w)override{image.line(a,b,c,w);}
   void circle(Point p,int r,Color c)override{image.circle(p,r,c);}
   void alphaRect(int x,int y,int w,int h,Color c,uint8_t a)override{image.alphaRect(x,y,w,h,c,a);}
   void text(int x,int y,int px,std::string_view s,Color c,bool right=false,bool center=false)override{image.text(x,y,px,s,c,right,center);}
-  void clockBackdrop()override{background=image.pixels;}
+  void clockBackdrop()override{++captures;background=image.pixels;}
 };
 size_t physicalIndex(int x,int y,DisplayOrientation orientation){
-  int w=800,h=1280,pw=1,ph=1;
+  int w=orientationWidth(orientation),h=orientationHeight(orientation),pw=1,ph=1;
   assert(nativeRegion(orientation,w,h,x,y,pw,ph));
   return size_t(w-x-pw)*h+y;
 }
 std::vector<uint8_t> encode(const std::vector<aa::Rgb>& logical,int bpp,DisplayOrientation o){
   std::vector<uint8_t> frame(size_t(800)*1280*bpp);
-  for(int y=0;y<1280;++y)for(int x=0;x<800;++x){
-    const auto c=logical[size_t(y)*800+x]; const size_t i=physicalIndex(x,y,o)*bpp;
+  const int width=orientationWidth(o),height=orientationHeight(o);
+  for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+    const auto c=logical[size_t(y)*width+x]; const size_t i=physicalIndex(x,y,o)*bpp;
     if(bpp==3){frame[i]=c.r;frame[i+1]=c.g;frame[i+2]=c.b;}
     else {const uint16_t v=uint16_t((c.r*31+127)/255)<<11|uint16_t((c.g*63+127)/255)<<5|uint16_t((c.b*31+127)/255);frame[i]=v;frame[i+1]=v>>8;}
   }
   return frame;
 }
 void decode(Preview& canvas,const std::vector<uint8_t>& frame,int bpp,DisplayOrientation o){
-  for(int y=0;y<1280;++y)for(int x=0;x<800;++x){
+  const int width=orientationWidth(o),height=orientationHeight(o);
+  for(int y=0;y<height;++y)for(int x=0;x<width;++x){
     const auto i=physicalIndex(x,y,o)*bpp;
-    if(bpp==3)canvas.pixels[size_t(y)*800+x]={frame[i],frame[i+1],frame[i+2]};
+    if(bpp==3)canvas.pixels[size_t(y)*width+x]={frame[i],frame[i+1],frame[i+2]};
     else {const uint16_t v=frame[i]|uint16_t(frame[i+1])<<8;const int r=(v>>11)&31,g=(v>>5)&63,b=v&31;
-      canvas.pixels[size_t(y)*800+x]={uint8_t((r*255+15)/31),uint8_t((g*255+31)/63),uint8_t((b*255+15)/31)};}
+      canvas.pixels[size_t(y)*width+x]={uint8_t((r*255+15)/31),uint8_t((g*255+31)/63),uint8_t((b*255+15)/31)};}
   }
 }
-int main(){
+void drawScene(ClockCanvas& c,const Data& data,bool portrait,bool night){
+  if(portrait)portrait::classic(c,night?SceneId::Night:SceneId::Clock,data);
+  else renderHome(c,night?SceneId::Night:SceneId::Clock,data);
+}
+void updateTime(ClockCanvas& c,const Data& data,bool portrait,bool night){
+  if(portrait)portrait::drawClockTime(c,data,night);
+  else if(night)c.text(c.width()/2,c.height()/2+100,220,data.time,rgb(0xb48066),false,true);
+  else drawHomeTime(c,data);
+}
+// Exercise every combination of the three independently changing areas.
+// Only transfer the union, leaving the device status and alert strip intact.
+void checkClockParts(DisplayOrientation orientation,int bpp) {
+  using observatory::ClockKeys;
+  const bool portrait=isPortrait(orientation);
+  auto old=portrait_preview::classicData();
+  old.theme=Theme::Dark;
+  old.daylightKnown=true;old.daylight=false;
+  const auto paint=[&](Preview& c,const Data& d){
+    if(portrait)portrait::classic(c,SceneId::Clock,d,false,true);
+    else renderHome(c,SceneId::Clock,d,true);
+    StatusOverlayState status;
+    status.home=true;status.wifiConnected=true;status.batteryPercent=79;
+    drawStatusOverlay(c,status,c.width(),c.height());
+    disaster_render::drawBanner(c,rgb(0xb64c40),"訓練　大雨警報",disaster_render::Reception::Receiving);
+  };
+  Preview start(bpp==2,portrait);
+  paint(start,old);
+  const auto initial=encode(start.pixels,bpp,orientation);
+  for(unsigned mask=1;mask<8;++mask){
+    auto d=old;
+    ClockKeys next{};
+    if(mask&1){
+      d.date="12月21日　月曜日";
+      d.time="00:00";
+      d.minuteOfDay=0;
+      next.time=1;
+    }
+    if(mask&2){
+      d.weatherLocation=home::locationFreshness(d.nowEpoch,d.nowEpoch-4*3600);
+      next.caption=1;
+    }
+    if(mask&4){
+      d.nowEpoch=classic::nextHour(d.nowEpoch)+10*3600;
+      d.weatherHours={};d.hours={};
+      d.weatherHours[0]={"", -10,100,true,71,classic::nextHour(d.nowEpoch)};
+      next.forecast=1;
+    }
+    Preview partial(bpp==2,portrait),full(bpp==2,portrait);
+    partial.pixels=start.pixels;
+    const auto box=observatory::clockPatch(partial,d,portrait,{},next);
+    assert(box.w>0&&box.h>0&&box.y>=44&&box.y+box.h<=disaster_render::bannerTop(portrait));
+    const auto physical=DisplayTransform(orientation).toPhysicalRect({box.x,box.y,box.w,box.h});
+    assert((physical.x|physical.y|physical.w|physical.h)%4==0);
+    const auto drawn=encode(partial.pixels,bpp,orientation);
+    auto panel=initial;
+    std::vector<uint8_t> transfer(size_t(box.w)*box.h*bpp);
+    assert(captureFramebufferRegion(drawn.data(),partial.width(),partial.height(),bpp,
+      box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
+    assert(restoreFramebufferRegion(panel.data(),partial.width(),partial.height(),bpp,
+      box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
+    paint(full,d);
+    assert(panel==drawn);
+    assert(panel==encode(full.pixels,bpp,orientation));
+  }
+}
 
-  for(const auto orientation:{DisplayOrientation::Portrait90,DisplayOrientation::Portrait270})
+int main(){
+  for(const auto orientation:kFixedOrientations)
+    for(const int bpp:{2,3})checkClockParts(orientation,bpp);
+
+  for(const auto orientation:kFixedOrientations)
   for(const int bpp:{2,3})for(const bool night:{false,true})for(const bool disconnected:{false,true}){
-    const auto box=night?home::portraitNightTimeRect:home::portraitClockTimeRect;
-    auto oldData=fixtureData();oldData.time="23:59";oldData.temperature=-14;
+    const bool portraitDisplay=isPortrait(orientation);
+    const auto box=night?(portraitDisplay?home::portraitNightTimeRect:home::Rect{280,220,720,320}):
+                         (portraitDisplay?home::portraitClockTimeRect:home::landscapeClockTimeRect);
+    auto oldData=fixtureData();oldData.time="23:59";oldData.date="2026年12月31日";
+    oldData.minuteOfDay=23*60+59;oldData.temperature=-14;oldData.nowEpoch=1798729140;
     if(disconnected){oldData.weatherValid=false;oldData.weatherLocation.expired=true;}
-    auto next=oldData;next.time="00:00";
-    ClockCanvas old(bpp==2),full(bpp==2);
-    portrait::clock(old,oldData,night);
-    assert(!old.background.empty());
-    auto frame=encode(old.image.pixels,bpp,orientation);
-    const auto before=encode(old.background,bpp,orientation);
-    std::vector<uint8_t> saved(size_t(box.w)*box.h*bpp);
-    assert(captureFramebufferRegion(before.data(),800,1280,bpp,box.x,box.y,box.w,box.h,saved.data(),saved.size(),orientation));
-    assert(restoreFramebufferRegion(frame.data(),800,1280,bpp,box.x,box.y,box.w,box.h,saved.data(),saved.size(),orientation));
-    decode(old.image,frame,bpp,orientation);
-    portrait::drawClockTime(old,next,night);
-    portrait::clock(full,next,night);
-    assert(encode(old.image.pixels,bpp,orientation)==encode(full.image.pixels,bpp,orientation));
+    ClockCanvas partial(bpp==2,portraitDisplay);
+    drawScene(partial,oldData,portraitDisplay,night);
+    assert(partial.captures==1&&!partial.background.empty());
+    if(!night){
+      const auto digits=portraitDisplay?home::portraitClockDigits:home::landscapeClockDigits;
+      assert(std::any_of(partial.cleared.begin(),partial.cleared.end(),[&](const auto& r){
+        return r.x==digits.x&&r.y==digits.y&&r.w==digits.w&&r.h==digits.h;
+      }));
+      const auto transfer=portraitDisplay?home::portraitClockTimeRect:home::landscapeClockTimeRect;
+      assert(transfer.contains(digits.x,digits.y)&&transfer.contains(digits.x+digits.w-1,digits.y+digits.h-1));
+    }
+    std::array<Data,3> updates{oldData,oldData,oldData};
+    if(night){updates[0].time="23:58";updates[0].minuteOfDay=23*60+58;updates[1]=updates[0];updates[1].time="23:59";updates[1].minuteOfDay=23*60+59;updates[2]=updates[1];updates[2].time="00:00";updates[2].minuteOfDay=0;}
+    else {
+      updates[0].time="00:00";updates[0].date="2027年1月1日";updates[0].minuteOfDay=0;
+      updates[1].time="01:23";updates[1].minuteOfDay=83;
+      updates[2].time="01:24";updates[2].minuteOfDay=84;updates[2].trusted=false;
+    }
+    int updateIndex=0;
+    for(const auto& next:updates){
+      const auto beforeTransfer=encode(partial.image.pixels,bpp,orientation);
+      if(night){
+        const auto background=encode(partial.background,bpp,orientation);
+        std::vector<uint8_t> saved(size_t(box.w)*box.h*bpp);
+        assert(captureFramebufferRegion(background.data(),orientationWidth(orientation),orientationHeight(orientation),
+          bpp,box.x,box.y,box.w,box.h,saved.data(),saved.size(),orientation));
+        auto restored=beforeTransfer;
+        assert(restoreFramebufferRegion(restored.data(),orientationWidth(orientation),orientationHeight(orientation),
+          bpp,box.x,box.y,box.w,box.h,saved.data(),saved.size(),orientation));
+        decode(partial.image,restored,bpp,orientation);
+      }
+      const int captures=partial.captures;
+      updateTime(partial,next,portraitDisplay,night);
+      if(!night)assert(partial.captures==captures);
+      const auto rendered=encode(partial.image.pixels,bpp,orientation);
+      std::vector<uint8_t> transfer(size_t(box.w)*box.h*bpp);
+      assert(captureFramebufferRegion(rendered.data(),orientationWidth(orientation),orientationHeight(orientation),
+        bpp,box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
+      auto screen=beforeTransfer;
+      assert(restoreFramebufferRegion(screen.data(),orientationWidth(orientation),orientationHeight(orientation),
+        bpp,box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
+      ClockCanvas full(bpp==2,portraitDisplay);
+      drawScene(full,next,portraitDisplay,night);
+      const auto expected=encode(full.image.pixels,bpp,orientation);
+      if(screen!=expected){
+        size_t first=0;while(first<screen.size()&&screen[first]==expected[first])++first;
+        std::cerr<<"clock patch mismatch orientation="<<int(orientation)<<" bpp="<<bpp
+          <<" night="<<night<<" disconnected="<<disconnected<<" step="<<updateIndex
+          <<" byte="<<first<<" actual="<<(first<screen.size()?int(screen[first]):-1)
+          <<" expected="<<(first<expected.size()?int(expected[first]):-1)<<'\n';
+      }
+      assert(screen==expected);
+      decode(partial.image,screen,bpp,orientation);
+      ++updateIndex;
+    }
   }
 
   for(const auto orientation:{DisplayOrientation::Portrait90,DisplayOrientation::Portrait270})

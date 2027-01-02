@@ -65,6 +65,10 @@ inline Data classicSample() {
   d.weatherWindDirection=0;
   d.weatherPressure=1018;
   d.weatherForecastDays=7;
+  // The series in fixtureData belongs to a different calendar day.
+  for(size_t i=0;i<d.indoorTimes.size();++i)
+    d.indoorTimes[i]=winterNow-60-int64_t(d.indoorTimes.size()-1-i)*900;
+  d.indoorComparison=home::ComparisonStatus::Ready;
   d.indoorOutdoorDelta=8.4f;
 #else
   (void)next;
@@ -266,6 +270,7 @@ inline bool capture(const std::string& output) {
       }
       if(name=="Indoor-Negative") {
 #if PIXOVUE_OBSERVATIONS_CURRENT
+        data.indoorComparison=home::ComparisonStatus::NotConfirmed;
         data.indoorOutdoorDelta=NAN;
 #endif
       }
