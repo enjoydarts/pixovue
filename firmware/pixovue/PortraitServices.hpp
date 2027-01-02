@@ -12,27 +12,28 @@ inline Rect personalRow(int i,bool ambient,int count=5){
   return {edge,top+i*stride,width,stride-7};
 }
 inline void fact(Canvas& c,int y,std::string_view caption,std::string_view measure,
-                 std::string_view note={},Color color=ink) {
+                 std::string_view note={},Color color=ink,int valueSize=30) {
   line(c,y);
   label(c,edge,y+38,267,caption,26,muted);
-  label(c,right,y+38,width-283,measure,30,color,true);
+  label(c,right,y+38,width-283,measure,valueSize,color,true);
   if(!note.empty())label(c,right,y+69,width,note,21,muted,true);
 }
 inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui ui={},
                     bool notification=false,bool dark=true) {
   (void)notification;
   using v2::Page;
-  const bool fresh=snapshot&&v2::current(snapshot->base.meta,d.nowEpoch);
+  const auto now=v2::serviceNow(d,ui);
+  const bool fresh=snapshot&&v2::current(snapshot->base.meta,now);
   const auto* extras=fresh&&snapshot->extrasValid?&snapshot->extras:nullptr;
   const auto* logger=extras&&extras->loggerValid?&extras->logger:nullptr;
   int64_t fix=0;
   if(logger&&logger->lastLocationValid)ambient::isoEpoch(logger->lastLocationAt,fix);
-  const auto position=home::locationFreshness(d.nowEpoch,fix);
+  const auto position=home::locationFreshness(now,fix);
   const auto fixText=position.known?"最終測位 "+v2::localTime(fix):
     position.expired?"測位更新待ち":"最終測位未確認";
   const auto observed=d.journeyObserved.empty()?"集計取得時刻未確認":d.journeyObserved;
   const std::string unavailable=snapshot&&snapshot->locationConsent==home_services::Consent::NotGranted?
-    "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
+    "追加データの同意なし":snapshot&&!fresh?now>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
   {auto style=Data{};style.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(style).bg);}
   if(ui.page==Page::JourneyLogger){
     title(c,"移動の詳細　ロガー",logger&&logger->chargingStateValid?v2::charging(logger):"ロガー状態",true);
@@ -62,7 +63,7 @@ inline void journey(Canvas& c,const Data& d,const v2::JourneyV2* snapshot,v2::Ui
   }
   if(ui.page==Page::JourneyHistory){
     title(c,"移動の詳細　7日間","完了6日と当日暫定（JST）",true);
-    const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:-1;
+    const int64_t day=now>0?(now+9*3600)/86400:-1;
     std::array<v2::PlotPoint,7> points{};
     if(extras&&day>0)for(size_t i=0;i<extras->dayCount;++i){
       const auto& item=extras->days[i];
@@ -166,40 +167,25 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
   using v2::quantity;
   using v2::amount;
   const bool valid=d.costValid&&std::isfinite(d.todayUsd)&&d.todayUsd>=0;
-  bool sourceStale=false;
-  const v2::CostV2* source=nullptr;
-  if(snapshot&&d.nowEpoch>0){
-    const auto& meta=snapshot->base.meta;
-    const int64_t today=(d.nowEpoch+9*3600)/86400;
-    const int64_t observedDay=v2::dayIndex(snapshot->base.date);
-    const bool sameDay=meta.available&&observedDay==today&&meta.observedAt>0&&meta.observedAt<=d.nowEpoch&&
-      meta.fetchedAt>0&&meta.fetchedAt<=d.nowEpoch&&d.nowEpoch-meta.observedAt<=3600&&d.nowEpoch-meta.fetchedAt<=3600;
-    if(v2::current(meta,d.nowEpoch)||sameDay){source=snapshot;sourceStale=!v2::current(meta,d.nowEpoch);}
-  }
+  const auto now=v2::serviceNow(d,ui);
+  const auto* source=v2::costSource(snapshot,now);
+  const bool sourceStale=source&&!v2::current(source->base.meta,now);
   const auto asOf=source&&source->asOfValid?v2::localTime(source->asOf)+" 集計":
     d.costObserved.empty()?"集計時刻未確認":d.costObserved;
   const auto scope=source&&source->executionScopeValid?source->executionScope:"対象範囲未確認";
-  const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:v2::dayIndex(d.costDate.c_str());
+  const int64_t day=now>0?(now+9*3600)/86400:v2::dayIndex(d.costDate.c_str());
   using home_services::Optional;
   const auto previous=valid&&source&&!sourceStale&&source->sameCutoffYesterday.complete&&source->sameCutoffYesterday.usd.valid&&
     source->sameCutoffYesterday.usd.value>0?source->comparison.yesterdayPct:Optional<double>{};
   const auto week=valid&&source&&!sourceStale&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
     source->sameCutoff7d.usd.value>0?source->comparison.sevenDayMeanPct:Optional<double>{};
-  const bool evaluation=source&&source->evaluationDetail.evaluated.valid&&
-    source->evaluationDetail.evaluated.value>0&&source->evaluationDetail.accepted.valid&&
-    source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value&&source->evaluationDetail.acceptedPct.valid;
-  const bool hasExtendedCounts=source&&source->evaluationDetail.accepted.valid&&source->evaluationDetail.evaluated.valid&&
-    source->evaluationDetail.evaluated.value>0&&source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value;
-  const auto observedAccepted=hasExtendedCounts?source->evaluationDetail.accepted:source?source->evaluation.acceptedToday:Optional<uint32_t>{};
-  const auto observedEvaluated=hasExtendedCounts?source->evaluationDetail.evaluated:source?source->evaluation.today:Optional<uint32_t>{};
-  const bool observedEvaluation=observedEvaluated.valid&&observedEvaluated.value>0&&observedAccepted.valid&&
-    observedAccepted.value<=observedEvaluated.value;
-  const double observedRate=observedEvaluation?100.0*observedAccepted.value/observedEvaluated.value:0;
-  const auto evaluationCounts=observedEvaluation?quantity(observedAccepted)+" / "+quantity(observedEvaluated," 件"):std::string("評価集計未取得");
-  const auto evaluationNote=evaluation?"完全な評価期間":observedEvaluation?"観測内の比率。母集団の完全性は未提供":"通過件数と評価対象数が必要";
-  const auto evaluationRate=evaluation?quantity(source->evaluationDetail.acceptedPct,"%",1):
-    observedEvaluation?number(observedRate,1)+"%":std::string("未算出");
-  const auto evaluationCaption=evaluation?"評価通過率":observedEvaluation?"観測内通過率":"評価通過率";
+  const auto evaluation=v2::costEvaluation(source);
+  const bool observedEvaluation=evaluation.rate.valid&&!evaluation.complete;
+  const auto evaluationCounts=v2::costEvaluationCounts(evaluation);
+  const auto evaluationNote=evaluation.complete?"完全な評価期間":
+    observedEvaluation?"観測内の比率。母集団の完全性は未提供":"通過件数と評価対象数が必要";
+  const auto evaluationRate=evaluation.rate.valid?quantity(evaluation.rate,"%",1):std::string("未算出");
+  const auto evaluationCaption=observedEvaluation?"観測内通過率":"評価通過率";
   const auto today=source?source->articles.todaySummarized:Optional<uint32_t>{};
   const auto subtitle=asOf+"　・　"+scope+(sourceStale?"　・　前回集計（更新待ち）":"");
   home::background(c,Tone::Finance,dark);
@@ -219,8 +205,8 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
       fact(c,230,"今日の処理記事",quantity(today," 件"));
       fact(c,328,"今月の処理記事",quantity(source->articles.monthSummarized," 件"));
       fact(c,426,"費用／記事",amount(source->articleCost.usdPerArticle));
-      fact(c,524,evaluation?"評価の通過率":observedEvaluation?"観測内通過率":"評価の通過率",evaluationRate,
-           evaluationCounts+"　・　"+evaluationNote);
+      fact(c,524,observedEvaluation?"観測内通過率":"評価の通過率",evaluationRate,
+           evaluationCounts+"　・　"+evaluationNote,evaluation.rate.valid?normal:ink,evaluation.rate.valid?42:30);
       fact(c,622,"評価期間と評価版",e.from[0]?v2::localTime(e.from,true)+" ～ "+v2::localTime(e.to,true):"未確認",e.judgeVersion);
       fact(c,720,"factsトークン／記事",quantity(e.factsTokensPerArticle," tokens",1));
       fact(c,818,"処理待ち",quantity(source->operations.backlog," 件"),
@@ -247,9 +233,10 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
         featureValue(c,48,355,704,estimate,{},162,0,ink,info);
         c.text(48,422,48,"USD",info);
       }else featureValue(c,48,419,704,estimate,"USD",207,62,ink,info);
-      label(c,48,497,704,"前日同時刻比　"+v2::signedPercent(previous),32,info);
+      label(c,48,497,414,"前日同時刻比　"+v2::signedPercent(previous),32,info);
+      label(c,752,497,282,valid?"API呼出　"+std::to_string(d.todayCalls)+" 回":"API呼出未取得",26,muted,true);
       c.alphaRect(48,558,704,1,muted,48);
-      v2::costTrend(c,d,source,day,{122,680,601,220},627,true,29);
+      v2::costBars(c,source,day,{48,636,704,278});
     }
     if(detail){
       const auto projection=source&&!sourceStale&&source->monthProjection.complete&&source->monthProjection.basisValid&&
@@ -264,8 +251,7 @@ inline void cost(Canvas& c,const Data& d,const v2::CostV2* snapshot,v2::Ui ui={}
       const bool budget=valid&&ui.costBudgetUsd>0&&std::isfinite(d.monthUsd)&&d.monthUsd>=0;
       column(c,costMetric(0),"今月の累計",valid?v2::usd(d.monthUsd)+" USD":"未取得",
            budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+number(d.monthUsd*100/ui.costBudgetUsd)+"%":"プロバイダー別費用");
-      column(c,costMetric(1),"本日の処理記事",quantity(today," 件"),today.valid?"完了記事":
-           valid?std::to_string(d.todayCalls)+" 回のAPI呼び出し":"未取得");
+      column(c,costMetric(1),"本日の処理記事",quantity(today," 件"),today.valid?"完了記事":"処理データ未取得");
       column(c,costMetric(2),evaluationCaption,evaluationRate,
            evaluationCounts);
     }

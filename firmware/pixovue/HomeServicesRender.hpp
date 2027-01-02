@@ -72,6 +72,10 @@ inline std::string dayLabel(int64_t day,bool month=false) {
   if(!gmtime_r(&midnight,&tm))return {};
   return month?std::to_string(tm.tm_mon+1)+"/"+std::to_string(tm.tm_mday):std::to_string(tm.tm_mday)+"日";
 }
+// The device supplies its trusted render time in Ui. Direct renderers and previews may use Data.
+inline int64_t serviceNow(const Data& data,const Ui& ui) {
+  return ui.nowEpoch>0?ui.nowEpoch:data.nowEpoch;
+}
 inline bool current(const ambient::Meta& meta,int64_t now) {
   return meta.available&&!meta.stale&&now>0&&meta.observedAt>0&&meta.observedAt<=now&&meta.expiresAt>now;
 }
@@ -113,10 +117,10 @@ inline void button(Canvas& c,Rect r,std::string_view caption,bool use=false) {
   label(c,r.x+13,r.y+r.h/2+10,r.w-26,caption,25,ink);
 }
 inline void detailLine(Canvas& c,int row,std::string_view title,std::string_view value,
-                       std::string_view context={}) {
+                       std::string_view context={},int valueSize=30,Color valueColor=ink) {
   const Rect r=layout::row(row,false);
   label(c,r.x,r.y+36,386,title,28);
-  label(c,464,r.y+36,350,value,30,ink);
+  label(c,464,r.y+36,350,value,valueSize,valueColor);
   if(!context.empty())label(c,836,r.y+36,380,context,23);
   c.alphaRect(r.x,r.y+r.h,r.w,1,muted,42);
 }
@@ -251,17 +255,18 @@ inline std::string charging(const home_services::JourneyLogger* logger) {
   return "充電状態未確認";
 }
 inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},bool notification=false) {
-  const bool fresh=snapshot&&current(snapshot->base.meta,d.nowEpoch);
+  const auto now=serviceNow(d,ui);
+  const bool fresh=snapshot&&current(snapshot->base.meta,now);
   const auto* extras=fresh&&snapshot->extrasValid?&snapshot->extras:nullptr;
   const auto* logger=extras&&extras->loggerValid?&extras->logger:nullptr;
   int64_t fix=0;
   if(logger&&logger->lastLocationValid)ambient::isoEpoch(logger->lastLocationAt,fix);
-  const auto position=locationFreshness(d.nowEpoch,fix);
+  const auto position=locationFreshness(now,fix);
   const std::string fixText=position.known?"最終測位 "+localTime(fix):
     position.expired?"測位更新待ち":"最終測位未確認";
   const std::string observed=d.journeyObserved.empty()?"取得時刻未確認":d.journeyObserved;
   const std::string extrasStatus=snapshot&&snapshot->locationConsent==home_services::Consent::NotGranted?
-      "追加データの同意なし":snapshot&&!fresh?d.nowEpoch>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
+      "追加データの同意なし":snapshot&&!fresh?now>0?"追加データの期限切れ":"時計未同期":"追加データ未取得";
 
   if(ui.page==Page::JourneyMap) {
     viewHeader(c,"移動の詳細　軌跡","GeoLogKit　・　"+fixText,true,darkTheme(d));
@@ -288,7 +293,7 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
   }
   if(ui.page==Page::JourneyHistory) {
     viewHeader(c,"移動の詳細　7日間","GeoLogKit　・　完了6日と当日暫定（JST）",true,darkTheme(d));
-    const auto day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:-1;
+    const auto day=now>0?(now+9*3600)/86400:-1;
     std::array<PlotPoint,7> points{};
     if(extras&&day>0)for(size_t i=0;i<extras->dayCount;++i) {
       const auto& row=extras->days[i];
@@ -618,13 +623,16 @@ inline std::string coverage(CostV2::Coverage value) {
 inline std::string signedPercent(const Optional<double>& value) {
   return value.valid?number(value.value,1,true)+"%":"比較保留";
 }
-inline std::array<PlotPoint,14> costDays(const CostV2* cost,int64_t today) {
+inline std::array<PlotPoint,14> costDays(const CostV2* cost,int64_t today,
+                                        std::array<bool,14>* observations=nullptr) {
   std::array<PlotPoint,14> points{};
   if(cost&&today>0)for(size_t i=0;i<cost->dayCount;++i) {
     const auto& day=cost->days[i];
     const auto stamp=dayIndex(day.date);
     if(stamp<today-14||stamp>=today||(!day.complete&&!day.observed)||!day.usd.valid)continue;
-    points[size_t(stamp-today+14)]={stamp,day.usd.value,true,true};
+    const auto index=size_t(stamp-today+14);
+    points[index]={stamp,day.usd.value,true,true};
+    if(observations)(*observations)[index]=day.observed;
   }
   return points;
 }
@@ -661,34 +669,57 @@ inline void costTrend(Canvas& c,const Data& d,const CostV2* source,int64_t day,
        [month](int64_t date){return dayLabel(date,month);},true);
 }
 
+inline void costBar(Canvas& c,Rect bar,bool observed) {
+  if(!observed||bar.h<=4) {
+    c.rect(bar.x,bar.y,bar.w,bar.h,observed?caution:normal);
+    return;
+  }
+  c.rect(bar.x,bar.y,bar.w,2,caution);
+  c.rect(bar.x,bar.y+bar.h-2,bar.w,2,caution);
+  c.rect(bar.x,bar.y+2,2,bar.h-4,caution);
+  c.rect(bar.x+bar.w-2,bar.y+2,2,bar.h-4,caution);
+}
+
 inline void costBars(Canvas& c,const CostV2* source,int64_t day,Rect area) {
-  const auto points=costDays(source,day);
+  std::array<bool,14> observations{};
+  const auto points=costDays(source,day,&observations);
   double high=0;
   int present=0;
   for(const auto& item:points)if(item.valid&&std::isfinite(item.value)){
     high=std::max(high,item.value);++present;
   }
-  label(c,area.x,area.y-20,area.w,"日別の推定費用　/　USD",24,muted);
-  if(!present||high<=0){c.text(area.x+area.w/2,area.y+area.h/2,24,"日別履歴を蓄積中",muted,false,true);return;}
-  const int top=area.y+14,bottom=area.y+area.h-22;
-  const int left=area.x+62,right=area.x+area.w-10;
+  const int observed=static_cast<int>(std::count(observations.begin(),observations.end(),true));
+  label(c,area.x,area.y-20,area.w,observed?"日別 USD　最終観測額を含む（未確定）":"日別の推定費用　/　USD",24,muted);
+  if(!present){
+    const auto* status=source?"日別履歴を蓄積中":"日別履歴未取得";
+    c.text(area.x+area.w/2,area.y+area.h/2,24,status,muted,false,true);
+    return;
+  }
+  const bool mixed=observed>0&&observed<present;
+  if(mixed){
+    costBar(c,{area.x,area.y,13,13},false);
+    label(c,area.x+19,area.y+13,116,"完了日集計",17,muted);
+    costBar(c,{area.x+131,area.y,13,13},true);
+    label(c,area.x+150,area.y+13,area.w-150,"最終観測額",17,muted);
+  }
+  constexpr int axisSize=17;
+  const int scaleWidth=std::max(advance(usd(high),axisSize),advance(usd(high/2),axisSize));
+  const int axisRight=area.x+std::max(52,scaleWidth+4);
+  const int top=area.y+(mixed?31:14),bottom=area.y+area.h-22;
+  const int left=axisRight+10,right=area.x+area.w-10;
   for(int i=0;i<3;++i){
     const int y=top+(bottom-top)*i/2;
     c.alphaRect(left,y,right-left,1,muted,48);
-    c.text(area.x+52,y+6,17,usd(high*(2-i)/2.0),muted,true);
+    c.text(axisRight,y+6,axisSize,usd(high*(2-i)/2.0),muted,true);
   }
   const int slot=(right-left)/14,bar=std::max(5,slot-8);
   for(size_t i=0;i<points.size();++i){
     if(!points[i].valid||!std::isfinite(points[i].value))continue;
-    const int h=std::max(2,int((bottom-top)*points[i].value/high));
-    c.rect(left+int(i)*slot+(slot-bar)/2,bottom-h,bar,h,normal);
+    const int h=high>0?std::max(2,int((bottom-top)*points[i].value/high)):2;
+    costBar(c,{left+int(i)*slot+(slot-bar)/2,bottom-h,bar,h},observations[i]);
   }
-  const auto first=std::find_if(points.begin(),points.end(),[](const auto& p){return p.valid;});
-  const auto last=std::find_if(points.rbegin(),points.rend(),[](const auto& p){return p.valid;});
-  if(first!=points.end()&&last!=points.rend()){
-    label(c,left,bottom+20,72,dayLabel(first->time,true),17,muted);
-    c.text(right,bottom+20,17,dayLabel(last->time,true),muted,true);
-  }
+  label(c,left,bottom+20,72,dayLabel(day-14,true),17,muted);
+  c.text(right,bottom+20,17,dayLabel(day-1,true),muted,true);
 }
 
 inline void drawCostAlerts(Canvas& c,const CostV2& data) {
@@ -711,32 +742,72 @@ inline void drawCostAlerts(Canvas& c,const CostV2& data) {
   label(c,edge,648,contentWidth,"重要アラート "+std::to_string(count)+" 件　・　"+detail,26,active?caution:muted);
   label(c,edge,693,contentWidth,alert.reason[0]?alert.reason:"根拠未取得",23);
 }
+inline const CostV2* costSource(const CostV2* snapshot,int64_t now) {
+  if(!snapshot||now<=0)return nullptr;
+  const auto& meta=snapshot->base.meta;
+  const auto today=(now+9*3600)/86400;
+  const bool hasDate=snapshot->base.date[0];
+  if((hasDate&&dayIndex(snapshot->base.date)!=today)||
+     meta.observedAt<=0||(meta.observedAt+9*3600)/86400!=today)return nullptr;
+  if(current(meta,now))return snapshot;
+  const bool recent=meta.observedAt<=now&&now-meta.observedAt<=3600&&
+    meta.fetchedAt>0&&meta.fetchedAt<=now&&now-meta.fetchedAt<=3600;
+  return meta.available&&hasDate&&recent?snapshot:nullptr;
+}
+struct CostEvaluation {
+  Optional<uint32_t> accepted{},evaluated{};
+  Optional<double> rate{};
+  bool complete=false;
+};
+inline CostEvaluation costEvaluation(const CostV2* source) {
+  if(!source)return {};
+  const auto valid=[](const Optional<uint32_t>& accepted,const Optional<uint32_t>& evaluated) {
+    return accepted.valid&&evaluated.valid&&evaluated.value>0&&accepted.value<=evaluated.value;
+  };
+  const auto& detail=source->evaluationDetail;
+  const bool complete=detail.coverageValid&&std::string_view(detail.coverage)=="complete";
+  if(complete&&valid(detail.accepted,detail.evaluated)&&detail.acceptedPct.valid)
+    return {detail.accepted,detail.evaluated,detail.acceptedPct,true};
+  auto observed=[](const Optional<uint32_t>& accepted,const Optional<uint32_t>& evaluated) {
+    return CostEvaluation{accepted,evaluated,{100.0*accepted.value/evaluated.value,true},false};
+  };
+  if(valid(detail.accepted,detail.evaluated))return observed(detail.accepted,detail.evaluated);
+  const auto& basic=source->evaluation;
+  if(valid(basic.acceptedToday,basic.today))return observed(basic.acceptedToday,basic.today);
+  return {};
+}
+inline std::string costEvaluationCounts(const CostEvaluation& evaluation) {
+  if(!evaluation.rate.valid)return "評価集計未取得";
+  return quantity(evaluation.accepted)+" / "+quantity(evaluation.evaluated," 件");
+}
 inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool notification=false) {
   const bool valid=d.costValid&&std::isfinite(d.todayUsd)&&d.todayUsd>=0;
-  const bool extended=snapshot&&current(snapshot->base.meta,d.nowEpoch);
-  const auto* source=extended?snapshot:nullptr;
+  const auto now=serviceNow(d,ui);
+  const auto* source=costSource(snapshot,now);
+  const bool sourceStale=source&&!current(source->base.meta,now);
   const std::string scope=source&&source->executionScopeValid?source->executionScope:"対象範囲未確認";
   const std::string asOf=source&&source->asOfValid?localTime(source->asOf)+" 集計":
     d.costObserved.empty()?"集計時刻未確認":d.costObserved;
-  const std::string subtitle="本日の推定費用　・　"+asOf;
-  const int64_t day=d.nowEpoch>0?(d.nowEpoch+9*3600)/86400:dayIndex(d.costDate.c_str());
+  const std::string update=sourceStale?"　・　前回集計（更新待ち）":"";
+  const std::string subtitle="本日の推定費用　・　"+asOf+update;
+  const int64_t day=now>0?(now+9*3600)/86400:dayIndex(d.costDate.c_str());
   const auto today=source?source->articles.todaySummarized:Optional<uint32_t>{};
-  const auto previous=valid&&source&&source->sameCutoffYesterday.complete&&
+  const auto previous=valid&&source&&!sourceStale&&source->sameCutoffYesterday.complete&&
     source->sameCutoffYesterday.usd.valid&&source->sameCutoffYesterday.usd.value>0?
     source->comparison.yesterdayPct:Optional<double>{};
-  const auto week=valid&&source&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
+  const auto week=valid&&source&&!sourceStale&&source->sameCutoff7d.complete&&source->sameCutoff7d.usd.valid&&
     source->sameCutoff7d.usd.value>0?source->comparison.sevenDayMeanPct:Optional<double>{};
-  const auto projected=source&&source->monthProjection.complete&&source->monthProjection.basisValid&&
+  const auto projected=source&&!sourceStale&&source->monthProjection.complete&&source->monthProjection.basisValid&&
     std::string_view(source->monthProjection.basis)=="confirmed_plus_7d_average"?
     source->monthProjection.usd:Optional<double>{};
-  const auto evaluation=source&&source->evaluationDetail.evaluated.valid&&source->evaluationDetail.evaluated.value>0&&
-    source->evaluationDetail.accepted.valid&&source->evaluationDetail.accepted.value<=source->evaluationDetail.evaluated.value?
-    source->evaluationDetail.acceptedPct:Optional<double>{};
+  const auto evaluation=costEvaluation(source);
+  const auto evaluationCounts=costEvaluationCounts(evaluation);
+  const bool observedEvaluation=evaluation.rate.valid&&!evaluation.complete;
   const bool budget=valid&&ui.costBudgetUsd>0&&std::isfinite(d.monthUsd)&&d.monthUsd>=0;
   const std::string budgetText=budget?"予算 "+std::to_string(ui.costBudgetUsd)+" USD　"+
     number(d.monthUsd*100/ui.costBudgetUsd)+"%":"API推定費用";
   if(ui.page==Page::CostHistory) {
-    viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope,true,darkTheme(d));
+    viewHeader(c,"Sifto　支出推移",asOf+"　・　"+scope+update,true,darkTheme(d));
     costTrend(c,d,source,day,{142,222,1046,230},176,true,29);
     divider(c);
     column(c,0,3,"前日同時刻比",signedPercent(previous),source?
@@ -745,7 +816,7 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
       amount(source->sameCutoff7d.usd):"比較対象未取得");
     column(c,2,3,"月末見込み",amount(projected),projected.valid?"今月確定分と7日平均":"完了日の実績が必要");
   } else if(ui.page==Page::CostProviders) {
-    viewHeader(c,"Sifto　プロバイダー別費用",asOf+"　・　"+scope,true,darkTheme(d));
+    viewHeader(c,"Sifto　プロバイダー別費用",asOf+"　・　"+scope+update,true,darkTheme(d));
     label(c,edge,172,contentWidth,source?coverage(source->coverage):"内訳未取得",26);
     if(source&&source->providerCount)
       for(size_t i=0;i<std::min<size_t>(source->providerCount,std::size(source->providers));++i) {
@@ -757,23 +828,22 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     label(c,edge,687,contentWidth,valid?"今日 "+std::to_string(d.todayCalls)+" 回　・　今月 "+
       std::to_string(d.monthCalls)+" 回":"API呼び出し回数未取得",27);
   } else if(ui.page==Page::CostEvaluation) {
-    viewHeader(c,"Sifto　評価と処理",asOf+"　・　"+scope,true,darkTheme(d));
+    viewHeader(c,"Sifto　評価と処理",asOf+"　・　"+scope+update,true,darkTheme(d));
     if(source) {
       detailLine(c,0,"今日の処理記事",quantity(today," 件"),"完了記事");
       detailLine(c,1,"今月の処理記事",quantity(source->articles.monthSummarized," 件"));
       detailLine(c,2,"費用／記事",amount(source->articleCost.usdPerArticle),"同じ記事群から算出");
-      detailLine(c,3,"評価の通過率",evaluation.valid?quantity(evaluation,"% ",1):"保留",
-        evaluation.valid?quantity(source->evaluationDetail.accepted)+
-          " / "+quantity(source->evaluationDetail.evaluated," 件")+
-          (std::string_view(source->evaluationDetail.coverage)=="partial"?"　・　一部取得":""):
-          "通過件数と評価対象数が必要");
+      detailLine(c,3,observedEvaluation?"観測内通過率":"評価の通過率",
+        evaluation.rate.valid?quantity(evaluation.rate,"%",1):"保留",
+        evaluation.rate.valid?evaluationCounts:"通過件数と評価対象数が必要",
+        evaluation.rate.valid?42:30,evaluation.rate.valid?normal:ink);
       detailLine(c,4,"評価期間と評価版",source->evaluationDetail.from[0]?
         localTime(source->evaluationDetail.from,true)+" ～ "+localTime(source->evaluationDetail.to,true):"未確認",
         source->evaluationDetail.judgeVersion);
       detailLine(c,5,"factsトークン／記事",quantity(source->evaluationDetail.factsTokensPerArticle," tokens",1));
       detailLine(c,6,"処理待ち",quantity(source->operations.backlog," 件"),source->operations.lastSuccessAt[0]?
         "最終成功 "+localTime(source->operations.lastSuccessAt,true):"最終成功未確認");
-      drawCostAlerts(c,*source);
+      if(!sourceStale)drawCostAlerts(c,*source);
     } else {
       label(c,edge,323,contentWidth,"評価・処理の集計データ未取得",38);
     }
@@ -782,14 +852,13 @@ inline void cost(Canvas& c,const Data& d,const CostV2* snapshot,Ui ui={},bool no
     largeValue(c,valid?usd(d.todayUsd):"--","USD",ink,616);
     label(c,edge,428,550,previous.valid?"前日同時刻比　"+signedPercent(previous):
       valid?"前日同時刻比　保留":"費用の集計未取得",28,info);
+    label(c,edge,474,550,valid?"API呼出　"+std::to_string(d.todayCalls)+" 回":"API呼出未取得",26,muted);
     costBars(c,source,day,{680,218,535,228});
     divider(c);
     column(c,0,3,"今月の累計",valid?usd(d.monthUsd)+" USD":"未取得",budgetText);
-    column(c,1,3,"本日の処理記事",quantity(today," 件"),today.valid?"集計対象の完了記事":
-      valid?std::to_string(d.todayCalls)+" 回のAPI呼び出し":"処理データ未取得");
-    column(c,2,3,"評価通過率",evaluation.valid?quantity(evaluation,"%",1):"未確認",evaluation.valid?
-      quantity(source->evaluationDetail.accepted)+" / "+quantity(source->evaluationDetail.evaluated," 件"):
-      "評価集計未取得",evaluation.valid?normal:ink);
+    column(c,1,3,"本日の処理記事",quantity(today," 件"),today.valid?"集計対象の完了記事":"処理データ未取得");
+    column(c,2,3,observedEvaluation?"観測内通過率":"評価通過率",
+      quantity(evaluation.rate,"%",1),evaluationCounts,evaluation.rate.valid?normal:ink);
   }
   attribution(c,source?"Sifto　・　利用記録による推定　・　"+coverage(source->coverage)+"　・　請求は請求明細を参照":
     "Sifto　・　API呼び出し回数と推定費用",notification);

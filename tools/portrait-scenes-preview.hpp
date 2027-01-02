@@ -278,12 +278,16 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   save("journey-altitude-detail",[&](Canvas& c){v2::Ui ui;ui.nowEpoch=classic.nowEpoch;ui.elevationEnabled=true;
     portrait::journeyAltitude(c,altitude.get(),ui);});
   auto cost=std::make_unique<home_services::CostV2>();
-  cost->base.meta=meta;cost->articles.todaySummarized={47,true};cost->articles.monthSummarized={1290,true};
+  cost->base.meta=meta;std::strcpy(cost->base.date,classic.costDate.c_str());
+  cost->articles.todaySummarized={47,true};cost->articles.monthSummarized={1290,true};
+  auto costData=classic;costData.nowEpoch=0;
+  v2::Ui costUi;costUi.costBudgetUsd=200;costUi.nowEpoch=classic.nowEpoch;
   cost->coverage=home_services::CostV2::Coverage::Complete;
   cost->sameCutoffYesterday.complete=true;cost->sameCutoffYesterday.usd={3.75,true};
   cost->comparison.yesterdayPct={1.87,true};cost->providerCount=2;
   auto& evaluate=cost->evaluationDetail;evaluate.accepted={40,true};evaluate.evaluated={47,true};
   evaluate.acceptedPct={85.1,true};evaluate.factsTokensPerArticle={412,true};
+  std::strcpy(evaluate.coverage,"complete");evaluate.coverageValid=true;
   for(int i=0;i<2;++i){
     auto& item=cost->providers[i];std::strcpy(item.provider,i?"API B":"API A");
     item.usd={i?1.28:2.54,true};
@@ -297,25 +301,26 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   for(const auto& page:std::array<std::pair<v2::Page,const char*>,4>{{
       {v2::Page::Home,"cost"},{v2::Page::CostHistory,"cost-history-detail"},
       {v2::Page::CostProviders,"cost-providers-detail"},{v2::Page::CostEvaluation,"cost-evaluation-detail"}}})
-    save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;ui.costBudgetUsd=200;portrait::cost(c,classic,cost.get(),ui);});
+    save(page.second,[&](Canvas& c){auto ui=costUi;ui.page=page.first;portrait::cost(c,costData,cost.get(),ui);});
   const auto landscapeCost=[&](Canvas& c){
     home::background(c,home::Tone::Blue,true);
-    v2::Ui ui;ui.costBudgetUsd=200;
-    v2::cost(c,classic,cost.get(),ui);
+    v2::cost(c,costData,cost.get(),costUi);
   };
   landscape("cost",landscapeCost);
   for(auto& row:cost->days){row.complete=false;row.observed=true;}
-  save("cost-observed",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  save("cost-observed",[&](Canvas& c){portrait::cost(c,costData,cost.get(),costUi);});
   landscape("cost-observed",landscapeCost);
   cost->dayCount=0;
-  save("cost-collecting",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  save("cost-collecting",[&](Canvas& c){portrait::cost(c,costData,cost.get(),costUi);});
   landscape("cost-collecting",landscapeCost);
-  cost->base.meta.expiresAt=classic.nowEpoch-5;
-  std::strcpy(cost->base.date,classic.costDate.c_str());
-  cost->evaluationDetail={};
-  cost->evaluation.today={61,true};
-  cost->evaluation.acceptedToday={32,true};
-  save("cost-update-wait",[&](Canvas& c){portrait::cost(c,classic,cost.get());});
+  auto basic=std::make_unique<home_services::CostV2>();
+  basic->base=cost->base;basic->articles=cost->articles;
+  basic->evaluation.today={61,true};basic->evaluation.acceptedToday={32,true};
+#if defined(PIXOVUE_ALL_SCREENS)
+  save("cost-summary-only",[&](Canvas& c){portrait::cost(c,costData,basic.get(),costUi);});
+#endif
+  basic->base.meta.expiresAt=classic.nowEpoch-5;
+  save("cost-update-wait",[&](Canvas& c){portrait::cost(c,costData,basic.get(),costUi);});
   auto own=std::make_unique<home_services::MyInfraV2>();
   own->meta=meta;own->checkedAt=classic.nowEpoch-84;
   own->serviceCount=3;

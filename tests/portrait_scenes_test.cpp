@@ -14,7 +14,7 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   bool mapReady=false;
   bool mapPng(int,int,int,int,const uint8_t*,size_t)override{return mapReady;}
   int latestBaseline=0;
-  unsigned circles=0,indoorDashes=0,indoorSolid=0,clockHands=0;
+  unsigned circles=0,indoorDashes=0,indoorSolid=0,clockHands=0,costBars=0,costBarOutlines=0;
   std::vector<int> timePoints;
   std::vector<Point> selectionMarks;
   int width()const override{return 800;}
@@ -22,6 +22,8 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   void fill(Color)override{}
   void rect(int x,int y,int w,int h,Color)override{
     if(w==40&&h==4)selectionMarks.push_back({x+w/2,y});
+    if(w>=20&&w<=48&&h>=20&&y>=650&&y+h==892)++costBars;
+    if(w==2&&h>=20&&y>=650&&y+h==890)++costBarOutlines;
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
   void line(Point a,Point b,Color,int thickness)override{
@@ -444,24 +446,62 @@ int main() {
   observedCost.evaluation.today={3,true};
   observedCost.evaluation.acceptedToday={2,true};
   observedCost.evaluationDetail.accepted={1,true}; // Incomplete extension must not be mixed with legacy counts.
+  auto serviceData=data;
+  serviceData.nowEpoch=0;
+  v2::JourneyV2 journey{};
+  journey.base.meta=observedCost.base.meta;
+  journey.locationConsent=home_services::Consent::Granted;
+  journey.extrasValid=true;
+  journey.extras.movingSeconds={3660,true};
+  BoundsCanvas journeyCanvas;
+  portrait::journey(journeyCanvas,serviceData,&journey,{v2::Page::Home,0,0,0,false,data.nowEpoch});
+  assert(journeyCanvas.contains("1時間1分"));
+  const v2::Ui costUi{v2::Page::CostEvaluation,0,0,0,false,data.nowEpoch};
   BoundsCanvas observedCostCanvas;
-  portrait::cost(observedCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  portrait::cost(observedCostCanvas,serviceData,&observedCost,costUi);
   assert(observedCostCanvas.contains("310 件"));
   assert(observedCostCanvas.contains("観測内通過率"));
   assert(observedCostCanvas.contains("66.7%"));
   assert(observedCostCanvas.contains("2 / 3 件"));
   assert(observedCostCanvas.contains("母集団の完全性は未提供"));
+  auto partialCost=observedCost;
+  partialCost.evaluationDetail.accepted={1,true};
+  partialCost.evaluationDetail.evaluated={3,true};
+  partialCost.evaluationDetail.acceptedPct={99.,true};
+  std::strcpy(partialCost.evaluationDetail.coverage,"partial");
+  partialCost.evaluationDetail.coverageValid=true;
+  BoundsCanvas partialCostCanvas;
+  portrait::cost(partialCostCanvas,serviceData,&partialCost,costUi);
+  assert(partialCostCanvas.contains("観測内通過率")&&partialCostCanvas.contains("33.3%"));
+  assert(!partialCostCanvas.contains("99.0%")&&!partialCostCanvas.contains("完全な評価期間"));
+
+  serviceData.costValid=true;
+  serviceData.todayUsd=3.82;
+  serviceData.todayCalls=81;
+  observedCost.dayCount=2;
+  std::strcpy(observedCost.days[0].date,"2026-12-18");
+  observedCost.days[0].usd={1.54,true};
+  observedCost.days[0].complete=true;
+  std::strcpy(observedCost.days[1].date,"2026-12-19");
+  observedCost.days[1].usd={1.93,true};
+  observedCost.days[1].observed=true;
+  BoundsCanvas observedHome;
+  portrait::cost(observedHome,serviceData,&observedCost,{v2::Page::Home,0,0,0,false,data.nowEpoch});
+  assert(observedHome.contains("API呼出　81 回"));
+  assert(observedHome.contains("最終観測額を含む（未確定）"));
+  assert(observedHome.costBars==1&&observedHome.costBarOutlines==2);
+  assert(observedHome.contains("12/6")&&observedHome.contains("12/19"));
   observedCost.base.meta.expiresAt=data.nowEpoch-1;
   observedCost.base.meta.fetchedAt=data.nowEpoch-301;
   observedCost.base.meta.observedAt=data.nowEpoch-302;
   BoundsCanvas staleCostCanvas;
-  portrait::cost(staleCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  portrait::cost(staleCostCanvas,serviceData,&observedCost,costUi);
   assert(staleCostCanvas.contains("310 件"));
   assert(staleCostCanvas.contains("前回集計（更新待ち）"));
   observedCost.base.meta.fetchedAt=data.nowEpoch-3601;
   observedCost.base.meta.observedAt=data.nowEpoch-3602;
   BoundsCanvas expiredCostCanvas;
-  portrait::cost(expiredCostCanvas,data,&observedCost,v2::Ui{v2::Page::CostEvaluation});
+  portrait::cost(expiredCostCanvas,serviceData,&observedCost,costUi);
   assert(!expiredCostCanvas.contains("310 件"));
   portrait::myInfra(c,nullptr,now);
   portrait::renderInfraWorld(c,{});

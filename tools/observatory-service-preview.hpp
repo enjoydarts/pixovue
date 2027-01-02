@@ -72,6 +72,7 @@ void observatoryServicePreviews(Save save) {
   cost.sameCutoff7d.usd={3.62,true};cost.sameCutoff7d.complete=true;cost.comparison.sevenDayMeanPct={5.5,true};
   cost.evaluationDetail.evaluated={540,true};cost.evaluationDetail.accepted={460,true};
   cost.evaluationDetail.acceptedPct={85.2,true};std::strcpy(cost.evaluationDetail.coverage,"complete");
+  cost.evaluationDetail.coverageValid=true;
   std::strcpy(cost.evaluationDetail.judgeVersion,"judge-v2");
   std::strcpy(cost.evaluationDetail.from,"2026-12-01T00:00:00Z");
   std::strcpy(cost.evaluationDetail.to,"2026-12-23T05:40:00Z");
@@ -84,17 +85,25 @@ void observatoryServicePreviews(Save save) {
   cost.dayCount=14;
   for(int i=0;i<14;++i){auto& day=cost.days[i];std::snprintf(day.date,sizeof(day.date),"2026-12-%02d",i+9);
     day.usd={2.1+(i%5)*.37,true};day.complete=i!=3;day.observed=i==3;}
-  auto costUi=v2::Ui{};costUi.costBudgetUsd=200;
-  save("cost",[&](Canvas& c){v2::cost(c,home,&cost,costUi);});
-  costUi.page=v2::Page::CostHistory;save("cost-history-detail",[&](Canvas& c){v2::cost(c,home,&cost,costUi);});
-  costUi.page=v2::Page::CostProviders;save("cost-providers-detail",[&](Canvas& c){v2::cost(c,home,&cost,costUi);});
-  costUi.page=v2::Page::CostEvaluation;save("cost-evaluation-detail",[&](Canvas& c){v2::cost(c,home,&cost,costUi);});
+  std::strcpy(cost.base.date,home.costDate.c_str());
+  auto costData=home;costData.nowEpoch=0;
+  auto costUi=v2::Ui{};costUi.nowEpoch=now;costUi.costBudgetUsd=200;
+  save("cost",[&](Canvas& c){v2::cost(c,costData,&cost,costUi);});
+  costUi.page=v2::Page::CostHistory;save("cost-history-detail",[&](Canvas& c){v2::cost(c,costData,&cost,costUi);});
+  costUi.page=v2::Page::CostProviders;save("cost-providers-detail",[&](Canvas& c){v2::cost(c,costData,&cost,costUi);});
+  costUi.page=v2::Page::CostEvaluation;save("cost-evaluation-detail",[&](Canvas& c){v2::cost(c,costData,&cost,costUi);});
   auto collecting=cost;collecting.dayCount=0;
-  costUi.page=v2::Page::CostHistory;save("cost-collecting",[&](Canvas& c){v2::cost(c,home,&collecting,costUi);});
+  costUi.page=v2::Page::Home;save("cost-collecting",[&](Canvas& c){v2::cost(c,costData,&collecting,costUi);});
   auto observed=cost;for(size_t i=0;i<observed.dayCount;++i){observed.days[i].complete=false;observed.days[i].observed=true;}
-  save("cost-observed",[&](Canvas& c){v2::cost(c,home,&observed,costUi);});
-  auto updateWait=home;updateWait.costObserved="13:20 JST";
-  save("cost-update-wait",[&](Canvas& c){v2::cost(c,updateWait,&cost,costUi);});
+  save("cost-observed",[&](Canvas& c){v2::cost(c,costData,&observed,costUi);});
+  // The unextended summary supplies article and evaluation counts even without provider data.
+  auto basic=v2::CostV2{};basic.base=cost.base;
+  basic.asOfValid=cost.asOfValid;std::strcpy(basic.asOf,cost.asOf);
+  basic.articles=cost.articles;
+  basic.evaluation.today={61,true};basic.evaluation.acceptedToday={32,true};
+  save("cost-summary-only",[&](Canvas& c){v2::cost(c,costData,&basic,costUi);});
+  basic.base.meta.expiresAt=now-1;
+  save("cost-update-wait",[&](Canvas& c){v2::cost(c,costData,&basic,costUi);});
 
   v2::MyInfraV2 infra{};infra.meta=meta();infra.checkedAt=now-60;infra.serviceCount=8;infra.total=8;
   const char* serviceNames[]={"Sifto","Linkrovia","GeoLogKit","Trendivis","Pixovue","Search API","Worker","Gallery"};
