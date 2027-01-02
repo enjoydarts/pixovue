@@ -87,17 +87,41 @@ class Layout {
     settings_style::control(*canvas_,box,label,disabled?settings_style::faint:accent,split);
   }
 
+  void menuChoice(Rect box,Point action,std::string_view caption) {
+    if(action.x>=0&&box.contains(touch_.x,touch_.y))hit_=action;
+    if(!canvas_)return;
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    canvas_->traceAction(box.x,box.y,box.w,box.h,caption);
+#endif
+    canvas_->rect(box.x,box.y,box.w,1,kRule);
+    home::label(*canvas_,box.x+7,box.y+box.h/2+8,box.w-48,caption,23,ink);
+    const int x=box.x+box.w-17,y=box.y+box.h/2;
+    canvas_->line({x-6,y-7},{x,y},accent,2);
+    canvas_->line({x,y},{x-6,y+7},accent,2);
+  }
+
   void sceneChoice(Rect box,Point action,std::string_view label,std::string_view seconds,bool enabled,bool ready) {
     if(action.x>=0&&box.contains(touch_.x,touch_.y))hit_=action;
     if(!canvas_)return;
 #if defined(PIXOVUE_PORTRAIT_PREVIEW)
     canvas_->traceAction(box.x,box.y,box.w,box.h,label);
 #endif
-    canvas_->rect(box.x,box.y,728,1,kRule);
+    canvas_->rect(48,box.y,704,1,kRule);
     canvas_->circle({box.x+12,box.y+35},6,enabled?settings_style::secondary:settings_style::faint);
     home::label(*canvas_,box.x+29,box.y+43,264,label,24,enabled?ink:muted);
     canvas_->text(box.x+box.w-6,box.y+43,22,seconds,muted,true);
-    if(enabled&&!ready)canvas_->text(box.x+29,box.y+64,16,"未取得",settings_style::faint);
+    if(enabled&&!ready)canvas_->circle({box.x+289,box.y+38},3,settings_style::warning);
+  }
+
+  void smartNumber(Rect box,std::string_view label,std::string_view value) {
+    if(!canvas_)return;
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    for(bool more:{false,true}){
+      const auto key=settings_style::adjustmentBox(box,more);
+      canvas_->traceAction(key.x,key.y,key.w,key.h,std::string(label)+(more?"＋":"−"));
+    }
+#endif
+    settings_style::flatRow(*canvas_,box,label,value,true);
   }
 
   void adjust(Rect box, Point minus, Point plus, std::string_view label, std::string_view value) {
@@ -115,23 +139,19 @@ inline void header(Canvas& c, int page) {
   settings_style::header(c,page);
 }
 
-inline void footerControls(Layout& ui, int page) {
-  const int n = settings_style::pageNumber(page);
-  ui.separator(kFooterTop-8);
-  for (size_t i=0;i<settings_navigation::kFooterX.size();++i) {
-    const bool disabled = (i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(settings_navigation::kPageOrder.size())));
-    const auto action = disabled ? noTouch : Point{settings_navigation::kFooterX[i]+10,748};
-    constexpr int gap=12;
-    constexpr int buttonWidth=(kWidth-4*gap)/5;
-    const Rect box{kLeft+(buttonWidth+gap)*int(i),kFooterTop,buttonWidth,68};
-    ui.footerChoice(box,action,settings_style::footerLabel(page,i),disabled,i>0);
+inline void footerControls(Layout& ui,int page) {
+  const auto items=settings_style::footerItems(page);
+  for(unsigned i=0;i<items.count;++i){
+    const auto action=items.actions[i];
+    const auto box=settings_style::footerBox(true,page,i);
+    const bool enabled=settings_style::footerEnabled(page,action);
+    ui.footerChoice(box,enabled?settings_style::footerTarget(action):noTouch,
+                    settings_style::footerCaption(page,action),!enabled,i>0);
   }
 }
 
-inline void footer(Canvas& canvas, int page, const char* notice) {
-  Layout ui(canvas);
-  if (notice && *notice) ui.text(1134,notice,23,accent);
-  footerControls(ui,page);
+inline void footer(Canvas& c,int page,const char* notice) {
+  settings_style::footer(c,page,notice,true);
 }
 
 inline std::string percent(int amount) { return std::to_string(amount)+"%"; }
@@ -144,56 +164,30 @@ inline void sceneOrder(Layout& ui, bool second, const Settings& settings, const 
     if (index >= int(kRotationCount)) break;
     const auto& e = settings.rotation[index];
     const auto coord = [&](Action action) { return center(settings_navigation::rotationActionRect(action,index,800)); };
-    const auto r = row(i,148,75,68);
+    const auto r = row(i,154,77,71);
     const bool ready = available && available[static_cast<unsigned>(e.id)];
     const auto value=std::to_string(e.seconds)+"秒";
-    ui.sceneChoice({kLeft,r.y,406,r.h},coord(Action::Toggle),settings_style::settingsSceneLabel(e.id),value,e.enabled,ready);
-    ui.button({452,r.y,70,r.h},coord(Action::Decrease),"−");
-    ui.button({530,r.y,70,r.h},coord(Action::Increase),"＋");
-    ui.button({608,r.y,70,r.h},index>0?coord(Action::MoveUp):noTouch,"↑",{},surface,index>0?ink:muted);
+    ui.sceneChoice({48,r.y,510,r.h},coord(Action::Toggle),settings_style::settingsSceneLabel(e.id),value,e.enabled,ready);
+    ui.button({558,r.y,48,r.h},coord(Action::Decrease),"−");
+    ui.button({606,r.y,48,r.h},coord(Action::Increase),"＋");
+    ui.button({654,r.y,48,r.h},index>0?coord(Action::MoveUp):noTouch,"↑",{},surface,index>0?ink:muted);
     const bool canMoveDown=index+1<int(kRotationCount);
-    ui.button({686,r.y,78,r.h},canMoveDown?coord(Action::MoveDown):noTouch,"↓",{},surface,canMoveDown?ink:muted);
+    ui.button({702,r.y,50,r.h},canMoveDown?coord(Action::MoveDown):noTouch,"↓",{},surface,canMoveDown?ink:muted);
   }
 }
 
-inline void updateControls(Layout& ui, const settings_style::UpdateState* state, bool modal) {
-  const auto action = [](Rect rect) { return center(rect); };
+inline void updateControls(Layout& ui,bool modal) {
   if(modal){
-    ui.footerChoice(settings_style::updateDecision(true,false),action(home::update::confirm),"更新を開始",false,false);
-    ui.footerChoice(settings_style::updateDecision(true,true),action(home::update::cancel),"キャンセル",false,true);
+    ui.footerChoice(settings_style::updateDecision(true,false),center(home::update::confirm),"更新を開始",false,false);
+    ui.footerChoice(settings_style::updateDecision(true,true),center(home::update::cancel),"キャンセル",false,true);
     return;
   }
-  if (state) {
-    ui.text(166,"現在のバージョン",25);
-    ui.text(255,state->version,86,ink);
-    ui.text(304,state->offer.version[0]?std::string("更新候補　")+state->offer.version:"更新情報は手動で確認してください");
-  }
-  const auto updateButton=[&](int index,Rect button,std::string_view label,bool enabled,Color background) {
-    ui.button(row(index,364),enabled?action(button):noTouch,label,{},
-              enabled?background:surface,enabled?accent:muted);
-  };
-  updateButton(0,home::update::check,"最新版を確認",!state||!state->active,surface);
-  updateButton(1,home::update::install,"確認済みの版を更新",!state||(!state->active&&state->valid),surface);
-  updateButton(2,home::update::rollback,"前の版へ戻す…",!state||(!state->active&&state->previous[0]),surface);
-  if (state) {
-    ui.text(660,"描画　"+std::string(state->bits==24?"RGB888 / 24 bit":"RGB565 / 16 bit"),26,ink);
-    if(state->offer.version[0])ui.text(713,"更新サイズ　"+settings_style::updateSize(state->offer.size));
-    ui.text(768,state->previous[0]?std::string("復元可能　")+state->previous:"戻せる版はありません");
-    ui.text(850,state->stage,26,ink);
-    if (state->total) {
-      const unsigned pct=std::min<uint64_t>(100,uint64_t(state->received)*100/state->total);
-      ui.text(900,std::to_string(pct)+"%　"+std::to_string(state->received)+"/"+std::to_string(state->total)+" bytes");
-    }
-    ui.text(964,state->status);
-  }
-  if (!state || state->downloading)
-    ui.button(row(4,544),action(home::update::stop),"ダウンロードを中止");
+  ui.button(settings_style::otaRollbackChoice(true),center(home::update::rollback),"前の版へ戻す");
+  ui.button(settings_style::otaStopChoice(true),center(home::update::stop),"ダウンロードを中止");
 }
 
 inline void updatePage(Canvas& c,const settings_style::UpdateState& state) {
-  if(state.confirm||state.rollback){settings_style::updateModal(c,state);return;}
-  Layout ui(c);
-  updateControls(ui,&state,false);
+  settings_style::updatePage(c,state);
 }
 
 inline constexpr Rect kOtaProgress=observatory::kPortraitOtaProgress;
@@ -204,60 +198,44 @@ inline void drawOtaInstall(Canvas& c,const char* version,const char* stage,unsig
   observatory::updateProgress(c,version,stage,percent,downloading,full,true);
 }
 
-inline void profileControls(Layout& ui,std::string_view current = {},std::string_view duration = {},
-                            std::string_view automatic = {}) {
-  ui.button(row(0,862),center(home::serviceLayout::column(0)),"選択中",current);
-  ui.button(row(1,862),center(home::serviceLayout::column(1)),"適用期間",duration);
-  ui.button(row(2,862),center(home::serviceLayout::column(2)),"自動選択",automatic);
-  ui.button({kLeft,kFooterTop,kWidth,68},center(home::closeRegion),"戻る");
+inline constexpr home::Rect profileChoice(bool portrait,int index) {
+  const int width=portrait?704:1184;
+  if(index<2)return {48+index*width/2,portrait?933:586,width/2,61};
+  return {48+(index-2)*width/2,portrait?1122:670,width/2,66};
+}
+
+inline Point profileTouch(bool portrait,int x,int y) {
+  for(int i=0;i<4;++i)
+    if(profileChoice(portrait,i).contains(x,y))
+      return i==3?center(home::closeRegion):center(home::serviceLayout::column(i));
+  return noTouch;
 }
 
 template<class RotationView>
 inline void profile(Canvas& c,const RotationView& view) {
-  settings_style::sectionHeader(c,"巡回プロファイル","スマートローテーション ・ 自動選択");
-  Layout ui(c);
-  const auto current=view.enabled?profileLabel(view.profile):"従来モード";
-  ui.text(274,current,77,ink);
-  ui.text(345,view.until.empty()?view.reason:view.until+"まで ・ "+view.reason,26,muted);
-  ui.text(408,"優先する画面",24,accent);
+  const bool portrait=c.height()>c.width();
+  const int width=c.width()-96;
+  settings_style::sectionHeader(c,"巡回プロファイル","Smart profile  ・  自動選択");
+  const std::string_view current=!view.enabled?"従来モード":
+      view.profile==SmartProfile::Work?"Work":profileLabel(view.profile);
+  home::label(c,48,259,width,current,95,ink);
+  home::label(c,48,316,width,view.until.empty()?view.reason:view.until+"まで ・ "+view.reason,28,muted);
   const auto count=std::min(view.candidateCount,view.candidates.size());
-  if(!count||!view.enabled)ui.text(483,"優先候補なし");
-  else for(size_t i=0;i<count;++i){
-    settings_style::row(c,483+int(i)*64,view.candidates[i],"優先",48,752,settings_style::secondary);
-  }
-  profileControls(ui,current,view.until.empty()?"未設定":view.until+" まで",view.automatic?"有効":"無効");
+  if(!count||!view.enabled)home::label(c,48,402,width,"優先候補なし",28,muted);
+  else for(size_t i=0;i<count;++i)
+    settings_style::row(c,399+int(i)*(portrait?78:44),view.candidates[i],"優先",48,48+width,settings_style::secondary);
+  const std::string until=view.until.empty()?"適用期間　未設定":"適用期間　"+view.until;
+  settings_style::control(c,profileChoice(portrait,0),"プロファイルを選択");
+  settings_style::control(c,profileChoice(portrait,1),until,accent,true);
+  const auto footer=profileChoice(portrait,2);
+  c.rect(48,footer.y-5,width,1,settings_style::rule);
+  settings_style::control(c,footer,view.automatic?"自動選択　オン":"自動選択　オフ");
+  settings_style::control(c,profileChoice(portrait,3),"戻る",accent,true);
+  c.text(48,portrait?1228:773,19,"スマートローテーション",settings_style::faint);
 }
 
 template<class RotationView>
-inline void profileLandscape(Canvas& c,const RotationView& view) {
-  using namespace settings_style;
-  c.fill(background);
-  const auto close=home::closeRegion;
-  control(c,close,"戻る");
-  c.text(174,57,34,"巡回プロファイル",ink);
-  c.text(48,106,24,"スマートローテーション ・ 自動選択",muted);
-  c.rect(48,123,1184,1,rule);
-  const auto current=view.enabled?profileLabel(view.profile):"従来モード";
-  home::label(c,48,282,1184,current,92,ink);
-  home::label(c,48,348,1184,view.until.empty()?view.reason:view.until+"まで ・ "+view.reason,28,muted);
-  const auto count=std::min(view.candidateCount,view.candidates.size());
-  if(!count||!view.enabled)home::label(c,48,425,1184,"優先候補なし",28,muted);
-  else for(size_t i=0;i<count;++i)
-    settings_style::row(c,399+int(i)*48,view.candidates[i],"優先",48,1232,settings_style::secondary);
-  const std::string until=view.until.empty()?"適用期間　未設定":"適用期間　"+view.until;
-  const std::array<std::string,3> captions{std::string("選択中　")+current,until,view.automatic?"自動選択　有効":"自動選択　無効"};
-  for(size_t i=0;i<captions.size();++i){
-    const auto action=home::serviceLayout::column(i);
-    c.rect(action.x,action.y,action.w,1,rule);
-    control(c,action,captions[i],accent,i>0);
-  }
-}
-
-inline Point profileTouch(int x,int y) {
-  Layout ui(x,y);
-  profileControls(ui);
-  return ui.hit();
-}
+inline void profileLandscape(Canvas& c,const RotationView& view) { profile(c,view); }
 
 inline void pageControls(Layout& ui,int page,const Settings& s,const bool* available,settings_style::State state) {
   const auto field = [&](int index,Point point,std::string_view label,std::string_view value = {}) {
@@ -267,11 +245,8 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
   const auto& smart=s.smartRotation;
   switch (page) {
     case settings_navigation::kMenuPage:
-      for (size_t i=0;i<settings_navigation::kPageOrder.size();++i) {
-        const Rect tile{kLeft+int(i%2)*370,214+int(i/2)*101,358,78};
-        ui.button(tile,center(settings_navigation::menuTile(i)),
-                  settings_style::titles[settings_navigation::menuPageAt(i)]);
-      }
+      for(size_t i=0;i<std::size(settings_style::menuPages);++i)
+        ui.menuChoice(settings_style::menuChoice(true,i),settings_style::menuTarget(i),settings_style::menuCaption(i));
       break;
     case 0: case 11:
       sceneOrder(ui,page==11,s,available);
@@ -349,8 +324,7 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       break;
     }
     case 8: {
-      ui.choice({36,152,354,64},center(smart_controls::mode[0].box),"固定順",!smart.enabled);
-      ui.choice({410,152,354,64},center(smart_controls::mode[1].box),"Smart 有効",smart.enabled);
+      field(0,center(smart_controls::mode[smart.enabled?0:1].box),"切替方式",smart.enabled?"Smart 有効":"固定順");
       const char* labels[]={"夜間の優先抑制","切替理由を表示","降水予報","通信障害","大気質","宇宙天気",
           "自然現象新着","連続優先上限","待ち判定","プロファイル"};
       const bool enabled[]={smart.quietAtNight,smart.showReason,smart.precipitation,smart.infraAnomaly,
@@ -358,23 +332,23 @@ inline void pageControls(Layout& ui,int page,const Settings& s,const bool* avail
       for (int i=0;i<10;++i) {
         const std::string value=i<7?on(enabled[i]):i==7?std::to_string(smart.maxPriorityConsecutive):
             i==8?std::to_string(smart.maxStarvationSec)+" 秒":smart.profilesEnabled?"設定":"OFF";
-        field(i+1,center(smart_controls::rules[i].box),labels[i],value);
+        if(i==7||i==8)ui.smartNumber(row(i+1),labels[i],value);
+        else field(i+1,center(smart_controls::rules[i].box),labels[i],value);
       }
       if (available) ui.text(1010,"実効待ち判定 "+std::to_string(Controller(s).smartStarvationSec(available))+" 秒");
-      ui.text(1049,"保存すると切替方式を適用します");
       if(smart.enabled&&state.scheduledNight&&smart.quietAtNight) ui.text(1091,"夜間は優先表示を停止",23,home::caution);
       break;
     }
     case 9: {
-      const char* labels[]={"移動の運行障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)",
+      const char* labels[]={"地域の鉄道障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)",
           "生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
       const bool enabled[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,
           smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
       for (int i=0;i<6;++i) field(i,{i%2==0?120:680,174+(i/2)*78},labels[i],on(enabled[i]));
-      field(6,{130,498},"外出予報の暑さ指数",std::to_string(smart.outdoorForecastThreshold));
+      ui.smartNumber(row(6),"外出予報の暑さ指数",std::to_string(smart.outdoorForecastThreshold));
       field(7,center(smart_controls::journeyExtras),"移動の履歴・ロガー",on(s.journeyExtras));
       field(8,center(smart_controls::journeyElevation),"高度の取得（詳細のみ）",on(s.journeyElevation));
-      field(9,center(smart_controls::costBudget),"月の予算",s.costBudgetUsd?std::to_string(s.costBudgetUsd)+" USD":"未設定");
+      ui.smartNumber(row(9),"月の予算",s.costBudgetUsd?std::to_string(s.costBudgetUsd)+" USD":"未設定");
       ui.text(933,"追加取得には提供元の許可も必要です",22);
       ui.text(974,"予算は推定費用の目安です。課金の上限は変更しません。",22);
       break;
@@ -454,11 +428,19 @@ inline Point mapTouch(int page,int x,int y,const Settings& settings,bool updateM
     footerControls(ui,page);
     if (ui.hit().x>=0) return ui.hit();
   }
-  if (page==7) updateControls(ui,nullptr,updateModal);
+  if (page==7) updateControls(ui,updateModal);
   else if (page==settings_navigation::kCommunicationPage || page==settings_navigation::kLocationPage) {
-    const int count=page==settings_navigation::kCommunicationPage?6:4;
-    for (int i=0;i<count;++i) if (cellular::ui::control(i,true,page).contains(x,y))
-      return center(cellular::ui::control(i,false,page));
+    if(page==settings_navigation::kLocationPage){
+      if(settings_style::locationModeChoice(true).contains(x,y))return center(cellular::ui::control(0,false,page));
+      if(settings_style::locationStopChoice(true).contains(x,y))return center(cellular::ui::control(2,false,page));
+      return noTouch;
+    }
+    if(cellular::ui::monthlyLimitStep(false).contains(x,y))
+      return {cellular::ui::kControlX+16,center(cellular::ui::control(3,false,page)).y};
+    if(cellular::ui::monthlyLimitStep(true).contains(x,y))
+      return center(cellular::ui::control(3,false,page));
+    for(int i=0;i<6;++i)
+      if(i!=3&&cellular::ui::control(i,true,page).contains(x,y))return center(cellular::ui::control(i,false,page));
     return noTouch;
   } else pageControls(ui,page,settings,nullptr,{});
   return ui.hit();

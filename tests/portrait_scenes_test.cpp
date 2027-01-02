@@ -236,11 +236,15 @@ int main() {
     assert(invalid.timePoints==std::vector<int>{740});
     assert(invalid.contains("履歴を蓄積中")&&!invalid.indoorDashes&&!invalid.indoorSolid);
   }
-  for(const auto stage:{portrait::Startup::Initial,portrait::Startup::Connecting,portrait::Startup::WaitingForTime}){
+  for(const auto stage:{portrait::Startup::Initial,portrait::Startup::Connecting,portrait::Startup::WaitingForTime,portrait::Startup::Offline}){
     BoundsCanvas c;portrait::startup(c,stage);
-    assert(c.contains("Pixovue")&&c.latestBaseline<1260);
+    if(stage==portrait::Startup::Initial)assert(c.contains("初期設定")&&c.contains("Wi-Fi 設定を開きます"));
+    else if(stage==portrait::Startup::Offline)assert(c.contains("オフライン")&&c.contains("Wi-Fi"));
+    else assert(c.contains("Pixovue"));
+    assert(c.latestBaseline<1260);
   }
-  assert(portrait::homeRegionAt(SceneId::Earth,400,970)==-1);
+  assert(portrait::homeRegionAt(SceneId::Earth,400,970)==0);
+  assert(portrait::homeRegionAt(SceneId::Earth,400,1070)==-1);
   assert(portrait::homeRegionAt(SceneId::AirQuality,400,1148)==-1);
   const auto field=middle(portrait::primaryTap);
   assert(portrait::homeRegionAt(SceneId::Earth,field.x,field.y)==0);
@@ -301,7 +305,7 @@ int main() {
     assert(portrait::touchRailway(rail,ui,row.x,row.y)&&ui.selected==2&&ui.page==3);
     const auto star=middle(portrait::railFavorite);
     assert(portrait::touchRailway(rail,ui,star.x,star.y)&&ui.favoriteToggle);
-    const auto next=middle(portrait::pageNext);
+    const auto next=middle(daily_render::railPage(true,true));
     assert(portrait::touchRailway(rail,ui,next.x,next.y)&&ui.page==4&&ui.selected==-1);
     assert(!portrait::touchRailway(rail,ui,row.x,row.y));
   }
@@ -311,7 +315,7 @@ int main() {
     const auto period=middle(controls::rowButton(portrait::fuelPeriods,0,3,10));
     assert(portrait::touchFuel(ui,product.x,product.y)&&ui.product==3);
     assert(portrait::touchFuel(ui,period.x,period.y)&&ui.period==0);
-    assert(portrait::touchFuel(ui,product.x,portrait::detailsTabs.y+1)&&ui.view==1);
+    assert(portrait::touchFuel(ui,product.x,observatory::detailAction(true,2).y+1)&&ui.view==1);
   }
   {
     dailydata::CostOfLiving living{};

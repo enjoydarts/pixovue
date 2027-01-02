@@ -28,7 +28,7 @@ struct RecordingCanvas : Canvas {
     if(!value.empty())texts.push_back({x,y,size,std::string(value),color});
   }
   const Text& main() const {
-    const auto found=std::find_if(texts.begin(),texts.end(),[](const Text& t){return t.size>=60&&t.x==edge;});
+    const auto found=std::find_if(texts.begin(),texts.end(),[](const Text& t){return t.size>=60&&(t.x==edge||t.x==48);});
     assert(found!=texts.end());
     return *found;
   }
@@ -64,7 +64,7 @@ struct GlyphMask : aa::PixelWriter {
     SmoothFont::drawScaled(*this,t.x,t.y,t.value,t.size,source,{255,255,255});
     int top=800,bottom=-1;
     for(int y=0;y<800;++y)for(int x=0;x<1280;++x)if(coverage[y*1280+x]>=128) {
-      assert(x>=64&&x<1216&&y>=145&&y<484);
+      assert(x>=48&&x<1216&&y>=145&&y<484);
       top=std::min(top,y);
       bottom=y;
     }
@@ -113,7 +113,7 @@ void journeyTests(int64_t now) {
   data.nowEpoch=0;
   journey(home,data,&s,{Page::Home,0,0,0,false,now});
   data.nowEpoch=now;
-  assert(home.main().value=="328.4"&&GlyphMask{}.heightOf(home.main())>=145);
+  assert(home.main().value=="328.4"&&GlyphMask{}.heightOf(home.main())>=100);
   assert(home.has("5時間12分")&&home.has("停止時間未確認")&&home.has("63.2 km/h")&&home.has("0%"));
   assert(home.has("充電中")&&home.maps.size()==1&&home.hasPart("地理院タイル"));
   assert(std::count_if(home.lines.begin(),home.lines.end(),[](const auto& line){return line.width==5;})==125);
@@ -122,7 +122,7 @@ void journeyTests(int64_t now) {
   journey(map,data,&s,{Page::JourneyMap},true);
   assert(map.maps.size()==1&&map.maps[0].w==780&&map.maps[0].h==488&&map.hasPart("地理院タイル"));
   assert(map.lastBaseline()==739);
-  assert(serviceTap(SceneId::Journey,{Page::JourneyMap},950,680).page==Page::JourneyAltitude);
+  assert(serviceTap(SceneId::Journey,{Page::JourneyMap},950,609).page==Page::JourneyAltitude);
   assert(serviceTap(SceneId::Journey,{Page::JourneyMap},159,83).action==TapAction::Close);
   assert(serviceTap(SceneId::Journey,{Page::JourneyMap},160,83).action==TapAction::None);
 
@@ -353,7 +353,7 @@ void infraTests(int64_t now) {
   data.services[7].state=MyInfraState::Excluded;
   RecordingCanvas home;
   myInfra(home,&data,now);
-  assert(home.main().value=="1"&&GlyphMask{}.heightOf(home.main())>=145);
+  assert(home.main().value=="1"&&GlyphMask{}.heightOf(home.main())>=100);
   assert(home.has("Trendivis")&&home.has("処理遅延")&&home.has("18分"));
   assert(home.hasPart("監視対象 7 件"));
   const Hit row=serviceTap(SceneId::MyInfra,{},713,200,&data,now);
@@ -363,7 +363,7 @@ void infraTests(int64_t now) {
   assert(next.action==TapAction::PageForward&&next.index==5);
   assert(serviceTap(SceneId::MyInfra,{Page::Home,5},1080,95,&data,now).action==TapAction::PageBack);
   assert(serviceTap(SceneId::MyInfra,{Page::Home,5},1170,95,&data,now).action==TapAction::None);
-  assert(serviceTap(SceneId::MyInfra,{},870,600,&data,now).page==Page::MyInfraUnknown);
+  assert(serviceTap(SceneId::MyInfra,{},107,600,&data,now).page==Page::MyInfraUnknown);
   RecordingCanvas unknown;
   myInfra(unknown,&data,now,{Page::MyInfraUnknown});
   assert(unknown.has("Linkrovia")&&!unknown.has("Trendivis"));

@@ -160,7 +160,12 @@ template<class Save> void fixtures(Save save,bool vertical,bool low) {
         if(id=="keyboard"||id=="symbols"){
           wifi.choose(0);
           for(int i=0;i<10;++i)wifi.keyEvent(4,0);
+#ifdef PIXOVUE_OBSERVATORY_AFTER
+          const auto option=miruba::portrait_wifi::optionRect(false,id=="symbols"?0:1,4);
+          wifi.tap(option.x+option.w/2,option.y+option.h/2);
+#else
           wifi.tap(80,id=="symbols"?598:521);
+#endif
         }
         wifi.draw(display,c);
       });

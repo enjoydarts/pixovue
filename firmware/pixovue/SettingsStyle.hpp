@@ -49,12 +49,34 @@ inline void control(Canvas& c,Rect box,std::string_view title,Color color=accent
   c.text(box.x+box.w/2,box.y+box.h/2+9,text.size,text.value,color,false,true);
 }
 
-inline void menu(Canvas& c) {
+inline constexpr int menuPages[]={0,1,2,3,4,5,6,8,9,10,13,14,15,16,7};
+
+inline constexpr home::Rect menuChoice(bool portrait,size_t index) {
+  const int column=int(index/8),row=int(index%8);
+  return portrait?home::Rect{48+column*372,157+row*88,332,74}
+                 :home::Rect{48+column*612,158+row*57,572,52};
+}
+
+inline constexpr Point menuTarget(size_t index) {
+  if(index>=std::size(menuPages))return {-1,-1};
   for(size_t i=0;i<settings_navigation::kPageOrder.size();++i){
-    const auto tile=settings_navigation::menuTile(i);
-    c.rect(tile.x,tile.y,tile.w,1,rule);
-    home::label(c,tile.x+12,tile.y+36,tile.w-55,titles[settings_navigation::menuPageAt(i)],24,ink);
-    const int x=tile.x+tile.w-17,y=tile.y+29;
+    if(settings_navigation::menuPageAt(i)!=menuPages[index])continue;
+    const auto box=settings_navigation::menuTile(i);
+    return {box.x+box.w/2,box.y+box.h/2};
+  }
+  return {-1,-1};
+}
+
+inline std::string_view menuCaption(size_t index) {
+  return index==0?"表示順・時間":menuPages[index]==13?"ギャラリー":titles[menuPages[index]];
+}
+
+inline void menu(Canvas& c,bool portrait) {
+  for(size_t i=0;i<std::size(menuPages);++i){
+    const auto box=menuChoice(portrait,i);
+    c.rect(box.x,box.y,box.w,1,rule);
+    home::label(c,box.x+7,box.y+box.h/2+8,box.w-49,menuCaption(i),24,ink);
+    const int x=box.x+box.w-17,y=box.y+box.h/2;
     c.line({x-6,y-7},{x,y},accent,2);
     c.line({x,y},{x-6,y+7},accent,2);
   }
@@ -73,21 +95,148 @@ inline void row(Canvas& c,int y,std::string_view name,std::string_view value,
   c.rect(x,y+20,right-x,1,rule);
 }
 
-inline constexpr std::string_view footerLabel(int page,size_t index) {
-  if(page==12&&index==1)return "閉じる";
-  constexpr std::string_view labels[]={"保存","破棄","メニュー","前へ","次へ"};
-  return labels[index];
+enum class FooterAction { Save, Discard, Back, Previous, Next, Check, Install, Locate, Coordinates, None };
+struct FooterItems {
+  std::array<FooterAction,5> actions{};
+  unsigned count=0;
+};
+
+inline constexpr FooterItems footerItems(int page) {
+  using A=FooterAction;
+  switch(page){
+    case 0:case 11:return {{A::Previous,A::Save,A::Next,A::Back},4};
+    case 7:return {{A::Check,A::Install,A::Back},3};
+    case 8:case 9:return {{A::Save,A::Back,A::Discard},3};
+    case 12:return {{A::Discard},1};
+    case 15:return {{A::Save,A::Back},2};
+    case 16:return {{A::Locate,A::Coordinates,A::Save,A::Back},4};
+    default:return {{A::Save,A::Discard,A::Back,A::Previous,A::Next},5};
+  }
 }
 
-inline void footer(Canvas& c,int page,const char* notice) {
-  using namespace settings_navigation;
-  const int top=800-kFooterTopOffset,n=pageNumber(page);
-  c.rect(48,top-8,1184,1,rule);
-  for(size_t i=0;i<kFooterX.size();++i){
-    const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(kPageOrder.size())));
-    control(c,home::Rect{kFooterX[i],top,kFooterWidth,kFooterHeight},footerLabel(page,i),disabled?faint:accent,i>0);
+inline constexpr bool compactFooter(int page) {
+  return page==0||page==7||page==8||page==9||page==11||page==12||page==15||page==16;
+}
+
+inline constexpr home::Rect footerRow(bool portrait,int page) {
+  return {48,portrait?(compactFooter(page)?1122:1148):(compactFooter(page)?670:720),
+          portrait?704:1184,66};
+}
+
+inline constexpr home::Rect footerBox(bool portrait,int page,unsigned index) {
+  const auto row=footerRow(portrait,page);
+  const auto count=footerItems(page).count;
+  const int left=int(index)*row.w/int(count),right=int(index+1)*row.w/int(count);
+  return {row.x+left,row.y,right-left,row.h};
+}
+
+inline bool footerEnabled(int page,FooterAction action) {
+  const auto n=pageNumber(page);
+  return !(action==FooterAction::Previous&&n<=1)&&
+         !(action==FooterAction::Next&&n>=static_cast<int>(settings_navigation::kPageOrder.size()));
+}
+
+inline std::string_view footerCaption(int page,FooterAction action) {
+  using A=FooterAction;
+  switch(action){
+    case A::Save:return "保存";
+    case A::Discard:return page==12?"閉じる":"破棄";
+    case A::Back:return "戻る";
+    case A::Previous:return "前へ";
+    case A::Next:return "次へ";
+    case A::Check:return "確認";
+    case A::Install:return "更新する";
+    case A::Locate:return "一度だけ測位";
+    case A::Coordinates:return "座標表示";
+    default:return "";
   }
-  if(notice&&*notice)home::label(c,48,top-13,1184,notice,18,warning);
+}
+
+inline constexpr Point footerTarget(FooterAction action) {
+  using A=FooterAction;
+  switch(action){
+    case A::Save:return {settings_navigation::kFooterX[0]+10,748};
+    case A::Discard:return {settings_navigation::kFooterX[1]+10,748};
+    case A::Back:return {settings_navigation::kFooterX[2]+10,748};
+    case A::Previous:return {settings_navigation::kFooterX[3]+10,748};
+    case A::Next:return {settings_navigation::kFooterX[4]+10,748};
+    case A::Check:return {home::update::check.x+20,home::update::check.y+20};
+    case A::Install:return {home::update::install.x+20,home::update::install.y+20};
+    case A::Locate:return {930,241};
+    case A::Coordinates:return {930,377};
+    default:return {-1,-1};
+  }
+}
+
+inline FooterAction footerAt(bool portrait,int page,int x,int y) {
+  const auto items=footerItems(page);
+  for(unsigned i=0;i<items.count;++i)
+    if(footerBox(portrait,page,i).contains(x,y)&&footerEnabled(page,items.actions[i]))return items.actions[i];
+  return FooterAction::None;
+}
+
+inline void footer(Canvas& c,int page,const char* notice,bool portrait=false) {
+  const auto row=footerRow(portrait,page);
+  const int width=c.width()-96;
+  const auto items=footerItems(page);
+  c.rect(48,row.y-5,width,1,rule);
+  for(unsigned i=0;i<items.count;++i) {
+    const auto action=items.actions[i];
+    const auto box=footerBox(portrait,page,i);
+    if(action==FooterAction::Check||action==FooterAction::Install)continue;
+    const bool enabled=footerEnabled(page,action);
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    if(enabled)c.traceAction(box.x,box.y,box.w,box.h,footerCaption(page,action));
+#endif
+    control(c,box,footerCaption(page,action),enabled?accent:faint,i>0);
+  }
+  std::string_view text=notice&&*notice?notice:"";
+  if(text.empty())switch(page){
+    case 0:case 11:text="変更は保存後に適用";break;
+    case 7:text="実行は署名・検証・既存の安全条件に従います";break;
+    case 8:text="保存すると切替方式を適用します";break;
+    case 12:text="Pixovue D1001";break;
+    case 15:text="通信量は端末推定値・請求量ではありません";break;
+    case 16:text="座標は明示操作時のみ表示・端末外へ送信しません";break;
+    default:break;
+  }
+  if(!text.empty())home::label(c,48,compactFooter(page)?(portrait?1228:773):row.y-13,width,text,19,notice&&*notice?warning:faint);
+}
+
+inline constexpr home::Rect otaRollbackChoice(bool portrait) {
+  return portrait?home::Rect{458,634,294,70}:home::Rect{942,491,290,47};
+}
+
+inline constexpr home::Rect otaStopChoice(bool portrait) {
+  return portrait?home::Rect{48,972,704,66}:home::Rect{830,604,402,54};
+}
+
+inline constexpr home::Rect locationModeChoice(bool portrait) {
+  return {48,154,portrait?704:1184,portrait?94:62};
+}
+
+inline constexpr home::Rect locationStopChoice(bool portrait) {
+  return portrait?home::Rect{48,985,362,64}:home::Rect{48,608,301,52};
+}
+
+inline Point landscapeNavigation(int page,int x,int y) {
+  if(y>=footerRow(false,page).y)return footerTarget(footerAt(false,page,x,y));
+  if(page==7){
+    if(otaRollbackChoice(false).contains(x,y))return {home::update::rollback.x+20,home::update::rollback.y+20};
+    if(otaStopChoice(false).contains(x,y))return {home::update::stop.x+20,home::update::stop.y+20};
+    return {-1,-1};
+  }
+  if(page==16){
+    if(locationModeChoice(false).contains(x,y))return {930,173};
+    if(locationStopChoice(false).contains(x,y))return {930,309};
+    return {-1,-1};
+  }
+  if(page==settings_navigation::kMenuPage){
+    for(size_t i=0;i<std::size(menuPages);++i)if(menuChoice(false,i).contains(x,y))return menuTarget(i);
+    return {-1,-1};
+  }
+  // Remaining taps keep their screen coordinates for the page-specific handlers.
+  return {x,y};
 }
 
 inline constexpr home::Rect discardChoice(bool portrait,bool discard) {
@@ -168,6 +317,41 @@ inline constexpr home::Rect adjustmentBox(home::Rect row,bool more) {
 
 inline constexpr Point midpoint(home::Rect box) { return {box.x+box.w/2,box.y+box.h/2}; }
 
+template<class T,size_t N>
+inline void adjustRange(T& value,const int (&steps)[N],bool more) {
+  const auto first=std::begin(steps),last=std::end(steps);
+  if(more){
+    const auto next=std::upper_bound(first,last,int(value));
+    value=T(next==last?*first:*next);
+  }else{
+    const auto previous=std::lower_bound(first,last,int(value));
+    value=T(previous==first?*(last-1):*(previous-1));
+  }
+}
+
+inline home::Rect smartNumberRow(int page,bool portrait,int index) {
+  if(portrait)return {36,152+index*76,728,64};
+  return page==8?settingRow(index/6,index%6):settingRow(index/5,index%5);
+}
+
+inline bool adjustSmartAt(Settings& draft,int page,bool portrait,int x,int y) {
+  const auto step=[&](int index,auto& value,const auto& steps){
+    const auto box=smartNumberRow(page,portrait,index);
+    for(bool more:{false,true}){
+      if(!adjustmentBox(box,more).contains(x,y))continue;
+      adjustRange(value,steps,more);
+      return true;
+    }
+    return false;
+  };
+  auto& smart=draft.smartRotation;
+  constexpr int streak[]={1,2,3,4},wait[]={300,600,900,1200,1500,1800};
+  constexpr int outdoor[]={25,28,31},budget[]={0,5,10,20,50,100,200,500,1000};
+  if(page==8)return step(8,smart.maxPriorityConsecutive,streak)||step(9,smart.maxStarvationSec,wait);
+  if(page==9)return step(6,smart.outdoorForecastThreshold,outdoor)||step(9,draft.costBudgetUsd,budget);
+  return false;
+}
+
 inline void flatRow(Canvas& c,home::Rect box,std::string_view title,std::string_view value,
                     bool adjustable=false,bool link=false) {
   c.rect(box.x,box.y,box.w,1,rule);
@@ -244,6 +428,7 @@ inline Point landscapeTouch(int page,int x,int y) {
     }
     for(int i=0;i<10;++i){
       if(!settingRow((i+1)/6,(i+1)%6).contains(x,y))continue;
+      if(i==7||i==8)return {-1,-1};
       const auto box=smart_controls::rules[i].box;
       return {box.x+box.w/2,box.y+box.h/2};
     }
@@ -252,7 +437,7 @@ inline Point landscapeTouch(int page,int x,int y) {
   if(page==9){
     constexpr Point actions[]={{120,174},{680,174},{120,252},{680,252},{120,330},
         {680,330},{130,498},{250,570},{800,570},{800,480}};
-    for(int i=0;i<int(std::size(actions));++i)if(settingRow(i/5,i%5).contains(x,y))return actions[i];
+    for(int i=0;i<int(std::size(actions));++i)if(settingRow(i/5,i%5).contains(x,y))return i==6||i==9?Point{-1,-1}:actions[i];
     return {-1,-1};
   }
   if(page==10){
@@ -297,7 +482,7 @@ struct State {
 };
 
 inline const char* settingsSceneLabel(SceneId id){
-      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","道路交通","天文","API費用","夜間表示","サービス稼働","世界稼働","通信実測","地球観測","大気質","宇宙天気","鉄道","燃料価格","生活物価","外出環境","衛星画像","昼夜境界","Gallery","自分のサービス"};
+      static constexpr const char* labels[]={"時計","天気","週間予報","市場","室内","ニュース","移動","交通情報","月と太陽","Sifto 利用コスト","夜間","サービス稼働","世界の通信障害","通信実測","地球観測","屋外大気質","宇宙天気","鉄道運行","燃料価格","生活物価","外出環境","衛星画像","昼夜境界","ギャラリー","自分のサービス"};
       static_assert(std::size(labels)==kSceneCount);
       const auto index=static_cast<size_t>(id);return index<std::size(labels)?labels[index]:"不明";
 }
@@ -313,16 +498,16 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       const int baseline=base.y+43;
       c.rect(base.x,base.y,570,1,rule);
       c.circle({base.x+12,base.y+35},6,entry.enabled?secondary:faint);
-      home::label(c,base.x+28,baseline,264,settingsSceneLabel(entry.id),24,entry.enabled?ink:muted);
-      c.text(base.x+383,baseline,22,std::to_string(entry.seconds)+"秒",muted,true);
-      if(entry.enabled&&!ready)c.text(base.x+29,baseline+21,16,"未取得",faint);
+      home::label(c,base.x+28,baseline,272,settingsSceneLabel(entry.id),23,entry.enabled?ink:muted);
+      c.text(base.x+384,baseline,22,std::to_string(entry.seconds)+"秒",muted,true);
+      if(entry.enabled&&!ready)c.circle({base.x+286,base.y+38},3,warning);
       control(c,rotationChoice(index,Action::Decrease),"−");
       control(c,rotationChoice(index,Action::Increase),"＋");
       control(c,rotationChoice(index,Action::MoveUp),"↑",index>0?accent:faint);
       control(c,rotationChoice(index,Action::MoveDown),"↓",index+1<int(kRotationCount)?accent:faint);
     };
     if(settingsPage_==12){
-      menu(c);
+      menu(c,false);
     } else if(settingsPage_==13){
       const auto& g=draft_.gallery;
       constexpr const char* themes[]={"Fine Art","Time Travel","Historical Atlas","Natural History","Vintage Design","Japanese Heritage","Mixed Gallery","世界の名画"};
@@ -443,7 +628,7 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
         const auto box=settingRow((i+1)/6,(i+1)%6);
         const std::string value=i<7?enabledText(enabled[i]):i==7?std::to_string(smart.maxPriorityConsecutive):
             i==8?std::to_string(smart.maxStarvationSec)+"秒":smart.profilesEnabled?"設定":"未設定";
-        flatRow(c,box,labels[i],value,false,i>=7);
+        flatRow(c,box,labels[i],value,i==7||i==8,i==9);
       }
       if(available_)home::label(c,48,658,570,
           "実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+"秒",21,sub);
@@ -455,10 +640,10 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
           smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
       const char* labels[]={"地域の鉄道障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
       for(int i=0;i<6;++i)flatRow(c,settingRow(i/5,i%5),labels[i],enabledText(values[i]));
-      flatRow(c,settingRow(1,1),"外出予報の暑さ指数",std::to_string(smart.outdoorForecastThreshold),false,true);
+      flatRow(c,settingRow(1,1),"外出予報の暑さ指数",std::to_string(smart.outdoorForecastThreshold),true);
       flatRow(c,settingRow(1,2),"移動の履歴・ロガー",enabledText(draft_.journeyExtras));
       flatRow(c,settingRow(1,3),"高度の取得（詳細のみ）",enabledText(draft_.journeyElevation));
-      flatRow(c,settingRow(1,4),"月の予算",draft_.costBudgetUsd?std::to_string(draft_.costBudgetUsd)+" USD":"未設定",false,true);
+      flatRow(c,settingRow(1,4),"月の予算",draft_.costBudgetUsd?std::to_string(draft_.costBudgetUsd)+" USD":"未設定",true);
       c.text(48,614,22,"追加取得には提供元の許可も必要です",sub);
       c.text(48,653,22,"予算は推定費用の目安です。課金の上限は変更しません。",sub);
     } else if(settingsPage_==10){
@@ -528,21 +713,25 @@ inline void updateModal(Canvas& c,const UpdateState& state) {
 
 inline void updatePage(Canvas& c,const UpdateState& state) {
   if(state.confirm||state.rollback){updateModal(c,state);return;}
+  const bool portrait=c.height()>c.width();
+  const int width=c.width()-96;
   c.text(48,172,24,"現在のバージョン",muted);
-  home::label(c,48,298,1184,state.version,107,ink);
-  const auto draw=[&](home::Rect rect,std::string_view title,bool enabled=true){
-    c.rect(rect.x,rect.y,rect.w,1,rule);
-    control(c,rect,title,enabled?accent:faint);
-  };
-  c.rect(48,330,1184,1,rule);
-  draw(home::update::check,"最新版を確認",!state.active);
-  draw(home::update::install,"確認済みの版を更新",state.valid&&!state.active);
-  draw(home::update::rollback,"前の版へ戻す…",state.previous[0]&&!state.active);
-  row(c,467,"更新候補",state.offer.version[0]?state.offer.version:"未取得");
-  row(c,513,"描画",state.bits==24?"RGB888 / 24 bit":"RGB565 / 16 bit");
-  row(c,559,"更新サイズ",updateSize(state.offer.size));
-  row(c,605,"復元可能",state.previous[0]?state.previous:"未確認");
-  if(state.downloading)draw(home::update::stop,"ダウンロードを中止");
-  else home::label(c,48,659,1184,state.status,22,muted);
+  home::label(c,48,298,width,state.version,107,ink);
+  const int start=portrait?417:385,stride=portrait?87:46;
+  row(c,start,"更新候補",state.offer.version[0]?state.offer.version:"未取得",48,48+width);
+  row(c,start+stride,"描画",state.bits==24?"RGB888 / 24 bit":"RGB565 / 16 bit",48,48+width);
+  row(c,start+2*stride,"更新サイズ",updateSize(state.offer.size),48,48+width);
+  const auto rollback=otaRollbackChoice(portrait);
+  row(c,start+3*stride,"復元可能",state.previous[0]?state.previous:"未確認",48,rollback.x-14);
+  control(c,rollback,"前の版へ戻す",state.previous[0]&&!state.active?accent:faint,true);
+  const int statusY=portrait?854:623;
+  home::label(c,48,statusY,state.downloading&&!portrait?748:width,state.status,22,muted);
+  if(state.total){
+    const auto pct=std::min<uint64_t>(100,uint64_t(state.received)*100/state.total);
+    home::label(c,48,statusY+28,width,std::string(state.stage)+" "+std::to_string(pct)+"%",19,muted);
+  }
+  if(state.downloading)control(c,otaStopChoice(portrait),"ダウンロードを中止");
+  control(c,footerBox(portrait,7,0),"確認",state.active?faint:accent);
+  control(c,footerBox(portrait,7,1),"更新する",state.valid&&!state.active?accent:faint,true);
 }
 } // namespace pixovue::settings_style

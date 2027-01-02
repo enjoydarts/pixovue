@@ -451,6 +451,7 @@ class App {
   ambient::Indoor indoorFrame_{};
   std::atomic<uint32_t> dailyQueryRevision_{1},dailyRailServerPage_{0};
   scenerender::EarthUi earthUi_{};
+  bool fullSatellite_=false,satelliteFrameShown_=false;
   scenerender::AirUi airUi_{};
   scenerender::SpaceUi spaceUi_{};
   spacehome::Focus spaceHomeFocus_{};
@@ -497,9 +498,9 @@ class App {
   std::atomic<size_t> infraOffset_{0};
   size_t infraAwsOffset_=0,infraAutoPage_=0,infraWorldOffset_=0,infraDetailUpdateOffset_=0;
   uint32_t infraWorldPageAt_=0;
-  char displayedIncidentService_[32]{};
+  char displayedIncidentService_[32]{},displayedIncidentEvent_[192]{};
   char infraSelectedId_[192]{},infraCountry_[4]{},infraDetailCursor_[128]{};
-  bool infraDetailReady_=false,infraDetailFailed_=false;
+  bool infraDetailReady_=false,infraDetailFailed_=false,infraDetailRateLimited_=false;
   uint32_t infraDetailRequest_=0,infraDetailRetryAt_=0;
   uint32_t infraRevision_=0,infraDrawnRevision_=0,infraFreshnessAt_=0;
   std::atomic<int> infraHttp_{0};
@@ -3040,6 +3041,15 @@ class App {
   }
   // Selection and request state are protected by lock_. The request counter
   // prevents late responses from a closed or superseded detail being shown.
+  bool canRetryInfraDetailLocked(uint32_t now) const {
+#ifdef PIXOVUE_FIXTURE
+    (void)now;
+    return false;
+#else
+    return infraSelectedId_[0] && infraDetailFailed_ && !infraDetailReady_ &&
+      (!infraDetailRateLimited_ || !infraDetailRetryAt_ || static_cast<int32_t>(now-infraDetailRetryAt_)>=0);
+#endif
+  }
   void openInfraDetailLocked(const char* id,infra::View previous){
     strlcpy(infraSelectedId_,id,sizeof(infraSelectedId_));
     infraPreviousView_=previous;infraDetailCursor_[0]=0;infraDetailUpdateOffset_=0;
@@ -3087,6 +3097,7 @@ class App {
     const bool decoded=result.status==200&&result.error==miruba::FetchError::None&&detail&&infra::decodeDetail(body,result.length,*detail)&&!strcmp(detail->event.id,selected);
     takeMutex(lock_,portMAX_DELAY);
     if(infraDetailRequest_==request){
+      infraDetailRateLimited_=result.status==429;
       if(decoded){infraDetailPublished_=detail;infraDetailReady_=true;infraDetailFailed_=false;infraDetailRetryAt_=0;}
       else{infraDetailReady_=false;infraDetailFailed_=true;infraDetailRetryAt_=millis()+(result.status==429?std::max<uint32_t>(15000,result.retryAfter*1000u):result.status==0?5000:15000);}
       ++infraRevision_;
@@ -3167,7 +3178,9 @@ class App {
   }
   void drawInfra(DisplayCanvas& c,SceneId scene){
     infra::View view=infraView_;std::shared_ptr<const infra::Snapshot> snap;std::shared_ptr<const infra::Detail> detail;std::shared_ptr<const uint8_t> refs[12]{};size_t sizes[12]{};char country[4]{},notice[96]{};bool stale=false,detailReady=false,detailFailed=false;
-    takeMutex(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
+    takeMutex(lock_,portMAX_DELAY);stale=infraLastGood_&&millis()-infraLastGood_>120000;if(infraNotice_[0]&&static_cast<int32_t>(infraNoticeUntil_-millis())<=0)infraNotice_[0]=0;snap=infraPublished_;detail=infraDetailPublished_;detailReady=infra::detailMatchesSelection(detail.get(),infraSelectedId_,infraDetailReady_);detailFailed=infraDetailFailed_;
+    const bool retryAvailable=canRetryInfraDetailLocked(millis());
+    strlcpy(country,infraCountry_,sizeof(country));strlcpy(notice,infraNotice_,sizeof(notice));
     const size_t requestedOffset=infraOffset_.load();
     const bool vertical=portraitDisplay();
     const size_t serviceOffset=vertical&&snap?
@@ -3191,14 +3204,15 @@ class App {
       else if(view==infra::View::Aws)portrait::renderInfraAws(c,*snap,stale,infraAwsOffset_);
       else if(view==infra::View::Detail){
         if(detailReady)portrait::renderInfraDetail(c,*detail,0,infraDetailUpdateOffset_);
-        else portrait::renderInfraDetailPending(c,detailFailed);
+        else portrait::renderInfraDetailPending(c,detailFailed,retryAvailable);
       }else portrait::renderInfraWorld(c,*snap,country,stale,infraWorldOffset_);
       if(notice[0]&&view==infra::View::Services)home::label(c,36,1053,728,notice,20,home::caution);
       return;
     }
     if(view==infra::View::Services)infra::renderServices(c,*snap,c.width(),c.height(),infraOffset_,logos,sizes,stale);
     else if(view==infra::View::Aws)infra::renderAws(c,*snap,c.width(),c.height(),stale,infraAwsOffset_);
-    else if(view==infra::View::Detail){if(detailReady)infra::renderDetail(c,*detail,c.width(),c.height());else infra::renderDetailPending(c,c.width(),c.height(),detailFailed);}
+    else if(view==infra::View::Detail){if(detailReady)infra::renderDetail(c,*detail,c.width(),c.height(),infraDetailUpdateOffset_);
+      else infra::renderDetailPending(c,c.width(),c.height(),detailFailed,retryAvailable);}
     else infra::renderWorld(c,*snap,c.width(),c.height(),country,stale,infraWorldOffset_);
     if(notice[0]&&view==infra::View::Services)c.text(640,80,18,notice,rgb(0xffcf69));
   }
@@ -5285,13 +5299,17 @@ class App {
       }
       return;
     }
-    if (portrait) {
-      const auto point = settingsPage_ == 8 && profileOpen_ ? portrait_settings::profileTouch(x,y) :
-          portrait_settings::mapTouch(settingsPage_,x,y,draft_,otaConfirmOpen_||otaRollbackConfirmOpen_);
-      if (point.x < 0) return;
-      x=point.x; y=point.y;
+    if(settingsPage_==8&&profileOpen_){
+      const auto point=portrait_settings::profileTouch(portrait,x,y);
+      if(point.x>=0)editProfile(point.x,point.y);
+      return;
     }
-    if(settingsPage_==8&&profileOpen_){editProfile(x,y);return;}
+    if(settings_style::adjustSmartAt(draft_,settingsPage_,portrait,x,y))return;
+    if (portrait) {
+      const auto point=portrait_settings::mapTouch(settingsPage_,x,y,draft_,otaConfirmOpen_||otaRollbackConfirmOpen_);
+      if(point.x<0)return;
+      x=point.x;y=point.y;
+    }
     // Consume the entire modal layer, including touches over the settings footer.
     if (settingsPage_==7 && (otaConfirmOpen_ || otaRollbackConfirmOpen_)) {
       const auto confirm=portrait?home::update::confirm:settings_style::updateDecision(false,false);
@@ -5302,6 +5320,11 @@ class App {
       otaConfirmOpen_=otaRollbackConfirmOpen_=false;
       if(execute)queueOtaAction(rollback?OtaAction::Rollback:OtaAction::Install);
       return;
+    }
+    if(!portrait){
+      const auto mapped=settings_style::landscapeNavigation(settingsPage_,x,y);
+      if(mapped.x<0)return;
+      x=mapped.x;y=mapped.y;
     }
     const int footerAction=settings_navigation::footerActionAt(x,y,800);
     if (footerAction>=0) {
@@ -5667,14 +5690,14 @@ class App {
         [this](const char* value){return historyTime(value);},historyOffset_,historyOffset_||historyCursorIndex_,
         historyNew_,historyDays_,historyLocal_,historyMinimum_,historyBusy_,historyFailed_);
     auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887),panel=rgb(0x20302b);
-    home::sectionTitle(c,"地震情報　履歴");
+    observatory::header(c,observatory::palette(true),false,"防災","地震情報　履歴");
     if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x20302b),25);
     const auto page=shownHistoryPage_;
-    if(page&&page->count){const auto& e=page->entries[0];c.rect(48,232,1184,1,rgb(0x344540));c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x20302b),25);}
+    if(page&&page->count){const auto& e=page->entries[0];c.rect(48,232,1184,1,rgb(0x344540));c.text(55,161,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);observatory::label(c,55,209,620,e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",39,ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x20302b),25);}
     constexpr int days[]={1,7,30};constexpr const char* labels[]={"24時間","7日間","30日間"};
-    for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0xd4b887):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
-    c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
-    c.rect(967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
+    for(int i=0;i<3;++i){int x=30+i*145;const bool selected=historyDays_==days[i];disaster_render::actionButton(c,x,248,136,52,labels[i],selected?accent:sub,selected?panel:rgb(0x0b1112),25);}
+    disaster_render::actionButton(c,800,248,150,52,historyLocal_?"監視地域":"全国",ink,panel,24);
+    disaster_render::actionButton(c,967,248,283,52,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上",ink,panel,24);
     c.text(52,342,23,"発生時刻・震央",sub);c.text(712,342,23,"最大震度",sub);
     c.text(885,342,23,"規模",sub);c.text(1032,342,23,"当地の観測",sub);
     if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
@@ -5685,7 +5708,9 @@ class App {
         c.rect(48,y,1184,1,rgb(0x344540));
         const char* place=e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認";
         home::label(c,52,y+37,637,historyTime(e.occurred[0]?e.occurred:e.reported)+"　"+place,25,ink);
-        disaster_render::intensityBadge(c,760,y+29,e.intensity,20);
+        const int rank=eew::intensityRank(e.intensity);
+        c.text(760,y+38,25,rank>=0?disaster_map::intensityLabel(rank):"未確認",
+               rank>=0?disaster_map::intensityColor(rank):sub,false,true);
         c.text(885,y+37,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);
         home::label(c,1032,y+37,122,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);
         disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x20302b),19);
@@ -5740,43 +5765,54 @@ class App {
     if(portraitDisplay())return disaster_render::portrait::tsunamiHistory(c,shownTsunamiHistory_.get(),
         [this](const char* value){return historyTime(value);},tsunamiHistoryOffset_,historyBusy_,historyFailed_);
     const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887);
-    home::sectionTitle(c,"津波情報　発表履歴");
-    c.text(42,140,24,"直近30日間　全国の発表・観測",sub);
+    observatory::header(c,observatory::palette(true),false,"防災","直近30日間　全国の発表・観測");
+    c.text(48,218,40,"津波情報の履歴",ink);
     auto page=shownTsunamiHistory_;
     if(page&&page->meta.available){
       for(size_t i=0;i<5&&tsunamiHistoryOffset_+i<page->count;++i){
-        const auto& e=page->entries[tsunamiHistoryOffset_+i];const int y=180+int(i)*90;
-        c.alphaRect(32,y,1216,1,sub,62);
-        c.text(50,y+35,28,historyTime(e.reported),ink);
-        c.text(470,y+35,30,e.canceled?"発表取消":!strcmp(e.type,"VTSE41")?(e.kind[0]?e.kind:"津波予報更新"):"観測更新",accent);
-        c.text(1220,y+35,24,std::to_string(e.areas)+" 予報区",sub,true);
-        c.text(50,y+66,24,e.area,sub);c.text(1220,y+66,24,e.wave,sub,true);
+        const auto& e=page->entries[tsunamiHistoryOffset_+i];const int y=258+int(i)*77;
+        c.rect(48,y,1184,1,rgb(0x344540));
+        c.text(48,y+31,26,historyTime(e.reported),ink);
+        home::label(c,48,y+61,595,e.area,23,sub);
+        const auto kind=e.canceled?"発表取消":!strcmp(e.type,"VTSE41")?
+          (e.kind[0]?e.kind:"津波予報更新"):"観測更新";
+        const auto tone=e.canceled?sub:strstr(kind,"警報")?rgb(0xffaa9a):accent;
+        observatory::label(c,659,y+32,573,kind,30,tone,false,true);
+        const std::string details=std::to_string(e.areas)+" 予報区"+(e.wave[0]?std::string("　")+e.wave:"");
+        observatory::label(c,659,y+62,573,details,21,sub,false,true);
       }
-      if(!page->count)c.text(50,260,32,strcmp(page->coverage,"complete")?"収集済み範囲に発表なし":"対象期間に発表なし",sub);
+      if(!page->count)c.text(48,316,32,strcmp(page->coverage,"complete")?"収集済み範囲に発表なし":"対象期間に発表なし",sub);
       c.text(45,659,21,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
       if(tsunamiHistoryOffset_+5<page->count||page->nextCursor[0])disaster_render::actionButton(c,805,667,250,45,"次へ",accent,rgb(0x20302b),25);
     }else c.text(50,260,32,historyBusy_?"取得中":historyFailed_?"履歴取得に失敗":"履歴未取得",sub);
     disaster_render::action(c,disaster_render::kTsunamiReturnMapButton,"地図に戻る",ink,22);disasterNavigation(c);
   }
   void drawWeatherMap(DisplayCanvas& c){
-    c.fill(rgb(0x0b1112));const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1);
-    home::sectionTitle(c,"気象警報　区域地図");
+    const auto palette=observatory::palette(true);
     disaster_map::GeoPoint local;disaster_map::Viewport viewport;
     const bool known=mapRepresentative(local);if(known)viewport.bounds=disaster_map::centered(local,100,1.58);
     constexpr auto map=disaster_render::weatherMap;
-    c.alphaRect(495,135,2,525,sub,60);
     const auto& a=displayedAlerts_;int severity=a.count?a.alerts[0].severity:0;
     uint32_t code=known&&disasterFresh_&&severity?strtoul(displayedRegion_.weatherCode,nullptr,10):0;
     if(portraitDisplay())return disaster_render::portrait::weatherArea(c,a,disasterFresh_,
         displayedRegion_.areaName,viewport,known?&local:nullptr,code,severity);
+    const auto status=disaster_render::weatherStatusText(disasterFresh_,a.meta.partial,a.count,severity>=2);
+    observatory::header(c,palette,false,"防災",status,!disasterFresh_||a.meta.partial);
+    observatory::label(c,48,230,1184,"気象警報　発表区域",42,palette.ink);
     disaster_map::renderBase(c,viewport,map,{},code,severity>=3?3:severity);
     if(known)disaster_map::renderMarker(c,viewport,map,local,false);
-    home::label(c,50,180,424,displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認",31,ink);
-    for(size_t i=0;i<std::min<size_t>(a.count,5);++i)home::label(c,50,252+int(i)*67,424,a.alerts[i].name,28,disaster_map::coastColor(a.alerts[i].severity));
-    const char* status=!disasterFresh_?"最新情報未取得":a.meta.partial?"警報・注意報の一部未確認":
-        a.count?"区域単位の発表情報":"発表なし（確認範囲）";
-    c.text(50,615,24,status,sub);
-    disaster_render::action(c,disaster_render::mapToggle,"警報本文",ink);disasterNavigation(c);
+    const char* monitoredArea=displayedRegion_.areaName[0]?displayedRegion_.areaName:"監視地域未確認";
+    for(size_t i=0;i<std::min<size_t>(a.count,5);++i){
+      const int y=263+int(i)*61;
+      c.rect(817,y,415,1,palette.rule);
+      observatory::label(c,817,y+38,190,monitoredArea,22,palette.muted);
+      observatory::label(c,1018,y+38,214,a.alerts[i].name,26,
+        a.alerts[i].severity>=2?palette.alert:palette.warn,false,true);
+    }
+    const auto time=a.meta.fetchedAt?"最終確認　"+marketTimestamp(a.meta.fetchedAt):"最終確認　未取得";
+    observatory::label(c,817,615,415,time,22,palette.muted);
+    if(a.count>5)observatory::label(c,817,646,415,"全件は警報本文で確認",21,palette.muted);
+    disaster_render::action(c,disaster_render::mapToggle,"警報本文",palette.accent);disasterNavigation(c);
   }
   void drawTyphoonMap(DisplayCanvas& c,const ambient::TyphoonStorm& storm){
     disaster_render::renderTyphoonMap(c, storm, [this](const char* value){return historyTime(value);});
@@ -5834,21 +5870,33 @@ class App {
           data&&data->count?&data->storms[std::min<size_t>(disasterPage_,data->count-1)]:nullptr,
           [this](const char* value){return historyTime(value);},typhoonMap_,fresh,
           fresh&&data->complete&&!data->activeCount,data&&data->count>1);
-      if(!fresh)c.text(70,175,32,"最新状況未確認",accent);
+      if(!fresh)c.text(1232,174,24,"最新状況未確認",accent,true);
       if(data&&data->count){
         const auto& storm=data->storms[std::min<size_t>(disasterPage_,data->count-1)];
-        if(typhoonMap_){drawTyphoonMap(c,storm);return;}
-        c.text(70,225,40,std::string(storm.number)+"　"+storm.name+"　"+storm.classification,ink);
-        c.text(70,280,32,std::string(storm.size)+"　"+storm.strength+"　"+storm.reportedAt,sub);
-        for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];int y=350+int(i)*66;
-          c.text(70,y,24,std::string(p.label)+"　"+p.at,sub);
-          c.text(70,y+30,23,p.center,ink);
-          c.text(1190,y,25,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+(p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,ink,true);
+        if(typhoonMap_){
+          drawTyphoonMap(c,storm);
+          if(!fresh)c.text(1232,174,24,"最新状況未確認",accent,true);
+          return;
         }
-        if(data->count>1){disaster_render::actionButton(c,1040,620,200,44,"次の台風",ink,rgb(0x354354),24);}
-        disaster_render::action(c,disaster_render::mapToggle,"予報地図",ink);
-      }else if(fresh&&data->complete&&!data->activeCount)c.text(70,300,42,"発生中の台風なし（確認範囲）",ink);
-      else c.text(70,300,36,"台風情報未取得",sub);
+        observatory::label(c,48,225,1184,std::string(storm.number)+"　"+storm.name+"　"+storm.classification,42,ink);
+        const auto title=std::string(storm.size)+"　"+storm.strength;
+        observatory::label(c,48,271,590,title,24,sub);
+        observatory::label(c,655,271,577,"発表　"+historyTime(storm.reportedAt),25,sub,false,true);
+        for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){
+          const auto& point=storm.points[i];
+          const int y=297+int(i)*62;
+          c.rect(48,y,1184,1,rgb(0x344540));
+          observatory::label(c,48,y+39,118,point.label,26,i==0?accent:sub);
+          observatory::label(c,176,y+39,190,historyTime(point.at),23,sub);
+          observatory::label(c,381,y+39,243,point.center,24,ink);
+          const auto metrics=disaster_render::typhoonMapMetrics(point);
+          const auto motion=disaster_render::typhoonMotion(point);
+          observatory::label(c,637,y+39,595,metrics+(metrics.empty()||motion.empty()?"":"　")+motion,22,ink,false,true);
+        }
+        if(data->count>1)disaster_render::action(c,{1040,620,200,44},"次の台風",ink);
+        disaster_render::action(c,disaster_render::mapToggle,"予報地図",accent);
+      }else if(fresh&&data->complete&&!data->activeCount)c.text(48,300,42,"発生中の台風なし（確認範囲）",ink);
+      else c.text(48,300,36,"台風情報未取得",sub);
     }
     c.text(70,710,22,"補助表示　気象庁の公式情報を確認してください",sub);
     disasterNavigation(c);
@@ -6273,7 +6321,8 @@ class App {
       if (now - lastDiagnosticStats_ >= 1000) {
         lastDiagnosticStats_ = now;
         landscapeDiagnosticStats(canvas,diagnosticInfo());
-        if (!submitFrame(std::min(left, 650), 228, std::max(right, 1240) - std::min(left, 650), 404)) return;
+        const auto box=landscapeDiagnosticStatsRegion();
+        if(!submitFrame(std::min(left,box.x),box.y,std::max(right,box.x+box.w)-std::min(left,box.x),632-box.y))return;
       } else if (!submitFrame(left,520,right-left,112)) return;
       recordFrame(start, now);
     }
@@ -6591,8 +6640,7 @@ class App {
           spacealert::render::landscapeClose.contains(touch.x,touch.y));if(closeTap){takeMutex(lock_,portMAX_DELAY);spaceAlertsVisualPending_=false;spaceAlertsVisualShown_=false;giveMutex(lock_);dirty_=true;}clockTapCandidate_=false;return;}
       pendingTouchMicros_ = esp_timer_get_time();
       const SceneId touchScene = controller_.scene();
-      const auto map=portrait::internetMap;
-      const auto internetMap=portrait?internet_health::MapControlRect{map.x,map.y,map.w,map.h}:internet_health::kMapRect;
+      const auto internetMap=portrait?internet_health::kPortraitMapRect:internet_health::kMapRect;
       const bool clockShortcutScene = touchScene != SceneId::Clock;
       const bool shortStationaryTap = touchTravel_ < 24 && now - downAt_ < 800;
       const bool galleryTap=gallery::ownsTap(touchScene,shortStationaryTap)&&
@@ -6669,7 +6717,10 @@ class App {
         }else if(disaster_render::contains(disaster_render::eewClose,touch.x,touch.y)){eewDetail_=false;if(displayedLiveTsunami_&&displayedLiveTsunami_->major){disasterDetail_=true;disasterTab_=3;disasterPage_=0;disasterDetailUntil_=0;}}
         dirty_=true;
       } else if (homeDetail_.activeFor(touchScene) && touchTravel_ < 24 && now - downAt_ < 800 &&
-                 (portrait ? disaster_render::portrait::detailBack.contains(touch.x,touch.y) : home::closeRegion.contains(touch.x,touch.y)) && !settingsOpen_ && !diagnosticOpen_ &&
+                 ((portrait ? disaster_render::portrait::detailBack.contains(touch.x,touch.y) : home::closeRegion.contains(touch.x,touch.y)) ||
+                  ((touchScene==SceneId::Earth||touchScene==SceneId::FuelPrices||
+                    (touchScene==SceneId::CostOfLiving&&dailyCostUi_.view!=0)||
+                    (touchScene==SceneId::Transit&&!dailyRailUi_.expanded))&&observatory::detailAction(portrait,1).contains(touch.x,touch.y))) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_) {
         homeDetail_.close();
         controller_.restartSceneTimer(now);
@@ -6680,6 +6731,11 @@ class App {
                  !(disasterBanner_ && touch.y>=disaster_render::bannerTop(portrait)) &&
                  handleServiceTap(touchScene,touch.x,touch.y,now)) {
         dirty_=true;
+      } else if (touchScene==SceneId::Satellite&&satelliteFrameShown_&&!settingsOpen_&&!diagnosticOpen_&&
+                 wifiUi_.page==miruba::WifiSettings::Page::Closed&&!disasterDetail_&&!eewDetail_&&
+                 touchTravel_<24&&now-downAt_<800&&releaseGesture==Gesture::TogglePause&&
+                 scenerender::satelliteFrame(portrait,fullSatellite_).contains(touch.x,touch.y)) {
+        fullSatellite_=!fullSatellite_;dirty_=true;
       } else if (!galleryTap && !homeDetail_.activeFor(touchScene) && !settingsOpen_ && !diagnosticOpen_ &&
                  wifiUi_.page == miruba::WifiSettings::Page::Closed && !disasterDetail_ && !eewDetail_ &&
                  touchTravel_ < 24 && now - downAt_ < 800 && releaseGesture == Gesture::TogglePause &&
@@ -6687,10 +6743,22 @@ class App {
         const auto spaceTarget=touchScene==SceneId::SpaceWeather
             ?(portrait?portrait::spaceDetailAt(spaceHomeDrawnFamily_,spaceHomeDrawnPrimary_,spaceHomeDrawnProton_,touch.x,touch.y):
                         spacehome::detailAt(spaceHomeModel_,touch.x,touch.y)):spacehome::DetailTarget::None;
-        const int homeRegion=touchScene==SceneId::SpaceWeather
+        const int infraAction=touchScene==SceneId::Infra?infra::homeActionAt(touch.x,touch.y,portrait):-1;
+        const int protocol=touchScene==SceneId::InternetHealth?internet_health::homeProtocolAt(touch.x,touch.y,portrait):-1;
+        const bool worldList=touchScene==SceneId::InfraWorld&&infra::navigation(1,portrait).contains(touch.x,touch.y);
+        const int homeRegion=infraAction>=0||protocol>=0||worldList?0:touchScene==SceneId::InternetHealth
+            ?(internet_health::homeEvidenceAt(touch.x,touch.y,portrait)?0:-1):touchScene==SceneId::SpaceWeather
             ?(spaceTarget==spacehome::DetailTarget::None?-1:0)
+            :touchScene==SceneId::Earth&&!portrait?scenerender::earthHomeActionAt(touch.x,touch.y)
             :(portrait?portrait::homeRegionAt:home::detailRegionAt)(touchScene,touch.x,touch.y);
         bool homeTargetValid=true;
+        if(infraAction>0){
+          takeMutex(lock_,portMAX_DELAY);
+          homeTargetValid=infraPublished_&&(infraAction==1?infraPublished_->regionCount>0:
+            infra::homeIncidentTarget(*infraPublished_,displayedIncidentService_,displayedIncidentEvent_,
+                                      infraLastGood_&&now-infraLastGood_>120000)!=nullptr);
+          giveMutex(lock_);
+        }
         if(homeRegion>0&&touchScene==SceneId::FuelPrices){
           std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
           const int product=daily_render::fuelHomeProductAt(dailyFuelUi_,homeRegion-1);const auto* item=snapshot&&product>=0?(homeRegion==1?daily_render::fuelProduct(snapshot->national,snapshot->nationalCount,product):daily_render::fuelProduct(snapshot->products,snapshot->productCount,product)):nullptr;
@@ -6703,7 +6771,7 @@ class App {
           std::shared_ptr<const dailydata::Railway> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=railwayPublished_;giveMutex(lock_);
           const int selected=snapshot?daily_render::railHomeRouteAt(*snapshot,dailyRailUi_,homeRegion-1):-1;homeTargetValid=selected>=0;if(homeTargetValid){
             takeMutex(lock_,portMAX_DELAY);
-            dailyRailUi_.selected=selected;
+            dailyRailUi_.expanded=false;dailyRailUi_.selected=selected;
             giveMutex(lock_);
           }
         }else if(homeRegion>=0&&touchScene==SceneId::CostOfLiving){
@@ -6728,8 +6796,8 @@ class App {
         }
         else if(homeRegion>=0&&touchScene==SceneId::SpaceWeather){homeTargetValid=scenerender::setSpaceDetail(spaceUi_,spaceTarget);}
         else if(homeRegion>0&&touchScene==SceneId::Earth){std::shared_ptr<const scenedata::Earth> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=earthPublished_;giveMutex(lock_);const int category=snapshot?scenerender::earthHomeCategoryAt(*snapshot,homeRegion-1):-1;homeTargetValid=category>=0;if(homeTargetValid){earthUi_.view=0;earthUi_.category=category;earthUi_.page=0;earthUi_.selected=-1;}}
-        else if(homeRegion>0&&touchScene==SceneId::InternetHealth){const int root=(portrait?portrait::homeRootActionAt:internet_health::homeRootActionAt)(touch.x,touch.y,internetHealthRoot_);if(root>=0)internetHealthRoot_=static_cast<size_t>(root);}
         if (homeRegion >= 0 && homeTargetValid && homeDetail_.enter(touchScene,now)) {
+          if(protocol==0||protocol==1)internetHealthIpv6_=protocol==1;
           if(touchScene==SceneId::Infra||touchScene==SceneId::InfraWorld){
             takeMutex(lock_,portMAX_DELAY);
             infraView_=touchScene==SceneId::Infra?infra::View::Services:infra::View::World;
@@ -6738,14 +6806,18 @@ class App {
               infraWorldOffset_=0;
               infraWorldPageAt_=now;
             }else infraOffset_=0;
-            if(touchScene==SceneId::Infra&&infraAutoPage_&&infraPublished_){
-              const auto* incident=infra::incidentAt(*infraPublished_,infraAutoPage_-1);
-              if(incident&&!strcmp(incident->id,displayedIncidentService_)){
+            if(infraAction==1){
+              infraView_=infra::View::Aws;infraAwsOffset_=0;
+            }else if(infraAction==2||(infraAction<0&&touchScene==SceneId::Infra&&displayedIncidentService_[0])){
+              const auto* incident=infraPublished_?
+                infra::homeIncidentTarget(*infraPublished_,displayedIncidentService_,displayedIncidentEvent_,
+                                          infraLastGood_&&now-infraLastGood_>120000):nullptr;
+              if(incident){
                 const size_t rows=portrait?portrait::infraServiceRows:infra::kServicesPerPage;
                 infraOffset_=size_t(incident-infraPublished_->services)/rows*rows;
                 if(incident->eventId[0])openInfraDetailLocked(incident->eventId,infra::View::Services);
-                else if(!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
-              }
+                else if(infraAction<0&&!strcmp(incident->id,"aws")){infraView_=infra::View::Aws;infraAwsOffset_=0;}
+              }else if(infraAction==2)homeDetail_.close();
             }
             giveMutex(lock_);
           }
@@ -6764,7 +6836,19 @@ class App {
         homeDetail_.touch(now);
         if(infraView_==infra::View::World){
           const int worldCard=(portrait?portrait::infraWorldCardAt:infra::worldCardAt)(touch.x,touch.y);
-          if(worldCard>=0){
+          const int page=infra::worldPageAt(touch.x,touch.y,portrait);
+          if(page==0){
+            homeDetail_.close();controller_.restartSceneTimer(now);
+          }else if(page>0){
+            const size_t step=portrait?portrait::infraWorldRows:infra::kWorldRows;
+            takeMutex(lock_,portMAX_DELAY);
+            infra::WorldRow rows[infra::kEvents]{};
+            const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
+            if(page==1&&infraWorldOffset_>=step)infraWorldOffset_-=step;
+            if(page==2&&infraWorldOffset_+step<count)infraWorldOffset_+=step;
+            infraWorldPageAt_=now;
+            giveMutex(lock_);
+          }else if(worldCard>=0){
             const size_t index=infraWorldOffset_+size_t(worldCard);
             takeMutex(lock_,portMAX_DELAY);infra::WorldRow rows[infra::kEvents]{};
             const size_t count=infraPublished_?infra::worldRows(*infraPublished_,infraCountry_,rows,infra::kEvents):0;
@@ -6810,10 +6894,13 @@ class App {
           const size_t count=infraPublished_?infraPublished_->regionCount:0;
           if(infraAwsOffset_>=count)infraAwsOffset_=0;
           size_t selected=count;
-          if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){infraView_=infra::View::Services;}
-          else if(portrait&&(portrait::pageNext.contains(touch.x,touch.y)||portrait::pageBack.contains(touch.x,touch.y))){
-            infraAwsOffset_=portrait::infraListStep(infraAwsOffset_,count,portrait::infraAwsRows,
-              portrait::pageNext.contains(touch.x,touch.y));
+          if(infra::returnAt(touch.x,touch.y,portrait)){infraView_=infra::View::Services;}
+          else if(portrait&&(infra::navigation(0,true).contains(touch.x,touch.y)||infra::navigation(2,true).contains(touch.x,touch.y))){
+            const bool forward=infra::navigation(2,true).contains(touch.x,touch.y);
+            if(forward&&infraAwsOffset_+portrait::infraAwsRows<count)infraAwsOffset_+=portrait::infraAwsRows;
+            if(!forward&&infraAwsOffset_>=portrait::infraAwsRows)infraAwsOffset_-=portrait::infraAwsRows;
+          } else if(!portrait&&infra::awsBack.contains(touch.x,touch.y)){
+            infraAwsOffset_=infra::previousAwsPage(infraAwsOffset_,count);
           } else if(!portrait&&infra::awsNext.contains(touch.x,touch.y)){
             infraAwsOffset_=infra::nextAwsPage(infraAwsOffset_,count);
           } else if(!portrait&&infra::awsGlobal.contains(touch.x,touch.y)){
@@ -6822,7 +6909,7 @@ class App {
             selected=7;
           } else if(const int card=(portrait?portrait::infraAwsCardAt:infra::awsCardAt)(touch.x,touch.y);card>=0){
             const size_t offset=portrait?portrait::infraListOffset(infraAwsOffset_,count,portrait::infraAwsRows):infraAwsOffset_;
-            selected=offset+size_t(card);
+            if(portrait||size_t(card)<infra::awsPageRows(offset,count))selected=offset+size_t(card);
           }
           if(selected<count&&infraPublished_->regions[selected].eventId[0]){
             openInfraDetailLocked(infraPublished_->regions[selected].eventId,infra::View::Aws);
@@ -6831,14 +6918,19 @@ class App {
         }
         else {
           takeMutex(lock_,portMAX_DELAY);
-          if((portrait?portrait::infraReturnLink.contains(touch.x,touch.y):infra::returnLink.contains(touch.x,touch.y))){
+          if(infra::returnAt(touch.x,touch.y,portrait)){
             infraView_=infraPreviousView_;infraWorldPageAt_=now;closeInfraDetailLocked();dirty_=true;
+          }else if(infra::retryDetailAt(touch.x,touch.y,portrait)&&canRetryInfraDetailLocked(now)){
+            // Keep the current selection/cursor. Only the existing poller may issue HTTP requests.
+            infraDetailRetryAt_=0;infraDetailFailed_=false;dirty_=true;
           }else if(infra::detailMatchesSelection(infraDetailPublished_.get(),infraSelectedId_,infraDetailReady_)){
-            if(portrait&&portrait::infraDetailBack.contains(touch.x,touch.y)&&infraDetailUpdateOffset_){
-              infraDetailUpdateOffset_=0;dirty_=true;
+            const size_t step=portrait?portrait::infraUpdateRows:infra::kDetailRows;
+            const bool back=portrait?portrait::infraDetailBack.contains(touch.x,touch.y):infra::detailBack.contains(touch.x,touch.y);
+            if(back&&infraDetailUpdateOffset_>=step){
+              infraDetailUpdateOffset_-=step;dirty_=true;
             }else if(portrait?portrait::infraDetailNext.contains(touch.x,touch.y):infra::detailNext.contains(touch.x,touch.y)){
-              if(portrait&&infraDetailUpdateOffset_+portrait::infraUpdateRows<infraDetailPublished_->count){
-                infraDetailUpdateOffset_+=portrait::infraUpdateRows;dirty_=true;
+              if(infraDetailUpdateOffset_+step<infraDetailPublished_->count){
+                infraDetailUpdateOffset_+=step;dirty_=true;
               }else if(infraDetailPublished_->nextCursor[0]){
                 strlcpy(infraDetailCursor_,infraDetailPublished_->nextCursor,sizeof(infraDetailCursor_));
                 infraDetailUpdateOffset_=0;
@@ -6872,7 +6964,7 @@ class App {
           }
         }else if(scene==SceneId::FuelPrices){
           std::shared_ptr<const dailydata::FuelPrices> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=fuelPricesPublished_;giveMutex(lock_);
-          takeMutex(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=(portrait?portrait::touchFuel:daily_render::touchFuel)(dailyFuelUi_,touch.x,touch.y,snapshot?snapshot->comparisonCount:47);giveMutex(lock_);
+          takeMutex(lock_,portMAX_DELAY);const int before=dailyFuelUi_.product;handled=(portrait?portrait::touchFuel:daily_render::touchFuel)(dailyFuelUi_,touch.x,touch.y,snapshot&&int(snapshot->comparisonProduct)==dailyFuelUi_.product?snapshot->comparisonCount:0);giveMutex(lock_);
           if(handled&&before!=dailyFuelUi_.product){DailyMonitorSettings beforeSettings{};takeMutex(lock_,portMAX_DELAY);beforeSettings=settings_.daily;settings_.daily.fuelProduct=static_cast<uint8_t>(dailyFuelUi_.product);giveMutex(lock_);if(persistDailySettings(beforeSettings))++dailyQueryRevision_;}
         }else if(scene==SceneId::CostOfLiving){
           std::shared_ptr<const dailydata::CostOfLiving> snapshot;takeMutex(lock_,portMAX_DELAY);snapshot=costOfLivingPublished_;giveMutex(lock_);
@@ -7300,6 +7392,7 @@ class App {
             const auto* item=scene==SceneId::Infra&&snapshot&&infraAutoPage_&&!expired?
               infra::incidentAt(*snapshot,infraAutoPage_-1):nullptr;
             strlcpy(displayedIncidentService_,item?item->id:"",sizeof(displayedIncidentService_));
+            strlcpy(displayedIncidentEvent_,item?item->eventId:"",sizeof(displayedIncidentEvent_));
             std::shared_ptr<const uint8_t> logo;
             size_t logoBytes=0;
             if(item&&item->logoHash[0])for(const auto& entry:infraLogos_){
@@ -7342,6 +7435,8 @@ class App {
               auto view=scene==SceneId::Earth?earthUi_:scenerender::EarthUi{};
               view.view=scene==SceneId::Satellite?1:scene==SceneId::DayNight?2:0;
               const bool matching=scene==SceneId::Satellite&&image&&dataEarth.satellite.assetId[0]&&!std::strcmp(dataEarth.satellite.assetId,imageId);
+              satelliteFrameShown_=matching&&scenerender::satelliteMetadataValid(dataEarth.satellite,epoch);
+              view.fullSatellite=fullSatellite_;
               if(portraitDisplay())portrait::earth(canvas,dataEarth,view,epoch,dark,false,
                   matching?image.get():nullptr,matching?imageSize:0,disasterBanner_,&data);
               else scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_,&data);

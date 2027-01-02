@@ -19,26 +19,60 @@ using pixovue::Canvas;
 using pixovue::home::Rect;
 namespace style = pixovue::settings_style;
 
-inline constexpr Rect kPasswordField{48,245,704,76};
+inline constexpr Rect kPasswordField{48,246,704,76};
 inline constexpr Rect kScan{48,1070,158,68}, kPrevious{218,1070,108,68}, kNext{338,1070,108,68};
 inline constexpr Rect kBack{572,1070,180,68}, kSaved{272,1070,288,68};
 inline constexpr unsigned kVisibleNetworks=10;
-inline constexpr char kAlphaTop[]="qwertyuiop", kAlphaHome[]="asdfghjkl", kAlphaBottom[]="zxcvbnm";
-inline constexpr char kSymbols[][11]={"!@#$%^&*()", "-_=+[]{};:", "'\",.<>/?\\|"};
+inline constexpr char kAlphaTop[]="qwertyuiop",kAlphaHome[]="asdfghjkl",kAlphaBottom[]="zxcvbnm";
+inline constexpr std::string_view kDigits="1234567890";
+inline constexpr std::string_view kSymbolRows[]={"!@#$%^&*()","-_=+[]{}?/",".,:;<>~|"};
+inline constexpr std::string_view kExtraSymbols="\\\'\"\x60";
+enum class KeyAction { Character, Shift, Layer, Space, Erase };
+struct Key {
+  Rect box;
+  KeyAction action;
+  char character=0;
+};
 
 constexpr Rect listRow(unsigned row) { return {48,218+int(row)*79,704,72}; }
 
-constexpr Rect key(unsigned row,unsigned column,unsigned columns=10,unsigned span=1) {
-  constexpr int width=66, gap=7;
-  const int left=(800-(int(columns)*width+int(columns-1)*gap))/2;
-  return {left+int(column)*(width+gap),391+int(row)*105,int(span)*width+int(span-1)*gap,70};
+constexpr Rect keyRect(bool portrait,unsigned row,unsigned column,unsigned columns=10) {
+  const int width=portrait?64:111,gap=8,count=portrait?800:1280;
+  const int left=(count-(int(columns)*width+int(columns-1)*gap))/2;
+  return {left+int(column)*(width+gap),(portrait?380:363)+int(row)*(portrait?104:53),
+          width,portrait?96:47};
 }
 
-inline void button(Canvas& c,Rect r,std::string_view label,bool enabled=true) {
-  const auto fitted=pixovue::uitext::fitText(label,r.w-12,24,16,0);
-  style::panel(c,r.x,r.y,r.w,r.h,enabled?style::surface:pixovue::rgb(0x111a1a));
-  c.text(r.x+r.w/2,r.y+r.h/2+9,fitted.size,fitted.value,
-         enabled?style::ink:style::faint,false,true);
+constexpr Rect key(bool portrait,unsigned row,unsigned column,unsigned columns=10) {
+  return keyRect(portrait,row,column,columns);
+}
+constexpr Rect key(unsigned row,unsigned column,unsigned columns=10) {
+  return keyRect(true,row,column,columns);
+}
+
+constexpr Rect optionRect(bool portrait,unsigned column,unsigned count) {
+  const int span=portrait?704:1184;
+  return {48+int(column)*span/int(count),portrait?805:577,span/int(count),portrait?59:57};
+}
+
+constexpr Rect passwordFooter(bool portrait,unsigned position) {
+  const int span=portrait?704:1184;
+  return {48+int(position)*span/3,portrait?1115:698,span/3,66};
+}
+
+template<typename Callback>
+inline void eachKey(bool portrait,bool symbols,Callback visit) {
+  const auto row=[&](unsigned index,std::string_view values) {
+    for(unsigned i=0;i<values.size();++i)visit(Key{keyRect(portrait,index,i,values.size()),KeyAction::Character,values[i]});
+  };
+  row(0,kDigits);
+  if(symbols)for(unsigned i=0;i<std::size(kSymbolRows);++i)row(i+1,kSymbolRows[i]);
+  else {row(1,kAlphaTop);row(2,kAlphaHome);row(3,kAlphaBottom);}
+  constexpr KeyAction actions[]={KeyAction::Layer,KeyAction::Shift,KeyAction::Space,KeyAction::Erase};
+  const unsigned count=symbols?8:4;
+  for(unsigned i=0;i<std::size(actions);++i)visit(Key{optionRect(portrait,i,count),actions[i]});
+  if(symbols)for(unsigned i=0;i<kExtraSymbols.size();++i)
+    visit(Key{optionRect(portrait,i+4,count),KeyAction::Character,kExtraSymbols[i]});
 }
 
 inline void header(Canvas& c,std::string_view title) {
@@ -97,49 +131,57 @@ inline void maskedPassword(Canvas& c,int x,int baseline,size_t length) {
   for(int i=0;i<count;++i)c.circle({x+7+i*14,baseline-9},5,style::ink);
 }
 
+inline void passwordContent(Canvas& c,const WifiAccessPoint& network,size_t length,bool symbols,bool shifted,
+                            const char* notice,bool keyboardReady,bool portrait) {
+  header(c,"Wi-Fi ・ 接続設定");
+  const int width=c.width()-96,y=portrait?288:267;
+  pixovue::home::label(c,48,185,width,network.ssid,37,style::ink);
+  c.text(48,229,23,"パスワード",style::muted);
+  maskedPassword(c,48,y,length);
+  c.text(c.width()-48,y,20,std::to_string(length)+" 文字",style::faint,true);
+  pixovue::home::label(c,48,portrait?326:310,width,notice&&*notice?notice:keyboardReady?
+      "ASCII文字で入力 ・ USBキーボード接続中":"ASCII文字を8文字以上入力してください",20,style::muted);
+  c.rect(48,337,width,1,style::rule);
+  const auto firstOption=optionRect(portrait,0,symbols?8:4);
+  c.rect(48,firstOption.y-4,width,1,style::rule);
+  eachKey(portrait,symbols,[&](Key button){
+    const auto box=button.box;
+    if(button.action==KeyAction::Character){
+      const bool face=box.y<firstOption.y;
+      if(face)c.rect(box.x,box.y,box.w,box.h,style::selected);
+      char ch=button.character;
+      if(shifted&&ch>='a'&&ch<='z')ch=char(ch-'a'+'A');
+      const char caption[]={ch,0};
+      style::control(c,box,caption,face?style::ink:style::accent,!face);
+      return;
+    }
+    const char* label=button.action==KeyAction::Shift?"Shift":button.action==KeyAction::Layer?
+        (symbols?"英字":"記号"):button.action==KeyAction::Space?"空白":"削除";
+    style::control(c,box,label,style::accent,box.x!=48);
+    if(button.action==KeyAction::Shift&&shifted)c.rect(box.x+box.w/2-24,box.y+box.h-9,48,2,style::accent);
+  });
+  const auto footer=passwordFooter(portrait,0);
+  c.rect(48,footer.y-5,width,1,style::rule);
+  style::control(c,footer,"保存済みで接続",network.saved?style::accent:style::faint);
+  style::control(c,passwordFooter(portrait,1),"接続",length>=8?style::accent:style::faint,true);
+  style::control(c,passwordFooter(portrait,2),"戻る",style::accent,true);
+  pixovue::home::label(c,48,portrait?1232:783,width,"Wi-Fi ・ パスワードは非表示",18,style::faint);
+}
+
 inline void password(Canvas& c,const WifiAccessPoint& network,size_t length,bool symbols,bool shifted,
                      const char* notice,bool keyboardReady=false) {
-  header(c,"Wi-Fi ・ 接続設定");
-  pixovue::home::label(c,48,177,704,network.ssid,35,style::ink);
-  c.text(48,228,23,"パスワード",style::muted);
-  const auto box=kPasswordField;
-  style::panel(c,box.x,box.y,box.w,box.h,style::surface);
-  maskedPassword(c,box.x+20,box.y+47,length);
-  c.text(box.x+box.w-20,box.y+47,21,std::to_string(length)+" 文字",style::accent,true);
-  pixovue::home::label(c,48,361,704,notice?notice:keyboardReady?
-      "ASCII 文字を入力・Enter で接続・Esc で戻る":"ASCII 文字を8文字以上入力してください",23,style::muted);
-  const auto character=[&](Rect r,char value){
-    const char label[]{value,0};
-    c.rect(r.x,r.y,r.w,r.h,style::selected);
-    style::control(c,r,label,style::ink);
-  };
-  if (symbols) {
-    for(unsigned row=0;row<3;++row)for(unsigned col=0;col<10;++col)
-      character(key(row,col),kSymbols[row][col]);
-    character(key(3,0),'`');character(key(3,1),'~');
-    button(c,key(3,2,10,6),"Space");
-  } else {
-    const auto withShift=[&](char value){return shifted?char(value-'a'+'A'):value;};
-    for(unsigned col=0;col<10;++col) {
-      character(key(0,col),"1234567890"[col]);
-      character(key(1,col),withShift(kAlphaTop[col]));
-    }
-    for(unsigned col=0;col<9;++col)character(key(2,col,9),withShift(kAlphaHome[col]));
-    button(c,key(3,0),shifted?"大文字":"Shift");
-    for(unsigned col=0;col<7;++col)character(key(3,col+1),withShift(kAlphaBottom[col]));
-    button(c,key(4,2,10,6),"Space");
-  }
-  button(c,key(3,8,10,2),"削除");
-  button(c,key(4,0,10,2),symbols?"英字":"記号");
-  button(c,key(4,8,10,2),"接続",length>=8);
-  if(network.saved)button(c,kSaved,"保存済みで接続");
-  button(c,kBack,"戻る");
+  passwordContent(c,network,length,symbols,shifted,notice,keyboardReady,true);
 }
 
 inline void connecting(Canvas& c,const WifiAccessPoint& network,const char* notice) {
   const auto message=notice&&*notice?std::string(notice):
       std::string(network.ssid)+" に接続しています。結果を確認するまで待機してください。";
   style::emptyState(c,"通信","Wi-Fi ・ 接続設定","接続中",message);
+  const bool portrait=c.height()>c.width();
+  const int width=c.width()-96,y=portrait?1120:698;
+  c.rect(48,y-5,width,1,style::rule);
+  style::control(c,Rect{48,y,width,66},"戻る",style::faint);
+  pixovue::home::label(c,48,portrait?1232:783,width,"接続処理中は操作できません",18,style::faint);
 }
 }  // namespace portrait_wifi
 }  // namespace miruba

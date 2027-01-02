@@ -171,17 +171,18 @@ static void portraitSettingsInput(const Settings& defaults) {
   }
   const auto save=mapTouch(9,80,kFooterTop+12,defaults);
   assert(settings_navigation::footerActionAt(save.x,save.y,800)==0);
-  const auto install=touch(7,row(1,364));
+  const auto install=touch(7,settings_style::footerBox(true,7,1));
   assert(home::update::install.contains(install.x,install.y));
   const auto confirm=touch(7,settings_style::updateDecision(true,false),true);
   const auto modalFooter=mapTouch(7,20,kFooterTop+12,defaults,true);
   assert(home::update::confirm.contains(confirm.x,confirm.y));
   assert(modalFooter.x<0);
   assert(touch(7,row(1,364),true).x<0);
-  const auto profileClose=profileTouch(400,kFooterTop+12);
+  const auto close=portrait_settings::center(profileChoice(true,3));
+  const auto profileClose=profileTouch(true,close.x,close.y);
   assert(home::closeRegion.contains(profileClose.x,profileClose.y));
   for (const auto page:{settings_navigation::kCommunicationPage,settings_navigation::kLocationPage}) {
-    const auto footer=mapTouch(page,80,kFooterTop+12,defaults);
+    const auto footer=touch(page,settings_style::footerBox(true,page,page==16?2:0));
     assert(settings_navigation::footerActionAt(footer.x,footer.y,800)==0);
     const auto status=mapTouch(page,80,748,defaults);
     if(page==settings_navigation::kCommunicationPage) {
@@ -191,25 +192,43 @@ static void portraitSettingsInput(const Settings& defaults) {
     assert(settings_navigation::footerActionAt(status.x,status.y,800)<0);
     const int rows=page==settings_navigation::kCommunicationPage?6:4;
     for(int i=0;i<rows;++i) {
-      const auto portrait=cellular::ui::control(i,true,page);
+      const auto portrait=page!=16?home::Rect{48,576+76*i,704,64}:
+          i==0?settings_style::locationModeChoice(true):i==2?settings_style::locationStopChoice(true):
+          settings_style::footerBox(true,page,i==1?0:1);
       const auto landscape=cellular::ui::control(i,false,page);
-      const auto mapped=mapTouch(page,portrait.x+portrait.w/2,portrait.y+portrait.h/2,defaults);
-      assert(mapped.x==landscape.x+landscape.w/2);
-      assert(mapped.y==landscape.y+landscape.h/2);
+      const auto mapped=touch(page,page==15&&i==3?cellular::ui::monthlyLimitStep(true):portrait);
+      assert(landscape.contains(mapped.x,mapped.y));
       assert(settings_navigation::footerActionAt(mapped.x,mapped.y,800)<0);
     }
   }
   auto draft=defaults.cellular;
+  const auto less=touch(15,cellular::ui::monthlyLimitStep(false));
+  const auto more=touch(15,cellular::ui::monthlyLimitStep(true));
+  draft.monthlyLimitBytes=2'000'000'000;
+  assert(cellular::ui::edit(15,less.x,less.y,draft)==cellular::ui::Action::Changed);
+  assert(draft.monthlyLimitBytes==1'000'000'000);
+  assert(cellular::ui::edit(15,more.x,more.y,draft)==cellular::ui::Action::Changed);
+  assert(draft.monthlyLimitBytes==2'000'000'000);
   const auto communication=cellular::ui::control(5,true);
   const auto location=cellular::ui::control(3,true,settings_navigation::kLocationPage);
   assert(cellular::ui::edit(settings_navigation::kCommunicationPage,communication.x+2,communication.y+1,draft,true)==cellular::ui::Action::PauseLte);
   assert(cellular::ui::edit(settings_navigation::kLocationPage,location.x+2,location.y+1,draft,true)==cellular::ui::Action::ToggleLocationDetails);
 
   namespace wifi=miruba::portrait_wifi;
-  for(unsigned row=0;row<5;++row)for(unsigned column=0;column<10;++column) {
-    const auto key=wifi::key(row,column);
+  for(bool symbols:{false,true})wifi::eachKey(true,symbols,[&](const wifi::Key& item){
+    const auto key=item.box;
     assert(key.x>=36&&key.x+key.w<=764&&key.y>=wifi::kPasswordField.y+wifi::kPasswordField.h);
-    assert(key.w>=56&&key.h>=56&&key.y+key.h<wifi::kBack.y);
+    assert(key.w>=56&&key.h>=56&&key.y+key.h<wifi::passwordFooter(true,0).y);
+  });
+  for(bool portrait:{false,true}){
+    auto draft=defaults;
+    const auto number=settings_style::smartNumberRow(8,portrait,8);
+    const auto less=center(settings_style::adjustmentBox(number,false));
+    const auto more=center(settings_style::adjustmentBox(number,true));
+    assert(settings_style::adjustSmartAt(draft,8,portrait,less.x,less.y));
+    assert(draft.smartRotation.maxPriorityConsecutive==1);
+    assert(settings_style::adjustSmartAt(draft,8,portrait,more.x,more.y));
+    assert(draft.smartRotation.maxPriorityConsecutive==defaults.smartRotation.maxPriorityConsecutive);
   }
   const auto lastNetwork=wifi::listRow(wifi::kVisibleNetworks-1);
   assert(lastNetwork.y+lastNetwork.h<wifi::kBack.y);

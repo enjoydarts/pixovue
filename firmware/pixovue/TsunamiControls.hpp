@@ -4,7 +4,7 @@ namespace pixovue::disaster_render {
 
 enum class TsunamiMapAction { None, ShowAreas, Mute, Acknowledge, ShowHistory, NationalView };
 struct UiRect { int x; int y; int w; int h; };
-inline constexpr UiRect kTsunamiAreasButton{30,545,445,48};
+inline constexpr UiRect kTsunamiAreasButton{817,546,415,48};
 inline constexpr UiRect kTsunamiMuteButton{30,666,140,46};
 inline constexpr UiRect kTsunamiAcknowledgeButton{175,666,140,46};
 inline constexpr UiRect kTsunamiHistoryButton{320,666,155,46};

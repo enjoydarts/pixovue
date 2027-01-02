@@ -290,6 +290,14 @@ inline int serviceNavAt(int x,int y,int count,bool vertical=false) {
   for(int i=0;i<count;++i)if(serviceNavBox(i,count,vertical).contains(x,y))return i;
   return -1;
 }
+inline Hit journeyDetailAction(Page page,int x,int y,bool portrait=false) {
+  constexpr Page pages[]={Page::JourneyMap,Page::JourneyHistory,Page::JourneyLogger,Page::JourneyAltitude};
+  const int nav=serviceNavAt(x,y,3,portrait);
+  if(nav<0||page<Page::JourneyMap||page>Page::JourneyAltitude)return {};
+  if(nav==1)return {TapAction::Close};
+  for(int i=0;i<4;++i)if(page==pages[i])return {TapAction::Open,pages[(i+(nav==0?3:1))%4]};
+  return {};
+}
 inline void journeyBars(Canvas& c,const std::array<PlotPoint,7>& points,int64_t day,Rect r) {
   double maximum=0;
   bool hasData=false;
@@ -337,20 +345,15 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
     const auto map=route(c,d,fullMap);
     if(!map.map&&!map.points)
       label(c,fullMap.x+24,360,480,"地図・軌跡未取得",40);
-    label(c,866,205,365,"本日の移動軌跡",34,ink);
-    label(c,866,260,365,map.map?"有効移動区間　・　空白は未測位":
-      map.points?"模式図　・　地図未取得　・　空白は未測位":"表示できる移動区間なし",26);
-    label(c,866,316,365,fixText,28);
-    label(c,866,372,365,"集計の取得　"+observed,26);
-    if(position.known&&!d.journey.empty())
-      label(c,866,428,365,locationTitle(d.journey,position),28);
-    if(extras) {
-      label(c,866,484,365,"有効点数　"+quantity(extras->validPoints," 点"),26);
-      label(c,866,540,365,"有効区間　"+quantity(extras->acceptedSegments," 区間"),26);
-      label(c,866,596,365,"最高速度　"+(extras->maxSpeedMps.valid?
-        number(extras->maxSpeedMps.value*3.6,1)+" km/h":"未確認"),26);
-    }
-    button(c,layout::altitude,"標高の詳細");
+    monitorMetric(c,866,257,348,"有効点数",extras?quantity(extras->validPoints," 点"):"未確認");
+    monitorMetric(c,866,371,348,"区間",extras?quantity(extras->acceptedSegments," 区間"):"未確認");
+    label(c,866,459,348,fixText,23,muted);
+    label(c,866,493,348,"集計 "+observed,20,muted);
+    label(c,866,536,348,map.map?"欠測区間はつなぎません":map.points?"模式図・地図未取得":"有効区間未取得",21,muted);
+    if(extras&&extras->maxSpeedMps.valid)
+      label(c,866,579,348,"最高速度 "+number(extras->maxSpeedMps.value*3.6,1)+" km/h",22,muted);
+    button(c,{942,588,274,49},"標高の詳細");
+    serviceNav(c,{"前へ","戻る","次へ"});
     journeyFooter(c,d,map.map,notification,ui.syntheticJourneyMap);
     return;
   }
@@ -373,26 +376,27 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
     column(c,0,3,"本日・暫定",points[6].valid?number(points[6].value,1)+" km":"未確認",details);
     column(c,1,3,"前日",points[5].valid?number(points[5].value,1)+" km":"未確認","完了日");
     column(c,2,3,"今回の集計",extras?quantity(extras->validPoints," 点"):"未確認","有効点数");
+    serviceNav(c,{"前へ","戻る","次へ"});
     journeyFooter(c,Data{},false,notification);
     return;
   }
   if(ui.page==Page::JourneyLogger) {
     viewHeader(c,"移動の詳細　ロガー","GeoLogKit　・　"+(logger?charging(logger):extrasStatus),true,darkTheme(d));
-    largeValue(c,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%");
-    label(c,edge,459,730,"ロガーの電池",36,ink);
-    label(c,760,203,448,"測位と信号",28,ink);
-    label(c,760,256,448,fixText,28);
-    label(c,760,306,448,"測位精度 "+(logger?quantity(logger->accuracyM," m",1):"未確認"),27);
-    label(c,760,356,448,"RSRP "+(logger?quantity(logger->rsrpDbm," dBm",1):"未確認"),27);
-    label(c,760,406,448,"RSRQ "+(logger?quantity(logger->rsrqDb," dB",1):"未確認"),27);
-    label(c,760,456,448,"SNR "+(logger?quantity(logger->snrDb," dB",1):"未確認"),27);
-    divider(c);
+    const auto p=observatory::palette(darkTheme(d));
+    observatory::hero(c,p,48,342,560,logger&&logger->batteryPct.valid?number(logger->batteryPct.value,1):"--","%",157);
+    label(c,48,386,550,"ロガー電池残量",29,muted);
+    label(c,48,451,550,fixText,24,muted);
+    label(c,48,491,550,"集計 "+observed,20,muted);
+    label(c,48,552,550,"推定残り時間　・　残量履歴が必要",19,muted);
     const bool source=logger&&logger->locationSourceValid;
     const std::string locationType=source&&std::string_view(logger->locationSource)=="gnss"?"GNSS":
       source?logger->locationSource:"未確認";
-    column(c,0,3,"測位種別",locationType,position.lastKnown?"最終確認地点":fixText);
-    column(c,1,3,"最終取得",observed,"集計データの取得");
-    column(c,2,3,"電池の残り時間","推定保留","残量履歴が必要");
+    monitorRow(c,{629,164,603,88},"測位精度",logger?quantity(logger->accuracyM," m",1):"未確認");
+    monitorRow(c,{629,260,603,88},"RSRP",logger?quantity(logger->rsrpDbm," dBm",1):"未確認");
+    monitorRow(c,{629,356,603,88},"RSRQ",logger?quantity(logger->rsrqDb," dB",1):"未確認");
+    monitorRow(c,{629,452,603,88},"SNR",logger?quantity(logger->snrDb," dB",1):"未確認");
+    monitorRow(c,{629,548,603,88},"測位元",locationType);
+    serviceNav(c,{"前へ","戻る","次へ"});
     attribution(c,"GeoLogKit　・　ロガーの状態",notification);
     return;
   }
@@ -402,8 +406,9 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
   const std::string_view distanceStatus=extras&&extras->distanceStatusValid?extras->distanceStatus:"";
   const bool valid=d.journeyDistanceValid&&std::isfinite(d.journeyDistanceKm)&&
     distanceStatus!="no_fix"&&distanceStatus!="unknown";
-  largeValue(c,valid?number(d.journeyDistanceKm,1):"--","km");
-  label(c,48,191,548,valid?"本日の移動距離":
+  const auto p=observatory::palette(darkTheme(d));
+  observatory::hero(c,p,48,350,575,valid?number(d.journeyDistanceKm,1):"--","km",154);
+  label(c,48,184,548,valid?"本日の移動距離":
     distanceStatus=="no_fix"?"有効な測位なし":"本日の移動距離は未確認",28,muted);
   const Rect mapArea{652,164,580,458};
   const auto map=route(c,d,mapArea);
@@ -416,11 +421,11 @@ inline void journey(Canvas& c,const Data& d,const JourneyV2* snapshot,Ui ui={},b
     label(c,x,y,258,name,23,muted);
     label(c,x,y+39,258,reading,34,color);
   };
-  fact(64,485,"移動時間",extras?duration(extras->movingSeconds):"未確認");
-  fact(348,485,"停止時間",extras&&extras->stoppedSeconds.valid?duration(extras->stoppedSeconds):"停止時間未確認");
-  fact(64,564,"平均速度",extras&&extras->averageSpeedMps.valid?
+  fact(48,455,"移動時間",extras?duration(extras->movingSeconds):"未確認");
+  fact(330,455,"停止時間",extras&&extras->stoppedSeconds.valid?duration(extras->stoppedSeconds):"停止時間未確認");
+  fact(48,544,"平均速度",extras&&extras->averageSpeedMps.valid?
     number(extras->averageSpeedMps.value*3.6,1)+" km/h":"未確認");
-  fact(348,564,"最高速度",extras&&extras->maxSpeedMps.valid?
+  fact(330,544,"最高速度",extras&&extras->maxSpeedMps.valid?
     number(extras->maxSpeedMps.value*3.6,1)+" km/h":"未確認");
   if(logger&&logger->batteryPct.valid){
     label(c,64,631,170,"ロガーの電池",19,muted);
@@ -573,6 +578,22 @@ inline void drawInfraRows(Canvas& c,const MyInfraV2& data,Ui ui,const InfraRows&
   }
 }
 inline std::string infraCount(unsigned value) { return std::to_string(value)+" 件"; }
+inline int infraNeighbor(const MyInfraV2* data,uint8_t selected,int delta) {
+  if(!data||selected>=std::min<size_t>(data->serviceCount,std::size(data->services)))return -1;
+  const int neighbor=int(selected)+delta;
+  return neighbor>=0&&neighbor<int(std::min<size_t>(data->serviceCount,std::size(data->services)))?neighbor:-1;
+}
+inline void infraServiceNavigation(Canvas& c,const MyInfraV2* data,uint8_t selected,bool portrait=false) {
+  serviceNav(c,{infraNeighbor(data,selected,-1)>=0?"前へ":"","戻る",
+    infraNeighbor(data,selected,1)>=0?"次へ":""},portrait);
+}
+inline Hit infraServiceAction(const MyInfraV2* data,uint8_t selected,int x,int y,bool portrait=false) {
+  const int nav=serviceNavAt(x,y,3,portrait);
+  if(nav<0)return {};
+  if(nav==1)return {TapAction::Close};
+  const int neighbor=infraNeighbor(data,selected,nav-1);
+  return neighbor>=0?Hit{TapAction::Open,Page::MyInfraService,static_cast<uint8_t>(neighbor)}:Hit{};
+}
 inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool notification=false,bool dark=true) {
   const auto view=infraRows(data,now,ui.page);
   const int known=view.attention+view.normal;
@@ -585,15 +606,14 @@ inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool no
     viewHeader(c,"サービスの詳細",summary,true,dark);
     if(service) {
       const auto state=view.states[ui.selected];
-      label(c,edge,209,contentWidth,service->name,52,ink);
-      detailLine(c,1,"サービスの状態",infraLabel(state,*service));
-      detailLine(c,2,"確認内容",entryReason(*service,state,now,view.fresh));
-      detailLine(c,3,"最終報告",service->checkedAtValid?localTime(service->checkedAt,true):"未確認","JST");
-      detailLine(c,4,"報告の有効期限",service->expiresAtValid?localTime(service->expiresAt,true):"未確認","JST");
-      detailLine(c,5,"処理の遅れ",state!=MyInfraState::Unknown?duration(service->lagSeconds):"未確認");
-    } else {
-      label(c,edge,315,contentWidth,"サービス詳細未取得",42);
-    }
+      label(c,48,185,1184,service->name,36,ink);
+      monitorRow(c,{48,227,1184,74},"状態",infraLabel(state,*service),{},infraColor(state));
+      monitorRow(c,{48,306,1184,74},"最終確認",service->checkedAtValid?localTime(service->checkedAt,true):"未確認");
+      monitorRow(c,{48,385,1184,74},"処理の遅れ",state!=MyInfraState::Unknown?duration(service->lagSeconds):"未確認");
+      monitorRow(c,{48,464,1184,74},"理由",entryReason(*service,state,now,view.fresh));
+      monitorRow(c,{48,543,1184,74},"報告の有効期限",service->expiresAtValid?localTime(service->expiresAt,true):"未確認");
+    }else label(c,48,315,1184,"サービス詳細未取得",35);
+    infraServiceNavigation(c,data,ui.selected);
     attribution(c,"Pixovue　・　許可済みサービスの読み取り専用集計",notification);
     return;
   }
@@ -614,27 +634,23 @@ inline void myInfra(Canvas& c,const MyInfraV2* data,int64_t now,Ui ui={},bool no
   }
   viewHeader(c,"自分のサービス",data?"要確認のサービス　・　監視対象 "+infraCount(total)+"　・　"+summary:
     std::string_view(summary),false,dark);
+  const auto p=observatory::palette(dark);
   label(c,48,185,550,"要確認サービス",27,muted);
-  largeValue(c,known?std::to_string(view.attention):"--","件",view.attention?caution:ink,546);
-  if(view.attention&&data) {
-    const auto& first=data->services[view.indices[0]];
-    const auto state=view.states[view.indices[0]];
-    label(c,edge,429,620,first.name,38,ink);
-    label(c,edge,476,620,infraLabel(state,first),31,infraColor(state));
-  } else {
+  observatory::hero(c,p,48,351,560,known?std::to_string(view.attention):"--","件",169);
+  if(!view.attention){
     const std::string_view status=view.unknown?"確認済み範囲で0件・未確認あり":"全対象が正常";
-    label(c,edge,458,632,known?status:total?"全件未確認":"監視対象未確認",37,ink);
+    label(c,48,403,585,known?status:total?"全件未確認":"監視対象未確認",22,muted);
   }
-  label(c,712,173,504,"サービス別の状態",28);
+  label(c,712,173,504,"サービス別の状態",24);
   if(data&&view.size)drawInfraRows(c,*data,ui,view,now);
   else label(c,712,329,504,"サービス未取得",32);
   const MyInfraService* first=view.attention&&data?&data->services[view.indices[0]]:nullptr;
   const bool lag=first&&first->lagSeconds.valid&&std::string_view(first->reasonCode)=="processing_delayed";
-  monitorMetric(c,48,521,249,"対象",data?infraCount(total):"未確認");
-  monitorMetric(c,330,521,249,"正常",data?infraCount(view.normal):"未確認");
-  monitorMetric(c,48,603,249,"未確認",data?infraCount(view.unknown):"未確認");
-  if(lag)monitorMetric(c,330,603,249,"処理の遅れ",duration(first->lagSeconds),caution);
-  serviceNav(c,{"正常","要確認一覧","未確認"});
+  monitorMetric(c,48,461,249,"対象",data?infraCount(total):"未確認");
+  monitorMetric(c,330,461,249,"正常",data?infraCount(view.normal):"未確認");
+  monitorMetric(c,48,558,249,"未確認",data?infraCount(view.unknown):"未確認");
+  if(lag)monitorMetric(c,330,558,249,"処理の遅れ",duration(first->lagSeconds),caution);
+  serviceNav(c,{"要確認一覧"});
   attribution(c,"Pixovue　・　許可済みサービスの集計　・　未確認は要確認件数から除外",notification);
 }
 
@@ -650,7 +666,8 @@ inline Hit serviceTap(SceneId scene,Ui ui,int x,int y,const MyInfraV2* infra=nul
   int columnIndex=-1;
   for(int i=0;i<3;++i)if(layout::column(i).contains(x,y))columnIndex=i;
   if(scene==SceneId::Journey) {
-    if(ui.page==Page::JourneyMap&&layout::altitude.contains(x,y))return {TapAction::Open,Page::JourneyAltitude};
+    if(ui.page==Page::JourneyMap&&Rect{942,588,274,49}.contains(x,y))return {TapAction::Open,Page::JourneyAltitude};
+    if(const auto nav=journeyDetailAction(ui.page,x,y);nav.action!=TapAction::None)return nav;
     if(ui.page==Page::JourneyAltitude&&columnIndex==0&&altitudeAvailable(elevation,ui))
       return {TapAction::Open,Page::JourneyAltitude,static_cast<uint8_t>(altitudeBasis(elevation,ui.selected)%3+1)};
     if(ui.page!=Page::Home)return {};
@@ -675,7 +692,9 @@ inline Hit serviceTap(SceneId scene,Ui ui,int x,int y,const MyInfraV2* infra=nul
     if(columnIndex==1||columnIndex==2)return {TapAction::Open,Page::CostEvaluation};
     return {};
   }
-  if(scene!=SceneId::MyInfra||(!infraList(ui.page)&&ui.page!=Page::Home))return {};
+  if(scene!=SceneId::MyInfra)return {};
+  if(ui.page==Page::MyInfraService)return infraServiceAction(infra,ui.selected,x,y);
+  if(!infraList(ui.page)&&ui.page!=Page::Home)return {};
   const auto view=infraRows(infra,now,ui.page);
   const int start=infraStart(ui,view);
   const int pageSize=infraPageSize(ui.page);
@@ -687,16 +706,10 @@ inline Hit serviceTap(SceneId scene,Ui ui,int x,int y,const MyInfraV2* infra=nul
     if(myInfraRow(i,ui.page==Page::Home).contains(x,y))
       return {TapAction::Open,Page::MyInfraService,view.indices[start+i]};
   if(ui.page!=Page::Home)return {};
-  if(const int nav=serviceNavAt(x,y,3);nav>=0){
-    constexpr Page pages[]={Page::MyInfraNormal,Page::MyInfraAttention,Page::MyInfraUnknown};
-    return {TapAction::Open,pages[nav]};
-  }
-  if(Rect{330,499,249,89}.contains(x,y))return {TapAction::Open,Page::MyInfraNormal};
-  if(Rect{48,589,249,60}.contains(x,y))return {TapAction::Open,Page::MyInfraUnknown};
-  if(columnIndex==0)return {TapAction::Open,Page::MyInfraNormal};
-  if(columnIndex==2)return {TapAction::Open,Page::MyInfraUnknown};
-  if(columnIndex==1||Rect{edge,primaryRegion.y,632,primaryRegion.h}.contains(x,y))
-    return {TapAction::Open,Page::MyInfraAttention};
+  if(serviceNavAt(x,y,1)==0)return {TapAction::Open,Page::MyInfraAttention};
+  if(Rect{330,435,249,96}.contains(x,y))return {TapAction::Open,Page::MyInfraNormal};
+  if(Rect{48,532,249,99}.contains(x,y))return {TapAction::Open,Page::MyInfraUnknown};
+  if(Rect{48,164,540,270}.contains(x,y))return {TapAction::Open,Page::MyInfraAttention};
   return {};
 }
 
@@ -1036,15 +1049,18 @@ inline void journeyAltitude(Canvas& c,const ElevationProfile* profile,Ui ui={},b
       start==end?start-30:start,start==end?end+30:end,normal,[](int64_t t){return localTime(t);});
   }
   divider(c,541);
-  column(c,0,3,"高度の基準",basis,allowed?"タップして基準を切替":"基準別のデータ未取得");
-  column(c,1,3,"欠測区間",valid?std::to_string(gaps)+" 区間":"未確認",
-    "空白を補間せず表示",gaps?caution:ink);
+  monitorMetric(c,64,558,365,"高度の基準",basis);
+  label(c,64,630,365,allowed?"タップして基準を切替":"基準別のデータ未取得",19,muted);
+  monitorMetric(c,448,558,365,"欠測区間",valid?std::to_string(gaps)+" 区間":"未確認",gaps?caution:ink);
+  label(c,448,630,365,"空白を補間せず表示",19,muted);
   if(allowed&&(profile->ascentM.valid||profile->descentM.valid)) {
-    column(c,2,3,"上昇・下降",quantity(profile->ascentM," m",0)+" / "+quantity(profile->descentM," m",0),
-      "提供元の算出値");
+    monitorMetric(c,832,558,365,"上昇・下降",quantity(profile->ascentM," m",0)+" / "+quantity(profile->descentM," m",0));
+    label(c,832,630,365,"提供元の算出値",19,muted);
   } else {
-    column(c,2,3,"地形標高",hasTerrain?"取得済み":"未確認","地形標高は別系列");
+    monitorMetric(c,832,558,365,"地形標高",hasTerrain?"取得済み":"未確認");
+    label(c,832,630,365,"地形標高は別系列",19,muted);
   }
+  serviceNav(c,{"前へ","戻る","次へ"});
   attribution(c,"GeoLogKit　・　"+std::string(index==3?"地形標高は測位高度と別系列":"端末の測位高度")+
     (allowed&&profile->terrainSource[0]&&index==3?"　・　"+std::string(profile->terrainSource):""),notification);
 }

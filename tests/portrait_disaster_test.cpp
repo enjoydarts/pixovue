@@ -174,6 +174,32 @@ void earthquakeAlert() {
   assert(canvas.draws("切断・復旧待ち"));
   assert(!canvas.drawsAccent(portrait::nextEew.box));
   assert(!canvas.draws("津波情報発表中"));
+
+  notice.activeCount=2;
+  RecordingCanvas landscape(1280,800);
+  portrait::eewDetail(canvas,notice,false,true,"12:34",false);
+  disaster::renderEewDetail(landscape,0,notice,false,true,"12:34",false);
+  for(const auto* drawn:{&canvas,&landscape}){
+    const auto find=[&](std::string_view text)->const RecordingCanvas::TextCall& {
+      const auto call=std::find_if(drawn->textCalls.begin(),drawn->textCalls.end(),
+          [text](const auto& item){return item.text==text;});
+      assert(call!=drawn->textCalls.end());
+      return *call;
+    };
+    const auto& count=find("2 件の速報");
+    const auto& received=find("受信");
+    const auto& network=find("切断・復旧待ち");
+    const auto& tsunami=find(drawn==&canvas?"津波情報発表中":"津波情報発表中　海岸・河川の周辺では公式情報を確認");
+    assert(count.baseline<received.baseline-received.size);
+    assert(network.baseline<tsunami.baseline-tsunami.size);
+    assert(drawn->draws("次の速報"));
+  }
+
+  notice.canceled=false;
+  notice.kind=eew::Kind::Warning;
+  portrait::eewDetail(canvas,notice,true,false,"12:34",false);
+  assert(canvas.draws("対象地域") && !canvas.draws("予想震度") && !canvas.draws("5弱"));
+  assert(canvas.draws("消音済み") && canvas.draws("訓練"));
 }
 
 void weatherWarning() {
@@ -250,7 +276,7 @@ void earthquakeHistory() {
   }
   assert(canvas.drawsAccent(portrait::observations.box));
   const auto observations = mapped(view, portrait::observations);
-  assert(disaster::contains({325, 490, 145, 40}, observations.x, observations.y));
+  assert(disaster::contains(disaster::quakeNext, observations.x, observations.y));
   assert(view.tap(portrait::seismic.x + 40, portrait::seismic.y + 40).x < 0);
 }
 
@@ -341,7 +367,8 @@ void typhoonMapValues() {
     storm.points[0].pressure=980;
     storm.points[0].wind=30;
     draw();
-    assert(canvas.draws("中心気圧 980 hPa")&&canvas.draws("最大風速 30 m/s"));
+    assert(canvas.draws("中心気圧")&&canvas.draws("980 hPa"));
+    assert(canvas.draws("最大風速")&&canvas.draws("30 m/s"));
     storm.points[0].pressure=storm.points[0].wind=-1;
   }
 }

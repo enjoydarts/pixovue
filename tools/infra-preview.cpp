@@ -201,6 +201,14 @@ struct Preview final : Canvas, aa::PixelWriter {
     png_image_free(&image);return true;
   }
   bool mapPng(int x,int y,int w,int h,const uint8_t* bytes,size_t length)override{
+    return renderMap(x,y,w,h,bytes,length,false);
+  }
+#ifdef PIXOVUE_SATELLITE_VIEWPORT
+  bool satellitePng(int x,int y,int w,int h,const uint8_t* bytes,size_t length) override {
+    return renderMap(x,y,w,h,bytes,length,true);
+  }
+#endif
+  bool renderMap(int x,int y,int w,int h,const uint8_t* bytes,size_t length,bool crop){
     png_image image{}; image.version=PNG_IMAGE_VERSION;
     if(!bytes||!length||!png_image_begin_read_from_memory(&image,bytes,length))return false;
     image.format=PNG_FORMAT_RGB;
@@ -213,7 +221,8 @@ struct Preview final : Canvas, aa::PixelWriter {
     std::vector<uint8_t> data(PNG_IMAGE_SIZE(image));
     if(!png_image_finish_read(&image,nullptr,data.data(),0,nullptr)){png_image_free(&image);return false;}
     for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
-      const size_t i=(size_t(yy)*512/h*512+size_t(xx)*512/w)*3;
+      const int sw=crop?std::max(w,h):w,sh=crop?std::max(w,h):h;
+      const size_t i=(size_t(yy+(sh-h)/2)*512/sh*512+size_t(xx+(sw-w)/2)*512/sw)*3;
       write(x+xx,y+yy,{data[i],data[i+1],data[i+2]});
     }
     png_image_free(&image);return true;

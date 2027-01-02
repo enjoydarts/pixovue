@@ -287,6 +287,16 @@ int main() {
     }));
   }
 
+  auto homeStatus=full;
+  homeStatus.home=true;
+  homeStatus.charging=true;
+  Mock chargingHome;
+  drawStatusOverlay(chargingHome,homeStatus,1280,800);
+  assert(chargingHome.hasText("充電")&&chargingHome.hasText("100%"));
+  homeStatus.cappedOffline=true;
+  Mock cappedHome;
+  drawStatusOverlay(cappedHome,homeStatus,800,1280);
+  assert(cappedHome.hasText("LTE 上限")&&cappedHome.hasText("受信停止"));
   auto wifiAfterWarning = warning;
   wifiAfterWarning.lte = false;
   canvas.texts.clear();

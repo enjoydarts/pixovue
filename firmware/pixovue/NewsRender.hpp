@@ -52,7 +52,7 @@ inline Page paginate(std::string_view title, std::string_view summary, size_t of
   const int articleRule=std::max(portrait?333:285,
       page.titleFirst+(int(page.headline.size())-1)*page.titleStep+30);
   page.first=articleRule+109;
-  page.step=portrait?57:50;
+  page.step=portrait?58:51;
   page.size=portrait?35:31;
   page.capacity=std::max(1,1+((portrait?986:595)-page.first)/page.step);
   page.body=bodyLines(summary,width,page.size);
@@ -168,6 +168,13 @@ inline void draw(Canvas& c,const Data& d,bool portrait) {
   const std::string counter=d.newsParts>1?part+" 部　"+local+" 頁":local;
   int counterWidth=observatory::measure(counter,24)+16;
   observatory::label(c,edge,previous.y-24,width,counter,24,p.muted,false,true);
-  observatory::label(c,edge,previous.y-24,width-counterWidth,d.newsNotice,22,p.muted);
+  if(!d.newsNotice.empty()){
+    const int lastLine=page.first+std::max(0,int(page.body.size())-1)*page.step;
+    const int noticeY=lastLine+page.step+15;
+    if(d.newsParts>1&&noticeY<=previous.y-64)
+      observatory::label(c,edge,noticeY,width,d.newsNotice,page.size,p.muted);
+    else
+      observatory::label(c,edge,previous.y-24,width-counterWidth,d.newsNotice,22,p.muted);
+  }
 }
 } // namespace pixovue::news_layout

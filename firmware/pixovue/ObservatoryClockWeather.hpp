@@ -260,7 +260,13 @@ inline std::string rainSummary(const Data& d,const classic::HourWindow& hours) {
 inline void weather(Canvas& c,const Data& d,bool portrait,bool banner) {
   const auto p=palette(d);
   const bool fresh=!d.weatherLocation.expired;
-  header(c,p,portrait,"天気",subtitle(d,false),d.weatherLocation.warning||d.weatherStale);
+  std::string context=subtitle(d,false);
+  if(fresh&&d.weatherStale&&d.weatherFetchedAt>0){
+    context=home::locationTitle(d.location,d.weatherLocation)+
+       "　・　前回取得 "+classic::timeLabel(d.weatherFetchedAt)+"　・　旧データ";
+    if(!d.weatherLocation.status.empty())context+="　・　"+d.weatherLocation.status;
+  }
+  header(c,p,portrait,"天気",context,d.weatherLocation.warning||d.weatherStale);
   if(!fresh) {
     emptyState(c,p,portrait,"地点情報が失効しました","最新の位置情報または天気データの取得を待っています。");
     footer(c,p,portrait,banner,"天気を表示できません");

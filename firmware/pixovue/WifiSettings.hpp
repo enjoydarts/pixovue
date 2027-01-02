@@ -156,10 +156,6 @@ class WifiSettings {
   }
   tab5::ScreenLayout screen_ = tab5::tab5Screen;
   bool keyboardReady_ = false;
-  static constexpr auto& AlphaTop = portrait_wifi::kAlphaTop;
-  static constexpr auto& AlphaHome = portrait_wifi::kAlphaHome;
-  static constexpr auto& AlphaBottom = portrait_wifi::kAlphaBottom;
-  static constexpr auto& Symbols = portrait_wifi::kSymbols;
 
   unsigned firstVisible_ = 0;
   unsigned keyboardIndex_ = 0;
@@ -170,17 +166,6 @@ class WifiSettings {
   tab5::Rect listRow(unsigned row) const {
     if (portrait()) return wifiRect(portrait_wifi::listRow(row));
     return wifiRect(landscape_wifi::listRow(row));
-  }
-
-  tab5::Rect key(unsigned row, unsigned column, unsigned columns = 10) const {
-    if (portrait()) return wifiRect(portrait_wifi::key(row,column,columns));
-    return wifiRect(landscape_wifi::key(row,column,columns));
-  }
-
-  tab5::Rect wideKey(unsigned row, unsigned column, unsigned span) const {
-    const auto first = key(row, column);
-    const auto last = key(row, column + span - 1);
-    return {first.x, first.y, static_cast<int16_t>(last.x + last.w - first.x), first.h};
   }
 
   Input tapList(int x, int y) {
@@ -216,70 +201,23 @@ class WifiSettings {
     return {};
   }
 
-  Input tapPassword(int x, int y) {
-    if (footer(landscape_wifi::kBack,portrait_wifi::kBack).has(x, y)) {
-      clearPassword();
-      return {Action::Back, selected};
-    }
-    if (networks[selected].saved && footer(landscape_wifi::kSaved,portrait_wifi::kSaved).has(x, y)) return {Action::UseSaved, selected};
-    if (hitKey(x, y, symbolLayer_)) return {};
-    if (wideKey(4, 8, 2).has(x, y)) {
-      return passwordLength_ >= 8 ? Input{Action::Submit, selected} : Input{};
-    }
+  Input tapPassword(int x,int y) {
+    const auto check=[&](unsigned index){return portrait_wifi::passwordFooter(portrait(),index).contains(x,y);};
+    if(check(2)){clearPassword();return {Action::Back,selected};}
+    if(check(0))return networks[selected].saved?Input{Action::UseSaved,selected}:Input{};
+    if(check(1))return passwordLength_>=8?Input{Action::Submit,selected}:Input{};
+    portrait_wifi::eachKey(portrait(),symbolLayer_,[&](const portrait_wifi::Key& key){
+      if(!key.box.contains(x,y))return;
+      using KeyAction=portrait_wifi::KeyAction;
+      switch(key.action){
+        case KeyAction::Character:appendPassword(key.character>='a'&&key.character<='z'?withShift(key.character):key.character);break;
+        case KeyAction::Shift:shifted_=!shifted_;break;
+        case KeyAction::Layer:symbolLayer_=!symbolLayer_;break;
+        case KeyAction::Space:appendPassword(' ');break;
+        case KeyAction::Erase:erasePassword();break;
+      }
+    });
     return {};
-  }
-
-  bool hitKey(int x, int y, bool symbols) {
-    if (!symbols) {
-      if (wideKey(3, 0, 1).has(x, y)) { shifted_ = !shifted_; return true; }
-      if (wideKey(4, 0, 2).has(x, y)) { symbolLayer_ = true; return true; }
-      if (wideKey(3, 8, 2).has(x, y)) { erasePassword(); return true; }
-      if (wideKey(4, 2, 6).has(x, y)) { appendPassword(' '); return true; }
-      for (unsigned column = 0; column < 10; ++column) {
-        if (key(0, column).has(x, y)) {
-          appendPassword(column == 9 ? '0' : static_cast<char>('1' + column));
-          return true;
-        }
-        if (key(1, column).has(x, y)) {
-          appendPassword(withShift(AlphaTop[column]));
-          return true;
-        }
-      }
-      for (unsigned column = 0; column < 9; ++column) {
-        if (key(2, column, 9).has(x, y)) {
-          appendPassword(withShift(AlphaHome[column]));
-          return true;
-        }
-      }
-      for (unsigned column = 0; column < 7; ++column) {
-        if (wideKey(3, column + 1, 1).has(x, y)) {
-          appendPassword(withShift(AlphaBottom[column]));
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (wideKey(4, 0, 2).has(x, y)) {
-      symbolLayer_ = false;
-      return true;
-    }
-    if (wideKey(3, 2, 6).has(x, y)) {
-      appendPassword(' ');
-      return true;
-    }
-    if (wideKey(3, 8, 2).has(x, y)) { erasePassword(); return true; }
-    if (key(3, 0).has(x, y)) { appendPassword('`'); return true; }
-    if (key(3, 1).has(x, y)) { appendPassword('~'); return true; }
-    for (unsigned row = 0; row < 3; ++row) {
-      for (unsigned column = 0; column < 10; ++column) {
-        if (key(row, column).has(x, y)) {
-          appendPassword(Symbols[row][column]);
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   char withShift(char letter) const {

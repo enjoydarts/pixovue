@@ -17,34 +17,42 @@ struct DiagnosticInfo {
 inline constexpr int kPortraitTravel=636;
 inline constexpr Color kBg=rgb(0x0b1112),kPanel=rgb(0x111a1a),kRule=rgb(0x344540);
 inline constexpr home::Rect portraitBenchmarkRegion(bool statistics){
-  return {48,statistics?595:944,704,statistics?469:120};
+  return {48,statistics?332:944,704,statistics?732:120};
 }
+inline constexpr home::Rect landscapeDiagnosticStatsRegion() { return {48,260,1184,118}; }
+
 inline void portraitBenchmark(Canvas& c,int position){
   const auto r=portraitBenchmarkRegion(false);
   c.rect(r.x,r.y,r.w,r.h,kPanel);
   c.circle({r.x+34+position,r.y+r.h/2},30,observatory::palette(true).accent);
 }
-inline void portraitStats(Canvas& c,const DiagnosticInfo& info){
-  c.rect(48,595,704,240,kBg);
+
+inline void diagnosticTiming(Canvas& c,const DiagnosticInfo& info,home::Rect area,int first,int stride) {
+  c.rect(area.x,area.y,area.w,area.h,kBg);
   const bool measured=info.frameCount>0;
-  const auto stat=[&](int y,std::string_view name,std::string value){
-    settings_style::row(c,y,name,measured?value:"未測定",48,752,settings_style::muted);
+  const auto stat=[&](int y,std::string_view name,uint32_t micros){
+    settings_style::row(c,y,name,measured?std::to_string(micros)+" us":"未測定",
+        area.x,area.x+area.w,settings_style::muted);
   };
-  stat(632,"描画時間",std::to_string(info.frameMicros)+" us");
-  stat(684,"転送時間",std::to_string(info.transferMicros)+" us");
-  stat(736,"転送量",std::to_string(info.lastTransferBytes)+" B");
-  stat(788,"FPS",number(info.fps,1)+" / "+std::to_string(info.frameCount)+" frames");
+  stat(first,"描画時間",info.frameMicros);
+  stat(first+stride,"転送時間",info.transferMicros);
 }
+
+inline std::string diagnosticRate(const DiagnosticInfo& info) {
+  return info.frameCount>0?std::to_string(info.lastTransferBytes)+" B    "+
+      number(info.fps,1)+" FPS  /  "+std::to_string(info.frameCount)+" frames":"転送量・FPS 未測定";
+}
+
+inline void portraitStats(Canvas& c,const DiagnosticInfo& info){
+  diagnosticTiming(c,info,{48,332,704,151},368,87);
+  c.rect(48,767,704,37,kBg);
+  home::label(c,48,793,704,diagnosticRate(info),20,settings_style::muted);
+}
+
 inline void landscapeDiagnosticStats(Canvas& c,const DiagnosticInfo& info) {
-  c.rect(650,228,590,190,kBg);
-  const bool measured=info.frameCount>0;
-  const auto stat=[&](int y,std::string_view name,std::string value){
-    settings_style::row(c,y,name,measured?value:"未測定",660,1230,settings_style::muted);
-  };
-  stat(256,"描画時間",std::to_string(info.frameMicros)+" us");
-  stat(304,"転送時間",std::to_string(info.transferMicros)+" us");
-  stat(352,"転送量",std::to_string(info.lastTransferBytes)+" B");
-  stat(396,"FPS",number(info.fps,1)+" / "+std::to_string(info.frameCount)+" frames");
+  diagnosticTiming(c,info,landscapeDiagnosticStatsRegion(),293,56);
+  c.rect(954,483,278,31,kBg);
+  home::label(c,954,507,278,diagnosticRate(info),18,settings_style::muted);
 }
 
 inline void landscapeBenchmark(Canvas& c,int position,int left=40,int right=1240) {
@@ -117,30 +125,32 @@ inline void diagnosticSystem(Canvas& c,const DiagnosticInfo& info,bool portrait)
   using namespace settings_style;
   const auto memory=[](size_t bytes){return bytes?std::to_string(bytes)+" B":std::string("未測定");};
   const auto display=[&](int y,std::string_view name,std::string_view value){
-    settings_style::row(c,y,name,value,48,portrait?752:608,settings_style::muted);
+    settings_style::row(c,y,name,value,48,c.width()-48,settings_style::muted);
   };
   const std::string_view orientation=info.orientation?info.orientation:"未測定";
   const std::string screen=std::to_string(c.width())+" × "+std::to_string(c.height())+" ・ "+std::string(orientation);
-  display(163,"LCD出力",std::to_string(info.colorBits)+" bit");
-  display(217,"解像度・回転",screen);
-  display(271,"フレームバッファ",memory(info.framebufferBytes));
-  display(325,"空き内部RAM",memory(info.internalFree));
-  display(379,"空きPSRAM",memory(info.psramFree));
-  display(433,"PSRAM最大連続",memory(info.largest));
+  display(portrait?194:181,"LCD出力",std::to_string(info.colorBits)+" bit");
+  display(portrait?281:237,"回転・解像度",screen);
+  display(portrait?542:405,"空きメモリ",info.internalFree||info.psramFree?
+      memory(info.internalFree)+" / "+memory(info.psramFree):"未測定");
+  display(portrait?629:461,"WDT / 再起動","未測定");
   const char* dither=info.dithering?(info.colorBits==16?"ON":"RGB888・不要"):"OFF";
+  const std::string frameDetails="フレームバッファ "+memory(info.framebufferBytes)+"    PSRAM最大連続 "+memory(info.largest);
+  const std::string drawDetails=std::string("描画設定 ")+info.mode+"    ディザー "+dither;
   if(portrait) {
-    display(487,"描画設定",std::string(info.mode)+" ・ "+dither);
     portraitStats(c,info);
+    home::label(c,48,709,704,frameDetails,20,muted);
+    home::label(c,48,751,704,drawDetails,20,muted);
     c.text(48,888,26,std::string("アプリ版 ")+(info.version?info.version:"未確認"),accent);
     portraitBenchmark(c,0);
   } else {
-    c.text(660,163,26,std::string("描画設定　")+info.mode,ink);
-    c.text(660,217,26,std::string("背景ディザー　")+dither,ink);
     landscapeDiagnosticStats(c,info);
-    c.text(48,490,24,std::string("アプリ版 ")+(info.version?info.version:"未確認"),accent);
+    home::label(c,48,507,465,frameDetails,18,muted);
+    home::label(c,525,507,420,drawDetails,18,muted);
+    c.text(48,686,24,std::string("アプリ版 ")+(info.version?info.version:"未確認"),accent);
     landscapeBenchmark(c,0);
   }
-  c.text(48,portrait?1144:675,24,"30 fps目標の部分更新ベンチマーク",muted);
+  c.text(portrait?48:668,portrait?1144:686,24,"30 fps目標の部分更新ベンチマーク",muted);
 }
 
 inline void renderDiagnostic(Canvas& c,int page,int width,int height,const DiagnosticInfo& info) {

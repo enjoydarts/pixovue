@@ -7,8 +7,8 @@ namespace pixovue::disaster_render::portrait {
 inline constexpr auto ink=rgb(0xf1f0e9),muted=rgb(0xbcc7c1),normal=rgb(0xd4b887),caution=rgb(0xe8c18d);
 using home::label;
 
-inline constexpr disaster_map::Rect seismic{32,302,736,465};
-inline constexpr disaster_map::Rect weather{32,260,736,525};
+inline constexpr disaster_map::Rect seismic{48,303,704,463};
+inline constexpr disaster_map::Rect weather{48,264,704,490};
 inline constexpr int navTop=1134;
 inline constexpr Color background{0x0b,0x11,0x12};
 inline constexpr Color separator{0x34,0x45,0x40};
@@ -33,7 +33,7 @@ inline constexpr Control mute{{36,915,728,98},{100,720}},nextEew{{36,1035,350,92
     closeEew{{414,1035,350,92},{1120,720}};
 inline constexpr Control toggle{{480,1010,284,64},{1120,690}},next{{36,1010,284,64},{1120,645}};
 inline constexpr Control quakeView(int i){return {{36+i*184,1034,176,64},{i?540+(i-1)*153:120,683}};}
-inline constexpr Control observations{{592,892,172,60},{386,500}};
+inline constexpr Control observations{{592,892,172,60},{1160,550}};
 inline constexpr Control newHistory{{504,48,260,60},{1000,75}},latest{{36,152,728,102},{130,150}};
 inline constexpr Control period(int i){return {{36+i*146,276,140,62},{60+i*145,260}};}
 inline constexpr Control localFilter{{474,276,125,62},{820,260}},intensityFilter{{605,276,159,62},{1000,260}};
@@ -41,7 +41,7 @@ inline constexpr Control event(int i){return {{36,365+i*117,728,108},{100,380+i*
 inline constexpr Control previous{{36,1034,204,64},{875,685}},more{{560,1034,204,64},{1100,685}};
 inline constexpr Control tsunamiControls[]={
   {{36,1034,132,64},{85,692}},{{180,1034,130,64},{220,692}},{{322,1034,130,64},{564,688}},
-  {{464,1034,144,64},{120,562}},{{620,1034,144,64},{389,692}}};
+  {{464,1034,144,64},{900,569}},{{620,1034,144,64},{389,692}}};
 inline constexpr Control coast(int i){return {{36,195+i*150,728,139},{120,172+i*96}};}
 inline constexpr Control backMap{{524,1034,240,64},{1150,690}},
     prevCoasts{{36,1034,214,64},{100,690}},nextCoasts{{265,1034,214,64},{875,690}};
@@ -102,21 +102,23 @@ inline void warnings(Canvas& c,const ambient::WeatherAlerts& a,bool fresh,int pa
   const bool major=a.count&&a.alerts[0].severity>=2;
   const auto accent=major?rgb(0xffaa9a):caution;
   label(c,36,162,728,weatherStatusText(fresh,a.meta.partial,a.count,major),32,accent);
-  c.rect(48,206,704,major?299:2,major?rgb(0x25191a):separator);
+  c.rect(48,206,704,major?249:2,major?rgb(0x25191a):separator);
   c.rect(48,206,704,major?5:2,accent);
   label(c,60,265,680,fresh?"気象庁発表":"最終確認時の情報",25,accent);
-  label(c,60,342,680,a.count?a.alerts[0].name:!fresh?"最新情報を取得できません":
+  label(c,60,320,680,a.count?a.alerts[0].name:!fresh?"最新情報を取得できません":
         a.meta.partial?"確認範囲では発表なし":"発表なし",47,ink);
-  label(c,60,410,680,std::string(a.areaName[0]?a.areaName:"監視地域未確認")+
+  label(c,60,373,680,std::string(a.areaName[0]?a.areaName:"監視地域未確認")+
         (a.lastKnown?"（最終測位）":a.fixed?"（固定監視地域）":fresh?"（現在地）":"（前回の監視地域）"),29,ink);
-  if(a.count)label(c,60,473,680,a.alerts[0].issuedAt?"発表　"+stamp(a.alerts[0].issuedAt):"発表時刻　未確認・継続",25,muted);
-  label(c,36,560,728,a.meta.fetchedAt?"最終確認　"+stamp(a.meta.fetchedAt):"最終確認　未取得",25,muted);
-  if(a.meta.partial||!fresh)c.text(36,607,24,!fresh?"最新情報を取得できていません":"一部の情報を確認できていません",caution);
+  if(a.count)label(c,60,426,680,a.alerts[0].issuedAt?"発表　"+stamp(a.alerts[0].issuedAt):"発表時刻　未確認・継続",25,muted);
+  label(c,48,501,704,a.meta.fetchedAt?"最終確認　"+stamp(a.meta.fetchedAt):"最終確認　未取得",25,muted);
+  if(a.meta.partial||!fresh)c.text(48,548,24,!fresh?"最新情報を取得できていません":"一部の情報を確認できていません",caution);
   for(size_t i=0,idx=1+size_t(page)*3;i<3&&idx+i<a.count;++i){
-    const auto& item=a.alerts[idx+i];int y=635+int(i)*94;
-    c.rect(36,y,5,78,item.severity>=2?rgb(0xffaa9a):caution);
-    label(c,58,y+33,700,item.name,29,ink);
-    label(c,58,y+71,700,item.issuedAt?stamp(item.issuedAt):"発表時刻未確認",22,muted);
+    const auto& item=a.alerts[idx+i];const int y=565+int(i)*93;
+    rule(c,y);
+    c.rect(48,y+9,3,70,item.severity>=2?rgb(0xffaa9a):caution);
+    label(c,62,y+36,474,item.name,29,ink);
+    observatory::label(c,545,y+67,207,item.issuedAt?stamp(item.issuedAt):"発表時刻未確認",
+                       22,muted,false,true);
   }
   label(c,36,967,728,"補助表示　気象庁の公式防災情報を確認してください",23,muted);
   if(a.count>4)next.draw(c,std::to_string(page+1)+" / "+std::to_string((a.count+1)/3)+"　次へ");
@@ -135,7 +137,9 @@ inline void quake(Canvas& c,const history::Entry& e,const history::Detail* detai
   label(c,48,793,704,"青丸＝地域代表点　×＝震央",20,muted);
   rule(c,803);
   label(c,48,833,170,"全国最大震度",24,muted);
-  intensityBadge(c,246,825,e.intensity,21);
+  const int rank=eew::intensityRank(e.intensity);
+  label(c,226,833,112,rank>=0?disaster_map::intensityLabel(rank):"未確認",29,
+        rank>=0?disaster_map::intensityColor(rank):muted);
   label(c,355,833,397,std::string("規模　")+(e.magnitude>=0?"M "+number(e.magnitude,1):"未確認")+
       "　深さ "+(e.depth>=0?number(e.depth,0)+" km":"未確認"),23,ink);
   label(c,48,868,320,std::string(e.occurred[0]?"発生　":"発表　")+stamp,23,muted);
@@ -148,6 +152,7 @@ inline void quake(Canvas& c,const history::Entry& e,const history::Detail* detai
       label(c,48,912+int(i)*38,530,std::string(o.name)+"　震度 "+o.intensity,24,ink);
     }
   }else label(c,48,924,528,"観測値取得中",25,muted);
+  rule(c,965);
   c.text(48,990,24,major?"津波情報　発表情報あり":"津波情報　確認中",major?caution:muted);
   const char* labels[]={"一覧に戻る","自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};
   for(int i=0;i<4;++i)quakeView(i).draw(c,labels[i]);
@@ -158,7 +163,7 @@ inline void tsunami(Canvas& c,const ambient::Tsunami* a,const unsigned (&counts)
     const disaster_map::GeoPoint* local,bool resolved,bool connected,bool evacuate,
     Stamp stamp,BulletinCoverage coverage){
   heading(c,"津波情報",3);
-  const bool active=a||counts[1]||counts[2]||counts[3];
+  const bool active=a||counts[0]||counts[1]||counts[2]||counts[3];
   label(c,48,157,704,std::string(tsunamiStatusText(coverage,active))+(a?"　"+stamp(a->reportedAt):""),24,muted);
   c.rect(48,175,704,105,active?rgb(0x25191a):rgb(0x24384a));
   label(c,58,213,682,a?std::string(a->kind)+"　"+a->name:std::string(tsunamiStatusText(coverage,active)),32,ink);
@@ -166,9 +171,14 @@ inline void tsunami(Canvas& c,const ambient::Tsunami* a,const unsigned (&counts)
   disaster_map::renderBase(c,view,seismic,coasts);
   if(local)disaster_map::renderMarker(c,view,seismic,*local,false);
   if(active||coverage!=BulletinCoverage::Complete){
-    label(c,36,814,728,std::string("第1波到達予想　")+(a&&a->arrival[0]?a->arrival:"未確認"),26,ink);
-    label(c,36,855,728,std::string("予想最大波高　")+(a&&a->wave[0]?a->wave:"未確認"),26,caution);
-    label(c,36,897,728,std::string("観測　")+(a&&a->stationWave[0]?a->stationWave:"未発表または未確認"),24,ink);
+    const auto row=[&](int y,std::string_view name,std::string_view value,Color color){
+      rule(c,y-30);
+      label(c,48,y,250,name,24,muted);
+      observatory::label(c,306,y,446,value,27,color,false,true);
+    };
+    row(811,"第1波到達予想",a&&a->arrival[0]?a->arrival:"未確認",ink);
+    row(852,"予想最大波高",a&&a->wave[0]?a->wave:"未確認",caution);
+    row(893,"観測情報",a&&a->stationWave[0]?a->stationWave:"未発表または未確認",ink);
     label(c,36,938,728,a&&a->local?"監視地域の関連沿岸":resolved&&coverage==BulletinCoverage::Complete?
           "地域との対応確認済み":"当地との対応未確認",24,muted);
   }else c.text(36,846,28,"気象庁の津波情報を確認済みです",ink);
@@ -192,32 +202,25 @@ inline void typhoon(Canvas& c,const ambient::TyphoonStorm* storm,Stamp stamp,boo
   label(c,36,161,728,std::string(storm->number)+"　"+storm->name+"　"+storm->classification,32,ink);
   label(c,36,207,728,std::string(storm->size)+"　"+storm->strength+"　"+stamp(storm->reportedAt),24,muted);
   if(showMap){
-    std::vector<disaster_map::GeoPoint> points;
-    for(size_t i=0;i<storm->count;++i)if(storm->points[i].coordinates)
-      points.push_back({storm->points[i].latitude,storm->points[i].longitude});
-    disaster_map::Viewport v;
-    if(!points.empty())v.bounds=disaster_map::boundsOf(points,4.);
-    disaster_map::renderBase(c,v,weather);
-    for(size_t i=0;i<storm->count;++i){
-      const auto& p=storm->points[i];if(!p.coordinates)continue;
-      disaster_map::GeoPoint center{p.latitude,p.longitude};
-      disaster_map::renderRadius(c,v,weather,center,p.radius,rgb(0x8ad9ff),2);
-      disaster_map::renderRadius(c,v,weather,center,p.stormRadius,rgb(0xf07768),3);
-      disaster_map::renderRadius(c,v,weather,center,p.warningRadius,rgb(0xf3be67),2);
-      disaster_map::renderMarker(c,v,weather,center,i==0);
-    }
-    label(c,36,839,728,"水色 予報円　赤 暴風域　黄 暴風警戒域",24,muted);
+    drawTyphoonTrack(c,*storm,weather);
+    label(c,48,782,704,"水色 予報円　赤 暴風域　黄 暴風警戒域",24,muted);
     if(storm->count){
-      label(c,36,905,728,std::string(storm->points[0].label)+"　"+storm->points[0].center,27,ink);
-      label(c,36,944,728,typhoonMapMetrics(storm->points[0]),23,muted);
+      rule(c,827);
+      label(c,48,861,704,std::string(storm->points[0].label)+"　"+storm->points[0].center,27,ink);
+      rule(c,880);
+      label(c,48,918,704,typhoonMapMetrics(storm->points[0]),25,muted);
     }
   }else{
     for(size_t i=0;i<std::min<size_t>(storm->count,5);++i){
-      const auto& p=storm->points[i];int y=273+int(i)*132;
-      label(c,36,y,728,std::string(p.label)+"　"+stamp(p.at),24,muted);
-      label(c,36,y+43,728,p.center,30,ink);
-      label(c,36,y+82,728,(p.pressure>=0?std::to_string(p.pressure)+" hPa　":"")+
-            (p.wind>=0?std::to_string(p.wind)+" m/s　":"")+p.direction,23,normal);
+      const auto& p=storm->points[i];
+      const int y=264+int(i)*127;
+      rule(c,y);
+      label(c,48,y+35,345,p.label,28,ink);
+      observatory::label(c,404,y+35,348,stamp(p.at),24,muted,false,true);
+      label(c,48,y+75,704,p.center,26,ink);
+      const auto metrics=typhoonMapMetrics(p);
+      const auto motion=typhoonMotion(p);
+      label(c,48,y+107,704,metrics+(metrics.empty()||motion.empty()?"":"　")+motion,23,normal);
     }
     if(multiple)next.draw(c,"次の台風");
   }
@@ -250,7 +253,9 @@ inline void historyList(Canvas& c,const history::Page* page,Stamp stamp,unsigned
     c.rect(b.x,b.y+b.h-1,b.w,1,separator);
     const auto epicenter=e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認";
     label(c,48,b.y+44,590,stamp(e.occurred[0]?e.occurred:e.reported)+"　"+epicenter,28,ink);
-    intensityBadge(c,720,b.y+45,e.intensity,23);
+    const int rank=eew::intensityRank(e.intensity);
+    observatory::label(c,635,b.y+44,117,rank>=0?std::string("震度")+disaster_map::intensityLabel(rank):"未確認",
+                       25,rank>=0?disaster_map::intensityColor(rank):muted,false,true);
     label(c,48,b.y+96,585,std::string("当地　")+
         (e.localIntensity[0]?e.localIntensity:"未確認"),22,muted);
     c.text(744,b.y+96,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",normal,true);
@@ -272,11 +277,11 @@ inline void tsunamiHistory(Canvas& c,const history::TsunamiPage* page,Stamp stam
     for(unsigned i=0;i<5&&offset+i<page->count;++i){
       const auto& e=page->entries[offset+i];const auto b=coast(i).box;
       c.rect(b.x,b.y+b.h-1,b.w,1,separator);
-      label(c,56,b.y+40,485,e.canceled?"発表取消":std::strcmp(e.type,"VTSE41")?"観測更新":
-            e.kind[0]?e.kind:"津波予報更新",27,normal);
-      c.text(741,b.y+40,23,std::to_string(e.areas)+" 予報区",muted,true);
-      label(c,56,b.y+84,680,std::string(e.area)+"　"+e.wave,25,ink);
-      label(c,56,b.y+120,680,stamp(e.reported),22,muted);
+      observatory::label(c,430,b.y+44,312,e.canceled?"発表取消":std::strcmp(e.type,"VTSE41")?"観測更新":
+            e.kind[0]?e.kind:"津波予報更新",27,normal,false,true);
+      label(c,48,b.y+44,369,stamp(e.reported),25,ink);
+      observatory::label(c,526,b.y+88,216,std::to_string(e.areas)+" 予報区",22,muted,false,true);
+      label(c,48,b.y+88,454,std::string(e.area)+"　"+e.wave,24,muted);
     }
     label(c,36,978,728,std::string("取得済み　")+(page->coveredFrom[0]?stamp(page->coveredFrom):"未確認")+
           (std::strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),22,muted);
@@ -322,9 +327,14 @@ inline void weatherArea(Canvas& c,const ambient::WeatherAlerts& alerts,bool fres
   label(c,36,214,728,weatherStatusText(fresh,alerts.meta.partial,alerts.count,severity>=2),26,muted);
   disaster_map::renderBase(c,view,weather,{},code,std::min(severity,3));
   if(local)disaster_map::renderMarker(c,view,weather,*local,false);
-  rule(c,810);
-  for(size_t i=0;i<std::min<size_t>(alerts.count,5);++i)
-    label(c,36+int(i%2)*370,850+int(i/2)*55,350,alerts.alerts[i].name,25,ink);
+  for(size_t i=0;i<std::min<size_t>(alerts.count,5);++i){
+    const int y=778+int(i)*43;
+    rule(c,y);
+    label(c,48,y+35,322,area[0]?area:"監視地域未確認",22,muted);
+    const auto& alert=alerts.alerts[i];
+    observatory::label(c,380,y+35,372,alert.name,27,alert.severity>=2?rgb(0xffaa9a):caution,false,true);
+  }
+  if(alerts.count>5)label(c,48,1006,704,"全件は警報本文で確認",21,muted);
   toggle.draw(c,"警報本文",normal);
 }
 } // namespace pixovue::disaster_render::portrait

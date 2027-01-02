@@ -194,6 +194,16 @@ inline void drawPrimary(Canvas& canvas,const Model& model,const observatory::Pal
   }
 }
 
+inline int64_t trendStart(const Model& model,int64_t now,int64_t window,bool logarithmic) {
+  int64_t start=now;
+  for(size_t i=0;i<std::min<size_t>(model.trendCount,std::size(model.trend));++i){
+    const auto& point=model.trend[i];
+    if(point.valid&&!point.forecast&&std::isfinite(point.value)&&(!logarithmic||point.value>0)&&
+       point.at>0&&point.at>=now-window&&point.at<start)start=point.at;
+  }
+  if(start==now)return now-window;
+  return start;
+}
 inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Palette& p) {
   const auto& primary=model.primary;
   const bool flare=primary.family==Family::Flare||primary.family==Family::Radio;
@@ -209,7 +219,7 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
     if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now&&model.trend[i].at<=now+72*3600)
       end=std::max(end,model.trend[i].at);
-  const int64_t start=now-window;
+  const int64_t start=trendStart(model,now,window,logarithmic);
   const float minAxis=flare?-8.f:proton?-2.f:0.f;
   const float maxAxis=flare?-3.f:proton?5.f:kp?std::min(9.f,std::max(4.f,2.f*std::ceil(primary.level/2.f))):9.f;
   const int left=704,right=1232,top=218,bottom=587;
@@ -253,7 +263,8 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   if(!observed&&!forecast)observatory::label(c,left,402,right-left,"履歴未取得",20,p.muted,true);
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
-  const std::array<std::string,3> tickLabels{{flare||proton?"−24h":"−48h","現在 "+localTime(now),"＋"+number(float(end-now)/3600,(end-now)%3600?1:0)+"h"}};
+
+  const std::array<std::string,3> tickLabels{{localTime(start),"現在 "+localTime(now),"＋"+number(float(end-now)/3600,(end-now)%3600?1:0)+"h"}};
   for(size_t i=0;i<ticks.size();++i){
     if(i==2&&end==now)continue;
     const int x=xAt(ticks[i]);c.line({x,bottom},{x,bottom+5},p.rule,1);

@@ -4,9 +4,10 @@
 namespace pixovue::portrait {
 inline constexpr int infraServiceRows=7,infraWorldRows=2,infraAwsRows=4,infraUpdateRows=2;
 inline constexpr Rect infraAwsLink{596,132,156,56};
-inline constexpr Rect infraReturnLink{536,132,216,56};
-inline constexpr Rect infraDetailBack{edge,1029,156,56};
-inline constexpr Rect infraDetailNext{right-156,1029,156,56};
+inline constexpr Rect infraControl(home::Rect box) {return {box.x,box.y,box.w,box.h};}
+inline constexpr Rect infraReturnLink=infraControl(infra::portraitReturnLink);
+inline constexpr Rect infraDetailBack=infraControl(infra::navigation(0,true));
+inline constexpr Rect infraDetailNext=infraControl(infra::navigation(2,true));
 inline constexpr Rect infraWorldMap{48,165,704,400};
 
 inline Rect infraServiceCard(int index) {return {48,218+index*105,704,96};}
@@ -77,13 +78,12 @@ inline void renderInfraServices(Canvas& c,const infra::Snapshot& d,size_t offset
   footer(c,"各サービスの公式発表と観測値");
 }
 inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,size_t offset=0) {
-  const auto p=controls::palette(true);
   c.fill(observatory::palette(true).bg);
   title(c,"AWS リージョン",infraStatus(d.regionCount?d.regions[0].quality:d.quality,
     d.regionCount?d.regions[0].lastSuccess:d.lastSuccess,stale),true,stale?caution:muted);
-  controls::button(c,p,infraReturnLink,"一覧に戻る",false);
   if(!d.available||!d.regionCount){
     label(c,edge,421,width,"AWS の地域状況を取得できません",34);
+    infra::footerNav(c,{"","戻る",""},true);
     return;
   }
   offset=infraListOffset(offset,d.regionCount,infraAwsRows);
@@ -98,8 +98,8 @@ inline void renderInfraAws(Canvas& c,const infra::Snapshot& d,bool stale=false,s
     label(c,box.x+box.w,box.y+77,247,stale?"更新停止":infra::qualityLabel(row.quality),20,muted,true);
     label(c,box.x,box.y+108,box.w,"対象 "+std::to_string(row.covered)+"　・　影響 "+std::to_string(row.affected),19,muted);
   }
-  infraPager(c,p,offset,d.regionCount,infraAwsRows);
-  footer(c,"AWS Health　・　公開情報");
+  infra::footerNav(c,{offset?"前へ":"","戻る",offset+infraAwsRows<d.regionCount?"次へ":""},true);
+  featureFooter(c,"AWS Health　・　公開情報");
 }
 inline void drawInfraWorldMap(Canvas& c,const infra::Snapshot& d,Rect map,const char* selected="") {
   infra_world::renderWorldMap(c,d,map.x,map.y,map.w,map.h);
@@ -134,50 +134,48 @@ inline void renderInfraWorld(Canvas& c,const infra::Snapshot& d,const char* coun
   }
   if(!count)label(c,edge,690,width,country&&*country?"選択地域の公表なし":
     !strcmp(d.worldQuality,"fresh")?"対象の進行中・過去7日公表なし":"Radar情報を取得できていません",30);
-  footer(c,"Natural Earth / Cloudflare Radar / AWS　・　国をタップして絞り込み");
+  infra::footerNav(c,{offset>0?"前へ":"","戻る",offset+infraWorldRows<count?"次へ":""},true);
+  featureFooter(c,"Natural Earth / Cloudflare Radar / AWS　・　国をタップして絞り込み");
 }
-inline void renderInfraDetailPending(Canvas& c,bool failed=false) {
-  const auto p=controls::palette(true);
-  c.fill(observatory::palette(true).bg);
-  title(c,"障害の詳細",failed?"接続を確認して再取得します":"公式発表の内容を取得しています",true);
-  controls::button(c,p,infraReturnLink,"一覧に戻る",false);
-  observatory::emptyState(c,observatory::palette(true),true,
-    failed?"詳細を取得できませんでした":"障害詳細を取得中",
-    failed?"既知の障害状態は維持し、自動で再取得します。":"掲載情報を確認しています。");
-  footer(c,"サービス提供元の公式情報");
+inline void renderInfraDetailPending(Canvas& c,bool failed=false,bool retryAvailable=true) {
+  const auto p=observatory::palette(true);
+  observatory::header(c,p,true,"サービス稼働",failed?"詳細取得失敗":"詳細の取得中",failed,true);
+  observatory::emptyState(c,p,true,failed?"詳細を取得できませんでした":"障害詳細を取得中",
+    failed?retryAvailable?"既知の障害状態は維持します。":"既知の障害状態は維持し、自動再取得を待ちます。":
+      "掲載情報を確認しています。");
+  infra::footerNav(c,{failed&&retryAvailable?"再取得":"","戻る",""},true);
+  featureFooter(c,"サービス提供元の公式情報");
 }
 inline void renderInfraDetail(Canvas& c,const infra::Detail& detail,int64_t asOf=0,size_t offset=0) {
-  const auto p=controls::palette(true);
   const auto& event=detail.event;
   c.fill(observatory::palette(true).bg);
-  title(c,"障害の詳細",infra::timestamp(event.observedAt[0]?event.observedAt:event.updatedAt),true);
-  controls::button(c,p,infraReturnLink,"一覧に戻る",false);
-  const size_t count=std::min<size_t>(detail.count,infra::kUpdates);
+  title(c,"サービス稼働","障害の詳細　・　"+infra::timestamp(event.observedAt[0]?event.observedAt:event.updatedAt),true);
+  const auto count=std::min(detail.count,infra::kUpdates);
   offset=infraListOffset(offset,count,infraUpdateRows);
-  label(c,48,205,704,"障害の更新履歴",37,ink);
-  paragraph(c,48,251,26,704,2,event.title,ink);
-  label(c,48,328,704,std::string(infra::severityLabel(event.severity))+"　・　"+
-    infra::worldEventState(event)+"　・　継続 "+infra::elapsed(event,asOf),23,infra::severityColor(event.severity));
-  if(!count)label(c,48,456,704,"更新履歴なし",27);
+  label(c,48,204,704,"障害の更新履歴",39,ink);
+  if(!count)label(c,48,365,704,"更新履歴なし",27);
   for(size_t i=0;i<infraUpdateRows&&offset+i<count;++i){
-    const int y=374+int(i)*211;
+    const int y=246+int(i)*177;
     const auto& update=detail.updates[offset+i];
     line(c,y);
-    label(c,48,y+39,704,infra::timestamp(update.at),27,info);
-    const auto rows=uitext::wrapPixels(update.text,704,25,5);
-    for(size_t j=0;j<rows.size();++j)c.text(48,y+76+int(j)*27,25,rows[j],ink);
+    label(c,48,y+38,704,infra::timestamp(update.at),26,info);
+    const auto rows=uitext::wrapPixels(update.text,704,25,4);
+    for(size_t j=0;j<rows.size();++j)c.text(48,y+75+int(j)*27,25,rows[j],ink);
   }
+  line(c,661);
+  paragraph(c,48,706,29,704,2,event.title,ink);
+  label(c,48,764,704,std::string(infra::severityLabel(event.severity))+"　・　"+
+    infra::worldEventState(event)+"　・　継続 "+infra::elapsed(event,asOf),23,infra::severityColor(event.severity));
   std::string scope,services;
   for(size_t i=0;i<event.regionCount;++i){if(i)scope+=" / ";scope+=event.regions[i];}
   for(size_t i=0;i<event.serviceCount;++i){if(i)services+=" / ";services+=event.services[i];}
-  label(c,48,859,704,"対象地域　"+(scope.empty()?"地域未特定":scope),22,muted);
-  label(c,48,898,704,"対象サービス　"+(services.empty()?"対象未確認":services),22,muted);
-  label(c,48,944,704,event.providerTimeLabel[0]?event.providerTimeLabel:
-    event.publishedDate[0]?event.publishedDate:infra::timestamp(event.startedAt),21,muted);
-  if(offset)controls::button(c,p,infraDetailBack,"前へ",false);
-  if(offset+infraUpdateRows<count||detail.nextCursor[0])
-    controls::button(c,p,infraDetailNext,"次へ",false);
-  if(event.sourceUrl[0])footer(c,std::string("公式情報　")+event.sourceUrl);
+  label(c,48,826,704,"対象地域　"+(scope.empty()?"地域未特定":scope),22,muted);
+  label(c,48,868,704,"対象サービス　"+(services.empty()?"対象未確認":services),22,muted);
+  const std::string published=event.providerTimeLabel[0]?event.providerTimeLabel:
+    event.publishedDate[0]?event.publishedDate:infra::timestamp(event.startedAt);
+  label(c,48,914,704,published,21,muted);
+  infra::footerNav(c,{offset?"前へ":"","戻る",offset+infraUpdateRows<count||detail.nextCursor[0]?"次へ":""},true);
+  featureFooter(c,event.sourceUrl[0]?std::string("公式情報　")+event.sourceUrl:"サービス提供元の公式情報");
 }
 inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
                             bool notification=false,size_t page=0,bool stale=false,
@@ -194,7 +192,7 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
         infra::worldEventState(e),e.title,tone);
     }
     if(!d.eventCount)label(c,48,662,704,d.worldLastSuccess[0]?"対象期間の掲載なし":"通信障害情報を取得できません",25,muted);
-    centered(c,594,"地域別一覧　・　地図をタップ",22,caution);
+    infra::footerNav(c,{"","地域別一覧",""},true);
     featureFooter(c,"Natural Earth / Cloudflare Radar / AWS");
     return true;
   }
@@ -226,16 +224,13 @@ inline bool renderInfraHome(Canvas& c,const infra::Snapshot& d,infra::View view,
       hasPrior?infra::priorServiceLabel(row):infra::serviceLabel(row),
       row.observationScope[0]?row.observationScope:row.scope,hasPrior?muted:infra::serviceColor(row));
   }
-  label(c,752,194,260,selected?"障害詳細":"サービス一覧",23,caution,true);
+  infra::footerNav(c,{"サービス一覧",d.regionCount?"AWS":"",counts.total()&&known?"障害詳細":""},true);
   featureFooter(c,"サービス提供元の公開情報 / 状態が未公表の場合があります");
   return true;
 }
 
-inline constexpr Rect internetMap{edge,165,width,400};
-inline constexpr Rect internetTabs{edge,595,width,68};
-inline int homeRootActionAt(int x,int y,size_t current) {
-  return internet_health::otherRoot(current,homeRegionAt(SceneId::InternetHealth,x,y)-3);
-}
+inline constexpr auto internetMap=internet_health::kPortraitMapRect;
+inline constexpr Rect internetTabs{48,1129,704,52};
 inline internet_health::MapControlHit internetMapControlAt(int x,int y) {
   const int i=controls::rowButtonAt(internetTabs,x,y,4,10);
   if(i==0)return {true,-1};
@@ -257,31 +252,30 @@ inline void internetHealth(Canvas& c,const internet_health::WorldSnapshot& d,con
     for(int i=0;i<4;++i)
       tabButton(c,controls::palette(true),controls::rowButton(tab,i,4,10),
                 i==0?(ipv6?"IPv6 → IPv4":"IPv4 → IPv6"):rootNames[i-1],i==0||size_t(i-1)==root);
-    v2::monitorRow(c,{48,688,704,74},countryLine(country,ipv6,root),roundTrip(r.probe),r.status);
+    v2::monitorRow(c,{48,629,704,81},countryLine(country,ipv6,root),roundTrip(r.probe),r.status);
     const auto loss=measureAt(r,root,0),response=measureAt(r,root,1);
-    v2::monitorRow(c,{48,775,704,74},loss.first,loss.second);
-    v2::monitorRow(c,{48,852,704,74},response.first,response.second,
-      r.probe?"観測網 "+std::to_string(r.probe->asns)+" AS":"");
-    v2::monitorRow(c,{48,929,704,74},"集計終了",atText(r.window),"観測範囲　・　国・地域の代表点");
+    v2::monitorRow(c,{48,726,704,76},loss.first,loss.second,
+      "応答プローブ "+response.second+(r.probe?"　・　"+std::to_string(r.probe->asns)+" AS":""));
+    v2::monitorRow(c,{48,819,704,76},"集計終了",atText(r.window));
+    v2::monitorRow(c,{48,912,704,76},"観測範囲","国・地域の代表点");
     if(r.values&&r.values->hasLastKnown)
       observatory::label(c,48,1046,704,std::string("最終確認　")+stateText(r.values->lastKnownState)+" "+
         atText(r.values->lastKnownAt),20,p.faint);
   }else{
     const auto other=reading(d,detail,country,!ipv6,root,trusted,now);
     const auto response=measureAt(r,root,1),loss=measureAt(r,root,0);
-    v2::monitorRow(c,{48,636,704,100},countryLine(country,ipv6,root),roundTrip(r.probe),
+    v2::monitorRow(c,{48,629,704,96},countryLine(country,ipv6,root),roundTrip(r.probe),
       response.second+" プローブ　・　損失 "+loss.second);
-    v2::monitorRow(c,{48,736,704,100},countryLine(country,!ipv6,root),roundTrip(other.probe),other.status);
-    observatory::label(c,48,875,704,r.status+"　・　"+atText(r.window),22,p.muted);
-    for(int i=2;i<4;++i){
-      const auto box=detailTile(SceneId::InternetHealth,i,4);
-      const auto item=measureAt(r,root,i);
-      c.rect(box.x,box.y,box.w-8,1,p.rule);
-      observatory::label(c,box.x,box.y+47,box.w-8,item.first+"　"+item.second,24,p.accent,true);
-    }
+    const auto otherResponse=measureAt(other,root,1),otherLoss=measureAt(other,root,0);
+    v2::monitorRow(c,{48,731,704,96},countryLine(country,!ipv6,root),roundTrip(other.probe),
+      other.probe?otherResponse.second+" プローブ　・　損失 "+otherLoss.second:other.status);
+    observatory::label(c,48,891,704,r.status+"　・　"+atText(r.window),22,p.muted);
+    drawHomeProtocols(c,ipv6,true);
   }
-  observatory::footer(c,p,true,notification,std::string("RIPE Atlas (RIPE NCC)　・　公開Probeによる観測値。障害判定ではありません")+
-                      (d.synthetic?"　合成データ":""));
+  (void)notification;
+  c.rect(48,1180,704,48,p.bg);
+  observatory::label(c,48,1208,704,std::string("RIPE Atlas　・　公開Probeの実測　・　障害判定なし")+
+                    (d.synthetic?"　合成データ":""),18,p.ink);
 }
 
 } // namespace pixovue::portrait

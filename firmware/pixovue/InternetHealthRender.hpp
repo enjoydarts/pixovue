@@ -10,8 +10,18 @@
 
 namespace pixovue::internet_health {
 inline constexpr const char* kTargetCountries[]={"JP","KR","TW","SG","AU","US"};
-struct MapControlRect{int x,y,w,h;};
+struct MapControlRect{
+  int x,y,w,h;
+  constexpr bool contains(int px,int py) const {
+    return px>=x&&px<x+w&&py>=y&&py<y+h;
+  }
+};
 inline constexpr MapControlRect kMapRect{48,165,760,470};
+inline constexpr MapControlRect kPortraitMapRect{36,165,728,400};
+inline bool homeEvidenceAt(int x,int y,bool portrait) {
+  const MapControlRect readings=portrait?MapControlRect{48,629,704,198}:MapControlRect{839,165,393,245};
+  return (portrait?kPortraitMapRect:kMapRect).contains(x,y)||readings.contains(x,y);
+}
 inline constexpr MapControlRect kAfControl{48,654,182,48};
 inline constexpr MapControlRect kRootControls[]={{248,654,182,48},{448,654,182,48},{648,654,160,48}};
 inline constexpr infra_world::CountryPoint kSupplementalWorldPoints[]={
@@ -19,6 +29,29 @@ inline constexpr infra_world::CountryPoint kSupplementalWorldPoints[]={
   {"GF",353,285,true},{"GI",487,181,true},{"GP",334,230,true},{"MQ",335,235,true},
   {"RE",655,378,true},{"SJ",555,40,true},{"TK",22,330,true},{"UM",8,205,true},{"YT",626,340,true}
 };
+inline constexpr MapControlRect homeProtocolControl(int index,bool portrait=false) {
+  const int width=portrait?704:1184;
+  const int x=width*index/3;
+  return {48+x,portrait?1129:649,width*(index+1)/3-x,52};
+}
+inline int homeProtocolAt(int x,int y,bool portrait=false) {
+  for(int i=0;i<3;++i){
+    const auto box=homeProtocolControl(i,portrait);
+    if(box.contains(x,y))return i;
+  }
+  return -1;
+}
+inline void drawHomeProtocols(Canvas& c,bool ipv6,bool portrait=false) {
+  const auto p=observatory::palette(true);
+  constexpr std::string_view labels[]={"IPv4","IPv6","ルートDNS"};
+  for(int i=0;i<3;++i){
+    const auto box=homeProtocolControl(i,portrait);
+    c.rect(box.x,box.y,box.w,1,p.rule);
+    if(i)c.rect(box.x,box.y+9,1,box.h-18,p.rule);
+    if(i==(ipv6?1:0))c.rect(box.x+box.w/2-27,box.y+box.h-3,54,2,p.accent);
+    observatory::label(c,box.x,box.y+35,box.w,labels[i],22,p.accent,true);
+  }
+}
 struct MapControlHit{bool family=false;int root=-1;};
 inline MapControlHit mapControlAt(int x,int y){if(x>=kAfControl.x&&x<kAfControl.x+kAfControl.w&&y>=kAfControl.y&&y<kAfControl.y+kAfControl.h)return {true,-1};for(size_t i=0;i<3;++i)if(x>=kRootControls[i].x&&x<kRootControls[i].x+kRootControls[i].w&&y>=kRootControls[i].y&&y<kRootControls[i].y+kRootControls[i].h)return {false,int(i)};return {};}
 inline bool targetCountry(const char* code){for(const auto* target:kTargetCountries)if(code&&!strcmp(code,target))return true;return false;}
@@ -81,7 +114,7 @@ inline void worldMap(Canvas& c,const WorldSnapshot& s,const char* selected,bool 
     const auto grid=rgb(0x253336);
     for(int i=1;i<6;++i)c.line({x+i*w/6,y},{x+i*w/6,y+h-1},grid,1);
     for(int i=1;i<4;++i)c.line({x,y+i*h/4},{x+w-1,y+i*h/4},grid,1);
-    for(int pass=0;pass<2;++pass)for(const auto& path:infra_world::paths){if(int(path.hole)!=pass)continue;c.renderCheckpoint();points.clear();points.reserve(path.count);for(size_t i=0;i<path.count;++i){const auto v=infra_world::vertices[path.offset+i];points.push_back({double(v.x*w/1000),double(v.y*h/600)});}const auto* country=find(s,path.country);const auto* f=country?(ipv6?&country->v6:&country->v4):nullptr;const Color color=path.hole?sea:f?summaryColor(f,now):land;disaster_map::fillPolygon(c,rect,points,color);for(size_t i=1;i<points.size();++i){disaster_map::clippedLine(c,rect,points[i-1],points[i],edge,1);if((i&127)==0)c.renderCheckpoint();}}
+    for(int pass=0;pass<2;++pass)for(const auto& path:infra_world::paths){if(int(path.hole)!=pass)continue;c.renderCheckpoint();points.clear();points.reserve(path.count);for(size_t i=0;i<path.count;++i){const auto v=infra_world::vertices[path.offset+i];points.push_back({double(v.x*w/1000),double(v.y*h/600)});}const auto* country=find(s,path.country);const auto* f=country?(ipv6?&country->v6:&country->v4):nullptr;const Color color=path.hole?sea:f?mix(land,summaryColor(f,now),.21f):land;disaster_map::fillPolygon(c,rect,points,color);for(size_t i=1;i<points.size();++i){disaster_map::clippedLine(c,rect,points[i-1],points[i],edge,1);if((i&127)==0)c.renderCheckpoint();}}
     c.captureCachedRegion(key,x,y,w,h);}
   const auto drawPoint=[&](const infra_world::CountryPoint& point){const auto* row=find(s,point.country);const auto* f=row?(ipv6?&row->v6:&row->v4):nullptr;const bool isSelected=selected&&!strcmp(selected,point.country);const bool observed=f&&f->supported&&f->windowEnd&&f->reporting;if(!point.tiny&&!observed&&!isSelected)return;const Point at{x+point.x*w/1000,y+point.y*h/600};const Color color=summaryColor(f,now);if(isSelected)c.circle(at,12,rgb(0xeaf1f5));if(recentCoverageOnly(f,now)){c.circle(at,isSelected?8:5,rgb(0x75b4d0));c.circle(at,isSelected?5:2,sea);}else c.circle(at,isSelected?8:(observed?4:3),color);if(isSelected){int dx=10,dy=-8;if(!strcmp(point.country,"US")){dx=-28;}else if(!strcmp(point.country,"KR")){dy=14;}else if(!strcmp(point.country,"TW")||!strcmp(point.country,"SG")){dx=-27;dy=17;}else if(!strcmp(point.country,"AU")){dy=17;}c.text(at.x+dx,at.y+dy,15,point.country,rgb(0xffffff));}};
   for(const auto& point:infra_world::countries)drawPoint(point);
@@ -147,19 +180,10 @@ inline bool renderHome(Canvas& c,const WorldSnapshot& s,const WorldDetail* detai
   observatory::label(c,839,352,251,countryLine(selected,!ipv6,root),25,p.ink);
   observatory::label(c,1094,352,138,roundTrip(alternate.probe),31,p.ink,false,true);
   observatory::label(c,839,394,393,alternate.status,19,p.muted);
-  c.rect(48,649,1184,1,p.rule);
-  observatory::label(c,48,689,570,"国別詳細　・　地図・観測値",22,p.accent,true);
-  for(int i=2;i<4;++i){
-    const auto box=home::columnRect(i,4);
-    const auto item=measureAt(r,root,i);
-    observatory::label(c,box.x,689,box.w-8,item.first+"　"+item.second,22,p.accent,true);
-  }
+  drawHomeProtocols(c,ipv6);
   home::footer(c,std::string("RIPE Atlas (RIPE NCC)　・　公開Probeによる観測値。障害判定ではありません")+
                (s.synthetic?"　合成データ":""),notificationVisible);
   return true;
-}
-inline int homeRootActionAt(int x,int y,size_t current){
-  return otherRoot(current,pixovue::home::detailRegionAt(SceneId::InternetHealth,x,y)-3);
 }
 inline void drawControls(Canvas& c,bool ipv6,size_t root){
   constexpr auto p=observatory::palette(true);
@@ -176,23 +200,26 @@ inline void detailPanel(Canvas& c,const Reading& r,const char* selected,bool ipv
   const auto* probe=r.probe;
   const auto evidence=[&](int y,std::string_view name,std::string_view value){
     c.rect(839,y,393,1,p.rule);
-    observatory::label(c,839,y+35,240,name,23,p.muted);
-    observatory::label(c,1089,y+35,143,value,25,p.ink,false,true);
+    observatory::label(c,839,y+35,222,name,24,p.ink);
+    observatory::label(c,1069,y+35,163,value,27,p.ink,false,true);
   };
   evidence(166,countryLine(selected,ipv6,root),roundTrip(probe));
-  observatory::label(c,839,238,393,r.status+"　・　"+atText(r.window),18,p.muted);
-  evidence(260,"損失率",probe&&probe->sent?lossText(probe):"未取得");
-  evidence(323,"応答プローブ",probe?std::to_string(probe->reporting)+" / "+std::to_string(probe->expected):"未取得");
-  evidence(386,"観測網",probe?std::to_string(probe->asns)+" AS":"未取得");
-  if(probe&&probe->reason!=Reason::None)observatory::label(c,839,458,393,reasonText(probe->reason),18,p.warn);
+  observatory::label(c,839,233,393,probe?std::to_string(probe->reporting)+" / "+std::to_string(probe->expected)+
+    " 観測点　・　"+std::to_string(probe->asns)+" AS":r.status,19,p.muted);
+  evidence(258,"損失率",probe&&probe->sent?lossText(probe):"未取得");
+  evidence(328,"集計終了",atText(r.window));
+  evidence(398,"観測範囲","国・地域の代表点");
+  observatory::label(c,839,466,393,probe&&probe->reason!=Reason::None?reasonText(probe->reason):r.status,18,p.muted);
   for(size_t i=0;i<kRoots&&r.values;++i){
     const auto& item=r.values->roots[i];
-    evidence(476+int(i)*53,rootNames[i],roundTrip(&item));
+    const int y=495+int(i)*49;
+    c.rect(839,y,393,1,p.rule);
+    observatory::label(c,839,y+33,100,rootNames[i],20,i==root?p.accent:p.ink);
+    observatory::label(c,946,y+33,286,roundTrip(&item)+"　・　損失 "+lossText(&item),18,p.muted,false,true);
   }
   if(r.values&&r.values->hasLastKnown)
-    observatory::label(c,839,697,393,std::string("最終確認 ")+stateText(r.values->lastKnownState)+
+    observatory::label(c,839,682,393,std::string("最終確認 ")+stateText(r.values->lastKnownState)+
                        " "+atText(r.values->lastKnownAt),16,p.muted);
-
 }
 inline void renderWorld(Canvas& c,const WorldSnapshot& s,const WorldDetail* detail,const char* selected,
                         bool ipv6,size_t root,bool clockSynced,int64_t now,int=1280,int=800){

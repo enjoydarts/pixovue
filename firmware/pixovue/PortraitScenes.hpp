@@ -153,6 +153,10 @@ inline constexpr bool hasCompactMetrics(SceneId scene){
          scene==SceneId::OutdoorConditions||scene==SceneId::CostOfLiving;
 }
 inline Rect detailTile(SceneId scene,int index,int count) {
+  if(scene==SceneId::Earth){
+    const auto action=observatory::detailAction(true,index);
+    return {action.x,action.y,action.w,action.h};
+  }
   if(home::metricGrid(scene)){
     const auto r=home::metricTile(true,index);
     return {r.x,r.y,r.w,r.h};
@@ -165,6 +169,7 @@ inline Rect detailTile(SceneId scene,int index,int count) {
       ?tile(index,count,988,160):detailTile(index,count);
 }
 inline Rect homePrimary(SceneId scene){
+  if(scene==SceneId::Earth)return {48,165,704,890};
   if(home::metricGrid(scene)||scene==SceneId::AirQuality)return {48,150,704,288};
   return hasCompactMetrics(scene)
       ?Rect{edge,165,width,804}:primaryTap;
@@ -233,14 +238,22 @@ inline void weather(Canvas& c,const Data& d,bool banner=false) {
 enum class Startup { Initial, Connecting, WaitingForTime, Offline };
 inline void startup(Canvas& c,Startup stage,bool portrait=true){
   const auto p=observatory::palette(true);
-  observatory::header(c,p,portrait,"Pixovue","起動中");
+  const bool initial=stage==Startup::Initial,offline=stage==Startup::Offline;
+  observatory::header(c,p,portrait,initial?"初期設定":offline?"起動":"Pixovue",
+      initial?"Wi-Fi 未設定":offline?"オフライン":"起動中");
   observatory::emptyState(c,p,portrait,stage==Startup::Initial?"初期設定":stage==Startup::Connecting?
       "接続しています":stage==Startup::Offline?"オフライン":"時刻同期中",
       stage==Startup::Initial?"Wi-Fi に接続して開始します。":
       stage==Startup::Connecting?"保存済みのネットワークへ接続中。":
       stage==Startup::Offline?"接続を確認してください。取得済みデータがある場合だけ鮮度とともに表示します。":
       "時刻の同期を待っています。");
-  if(stage==Startup::Initial)observatory::footer(c,p,portrait,false,"Wi-Fi 設定で接続先を選択してください。");
+  // This frame is shown before input is initialized. First boot opens the
+  // Wi-Fi picker automatically, while an offline boot keeps the saved network.
+  if(initial||offline) {
+    const int w=portrait?704:1184,y=portrait?1129:649;
+    c.rect(48,y,w,1,p.rule);
+    observatory::label(c,48,y+40,w,initial?"Wi-Fi 設定を開きます":"画面を長押しして設定から Wi-Fi を確認",23,p.accent,true);
+  }
 }
 inline bool classic(Canvas& c,SceneId scene,const Data& d,bool detail=false,bool notification=false) {
   return observatory::classicScene(c,scene,d,true,notification,detail);

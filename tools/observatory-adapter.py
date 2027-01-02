@@ -67,8 +67,11 @@ for name, following in [("drawHistoryList","drawQuakeMap"),("drawTsunamiHistory"
     code = method(name, following)
     code = code.replace("[this]", "[&]").replace("disasterNavigation(c);", "disaster_render::navigation(c, tab);")
     code = code.replace("shownHistoryPage_.get()", "shownHistoryPage_").replace("shownTsunamiHistory_.get()", "shownTsunamiHistory_")
+    code = code.replace("marketTimestamp(", "fixtureTimestamp(")
     (out / (name + ".inc")).write_text(code)
-typhoon = section(app, '      if(!fresh)c.text(70,175', '    }\n    c.text(70,710')
+fresh_line = next(line for line in app.splitlines() if line.startswith("      if(!fresh)c.text(")
+                  and "最新状況未確認" in line)
+typhoon = section(app, fresh_line, '    }\n    c.text(70,710')
 (out / 'typhoon.inc').write_text(typhoon)
 
 if "ObservatoryUpdate.hpp" not in app:

@@ -22,7 +22,9 @@ void portraitAlertPreviews(Save save) {
     disaster_render::drawBanner(c,rgb(0xb64c40),"大雨警報　土砂災害・浸水害　合成市沿岸部・山間部・川沿いの地域　ほか3件",disaster_render::Reception::Receiving);
   });
   save("forecast-banner-disconnected",[](Canvas& c){
-    portrait::classic(c,SceneId::Forecast,portrait_preview::classicData(),false,true);
+    auto forecast=portrait_preview::classicData();
+    forecast.theme=Theme::Dark;
+    portrait::classic(c,SceneId::Forecast,forecast,false,true);
     disaster_render::drawBanner(c,rgb(0x657c8b),"気象警報　発表なし　合成市",disaster_render::Reception::Disconnected);
   });
   save("space-weather-interrupt",[](Canvas& c){
@@ -141,22 +143,27 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
       if(scene!=SceneId::AirQuality||i!=2)trace(portrait::detailTile(scene,i,count),"indicator");
   }
   const bool network=name=="settings-"+std::to_string(settings_navigation::kCommunicationPage) ||
-                     name=="settings-cellular-status";
-  if(network||name=="settings-"+std::to_string(settings_navigation::kLocationPage))
-    for(int i=0;i<(network?6:4);++i)trace(cellular::ui::control(i,true),"cellular");
+                     name=="settings-cellular-status" || name=="settings-cellular-locked";
+  if(network){
+    for(int i=0;i<6;++i)if(i!=3)trace(cellular::ui::control(i,true),"cellular");
+    trace(cellular::ui::monthlyLimitStep(false),"limit-down");
+    trace(cellular::ui::monthlyLimitStep(true),"limit-up");
+  }
+  if(name=="settings-16" || name=="settings-location-busy" || name=="settings-location-no-fix"){
+    trace(settings_style::locationModeChoice(true),"location-mode");
+    trace(settings_style::locationStopChoice(true),"location-stop");
+  }
   if(name=="settings-wifi-keyboard" || name=="settings-wifi-symbols"){
     const bool symbols=name=="settings-wifi-symbols";
-    for(unsigned row=0;row<3;++row){
-      const unsigned columns=!symbols && row==2 ? 9 : 10;
-      for(unsigned col=0;col<columns;++col)c.action(wifi::key(row,col,columns),"key");
-    }
-    for(unsigned col=0;col<(symbols?2u:8u);++col)c.action(wifi::key(3,col),"key");
-    c.action(wifi::key(symbols?3:4,2,10,6),"space");
-    c.action(wifi::key(3,8,10,2),"delete");
-    c.action(wifi::key(4,0,10,2),"symbols");
-    c.action(wifi::key(4,8,10,2),"connect");
-    c.action(wifi::kBack,"back");
-    c.action(wifi::kSaved,"saved");
+    wifi::eachKey(true,symbols,[&](const wifi::Key& key){
+      using A=wifi::KeyAction;
+      const char* label=key.action==A::Layer?"layer":key.action==A::Shift?"shift":
+          key.action==A::Space?"space":key.action==A::Erase?"delete":"key";
+      c.action(key.box,label);
+    });
+    c.action(wifi::passwordFooter(true,0),"saved");
+    c.action(wifi::passwordFooter(true,1),"connect");
+    c.action(wifi::passwordFooter(true,2),"back");
   }else if(name=="settings-wifi-list" || name=="settings-wifi-no-networks"){
     c.action(wifi::kScan,"scan");
     c.action(wifi::kBack,"back");

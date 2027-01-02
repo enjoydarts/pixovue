@@ -170,6 +170,17 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
     if(!mapViewportFits(width(),height(),x,y,w,h))return false;
     return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
   }
+  bool satellitePng(int x,int y,int w,int h,const uint8_t* data,size_t bytes) override {
+    if(!data||!bytes||!mapViewportFits(width(),height(),x,y,w,h))return false;
+    int32_t left,top,widthBefore,heightBefore;
+    display_.getClipRect(&left,&top,&widthBefore,&heightBefore);
+    const int side=std::max(w,h);
+    const float scale=side/512.0f;
+    display_.setClipRect(x,y,w,h);
+    const bool ok=display_.drawPng(data,bytes,x-(side-w)/2,y-(side-h)/2,0,0,0,0,scale,scale);
+    display_.setClipRect(left,top,widthBefore,heightBefore);
+    return ok;
+  }
   bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {
     PX_TIME(Pixels);
     if(!data||w<=0||h<=0||sourceW<=0||sourceH<=0||w>width()||h>height()||sourceW>1280||sourceH>800||

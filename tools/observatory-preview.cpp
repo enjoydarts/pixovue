@@ -15,7 +15,7 @@ constexpr ReviewCase cases[]={
   {"clock",SceneId::Clock},{"clock-dark",SceneId::Clock},{"clock-banner",SceneId::Clock},
   {"clock-unsynced",SceneId::Clock},{"clock-midnight",SceneId::Clock},
   {"weather",SceneId::Weather},{"weather-dark",SceneId::Weather},{"weather-banner-long",SceneId::Weather},
-  {"weather-expired",SceneId::Weather},{"weather-freezing",SceneId::Weather},{"weather-stale",SceneId::Weather},
+  {"weather-expired",SceneId::Weather},{"weather-freezing",SceneId::Weather},{"weather-stale",SceneId::Weather},{"weather-stale-empty",SceneId::Weather},
   {"indoor",SceneId::Indoor},{"indoor-dark",SceneId::Indoor},{"indoor-collecting",SceneId::Indoor},
   {"indoor-hourly",SceneId::Indoor},{"indoor-partial",SceneId::Indoor}
 };
@@ -47,6 +47,12 @@ Data reviewData(std::string_view id) {
     d.weatherHours[0].rainPct=100;
     d.weatherHours[5]={};
   }else if(id=="weather-stale"){
+    d.weatherStale=true;
+    d.weatherModelAt=d.nowEpoch-7200;d.weatherFetchedAt=d.nowEpoch-7000;
+    d.weatherLocation=home::locationFreshness(d.nowEpoch,d.nowEpoch-4*3600);
+    // An older fetch can still contain valid future hourly slots.
+    // Keep a second case with no slots for the unavailability path.
+  }else if(id=="weather-stale-empty"){
     d.weatherStale=true;
     d.weatherModelAt=d.nowEpoch-7200;d.weatherFetchedAt=d.nowEpoch-7000;
     d.weatherLocation=home::locationFreshness(d.nowEpoch,d.nowEpoch-4*3600);

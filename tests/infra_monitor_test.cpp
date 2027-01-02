@@ -14,13 +14,13 @@ struct DetailCanvas : pixovue::Canvas {
   bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
 };
 int main(){
-  // Horizontal tap regions match the seven service rows and six AWS rows.
+  // Horizontal tap regions match the seven service rows and four AWS rows.
   assert(serviceCardAt(48,202)==0&&serviceCardAt(1231,261)==0);
   assert(serviceCardAt(47,250)==-1&&serviceCardAt(48,262)==1);
   assert(serviceCardAt(48,562)==6&&serviceCardAt(48,622)==-1);
-  assert(awsCardAt(48,218)==0&&awsCardAt(1231,287)==0);
-  assert(awsCardAt(47,250)==-1&&awsCardAt(48,288)==1);
-  assert(awsCardAt(48,518)==4&&awsCardAt(48,637)==5&&awsCardAt(48,638)==-1);
+  assert(awsCardAt(48,215)==0&&awsCardAt(1231,298)==0);
+  assert(awsCardAt(47,250)==-1&&awsCardAt(48,299)==1);
+  assert(awsCardAt(48,467)==3&&awsCardAt(48,550)==3&&awsCardAt(48,551)==-1);
   assert(worldCardAt(840,196)==0&&worldCardAt(1231,325)==0);
   assert(worldCardAt(839,200)==-1&&worldCardAt(840,346)==1);
   assert(worldCardAt(840,496)==-1);
@@ -89,8 +89,10 @@ int main(){
   assert(!strcmp(awsRegionLabel(region),"状態不明"));
   region.covered=1;assert(!strcmp(awsRegionLabel(region),"公表なし"));
   strcpy(region.severity,"major_outage");assert(!strcmp(awsRegionLabel(region),"重大障害"));
-  assert(nextAwsPage(0,8)==0 && nextAwsPage(0,10)==8 && nextAwsPage(8,10)==0);
-  assert(nextAwsPage(8,20)==14 && nextAwsPage(14,20)==0);
+  assert(nextAwsPage(0,8)==4&&awsPageRows(4,8)==2&&nextAwsPage(4,8)==4);
+  assert(nextAwsPage(4,10)==8&&nextAwsPage(8,10)==8&&previousAwsPage(8,10)==4);
+  assert(pendingReturnAt(650,680)&&retryDetailAt(160,680)&&worldPageAt(1100,680)==2);
+  assert(nextAwsPage(8,20)==12&&nextAwsPage(16,20)==16&&previousAwsPage(16,20)==12);
   Detail detail{};strcpy(detail.event.id,"e1");
   assert(!detailMatchesSelection(nullptr,"e1",true));
   assert(!detailMatchesSelection(&detail,"e1",false));
@@ -154,6 +156,14 @@ int main(){
   assert(incidentAt(serviceHome,2)==&serviceHome.services[0]);
   assert(incidentAt(serviceHome,3)==&serviceHome.services[5]);
   assert(incidentAt(serviceHome,4)==nullptr);
+  strcpy(serviceHome.services[1].eventId,"displayed-event");
+  assert(homeIncidentTarget(serviceHome,"","",false)==&serviceHome.services[2]);
+  assert(homeIncidentTarget(serviceHome,"partial","displayed-event",false)==&serviceHome.services[1]);
+  assert(homeIncidentTarget(serviceHome,"slow","",false)==&serviceHome.services[0]);
+  assert(homeIncidentTarget(serviceHome,"partial","replaced-event",false)==nullptr);
+  assert(homeIncidentTarget(serviceHome,"missing","",false)==nullptr);
+  assert(homeIncidentTarget(serviceHome,"old","",false)==nullptr);
+  assert(homeIncidentTarget(serviceHome,"partial","displayed-event",true)==nullptr);
   auto& legacyIncident=serviceHome.services[4];strcpy(legacyIncident.observationKind," ");strcpy(legacyIncident.eventId,"old-format-event");strcpy(legacyIncident.quality,"fresh");strcpy(legacyIncident.severity,"major_outage");
   assert(!currentServiceIncident(legacyIncident));
   legacyIncident.observationKind[0]=0;

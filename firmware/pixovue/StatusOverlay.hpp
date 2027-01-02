@@ -118,8 +118,20 @@ inline void drawCellularStatusRow(Canvas& c, const StatusOverlayState& state, in
     if (state.cellularCarrier != "LTE") carrier = state.cellularCarrier;
   }
 
+  if (state.home && state.cappedOffline && carrier.empty()) {
+    c.text(labelX, top+14, 13, "LTE 上限", caution);
+    c.text(labelX, top+31, 14, "受信停止", caution);
+    return;
+  }
+  if (state.home && !carrier.empty() && aa::SmoothFont::measureScaled(carrier,14,aa::SmoothFont::kUiSize).advance > right-labelX-33) {
+    // The two lines stay inside the same partial-update region as the icons.
+    if (alert || state.lte) c.text(labelX, top+14, 13, alert ? alert : "LTE", alert ? caution : foreground);
+    const auto name=uitext::fitText(carrier,right-labelX,13,10,0);
+    c.text(labelX, top+31, name.size, name.value, foreground);
+    return;
+  }
   if (alert || state.lte || (state.cellularSignalVisible && carrier.empty())) {
-    const int statusSize = alert && !carrier.empty() ? 11 : 13;
+    const int statusSize = alert && !carrier.empty() ? 11 : state.home && !alert ? 15 : 13;
     const auto status = uitext::fitText(alert ? alert : "LTE", right - labelX, statusSize, 11, 0);
     c.text(labelX, baseline, status.size, status.value, alert ? caution : foreground);
     const auto advance = aa::SmoothFont::measureScaled(status.value, status.size, aa::SmoothFont::kUiSize);
@@ -142,8 +154,9 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   const Color caution = state.dim ? rgb(0xb39c6b) : rgb(0xf0cb91);
   const bool showCellular = state.cellularSignalVisible || state.lte || state.cappedOffline;
   const int baseline = box.y + 26;
-  const int timeX = box.x + (showCellular ? 5 : 102);
-  const int wifiBaseX = box.x + (showCellular ? 62 : 159);
+  const bool chargeText=state.home&&state.charging&&!showCellular;
+  const int timeX = box.x + (showCellular ? 5 : chargeText ? 48 : 102);
+  const int wifiBaseX = box.x + (showCellular ? 62 : chargeText ? 105 : 159);
 
   if (state.showTime) {
     const std::string_view timeValue = state.time.empty() ? std::string_view("--:--") : std::string_view(state.time);
@@ -156,6 +169,7 @@ inline void drawStatusOverlay(Canvas& c, const StatusOverlayState& state, int wi
   if (showCellular)
     drawCellularStatusRow(c, state, box.x + 94, box.x + 210, box.y, foreground, muted, caution);
 
+  if (chargeText) c.text(box.x+151,baseline,16,"充電",foreground);
   const int batteryX = box.x + 218;
   const int batteryY = box.y + 11;
   constexpr int batteryWidth = 23, batteryHeight = 16;

@@ -17,9 +17,6 @@ int main(){
       assert(b.x+b.w<=(vertical?800:1280)&&b.y+b.h<=(vertical?1280:800));
       return ui.tap(b.x+b.w/2,b.y+b.h/2);
     };
-    const auto key=[&](unsigned row,unsigned col,unsigned columns=10){
-      return vertical?v::key(row,col,columns):h::key(row,col,columns);
-    };
     const auto back=vertical?v::kBack:h::kBack;
     const auto visible=vertical?v::kVisibleNetworks:h::kVisibleNetworks;
     for(unsigned i=0;i<visible;++i){
@@ -31,20 +28,31 @@ int main(){
     assert(tap(back).action==Wifi::Action::Back);
     assert(tap(vertical?v::kScan:h::kRescan).action==Wifi::Action::Scan);
     ui.choose(0);
-    assert(tap(vertical?v::kSaved:h::kSaved).action==Wifi::Action::UseSaved);
-    tap(key(1,0));
-    tap(key(2,8,9));
-    tap(key(3,0));
-    tap(key(3,7));
-    assert(!std::strcmp(ui.password,"qlM"));
-    tap(key(3,9));
-    tap(key(4,0));
-    for(unsigned r=0;r<3;++r)for(unsigned i=0;i<10;++i)tap(key(r,i));
-    assert(!std::strcmp(ui.password+2,"!@#$%^&*()-_=+[]{};:'\",.<>/?\\|"));
-    tap(key(3,0));tap(key(3,1));tap(key(3,4));
-    assert(!std::strcmp(ui.password+32,"`~ "));
-    assert(tap(key(4,9)).action==Wifi::Action::Submit);
-    assert(tap(back).action==Wifi::Action::Back);
+    const auto footer=[&](unsigned index){return v::passwordFooter(vertical,index);};
+    assert(tap(footer(0)).action==Wifi::Action::UseSaved);
+    assert(tap(footer(1)).action==Wifi::Action::None);
+    const auto press=[&](bool symbols,v::KeyAction action,char character=0){
+      bool found=false;
+      v::eachKey(vertical,symbols,[&](const v::Key& key){
+        if(key.action==action&&key.character==character){tap(key.box);found=true;}
+      });
+      assert(found);
+    };
+    using A=v::KeyAction;
+    press(false,A::Character,'1');
+    press(false,A::Character,'q');
+    press(false,A::Character,'l');
+    press(false,A::Shift);
+    press(false,A::Character,'m');
+    assert(!std::strcmp(ui.password,"1qlM"));
+    press(false,A::Erase);
+    press(false,A::Layer);
+    for(const auto row:v::kSymbolRows)for(char ch:row)press(true,A::Character,ch);
+    for(char ch:v::kExtraSymbols)press(true,A::Character,ch);
+    press(true,A::Space);
+    assert(!std::strcmp(ui.password,"1ql!@#$%^&*()-_=+[]{}?/.,:;<>~|\\'\"\x60 "));
+    assert(tap(footer(1)).action==Wifi::Action::Submit);
+    assert(tap(footer(2)).action==Wifi::Action::Back);
     assert(ui.password[0]==0);
   }
 }

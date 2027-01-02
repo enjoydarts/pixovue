@@ -90,6 +90,20 @@ inline void action(Canvas& c,const Palette& p,int x,int y,int w,int h,std::strin
   label(c,x+5,y+h/2+10,w-10,name,23,active?p.accent:p.muted,true);
 }
 
+inline constexpr home::Rect detailAction(bool portrait,int column) {
+  const int span=portrait?704:1184;
+  const int left=column*span/3;
+  return {48+left,portrait?1095:649,(column+1)*span/3-left,56};
+}
+inline void detailActions(Canvas& c,const Palette& p,bool portrait,bool pages=true) {
+  for(int i=0;i<3;++i){
+    const auto b=detailAction(portrait,i);
+    c.rect(b.x,b.y,b.w,1,p.rule);
+    if(pages&&i)c.rect(b.x,b.y+9,1,b.h-18,p.rule);
+    if(pages||i==1)label(c,b.x+4,b.y+37,b.w-8,i==0?"前へ":i==1?"戻る":"次へ",23,p.accent,true);
+  }
+}
+
 inline void dial(Canvas& c,const Palette& p,Point center,int radius) {
   // A stroked rim avoids painting the entire interior twice.
   auto a=polar(center,radius,0);

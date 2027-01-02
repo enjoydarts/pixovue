@@ -39,10 +39,16 @@ int main(){
   assert(mapControlAt(kRootControls[2].x+kRootControls[2].w,kRootControls[2].y).root==-1&&mapControlAt(kRootControls[0].x,kRootControls[0].y+kRootControls[0].h).root==-1);
   assert(kMapRect.x==48&&kMapRect.y==165&&kMapRect.w==760&&kMapRect.h==470);
   assert(kMapRect.x+kMapRect.w<=808&&kMapRect.y+kMapRect.h<=635);
-  assert(homeRootActionAt(200,600,0)==-1&&homeRootActionAt(496,600,0)==-1);
-  assert(homeRootActionAt(784,600,0)==1&&homeRootActionAt(1072,600,0)==2);
-  assert(homeRootActionAt(784,600,1)==0&&homeRootActionAt(1072,600,2)==1);
-  assert(homeRootActionAt(700,300,2)==-1);
+  assert(homeEvidenceAt(784,600,false)&&!homeEvidenceAt(1072,600,false));
+  assert(homeProtocolAt(784,600)==-1&&homeProtocolAt(1072,600)==-1);
+  assert(homeEvidenceAt(900,300,false)&&homeEvidenceAt(600,700,true));
+  assert(homeEvidenceAt(100,300,true)&&!homeEvidenceAt(600,1040,true));
+  assert(homeProtocolAt(600,1040,true)==-1);
+  for(bool vertical:{false,true})for(int i=0;i<3;++i){
+    const auto tab=homeProtocolControl(i,vertical);
+    assert(homeProtocolAt(tab.x+tab.w/2,tab.y+tab.h/2,vertical)==i);
+    assert(homeProtocolAt(tab.x,tab.y+tab.h,vertical)==-1);
+  }
   rendered.labels.clear();render(rendered,s,"JP",false,0,true,1797919800,1280,800);
   for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4 → IPv6","Root A","Root F","Root K"})
     assert(std::find(rendered.labels.begin(),rendered.labels.end(),label)!=rendered.labels.end());
@@ -59,7 +65,7 @@ int main(){
   RenderCanvas layoutCanvas;renderWorld(layoutCanvas,layoutWorld,&layoutDetail,"JP",false,0,true,1797919800);
   const auto mainValue=std::find_if(layoutCanvas.textPositions.begin(),layoutCanvas.textPositions.end(),[](const auto& item){return item.value=="42 ms";});
   assert(mainValue!=layoutCanvas.textPositions.end()&&mainValue->x>=kMapRect.x+kMapRect.w);
-  for(const auto* label:{"IPv4 → IPv6","Root A","Root F","Root K","損失率","応答プローブ"})
+  for(const auto* label:{"IPv4 → IPv6","Root A","Root F","Root K","損失率","集計終了","観測範囲"})
     assert(std::find(layoutCanvas.labels.begin(),layoutCanvas.labels.end(),label)!=layoutCanvas.labels.end());
   assert(!reading(layoutWorld,&layoutDetail,"JP",false,0,false,1797919800).probe);
   RenderCanvas home;assert(renderHome(home,all,&selected,"JP",false,0,true,1797919800));

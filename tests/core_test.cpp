@@ -21,7 +21,10 @@ int main() {
   assert(home::detailRegionAt(SceneId::Clock,640,300)==-1);
   assert(home::detailRegionAt(SceneId::Traffic,40,300)==-1);
   using disaster_render::TsunamiMapAction;
-  assert(disaster_render::tsunamiMapActionAt(250,565)==TsunamiMapAction::ShowAreas);
+  const auto areas=disaster_render::kTsunamiAreasButton;
+  assert(disaster_render::tsunamiMapActionAt(areas.x+areas.w/2,areas.y+areas.h/2)==TsunamiMapAction::ShowAreas);
+  assert(disaster_render::tsunamiMapActionAt(areas.x+areas.w,areas.y)==TsunamiMapAction::None);
+  assert(disaster_render::tsunamiMapActionAt(250,565)==TsunamiMapAction::None);
   assert(disaster_render::tsunamiMapActionAt(100,695)==TsunamiMapAction::Mute);
   assert(disaster_render::tsunamiMapActionAt(245,695)==TsunamiMapAction::Acknowledge);
   assert(disaster_render::tsunamiMapActionAt(395,695)==TsunamiMapAction::ShowHistory);

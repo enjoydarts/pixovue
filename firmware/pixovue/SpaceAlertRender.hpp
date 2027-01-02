@@ -258,33 +258,44 @@ inline void page(Canvas& c, const Snapshot& s, bool dark, int mode, Coverage cov
     alerts(c, p, s, coverage, mode == 3);
 }
 inline void page(Canvas& c, const Snapshot& s, bool dark, int mode = 2) { page(c, s, dark, mode, s.coverage); }
-inline constexpr home::Rect portraitClose{520,1030,232,72};
-inline constexpr home::Rect landscapeClose{1000,640,232,64};
+inline constexpr home::Rect portraitClose{283,1129,234,52};
+inline constexpr home::Rect landscapeClose{423,649,434,52};
+inline const char* interruptFamily(const Event& e) {
+  const std::string_view family=e.family;
+  if(family=="geomagnetic")return "地磁気活動";
+  if(family=="radiation")return "太陽放射線";
+  if(family=="radio")return "電波環境";
+  if(family=="flare")return "太陽フレア";
+  if(family=="ionosphere")return "電離圏";
+  return "宇宙天気";
+}
 inline void interrupt(Canvas& c,const Event& e) {
   const bool vertical=c.width()<c.height();
   const int width=c.width()-96;
   const bool official=e.origin==Origin::Official;
   constexpr auto p=observatory::palette(true);
   const auto accent=e.level>=3?p.alert:e.level>0?p.warn:official?p.secondary:p.accent;
-  observatory::header(c,p,vertical,"宇宙天気速報",std::string(originLabel(e))+"　/　"+kindLabel(e.kind));
-  c.rect(48,145,width,2,accent);
-  observatory::label(c,48,vertical?208:175,width,official?"公式発表":"観測値による判定",25,accent);
-  observatory::label(c,48,vertical?308:270,width,std::string(lifecycleLabel(e.lifecycle))+"　レベル "+
-                     std::to_string(e.level),vertical?68:76,accent);
-  observatory::label(c,48,vertical?406:323,width,std::string(official?"発表　":"観測　")+
-                     localTime(official?e.issuedAt:e.evidenceAt),29,p.muted);
-  c.rect(48,vertical?456:359,width,1,p.rule);
-  int y=vertical?551:431;
-  const auto lines=uitext::wrapPixels(e.summaryJa,width,36,vertical?7:3);
-  for(const auto& line:lines){
-    observatory::label(c,48,y,width,line,36,p.ink);
-    y+=50;
-  }
-  observatory::label(c,48,vertical?911:596,width,e.sourceRef,20,p.faint);
-  observatory::label(c,48,vertical?974:676,vertical?width:906,
-    official?"公式発表　・　通信や測位への影響の可能性":"観測判定　・　公式速報は提供元で確認",26,p.muted);
+  observatory::header(c,p,vertical,"宇宙天気速報","割り込み速報");
+  c.alphaRect(48,137,width,47,accent,32);
+  observatory::label(c,63,169,width-30,std::string(originLabel(e))+"　・　"+kindLabel(e.kind)+
+    "　・　"+lifecycleLabel(e.lifecycle),22,accent);
+  observatory::label(c,48,vertical?296:284,width,std::string(interruptFamily(e))+"　レベル "+
+                     std::to_string(e.level),vertical?60:64,accent);
+  const auto lines=uitext::wrapPixels(e.summaryJa,width,34,vertical?7:3);
+  for(size_t i=0;i<lines.size();++i)
+    observatory::label(c,48,(vertical?385:366)+int(i)*47,width,lines[i],34,p.ink);
+  const int facts=vertical?743:511;
+  c.rect(48,facts,width,1,p.rule);
+  observatory::label(c,48,facts+39,width/2,std::string(official?"発表":"観測"),24,p.muted);
+  observatory::label(c,48+width/2,facts+39,width/2,localTime(official?e.issuedAt:e.evidenceAt),25,p.ink,false,true);
+  c.rect(48,facts+59,width,1,p.rule);
+  observatory::label(c,48,facts+98,width/2,"情報元",24,p.muted);
+  observatory::label(c,48+width/2,facts+98,width/2,
+    e.sourceRef[0]?e.sourceRef:originLabel(e),23,p.ink,false,true);
   const auto b=vertical?portraitClose:landscapeClose;
-  c.rect(b.x,b.y,b.w,b.h,p.soft);
-  c.text(b.x+b.w/2,b.y+b.h/2+10,28,"閉じる",p.ink,false,true);
+  c.rect(48,b.y,width,1,p.rule);
+  observatory::label(c,b.x,b.y+35,b.w,"閉じる",24,p.accent,true);
+  observatory::footer(c,p,vertical,false,official?"公式発表　・　通信や測位への影響の可能性":
+    "観測判定　・　公式速報は提供元で確認");
 }
 }  // namespace pixovue::spacealert::render

@@ -40,6 +40,7 @@ inline constexpr bool mapViewportFits(int screenWidth,int screenHeight,int x,int
          x<=screenWidth-w&&y<=screenHeight-h;
 }
 
+#define PIXOVUE_SATELLITE_VIEWPORT 1
 struct Canvas {
   virtual ~Canvas() = default;
   // Default dimensions keep legacy host canvases and landscape fixtures intact.
@@ -97,6 +98,12 @@ struct Canvas {
   virtual bool restoreCachedRegion(uint64_t, int, int, int, int) { return false; }
   virtual void captureCachedRegion(uint64_t, int, int, int, int) {}
   virtual bool mapPng(int, int, int, int, const uint8_t*, size_t) { return false; }
+  // Centre crop of a square source. Canvases without clipping support keep
+  // the complete frame, rather than stretching geographic features.
+  virtual bool satellitePng(int x,int y,int w,int h,const uint8_t* data,size_t bytes) {
+    const int side=std::min(w,h);
+    return mapPng(x+(w-side)/2,y+(h-side)/2,side,side,data,bytes);
+  }
   // Pre-decoded little-endian RGB565 image. Decode on the ambient worker so
   // image work never blocks emergency rendering on the UI thread.
   virtual bool imageRgb565(int, int, int, int, int, int, const uint8_t*, size_t) { return false; }

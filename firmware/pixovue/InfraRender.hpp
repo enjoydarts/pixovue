@@ -78,14 +78,46 @@ inline std::string elapsed(const Event& e,int64_t asOf=0){
   if(minutes>=60)return std::to_string(minutes/60)+"時間 "+std::to_string(minutes%60)+"分";
   return std::to_string(minutes)+"分";
 }
-inline constexpr size_t kServicesPerPage=7,kRegionsPerPage=6,kWorldRows=2;
-inline constexpr home::Rect serviceNext{948,654,284,56},awsNext{640,654,592,56},detailNext{1000,704,232,56};
-inline constexpr home::Rect awsGlobal{48,654,302,56},awsUnknown{360,654,266,56};
+inline constexpr size_t kServicesPerPage=7,kRegionsPerPage=4,kWorldRows=2,kDetailRows=2;
+inline constexpr size_t awsGlobalIndex=6,awsUnknownIndex=7,awsExpandedStart=8;
+inline constexpr home::Rect navigation(int index,bool portrait=false) {
+  const int width=portrait?704:1184;
+  const int x=width*index/3;
+  return {48+x,portrait?1129:649,width*(index+1)/3-x,52};
+}
+inline int navigationAt(int x,int y,bool portrait) {
+  for(int i=0;i<3;++i)if(navigation(i,portrait).contains(x,y))return i;
+  return -1;
+}
+inline int homeActionAt(int x,int y,bool portrait=false) { return navigationAt(x,y,portrait); }
+inline bool retryDetailAt(int x,int y,bool portrait=false) { return navigationAt(x,y,portrait)==0; }
+inline int worldPageAt(int x,int y,bool portrait=false) {
+  constexpr int actions[]={1,0,2};
+  const int nav=navigationAt(x,y,portrait);
+  return nav<0?-1:actions[nav];
+}
+inline constexpr home::Rect serviceNext{948,654,284,56};
+inline constexpr home::Rect awsNext=navigation(2),awsBack=navigation(0),detailNext=navigation(2),detailBack=navigation(0);
+inline constexpr home::Rect awsGlobal{48,578,302,56},awsUnknown{360,578,266,56};
 inline constexpr home::Rect detailMap{48,165,760,470};
 inline constexpr home::Rect serviceRow(int i){return {48,202+i*60,1184,60};}
-inline constexpr home::Rect awsRow(int i){return {48,218+i*70,1184,70};}
+inline constexpr home::Rect awsRow(int i){return {48,215+i*84,1184,84};}
 inline constexpr home::Rect eventRow(int i){return {840,176+i*150,392,150};}
 inline constexpr home::Rect awsLink{48,654,118,56},returnLink{462,12,160,52};
+inline constexpr home::Rect portraitReturnLink{536,132,216,56};
+inline bool returnAt(int x,int y,bool portrait=false) {
+  return (portrait?portraitReturnLink:returnLink).contains(x,y)||navigation(1,portrait).contains(x,y);
+}
+inline bool pendingReturnAt(int x,int y,bool portrait=false) { return returnAt(x,y,portrait); }
+inline void footerNav(Canvas& c,std::array<std::string_view,3> labels,bool portrait=false) {
+  const auto p=observatory::palette(true);
+  for(int i=0;i<3;++i) {
+    const auto rect=navigation(i,portrait);
+    c.rect(rect.x,rect.y,rect.w,1,p.rule);
+    if(i)c.rect(rect.x,rect.y+10,1,rect.h-16,p.rule);
+    observatory::label(c,rect.x,rect.y+35,rect.w,labels[i],22,p.accent,true);
+  }
+}
 inline void navButton(Canvas& c,home::Rect rect,const char* label) {
   c.alphaRect(rect.x,rect.y+5,rect.w,rect.h-10,accent,22);
   c.alphaRect(rect.x+8,rect.y+rect.h-4,rect.w-16,2,accent,150);
@@ -138,10 +170,22 @@ inline const char* awsRegionLabel(const Region& region) {
   if(!strcmp(region.severity,"unknown")&&region.covered&&!region.eventId[0])return "公表なし";
   return severityLabel(region.severity);
 }
+inline size_t awsPageRows(size_t offset,size_t count) {
+  if(offset>=count)return 0;
+  const size_t stop=offset<awsGlobalIndex?std::min(count,awsGlobalIndex):count;
+  return offset<stop?std::min(kRegionsPerPage,stop-offset):0;
+}
 inline size_t nextAwsPage(size_t offset,size_t count) {
-  if(count<=8)return 0;
-  if(offset==0)return 8;
-  return offset+kRegionsPerPage<count?offset+kRegionsPerPage:0;
+  if(offset>=count)return offset;
+  const auto following=offset+awsPageRows(offset,count);
+  if(following<awsGlobalIndex||offset>=awsExpandedStart)return following<count?following:offset;
+  return awsExpandedStart<count?awsExpandedStart:offset;
+}
+inline size_t previousAwsPage(size_t offset,size_t count) {
+  if(offset==0||offset>=count)return 0;
+  if(offset<=kRegionsPerPage)return 0;
+  if(offset<=awsExpandedStart)return kRegionsPerPage;
+  return (offset-awsExpandedStart)<kRegionsPerPage?awsExpandedStart:offset-kRegionsPerPage;
 }
 inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,size_t offset=0) {
   const auto p=observatory::palette(true);
@@ -153,16 +197,16 @@ inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,s
   navButton(c,returnLink,"戻る");
   if(!s.available||!s.regionCount){observatory::label(c,48,276,w-96,"AWS の地域状況を取得できません",24,p.warn);
     observatory::footer(c,p,false,false,"AWS Health　・　公式ステータス");return;}
-  const size_t shown=std::min<size_t>(kRegionsPerPage,s.regionCount-offset);
+  const size_t shown=awsPageRows(offset,s.regionCount);
   for(size_t i=0;i<shown;++i){
     const auto& region=s.regions[offset+i];
     const int y=awsRow(i).y;
     c.rect(48,y,w-96,1,p.rule);
-    observatory::label(c,48,y+31,570,region.name,23,p.ink);
-    observatory::label(c,48,y+55,570,region.id,17,p.muted);
-    observatory::label(c,643,y+41,260,"対象 "+std::to_string(region.covered)+"　影響 "+std::to_string(region.affected),18,p.muted);
-    observatory::label(c,930,y+31,w-978,awsRegionLabel(region),21,severityColor(region.severity),false,true);
-    observatory::label(c,930,y+55,w-978,stale?"更新停止":qualityLabel(region.quality),16,p.faint,false,true);
+    observatory::label(c,48,y+34,570,region.id,28,p.ink);
+    observatory::label(c,48,y+62,570,region.name,20,p.muted);
+    observatory::label(c,643,y+48,260,"対象 "+std::to_string(region.covered)+"　・　影響 "+std::to_string(region.affected),18,p.muted);
+    observatory::label(c,930,y+36,w-978,awsRegionLabel(region),28,severityColor(region.severity),false,true);
+    observatory::label(c,930,y+63,w-978,stale?"更新停止":qualityLabel(region.quality),17,p.muted,false,true);
   }
   const auto shortcut=[&](size_t i,home::Rect b,const char* title){
     if(i>=s.regionCount)return;
@@ -170,9 +214,9 @@ inline void renderAws(Canvas& c,const Snapshot& s,int w,int h,bool stale=false,s
     if(region.eventId[0])c.rect(b.x,b.y,b.w,b.h,p.soft);
     observatory::label(c,b.x,b.y+35,b.w,std::string(title)+"　"+awsRegionLabel(region),18,p.ink,true);
   };
-  shortcut(6,awsGlobal,"グローバル");
-  shortcut(7,awsUnknown,"未特定");
-  if(s.regionCount>8)navButton(c,awsNext,nextAwsPage(offset,s.regionCount)?"次の地域一覧":"優先地域へ");
+  shortcut(awsGlobalIndex,awsGlobal,"グローバル");
+  shortcut(awsUnknownIndex,awsUnknown,"未特定");
+  footerNav(c,{offset?"前へ":"","戻る",nextAwsPage(offset,s.regionCount)!=offset?"次へ":""});
   observatory::footer(c,p,false,false,"AWS Health　・　公式ステータス");
   (void)h;
 }
@@ -216,6 +260,7 @@ inline void renderWorld(Canvas& c,const Snapshot& s,int w,int h,const char* coun
   }
   if(!count)observatory::label(c,840,258,w-888,country&&*country?"選択地域の掲載なし":
     "進行中・過去7日の掲載なし",20,p.muted);
+  footerNav(c,{offset>0?"前へ":"","戻る",offset+shown<count?"次へ":""});
   observatory::footer(c,p,false,false,"公式発表 / Cloudflare Radar　・　対象期間内の掲載情報");
   (void)h;
 }
@@ -223,44 +268,46 @@ inline int worldCardAt(int x,int y) {
   for(size_t i=0;i<kWorldRows;++i)if(eventRow(i).contains(x,y))return int(i);
   return -1;
 }
-inline void renderDetailPending(Canvas& c,int,int h,bool failed=false) {
+inline void renderDetailPending(Canvas& c,int,int,bool failed=false,bool retryAvailable=true) {
   const auto p=observatory::palette(true);
-  observatory::header(c,p,false,"サービス稼働","障害の詳細　・　公式発表",failed,true);
-  navButton(c,returnLink,"戻る");
+  observatory::header(c,p,false,"サービス稼働",failed?"詳細取得失敗":"詳細の取得中",failed,true);
   observatory::emptyState(c,p,false,failed?"詳細を取得できませんでした":"障害詳細を取得中",
-    failed?"既知の障害状態は維持し、自動で再取得します。":"掲載情報を確認しています。");
+    failed?retryAvailable?"既知の障害状態は維持します。":"既知の障害状態は維持し、自動再取得を待ちます。":
+      "掲載情報を確認しています。");
+  footerNav(c,{failed&&retryAvailable?"再取得":"","戻る",""});
   observatory::footer(c,p,false,false,"サービス提供元の公式情報");
-  (void)h;
 }
 inline bool detailMatchesSelection(const Detail* detail,const char* selectedId,bool ready) {
   return ready&&detail&&selectedId&&selectedId[0]&&strcmp(detail->event.id,selectedId)==0;
 }
-inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
+inline void renderDetail(Canvas& c,const Detail& d,int w,int h,size_t offset=0) {
   const auto p=observatory::palette(true);
   observatory::header(c,p,false,"サービス稼働","障害の詳細　・　"+
     timestamp(d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt),false,true);
-  navButton(c,returnLink,"戻る");
-  const int left=48,right=48;
-  const int col=w-96;
-  const auto published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
+  const int left=48,col=w-96;
+  const size_t count=std::min(d.count,kUpdates);
+  offset=count?std::min(offset,count-1):0;
+  const size_t startIndex=offset/kDetailRows*kDetailRows;
   observatory::label(c,left,178,col,"障害の更新履歴",34,p.ink);
-  observatory::label(c,left,216,col,d.event.title,24,p.ink);
-  observatory::label(c,left,253,col,std::string(severityLabel(d.event.severity))+"　・　"+phaseLabel(d.event.phase)+
-    "　・　継続 "+elapsed(d.event)+"　・　"+(published[0]?std::string(published):timestamp(d.event.startedAt)),19,severityColor(d.event.severity));
-  if(!d.count)observatory::label(c,left,322,col,"更新履歴なし",25,p.muted);
-  for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
-    const int y=272+int(i)*99;
+  for(size_t i=0;i<kDetailRows&&startIndex+i<count;++i){
+    const auto& update=d.updates[startIndex+i];
+    const int y=213+int(i)*112;
     c.line({left,y},{left+col,y},p.rule,1);
-    observatory::label(c,right,y+38,216,timestamp(d.updates[i].at),22,p.accent);
-    paragraph(c,right+237,y+34,22,col-237,2,d.updates[i].text,ink);
+    observatory::label(c,left,y+34,col,timestamp(update.at),24,p.accent);
+    paragraph(c,left,y+61,22,col-24,2,update.text,ink);
   }
+  if(!count)observatory::label(c,left,306,col,"更新履歴なし",25,p.muted);
   std::string scope,services;
   for(size_t i=0;i<d.event.regionCount;++i){if(i)scope+=" / ";scope+=d.event.regions[i];}
   for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
-  observatory::label(c,left,605,col,"対象地域　"+(scope.empty()?"地域未特定":scope),20,p.muted);
-  observatory::label(c,left,644,col,"対象サービス　"+(services.empty()?"対象未確認":services),20,p.muted);
-  if(d.event.sourceUrl[0])observatory::label(c,left,h-48,w-360,std::string("公式情報　")+d.event.sourceUrl,17,p.faint);
-  if(d.nextCursor[0])navButton(c,detailNext,"次の更新");
+  const auto published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
+  observatory::label(c,left,502,col,d.event.title,23,p.ink);
+  observatory::label(c,left,542,col,std::string(severityLabel(d.event.severity))+"　・　"+phaseLabel(d.event.phase)+
+    "　・　継続 "+elapsed(d.event)+"　・　"+(published[0]?std::string(published):timestamp(d.event.startedAt)),20,severityColor(d.event.severity));
+  observatory::label(c,left,580,col/2-20,"対象地域　"+(scope.empty()?"地域未特定":scope),19,p.muted);
+  observatory::label(c,left+col/2,580,col/2,"対象サービス　"+(services.empty()?"対象未確認":services),19,p.muted);
+  footerNav(c,{startIndex?"前へ":"","戻る",startIndex+kDetailRows<count||d.nextCursor[0]?"次へ":""});
+  if(d.event.sourceUrl[0])observatory::label(c,left,h-48,w-96,std::string("公式情報　")+d.event.sourceUrl,17,p.faint);
 }
 inline bool currentServiceIncident(const Service& service) {
   const bool explicitIncident=!strcmp(service.observationKind,"official_incident");
@@ -284,6 +331,17 @@ inline const Service* incidentAt(const Snapshot& snapshot,size_t index) {
   for(const char* severity:priorities)for(size_t i=0;i<std::min(snapshot.serviceCount,kServices);++i){
     const auto& service=snapshot.services[i];
     if(currentServiceIncident(service)&&!strcmp(service.severity,severity)){if(!index)return &service;--index;}
+  }
+  return nullptr;
+}
+inline const Service* homeIncidentTarget(const Snapshot& snapshot,const char* displayedService,
+                                        const char* displayedEvent,bool stale) {
+  if(stale||!serviceSnapshotCurrent(snapshot))return nullptr;
+  if(!displayedService[0])return incidentAt(snapshot,0);
+  for(size_t i=0;i<std::min(snapshot.serviceCount,kServices);++i){
+    const auto& service=snapshot.services[i];
+    if(!strcmp(service.id,displayedService)&&!strcmp(service.eventId,displayedEvent)&&currentServiceIncident(service))
+      return &service;
   }
   return nullptr;
 }
@@ -344,9 +402,9 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     }
     if(!count)observatory::label(c,840,252,392,known?"進行中・過去7日の掲載なし":"通信障害情報を取得できません",20,known?p.muted:p.warn);
     c.line({48,649},{1232,649},p.rule,1);
-    observatory::label(c,48,692,365,"進行中　公式 "+std::to_string(official)+"　Radar "+std::to_string(radar),17,p.muted);
-    observatory::label(c,455,692,370,"終了7日以内　"+std::to_string(ended),17,p.muted,true);
-    observatory::label(c,855,692,377,"地域別一覧",19,p.accent,true);
+    observatory::label(c,840,581,392,"進行中　公式 "+std::to_string(official)+"　Radar "+std::to_string(radar),17,p.muted);
+    observatory::label(c,840,618,392,"終了7日以内　"+std::to_string(ended),17,p.muted);
+    footerNav(c,{"","地域別一覧",""});
     observatory::footer(c,p,false,notificationVisible,"公式発表 / Cloudflare Radar　・　対象期間内の掲載情報");
     return true;
   }
@@ -415,7 +473,7 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
     observatory::metric(c,p,x,y,255,summary[i].first,known||hasPrior?std::to_string(summary[i].second)+" 件":"未確認",p.ink);
   }
   c.line({48,649},{1232,649},p.rule,1);
-  observatory::label(c,48,693,1184,incident?"障害詳細":"サービス一覧",22,p.accent,true);
+  footerNav(c,{"サービス一覧",s.regionCount?"AWS":"",incidents?"障害詳細":""});
   observatory::footer(c,p,false,notificationVisible,"サービス公式情報　・　状態が未公表のサービスがあります");
   return true;
 }
