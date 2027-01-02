@@ -1,6 +1,7 @@
 #pragma once
 #include "ObservatoryClockWeather.hpp"
 #include "ObservatoryIndoor.hpp"
+#include "ObservatoryMoon.hpp"
 #include "NewsRender.hpp"
 
 namespace pixovue::observatory {
@@ -125,27 +126,24 @@ inline void astronomy(Canvas& c,const Data& d,bool portrait,bool banner) {
   char* end=nullptr;
   const double age=std::strtod(d.moonAge.c_str(),&end);
   const bool valid=d.astroValid&&end!=d.moonAge.c_str()&&!*end&&age>=0&&age<29.531;
-  const int r=portrait?215:225,x=portrait?400:323,y=portrait?389:397;
-  if(valid){
-    const double phase=age/29.53059, terminator=std::cos(phase*6.283185307179586);
-    c.circle({x,y},r,p.soft);
-    for(int j=1-r;j<r;++j) {
-      const int half=int(std::sqrt(r*r-j*j)),limb=int(std::round(terminator*half));
-      if(half>limb)c.line({x+(phase<=.5?limb:-half),y+j},{x+(phase<=.5?half:-limb),y+j},
-          mix(p.ink,p.accent,.5f*(1.f-float(half)/r)),1);
-    }
-  }else label(c,x-r,y,2*r,"月齢未取得",32,p.faint,true);
-  const int left=portrait?48:650,w=portrait?704:582,lineY=portrait?930:460;
-  label(c,left,portrait?685:202,w,"月齢",28,p.muted);
-  label(c,left,portrait?862:383,w,valid?d.moonAge:"--",164,p.ink);
-  c.rect(left,lineY,w,1,p.rule);
-  for(int i=0;i<2;++i){
-    const int start=left+i*w/2;
-    const auto& time=i?d.sunset:d.sunrise;
-    label(c,start,lineY+60,w/2-10,i?"日の入り":"日の出",26,p.muted);
-    label(c,start,lineY+153,w/2-10,d.astroValid&&!time.empty()?time:"--",74,i?p.accent:p.ink);
-  }
-  if(valid)footer(c,p,portrait,banner,"月齢から計算した月の形");
+  const int moonLeft=portrait?185:98,moonTop=portrait?174:172,diameter=portrait?430:450;
+  if(valid)moon::draw(c,moonLeft,moonTop,diameter,age,p.bg);
+  else label(c,moonLeft,moonTop+diameter/2,diameter,"月齢未取得",32,p.faint,true);
+
+  const int left=portrait?48:650,width=portrait?704:580;
+  label(c,left,portrait?685:202,width,"月齢",28,p.muted);
+  label(c,left,portrait?849:364,width,valid?d.moonAge:"--",164,p.ink);
+  const int metricsTop=portrait?925:454;
+  const auto metric=[&](int column,int row,std::string_view title,std::string_view value){
+    const int x=left+column*width/2,y=metricsTop+row*106;
+    label(c,x,y+23,width/2-20,title,22,p.muted);
+    label(c,x,y+69,width/2-20,value,42,value=="--"?p.muted:p.ink);
+  };
+  metric(0,0,"日の出",d.astroValid&&!d.sunrise.empty()?d.sunrise:"--");
+  metric(1,0,"日の入り",d.astroValid&&!d.sunset.empty()?d.sunset:"--");
+  metric(0,1,"月の出",d.astroValid&&!d.moonrise.empty()?d.moonrise:"--");
+  metric(1,1,"月の入",d.astroValid&&!d.moonset.empty()?d.moonset:"--");
+  if(valid)footer(c,p,portrait,banner,"NASA / LROC 月面テクスチャ　月齢から位相を計算");
 }
 
 inline void traffic(Canvas& c,const Data& d,bool portrait,bool banner,bool detail) {

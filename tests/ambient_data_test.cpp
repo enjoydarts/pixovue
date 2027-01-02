@@ -139,8 +139,28 @@ int main() {
   assert(!read(R"({"source":"geologkit","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:14:10Z","status":"ok","payload":{"date":"2026-12-20","distanceKm":12.4,"points":[null,{"x":3,"y":5}]}})", journey));
 
   Astronomy astronomy;
-  assert(read(R"({"source":"astronomy","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:59:10Z","status":"ok","payload":{"date":"2026-12-20","sunrise":"2026-12-20T00:00:00Z","sunset":"2026-12-20T08:00:00Z","moonAge":10.2}})", astronomy));
+  const char* astronomyJson = R"({"source":"astronomy","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:59:10Z","status":"ok","payload":{"date":"2026-12-20","sunrise":"2026-12-20T00:00:00Z","sunset":"2026-12-20T08:00:00Z","moonAge":10.2}})";
+  assert(read(astronomyJson, astronomy));
   assert(astronomy.sunriseValid && astronomy.sunsetValid && astronomy.moonAgeValid);
+  assert(!astronomy.moonriseAt && !astronomy.moonsetAt);
+
+  // The UTC event late on the previous day still belongs to today's JST date.
+  const auto withMoonEvents = changed(astronomyJson, R"("moonAge":10.2)",
+    R"("moonAge":10.2,"moonrise":"2026-12-19T15:00:00Z","moonset":"2026-12-20T14:59:59.123Z")");
+  assert(read(withMoonEvents.c_str(), astronomy));
+  assert(astronomy.moonriseAt == NOW - 19 * 3600);
+  assert(astronomy.moonsetAt == NOW + 5 * 3600 - 1);
+  for (const char* bad : {"null", "30", R"("2026-12-20T24:00:00Z")",
+                         R"("2026-12-19T14:59:59Z")", R"("2026-12-19T15:00:00Z\u0000x")"}) {
+    const auto invalid = changed(withMoonEvents, R"("2026-12-19T15:00:00Z")", bad);
+    assert(read(invalid.c_str(), astronomy));
+    assert(!astronomy.moonriseAt && astronomy.moonsetAt == NOW + 5 * 3600 - 1);
+    assert(astronomy.sunriseValid && astronomy.sunsetValid && astronomy.moonAgeValid);
+  }
+  const auto invalidMoonset = changed(withMoonEvents, R"("2026-12-20T14:59:59.123Z")",
+                                     R"("2026-12-20T15:00:00Z")");
+  assert(read(invalidMoonset.c_str(), astronomy));
+  assert(astronomy.moonriseAt && !astronomy.moonsetAt);
   Cost cost;
   assert(read(R"({"source":"sifto","observedAt":"2026-12-20T09:59:00Z","fetchedAt":"2026-12-20T09:59:10Z","expiresAt":"2026-12-20T10:04:10Z","status":"ok","payload":{"date":"2026-12-20","month":"2026-12","todayUsd":0.42,"monthUsd":12.35,"todayCalls":37,"monthCalls":810}})", cost));
   assert(std::abs(cost.todayUsd - 0.42) < 0.00001 && std::abs(cost.monthUsd - 12.35) < 0.00001 &&

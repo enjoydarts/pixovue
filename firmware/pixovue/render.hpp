@@ -146,6 +146,7 @@ struct Data {
   std::string marketName = "USD / JPY", marketObserved, marketStatus, headline, summary, publisher, journey,
               traffic, trafficAttribution, trafficWait, sunrise, sunset, moonAge, indoorObserved, journeyObserved,
               costObserved, costDate, costMonth;
+  std::string moonrise, moonset;
   bool trafficOverviewValid = false, trafficRestrictionCountValid = false, trafficRoadsTruncated = false;
   unsigned trafficCongestion = 0, trafficAccident = 0, trafficRestrictions = 0, trafficClosures = 0,
            trafficRoadTotal = 0;

@@ -10,6 +10,7 @@
 #include <ctime>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,7 @@ struct Astronomy {
   char date[11]{}, sunrise[21]{}, sunset[21]{};
   float moonAge = 0;
   bool sunriseValid = false, sunsetValid = false, moonAgeValid = false;
+  std::optional<int64_t> moonriseAt, moonsetAt;
 };
 struct Cost {
   Meta meta{};
@@ -378,6 +380,18 @@ inline bool decodeAstronomy(JsonObjectConst root, int64_t now, Astronomy& out) {
     if (!text || !isoEpoch(text, epoch) || !copyText(v, target, 21) || std::strcmp(text, "") == 0) return false;
     if (std::strcmp(key, "sunrise") == 0) candidate.sunriseValid = true; else candidate.sunsetValid = true;
   }
+  // Moon events are optional. A bad event must not invalidate the other fields.
+  const auto moonEvent = [&](const char* key) -> std::optional<int64_t> {
+    const auto value = p[key].as<JsonString>();
+    const char* text = value.c_str();
+    int64_t epoch = 0;
+    char eventDate[11]{};
+    if (!text || value.size() != std::strlen(text) || !isoEpoch(text, epoch) ||
+        !jstToday(epoch, eventDate, sizeof(eventDate)) || std::strcmp(today, eventDate)) return std::nullopt;
+    return epoch;
+  };
+  candidate.moonriseAt = moonEvent("moonrise");
+  candidate.moonsetAt = moonEvent("moonset");
   double age;
   if (!p["moonAge"].isNull()) {
     if (!finiteNumber(p["moonAge"], 0, 29.6, age)) return false;

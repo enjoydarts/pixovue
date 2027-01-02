@@ -4390,7 +4390,7 @@ class App {
         myInfraPublished_ && myInfraPublished_->meta.available;
     const auto& astro = shared_.astronomy;
     available_[8] = astro.meta.available && notExpired(astro.meta.fetchedAt, now, 86400) && date == astro.date &&
-                    (astro.sunriseValid || astro.sunsetValid || astro.moonAgeValid);
+                    (astro.sunriseValid || astro.sunsetValid || astro.moonAgeValid || astro.moonriseAt || astro.moonsetAt);
     const auto& cost = shared_.cost;
     available_[static_cast<unsigned>(SceneId::Cost)] = !ambientAuthBlocked_ && cost.meta.available && date == cost.date &&
         notExpired(cost.meta.fetchedAt, now, 3600) && notExpired(cost.meta.observedAt, now, 3600);
@@ -4736,6 +4736,8 @@ class App {
       d.daylightKnown = sunriseValid && sunsetValid && sunrise < sunset;
       d.daylight = d.daylightKnown && sunrise <= now && now < sunset;
       if (astro.moonAgeValid) d.moonAge = number(astro.moonAge, 1);
+      if (astro.moonriseAt) d.moonrise = clockText(*astro.moonriseAt);
+      if (astro.moonsetAt) d.moonset = clockText(*astro.moonsetAt);
     }
     if (available_[static_cast<unsigned>(SceneId::Cost)]) {
       const auto& cost = shared_.cost;
@@ -5933,6 +5935,8 @@ class App {
         str(d.sunrise);
         str(d.sunset);
         str(d.moonAge);
+        str(d.moonrise);
+        str(d.moonset);
         byte(d.astroValid);
         break;
       case SceneId::MyInfra: break;

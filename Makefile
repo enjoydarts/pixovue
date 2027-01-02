@@ -127,6 +127,8 @@ test-settings:
 	build/host/scene-render
 	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/portrait_scenes_test.cpp -o build/host/portrait-scenes
 	build/host/portrait-scenes
+	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/observatory_moon_test.cpp -o build/host/observatory-moon
+	build/host/observatory-moon
 	$(CXX) -std=c++17 -O1 -Wall -Wextra -Werror -Ifirmware/pixovue -Ibuild/host -isystem firmware/D1001/managed_components/bblanchon__arduinojson/src tests/portrait_disaster_test.cpp -o build/host/portrait-disaster
 	build/host/portrait-disaster
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Ifirmware/pixovue tests/solar_terminator_test.cpp -o build/host/solar-terminator
