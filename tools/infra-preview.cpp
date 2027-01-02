@@ -85,6 +85,17 @@ struct Preview final : Canvas, aa::PixelWriter {
   }
   void homeActions(SceneId scene) {
     if(!home::hasDetail(scene))return;
+#if __has_include("ObservatoryStyle.hpp")
+    if(home::metricGrid(scene)||scene==SceneId::AirQuality){
+      action({48,150,1184,288},"detail");
+      action(scene==SceneId::AirQuality?home::Rect{635,440,597,170}:home::Rect{635,438,597,192},"chart");
+      for(int i=0;i<home::detailColumns(scene);++i) {
+        if(scene==SceneId::AirQuality&&i==2)continue;
+        action(scene==SceneId::AirQuality?home::airTile(false,i):home::metricTile(false,i),"detail-"+std::to_string(i+1));
+      }
+      return;
+    }
+#endif
     action(home::primaryRegion,"detail");
 #if PIXOVUE_SERVICE_RENDER
     if(home::usesServiceLayout(scene)){
@@ -193,7 +204,12 @@ struct Preview final : Canvas, aa::PixelWriter {
     png_image image{}; image.version=PNG_IMAGE_VERSION;
     if(!bytes||!length||!png_image_begin_read_from_memory(&image,bytes,length))return false;
     image.format=PNG_FORMAT_RGB;
-    if(image.width!=512||image.height!=512||w<=0||h<=0){png_image_free(&image);return false;}
+#if __has_include("ObservatoryStyle.hpp")
+    const bool fits=mapViewportFits(width(),height(),x,y,w,h);
+#else
+    const bool fits=w>0&&h>0;
+#endif
+    if(image.width!=512||image.height!=512||!fits){png_image_free(&image);return false;}
     std::vector<uint8_t> data(PNG_IMAGE_SIZE(image));
     if(!png_image_finish_read(&image,nullptr,data.data(),0,nullptr)){png_image_free(&image);return false;}
     for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
@@ -237,11 +253,29 @@ struct Preview final : Canvas, aa::PixelWriter {
 #endif
 static std::string readFile(const std::string& path){std::ifstream stream(path,std::ios::binary);return {std::istreambuf_iterator<char>(stream),{}};}
 static std::vector<uint8_t> syntheticSatellitePng() {
-  // A mathematical test pattern, never a captured satellite image.
+  // Deterministic grayscale cloud bands for the test satellite, with the same
+  // 512 x 512 footprint as the transport. No downloaded imagery or device data.
   std::vector<uint8_t> pixels(512u*512u);
+  const auto sample=[](unsigned x,unsigned y){
+    uint32_t h=x*39133u+y*741103u+171u;
+    h=(h^(h>>15))*0x7feb352du;
+    return double((h^(h>>16))&255)/255;
+  };
+  const auto noise=[&](double x,double y){
+    const unsigned ix=unsigned(x),iy=unsigned(y);
+    const auto blend=[](double a,double b,double f){return a+(b-a)*f*f*(3-2*f);};
+    return blend(blend(sample(ix,iy),sample(ix+1,iy),x-ix),
+                 blend(sample(ix,iy+1),sample(ix+1,iy+1),x-ix),y-iy);
+  };
   for(int y=0;y<512;++y)for(int x=0;x<512;++x) {
-    const double wave=std::sin(x*.024+y*.012)+.5*std::cos(y*.046-x*.019);
-    pixels[size_t(y)*512+x]=uint8_t(std::clamp(135+int(65*wave),0,255));
+    const double u=x/512.,v=y/512.,band=(v-.5-.19*std::sin(u*5.5))/.13;
+    double clouds=.40*std::exp(-band*band);
+    double weight=.34;
+    for(int grid=8;grid<=256;grid*=2){
+      clouds+=weight*noise(u*grid,v*grid);
+      weight*=.72;
+    }
+    pixels[size_t(y)*512+x]=uint8_t(24+std::clamp(int((clouds-.38)*365),0,220));
   }
   png_image image{};image.version=PNG_IMAGE_VERSION;image.width=512;image.height=512;image.format=PNG_FORMAT_GRAY;
   png_alloc_size_t size=0;
@@ -335,21 +369,23 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
       galleryIndicators(preview);
       return preview.save(output+"/gallery-"+name+".png");
     };
+    GalleryData empty{};empty.valid=true;
     if(!variant("immersive",GalleryViewMode::Immersive,&data,&image)||
        !variant("curator",GalleryViewMode::Curator,&data,&image)||
        !variant("historical",GalleryViewMode::Historical,&data,&image)||
        !variant("loading",GalleryViewMode::Museum,&data,nullptr)||
-       !variant("unavailable",GalleryViewMode::Museum,nullptr,nullptr))return false;
-    for(const int width:{imageH,360}){
+       !variant("unavailable",GalleryViewMode::Museum,&empty,nullptr))return false;
+    constexpr int croppedHeight=400;
+    for(const int width:{croppedHeight,256}){
       auto crop=std::make_shared<std::vector<uint8_t>>();
-      crop->reserve(width*imageH*2);
-      for(int y=0;y<imageH;++y){
+      crop->reserve(width*croppedHeight*2);
+      for(int y=(imageH-croppedHeight)/2;y<(imageH+croppedHeight)/2;++y){
         const auto start=frame->begin()+2*(y*imageW+(imageW-width)/2);
         crop->insert(crop->end(),start,start+width*2);
       }
-      auto cropped=image;cropped.width=width;cropped.bytes=crop->size();
+      auto cropped=image;cropped.width=width;cropped.height=croppedHeight;cropped.bytes=crop->size();
       cropped.pixels=std::shared_ptr<const uint8_t>(crop,crop->data());
-      if(!variant(width==imageH?"square":"vertical",GalleryViewMode::Museum,&data,&cropped))return false;
+      if(!variant(width==croppedHeight?"square":"vertical",GalleryViewMode::Museum,&data,&cropped))return false;
     }
     auto filtered=std::make_unique<Preview>(low,portrait);
     gallery::render(*filtered,nullptr,0,nullptr,GalleryViewMode::Museum,true,"15:10",false,false,false,
@@ -365,9 +401,25 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
       for(std::string_view state:{"favorites","history","pinned","hidden","exhibition","masterpieces"}){
         Preview current(low,portrait);
         const auto exhibition=state=="exhibition"?"風景と自然":state=="masterpieces"?"世界の名画":"";
+#ifdef PIXOVUE_GALLERY_EDITORIAL
+        gallery::BrowseList list;
+        if(state=="favorites")list={gallery::BrowseMode::Favorites,
+          {{"湖畔の朝","Pixovue　2026年","お気に入り","1"},{"山影","合成作品","お気に入り","2"}},0};
+        if(state=="history")list={gallery::BrowseMode::History,
+          {{"湖畔の朝","今日","13:41","1"},{"水面","今日","12:35","2"}},0};
+        if(state=="hidden")list={gallery::BrowseMode::Hidden,{{"湖畔の朝","表示に戻す","非表示","1"}},0};
+        if(state=="exhibition")list={gallery::BrowseMode::Exhibition,
+          {{"すべて","","選択中",""},{"風景と自然","","展示","nature"},{"Masterpieces","","名画","masterpieces"}},0};
+        if(state=="masterpieces")list={gallery::BrowseMode::Masterpieces,
+          {{"名画","","選択中","masterpieces"},{"所蔵・提供","","合成作品","masterpieces"},
+           {"利用条件","","公開可能な作品のみ","masterpieces"}},0};
+        gallery::render(current,&data,0,&image,GalleryViewMode::Museum,true,"15:10",
+          false,state=="pinned",false,false,false,false,false,exhibition,false,nullptr,nullptr,0,nullptr,nullptr,false,&list);
+#else
         gallery::render(current,&data,0,&image,GalleryViewMode::Museum,true,"15:10",
           state=="favorites",state=="pinned",false,state!="pinned",
           state=="hidden",state=="favorites",state=="history",exhibition);
+#endif
         galleryIndicators(current);
         if(!current.save(output+"/gallery-"+std::string(state)+".png"))return false;
       }
@@ -385,6 +437,23 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     "手前の岸に散らばる小さなオレンジ色の点は、空や水面の暖かい色に呼応します。近くで見れば一つ一つの点が独立し、離れて見ると暗い岸の上に細かな光が集まって見えます。"
     "これは実在の風景を記録したものではなく、単純な図形と限られた色で遠近感や光の表現を試した展示見本です。");
   // The four labels are the reader's successive positions in this long work.
+#ifdef PIXOVUE_GALLERY_EDITORIAL
+  if(all){
+    std::string text;
+    const char* paragraphs[]={
+      "湖面に朝の光が映ります。",
+      "短い線で水面を描きます。",
+      "山に青と緑を重ねます。",
+      "作品の比率を保ちます。"
+    };
+    const int lines=portrait?12:5;
+    for(int page=0;page<4;++page) {
+      for(int line=0;line<lines-2;++line)text+=std::string(paragraphs[page])+"\n";
+      if(page<3)text+="\n\n";
+    }
+    std::snprintf(data.descriptionLong,sizeof(data.descriptionLong),"%s",text.c_str());
+  }
+#else
   if(all&&portrait){
     const char more[]="空と湖を隔てる細い線の近くに目を移すと、朝の光が少しずつ水面に広がっていく様子が見えます。遠景の青と岸辺の深い緑が、中央の明るい色を際立たせています。";
     if(std::strlen(data.descriptionLong)+sizeof(more)<=sizeof(data.descriptionLong))
@@ -397,11 +466,16 @@ static bool galleryScreenshots(const std::string& output,bool portrait=false,boo
     while(text.size()+paragraph.size()<sizeof(data.descriptionLong))text+=paragraph;
     std::snprintf(data.descriptionLong,sizeof(data.descriptionLong),"%s",text.c_str());
   }
+#endif
   size_t pages=1;
   for(size_t page=0;page<pages&&(!all||page<4);++page){
     Preview expanded(low,portrait);
     gallery::render(expanded,&data,0,&image,GalleryViewMode::Museum,true,"15:10",false,false,false,true,
-                    false,false,false,{},false,&work,&data,page,&pages);
+                    false,false,false,{},false,&work,&data,page,&pages
+#ifdef PIXOVUE_GALLERY_EDITORIAL
+                    ,nullptr,true
+#endif
+                    );
     galleryIndicators(expanded);
     if(!expanded.save(output+"/gallery-long-"+std::to_string(page+1)+".png"))return false;
   }

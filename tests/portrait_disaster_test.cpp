@@ -262,6 +262,13 @@ void tsunamiBulletin() {
   for (auto& area : areas) area.active = true;
   areas[1].cancel = true;
   std::strcpy(areas[0].name, "沿岸の津波警報");
+  std::strcpy(areas[0].kind, "津波警報");
+  std::strcpy(areas[0].kindCode, "51");
+  std::strcpy(areas[0].wave, "3 m");
+  std::strcpy(areas[2].name, "沿岸の津波注意報");
+  std::strcpy(areas[2].kind, "津波注意報");
+  std::strcpy(areas[2].kindCode, "62");
+  std::strcpy(areas[2].wave, "1 m");
   const unsigned counts[] = {0, 0, 6, 0};
   const disaster_map::Viewport viewport;
   assert(portrait::tsunamiControls[0].box.y == 1034);
@@ -270,6 +277,7 @@ void tsunamiBulletin() {
                    disaster::BulletinCoverage::Partial);
   assert(canvas.draws("沿岸の津波警報"));
   assert(canvas.draws("海岸や川から離れ"));
+  assert(canvas.draws("未確認区域は解除を意味しません"));
   checkNavigation(canvas, view);
   using Action = disaster::TsunamiMapAction;
   constexpr Action actions[] = {Action::Mute, Action::Acknowledge, Action::NationalView,
@@ -284,6 +292,9 @@ void tsunamiBulletin() {
 
   view.page = 2;
   portrait::tsunamiAreas(canvas, areas.data(), areas.size(), 0, disaster::BulletinCoverage::Partial);
+  assert(canvas.draws("沿岸の津波警報")&&canvas.draws("沿岸の津波注意報"));
+  assert(canvas.draws("予想最大波高　3 m")&&canvas.draws("予想最大波高　1 m"));
+  assert(canvas.draws("未確認区域は解除を意味しません"));
   assert(canvas.drawsAccent(portrait::nextCoasts.box));
   assert(!canvas.drawsAccent(portrait::prevCoasts.box));
   const auto next = mapped(view, portrait::nextCoasts);
@@ -313,6 +324,26 @@ void tsunamiBulletin() {
   const auto back = mapped(view, portrait::backMap);
   assert(disaster::contains(disaster::kTsunamiReturnMapButton, back.x, back.y));
   assert(view.tap(portrait::coast(0).box.x, portrait::coast(0).box.y).x < 0);
+}
+
+void typhoonMapValues() {
+  ambient::TyphoonStorm storm{};
+  storm.count=1;
+  std::strcpy(storm.points[0].label,"実況");
+  for(const bool vertical:{true,false}){
+    RecordingCanvas canvas(vertical?800:1280,vertical?1280:800);
+    const auto draw=[&](){
+      if(vertical)portrait::typhoon(canvas,&storm,seismicStamp,true);
+      else disaster::renderTyphoonMap(canvas,storm,seismicStamp);
+    };
+    draw();
+    assert(!canvas.draws("中心気圧")&&!canvas.draws("最大風速"));
+    storm.points[0].pressure=980;
+    storm.points[0].wind=30;
+    draw();
+    assert(canvas.draws("中心気圧 980 hPa")&&canvas.draws("最大風速 30 m/s"));
+    storm.points[0].pressure=storm.points[0].wind=-1;
+  }
 }
 
 void disasterBannerLine() {
@@ -361,5 +392,6 @@ int main() {
   weatherWarning();
   earthquakeHistory();
   tsunamiBulletin();
+  typhoonMapValues();
   disasterBannerLine();
 }

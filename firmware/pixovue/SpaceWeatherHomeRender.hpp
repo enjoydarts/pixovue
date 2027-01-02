@@ -205,18 +205,18 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
     if(model.trend[i].valid&&!model.trend[i].forecast)now=std::max(now,model.trend[i].at);
   if(!now)now=primary.observedAt;
   const int64_t window=(flare||proton)?24*3600:48*3600;
-  int64_t end=now+12*3600;
+  int64_t end=now;
   for(size_t i=0;i<model.trendCount&&i<std::size(model.trend);++i)
     if(model.trend[i].valid&&model.trend[i].forecast&&model.trend[i].at>now&&model.trend[i].at<=now+72*3600)
       end=std::max(end,model.trend[i].at);
   const int64_t start=now-window;
   const float minAxis=flare?-8.f:proton?-2.f:0.f;
   const float maxAxis=flare?-3.f:proton?5.f:kp?std::min(9.f,std::max(4.f,2.f*std::ceil(primary.level/2.f))):9.f;
-  const int left=686,right=1210,top=218,bottom=575;
+  const int left=704,right=1232,top=218,bottom=587;
   observatory::label(c,left,192,right-left,primary.family==Family::Flare?"X線の推移 / 24時間":
     primary.family==Family::Radiation?"陽子フラックスの推移 / 24時間":
     primary.family==Family::Geomagnetic?"地磁気活動の推移 / Kp":"観測推移",23,p.muted);
-  observatory::label(c,right-250,192,250,"実測 / 予報",15,p.faint,false,true);
+  observatory::label(c,right-190,192,190,end>now?"実測 / 予報":"観測履歴",15,p.faint,false,true);
   const auto yAt=[&](float raw){
     float value=raw;
     if(logarithmic){if(raw<=0)return bottom;value=std::log10(raw);}
@@ -254,7 +254,9 @@ inline void spaceWeatherChart(Canvas& c,const Model& model,const observatory::Pa
   c.line({xAt(now),top},{xAt(now),bottom},p.faint,1);
   const std::array<int64_t,3> ticks{start,now,end};
   const std::array<std::string,3> tickLabels{{flare||proton?"−24h":"−48h","現在 "+localTime(now),"＋"+number(float(end-now)/3600,(end-now)%3600?1:0)+"h"}};
-  for(size_t i=0;i<ticks.size();++i){const int x=xAt(ticks[i]);c.line({x,bottom},{x,bottom+5},p.rule,1);
+  for(size_t i=0;i<ticks.size();++i){
+    if(i==2&&end==now)continue;
+    const int x=xAt(ticks[i]);c.line({x,bottom},{x,bottom+5},p.rule,1);
     const int labelX=i==0?left:i==1?x-168:right-96;
     observatory::label(c,labelX,604,i==1?160:96,tickLabels[i],15,p.faint,false,i!=0);}
   c.line({left,bottom},{right,bottom},p.rule,1);
@@ -282,15 +284,15 @@ inline void drawAuxiliary(Canvas& canvas,const Model& model,const observatory::P
     {model.auxiliary[1].label,model.auxiliary[1].value,model.auxiliary[1].unit,model.auxiliary[1].state},
     {model.auxiliary[2].label,model.auxiliary[2].value,model.auxiliary[2].unit,model.auxiliary[2].state},
   }};
-  constexpr int xs[]={48,334,48,334},ys[]={493,493,592,592};
+  constexpr int xs[]={48,334,48,334},ys[]={455,455,543,543};
   for(size_t i=0;i<items.size();++i){
     const auto& item=items[i];const Color valueColor=item.state==ValueState::Current?p.ink:p.muted;
     observatory::label(canvas,xs[i],ys[i],264,item.label,18,p.muted);
     const std::string value=std::string(item.value)+(item.unit.empty()?"":" "+std::string(item.unit));
     observatory::label(canvas,xs[i],ys[i]+48,264,value,31,valueColor);
   }
-  for(int i=0;i<2;++i)canvas.line({48,573+i*99},{598,573+i*99},p.rule,1);
-  canvas.line({316,485},{316,686},p.rule,1);
+  for(int i=0;i<2;++i)canvas.line({48,521+i*88},{598,521+i*88},p.rule,1);
+  canvas.line({316,441},{316,609},p.rule,1);
 }
 
 inline void drawRows(Canvas& canvas,const Model& model,const observatory::Palette& p) {

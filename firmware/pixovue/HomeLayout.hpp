@@ -69,11 +69,32 @@ constexpr Rect columnRect(int index,int count){
   const int width=contentWidth/count;
   return {edge+index*width,lowerRegion.y,width,lowerRegion.h};
 }
+constexpr bool metricGrid(SceneId scene){
+  return scene==SceneId::CostOfLiving||scene==SceneId::FuelPrices||scene==SceneId::OutdoorConditions;
+}
+constexpr Rect metricTile(bool portrait,int index){
+  const int step=portrait?352:275;
+  return {48+index%2*step,443+index/2*118,step-12,113};
+}
+constexpr int metricAt(SceneId scene,bool portrait,int x,int y){
+  for(int i=0;i<detailColumns(scene);++i)if(metricTile(portrait,i).contains(x,y))return i+1;
+  if(Rect{48,150,portrait?704:1184,288}.contains(x,y))return 0;
+  return (portrait?Rect{48,680,704,420}:Rect{635,438,597,192}).contains(x,y)?0:-1;
+}
+constexpr Rect airTile(bool portrait,int i) {
+  const int w=portrait?352:275;
+  return {48+w*i,443,w-12,99};
+}
 constexpr int detailRegionAt(SceneId scene,int x,int y){
   // Space Weather uses its own fixed rows and currently displayed family.
   if(!hasDetail(scene)||scene==SceneId::SpaceWeather||usesServiceLayout(scene))return -1;
   if(scene==SceneId::Traffic&&trafficAction(false).contains(x,y))return 0;
   if((scene==SceneId::Infra||scene==SceneId::InfraWorld)&&Rect{48,145,1184,565}.contains(x,y))return 0;
+  if(metricGrid(scene))return metricAt(scene,false,x,y);
+  if(scene==SceneId::AirQuality){
+    for(int i=0;i<2;++i)if(airTile(false,i).contains(x,y))return i+1;
+    return Rect{48,150,1184,288}.contains(x,y)||Rect{635,440,597,170}.contains(x,y)?0:-1;
+  }
   if(primaryRegion.contains(x,y))return 0;
   const int count=detailColumns(scene);
   for(int i=0;i<count;++i){

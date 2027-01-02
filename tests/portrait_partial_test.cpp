@@ -156,12 +156,13 @@ int main(){
       const auto transfer=portraitDisplay?home::portraitClockTimeRect:home::landscapeClockTimeRect;
       assert(transfer.contains(digits.x,digits.y)&&transfer.contains(digits.x+digits.w-1,digits.y+digits.h-1));
     }
-    std::array<Data,3> updates{oldData,oldData,oldData};
+    std::array<Data,4> updates{oldData,oldData,oldData,oldData};
     if(night){updates[0].time="23:58";updates[0].minuteOfDay=23*60+58;updates[1]=updates[0];updates[1].time="23:59";updates[1].minuteOfDay=23*60+59;updates[2]=updates[1];updates[2].time="00:00";updates[2].date="2027年1月1日";updates[2].minuteOfDay=0;}
     else {
       updates[0].time="00:00";updates[0].date="2027年1月1日";updates[0].minuteOfDay=0;
       updates[1].time="01:23";updates[1].minuteOfDay=83;
-      updates[2].time="01:24";updates[2].minuteOfDay=84;updates[2].trusted=false;
+      updates[2].time="01:24";updates[2].minuteOfDay=84;
+      updates[3]=updates[2];updates[3].trusted=false;
     }
     int updateIndex=0;
     for(const auto& next:updates){
@@ -177,13 +178,16 @@ int main(){
         decode(partial.image,restored,bpp,orientation);
       }
       const int captures=partial.captures;
-      updateTime(partial,next,portraitDisplay,night);
+      // The application invalidates the entire face when sync is lost.
+      const bool fullUpdate=!night&&!observatory::clockSynced(next);
+      if(fullUpdate)drawScene(partial,next,portraitDisplay,night);
+      else updateTime(partial,next,portraitDisplay,night);
       if(!night)assert(partial.captures==captures);
       const auto rendered=encode(partial.image.pixels,bpp,orientation);
       std::vector<uint8_t> transfer(size_t(box.w)*box.h*bpp);
       assert(captureFramebufferRegion(rendered.data(),orientationWidth(orientation),orientationHeight(orientation),
         bpp,box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
-      auto screen=beforeTransfer;
+      auto screen=fullUpdate?rendered:beforeTransfer;
       assert(restoreFramebufferRegion(screen.data(),orientationWidth(orientation),orientationHeight(orientation),
         bpp,box.x,box.y,box.w,box.h,transfer.data(),transfer.size(),orientation));
       ClockCanvas full(bpp==2,portraitDisplay);

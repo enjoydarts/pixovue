@@ -7,10 +7,10 @@
 namespace pixovue::settings_style {
 inline constexpr Color ink=rgb(0xf1f0e9), muted=rgb(0xbcc7c1), faint=rgb(0x82918a);
 inline constexpr Color accent=rgb(0xd4b887), surface=rgb(0x111a1a), selected=rgb(0x20302b);
-inline constexpr Color rule=rgb(0x344540), secondary=rgb(0x93c0b2), warning=rgb(0xe8c18d);
+inline constexpr Color rule=rgb(0x2a3833), secondary=rgb(0x93c0b2), warning=rgb(0xe8c18d);
 
 inline void panel(Canvas& c,int x,int y,int w,int h,Color color) {
-  c.rect(x,y,w,h,color);
+  if(color.r!=surface.r||color.g!=surface.g||color.b!=surface.b)c.rect(x,y,w,h,color);
   c.rect(x,y+h-1,w,1,rule);
 }
 
@@ -25,48 +25,122 @@ inline constexpr const char* titles[]={
   "緊急地震速報の音","津波の音","ファームウェア更新","スマートローテーション",
   "スマート判定ルール","日常モニター設定","表示順・時間 2 / 2","設定メニュー","Gallery","宇宙天気通知","通信","位置情報"};
 
+inline constexpr Color background=rgb(0x0b1112);
+
+inline void sectionHeader(Canvas& c,std::string_view title,std::string_view subtitle) {
+  const int width=c.width()-96;
+  c.fill(background);
+  home::label(c,48,64,width,title,32,ink);
+  home::label(c,48,105,width,subtitle,24,muted);
+  c.rect(48,123,width,1,rule);
+}
+
 inline void header(Canvas& c,int page) {
-  c.fill(rgb(0x0b1112));
-  c.rect(56,48,3,36,accent);
-  c.text(80,82,36,titles[page],ink);
-  const int n=pageNumber(page);
-  c.text(1200,80,24,n?"設定    "+std::to_string(n)+" / "+std::to_string(settings_navigation::kPageOrder.size()):"Pixovue",muted,true);
-  if(n)c.rect(56,106,1168,1,rule);
+  if(page==7)sectionHeader(c,"システム",titles[page]);
+  else if(page==15)sectionHeader(c,"通信","Wi-Fi / LTE ・ 通信");
+  else if(page==16)sectionHeader(c,"位置情報","GNSS ・ 端末内の位置情報");
+  else sectionHeader(c,"設定",page==13?"ギャラリー":titles[page]);
+}
+
+template<class Rect>
+inline void control(Canvas& c,Rect box,std::string_view title,Color color=accent,bool split=false) {
+  if(split)c.rect(box.x,box.y+12,1,box.h-24,rule);
+  const auto text=uitext::fitText(title,box.w-16,25,16,0);
+  c.text(box.x+box.w/2,box.y+box.h/2+9,text.size,text.value,color,false,true);
 }
 
 inline void menu(Canvas& c) {
-  c.text(80,121,20,"主表示で詳細　余白で一時停止　左右スワイプで移動　ダブルタップで時計　長押しで設定",muted);
   for(size_t i=0;i<settings_navigation::kPageOrder.size();++i){
     const auto tile=settings_navigation::menuTile(i);
-    panel(c,tile.x,tile.y,tile.w,tile.h,surface);
-    c.text(tile.x+24,tile.y+39,25,titles[settings_navigation::menuPageAt(i)],ink);
-    const int arrow=tile.x+tile.w-39;
-    c.line({arrow,tile.y+20},{arrow+9,tile.y+30},home::info,3);
-    c.line({arrow+9,tile.y+30},{arrow,tile.y+40},home::info,3);
+    c.rect(tile.x,tile.y,tile.w,1,rule);
+    home::label(c,tile.x+12,tile.y+36,tile.w-55,titles[settings_navigation::menuPageAt(i)],24,ink);
+    const int x=tile.x+tile.w-17,y=tile.y+29;
+    c.line({x-6,y-7},{x,y},accent,2);
+    c.line({x,y},{x-6,y+7},accent,2);
   }
 }
 
 inline void row(Canvas& c,int y,std::string_view name,std::string_view value,
                 int x=80,int right=1200,Color color=accent) {
-  c.text(x,y,30,name,ink);
-  c.text(right,y,30,value,color,true);
-  c.alphaRect(x,y+27,right-x,1,muted,55);
+  const bool toggle=value=="ON"||value=="OFF";
+  const bool on=value=="ON";
+  c.text(x,y,26,name,ink);
+  c.text(toggle?right-54:right,y,25,toggle?(on?"オン":"オフ"):value,toggle?(on?secondary:muted):color,true);
+  if(toggle){
+    c.rect(right-42,y-10,36,3,on?secondary:rule);
+    c.circle({on?right-6:right-42,y-9},8,on?secondary:faint);
+  }
+  c.rect(x,y+20,right-x,1,rule);
+}
+
+inline constexpr std::string_view footerLabel(int page,size_t index) {
+  if(page==12&&index==1)return "閉じる";
+  constexpr std::string_view labels[]={"保存","破棄","メニュー","前へ","次へ"};
+  return labels[index];
 }
 
 inline void footer(Canvas& c,int page,const char* notice) {
   using namespace settings_navigation;
   const int top=800-kFooterTopOffset,n=pageNumber(page);
-  static constexpr const char* labels[]={"保存","破棄","メニュー","前へ","次へ"};
-  if(page!=0&&page!=11)c.rect(56,top-16,1168,1,rule);
+  c.rect(48,top-8,1184,1,rule);
   for(size_t i=0;i<kFooterX.size();++i){
-    const int x=kFooterX[i];
     const bool disabled=(i==3&&n<=1)||(i==4&&(!n||n==static_cast<int>(kPageOrder.size())));
-    const bool current=i==2&&!n;
-    panel(c,x,top,kFooterWidth,kFooterHeight,i==0?accent:disabled?rgb(0x111a1a):current?selected:surface);
-    if(current)c.rect(x+84,top+3,52,3,accent);
-    const auto fitted=uitext::fitText(i==0&&notice[0]?notice:labels[i],kFooterWidth-20,24,16,0);
-    c.text(x+kFooterWidth/2,top+41,fitted.size,fitted.value,i==0?rgb(0x0b1112):disabled?faint:ink,false,true);
+    control(c,home::Rect{kFooterX[i],top,kFooterWidth,kFooterHeight},footerLabel(page,i),disabled?faint:accent,i>0);
   }
+  if(notice&&*notice)home::label(c,48,top-13,1184,notice,18,warning);
+}
+
+inline constexpr home::Rect discardChoice(bool portrait,bool discard) {
+  const int half=(portrait?704:1184)/2;
+  return {48+(discard?half:0),portrait?1120:698,half,66};
+}
+
+inline void emptyState(Canvas& c,std::string_view title,std::string_view subtitle,
+                       std::string_view message,std::string_view details) {
+  sectionHeader(c,title,subtitle);
+  const bool portrait=c.height()>c.width();
+  const int center=c.width()/2, y=portrait?420:290, width=c.width()-124;
+  const int radius=50;
+  c.circle({center,y},radius,accent);
+  c.circle({center,y},radius-2,background);
+  c.rect(center+radius-7,y-18,12,36,background);
+  c.rect(center-15,y-1,30,2,muted);
+  const auto fit=uitext::fitText(message,width,46,27,0);
+  c.text(center,y+146,fit.size,fit.value,ink,false,true);
+  const auto lines=uitext::wrapPixels(details,width,26,3);
+  for(size_t i=0;i<lines.size();++i)home::label(c,64,y+204+int(i)*36,width,lines[i],26,muted);
+}
+
+inline void discardDialog(Canvas& c,bool portrait) {
+  emptyState(c,"設定","変更破棄確認","変更を破棄しますか？",
+             "保存していない変更のみ破棄されます。既存の設定は維持されます。");
+  const auto keep=discardChoice(portrait,false), discard=discardChoice(portrait,true);
+  c.rect(48,keep.y-5,c.width()-96,1,rule);
+  control(c,keep,"編集を続ける");
+  control(c,discard,"破棄",accent,true);
+}
+
+inline constexpr home::Rect rotationChoice(int index,settings_navigation::RotationAction action) {
+  const int local=index%settings_navigation::kRowsPerPage;
+  const int x=48+(local/6)*614,y=158+(local%6)*79;
+  using Action=settings_navigation::RotationAction;
+  switch(action) {
+    case Action::Toggle:return {x,y,306,68};
+    case Action::Decrease:return {x+392,y,44,68};
+    case Action::Increase:return {x+436,y,44,68};
+    case Action::MoveUp:return {x+480,y,44,68};
+    case Action::MoveDown:return {x+524,y,44,68};
+    default:return {};
+  }
+}
+
+inline constexpr settings_navigation::RotationHit rotationTouch(int x,int y,bool second) {
+  using Action=settings_navigation::RotationAction;
+  const int start=second?settings_navigation::kRowsPerPage:0;
+  for(int i=start;i<start+settings_navigation::kRowsPerPage&&i<int(kRotationCount);++i)
+    for(const auto action:{Action::Toggle,Action::Decrease,Action::Increase,Action::MoveUp,Action::MoveDown})
+      if(rotationChoice(i,action).contains(x,y))return {i,action};
+  return {};
 }
 inline constexpr int kChimeControlMinusX=620, kChimeControlPlusX=880;
 inline constexpr int kChimeControlWidth=230, kChimeControlHeight=80;
@@ -83,6 +157,135 @@ inline constexpr Adjustment adjustments[]={
   {304,134,-1},{448,134,1},{880,214,-1},{1024,214,1},
   {304,294,-1},{448,294,1},{880,294,-1},{1024,294,1}
 };
+
+inline constexpr home::Rect settingRow(int column,int row) {
+  return {48+column*612,156+row*76,572,66};
+}
+
+inline constexpr home::Rect adjustmentBox(home::Rect row,bool more) {
+  return {row.x+row.w-(more?50:112),row.y,48,row.h};
+}
+
+inline constexpr Point midpoint(home::Rect box) { return {box.x+box.w/2,box.y+box.h/2}; }
+
+inline void flatRow(Canvas& c,home::Rect box,std::string_view title,std::string_view value,
+                    bool adjustable=false,bool link=false) {
+  c.rect(box.x,box.y,box.w,1,rule);
+  const int y=box.y+43;
+  home::label(c,box.x+8,y,box.w-187,title,24,ink);
+  if(value=="ON"||value=="OFF"){
+    const bool active=value=="ON";
+    c.text(box.x+box.w-62,y,23,active?"オン":"オフ",active?secondary:muted,true);
+    const int end=box.x+box.w-14;
+    c.rect(end-31,y-9,31,3,active?secondary:rule);
+    c.circle({active?end:end-31,y-8},8,active?secondary:faint);
+  }else{
+    const int right=box.x+box.w-(adjustable?128:link?42:12);
+    const auto fit=uitext::fitText(value,adjustable?88:195,24,17,0);
+    c.text(right,y,fit.size,fit.value,adjustable?ink:accent,true);
+  }
+  if(adjustable){
+    control(c,adjustmentBox(box,false),"−");
+    control(c,adjustmentBox(box,true),"＋");
+  }
+  if(link){
+    const int x=box.x+box.w-17;
+    c.line({x-6,y-14},{x,y-7},accent,2);
+    c.line({x,y-7},{x-6,y},accent,2);
+  }
+}
+
+inline constexpr bool reflowedPage(int page) {
+  return page==1||page==5||page==6||page==8||page==9||page==10||page==13;
+}
+
+inline constexpr home::Rect galleryRow(bool portrait,int index) {
+  const int column=index/8,row=index%8;
+  return portrait?home::Rect{48+column*365,154+row*118,339,92}
+                 :home::Rect{48+column*612,150+row*64,572,59};
+}
+
+inline constexpr Point gallerySettingPoint(int index) {
+  if(index<7)return {250,170+index*75};
+  const int provider=index-7;
+  return {provider%2==0?700:970,182+(provider/2)*78};
+}
+
+inline constexpr home::Rect regionControl(home::Rect row,int index) {
+  return {row.x+row.w-174+index*58,row.y,56,row.h};
+}
+
+inline constexpr home::Rect smartMode(bool enabled) {
+  const auto row=settingRow(0,0);
+  return {row.x+284+(enabled?143:0),row.y,140,row.h};
+}
+
+inline Point landscapeTouch(int page,int x,int y) {
+  const auto adjustment=[&](home::Rect area,const auto& minus,const auto& plus) -> Point {
+    if(adjustmentBox(area,false).contains(x,y))return {minus.x+12,minus.y+12};
+    if(adjustmentBox(area,true).contains(x,y))return {plus.x+12,plus.y+12};
+    return {-1,-1};
+  };
+  if(page==1){
+    constexpr int index[]={0,-1,-1,2,4,6};
+    constexpr Point left[]={ {-1,-1},{650,175},{300,248},{-1,-1},{-1,-1},{-1,-1} };
+    constexpr Point right[]={ {300,410},{650,410},{300,480},{-1,-1},{300,650} };
+    for(int i=0;i<6;++i) {
+      const auto box=settingRow(0,i);
+      if(box.contains(x,y))return index[i]>=0?adjustment(box,adjustments[index[i]],adjustments[index[i]+1]):left[i];
+    }
+    for(int i=0;i<5;++i)if(settingRow(1,i).contains(x,y))return right[i];
+    return {-1,-1};
+  }
+  if(page==8){
+    for(int i=0;i<2;++i)if(smartMode(i!=0).contains(x,y)){
+      const auto box=smart_controls::mode[i].box;
+      return {box.x+box.w/2,box.y+box.h/2};
+    }
+    for(int i=0;i<10;++i){
+      if(!settingRow((i+1)/6,(i+1)%6).contains(x,y))continue;
+      const auto box=smart_controls::rules[i].box;
+      return {box.x+box.w/2,box.y+box.h/2};
+    }
+    return {-1,-1};
+  }
+  if(page==9){
+    constexpr Point actions[]={{120,174},{680,174},{120,252},{680,252},{120,330},
+        {680,330},{130,498},{250,570},{800,570},{800,480}};
+    for(int i=0;i<int(std::size(actions));++i)if(settingRow(i/5,i%5).contains(x,y))return actions[i];
+    return {-1,-1};
+  }
+  if(page==10){
+    constexpr int oldY[]={180,260,340,420,500,580,660};
+    constexpr int oldX[]={825,975,1095};
+    for(int i=0;i<int(std::size(oldY));++i){
+      const auto box=settingRow(i/4,i%4);
+      if(!box.contains(x,y))continue;
+      if(i!=1&&i!=2)return {100,oldY[i]};
+      for(int action=0;action<3;++action)
+        if(regionControl(box,action).contains(x,y))return {oldX[action],oldY[i]};
+    }
+    return {-1,-1};
+  }
+  if(page==13){
+    for(int i=0;i<15;++i)if(galleryRow(false,i).contains(x,y))return gallerySettingPoint(i);
+    return {-1,-1};
+  }
+  const bool tsunami=page==6;
+  const int rows=tsunami?4:6;
+  for(int i=0;i<rows*2;++i){
+    const auto box=settingRow(i/rows,i%rows);
+    if(!box.contains(x,y))continue;
+    if(i<2)return {i==0?250:800,164};
+    if(i<6){
+      const int level=i-2,col=level%2,row=level/2;
+      return adjustment(box,audio_controls::button(false,col,row),audio_controls::button(true,col,row));
+    }
+    if(tsunami||i>=10)return {i%2==0?250:800,552};
+    return {i%2==0?250:800,i<8?408:490};
+  }
+  return {-1,-1};
+}
 
 struct State {
   bool chimeFailed=false, customWarning=false, eewEnabled=false, eewConnected=false;
@@ -103,22 +306,20 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
     const auto sub=muted;
     const auto enabledText=[](bool enabled){return enabled?"ON":"OFF";};
     const auto drawRotationRow=[&](int index){
-      const auto e=draft_.rotation[index];const int row=index%settings_navigation::kRowsPerPage,rowHeight=settings_navigation::rotationRowHeight(800),y=120+row*rowHeight;
-      c.text(80,y+40,27,settingsSceneLabel(e.id),ink);
-      const auto toggle=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Toggle,index,800);
-      panel(c,toggle.x,toggle.y,toggle.w,toggle.h,e.enabled?settings_style::selected:surface);
-      c.text(toggle.x+toggle.w/2,toggle.y+toggle.h/2+9,22,e.enabled?"ON":"OFF",e.enabled?accent:sub,false,true);
-      if(e.enabled){const bool ready=available_[static_cast<unsigned>(e.id)];c.text(412,y+40,20,ready?"取得済":"未取得",ready?accent:sub);}
-      c.text(570,y+40,26,std::to_string(e.seconds)+" 秒",ink);
-      const auto minus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Decrease,index,800);
-      const auto plus=settings_navigation::rotationActionRect(settings_navigation::RotationAction::Increase,index,800);
-      const auto up=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveUp,index,800);
-      const auto down=settings_navigation::rotationActionRect(settings_navigation::RotationAction::MoveDown,index,800);
-      for(const auto button:{minus,plus,up,down})panel(c,button.x,button.y,button.w,button.h,surface);
-      c.text(minus.x+minus.w/2,minus.y+minus.h/2+10,26,"−",ink,false,true);
-      c.text(plus.x+plus.w/2,plus.y+plus.h/2+10,26,"＋",ink,false,true);
-      c.text(up.x+up.w/2,up.y+up.h/2+10,24,"↑",index==0?faint:sub,false,true);
-      c.text(down.x+down.w/2,down.y+down.h/2+10,24,"↓",index==int(kRotationCount)-1?faint:sub,false,true);
+      using Action=settings_navigation::RotationAction;
+      const auto& entry=draft_.rotation[index];
+      const auto base=rotationChoice(index,Action::Toggle);
+      const bool ready=available_&&available_[static_cast<unsigned>(entry.id)];
+      const int baseline=base.y+43;
+      c.rect(base.x,base.y,570,1,rule);
+      c.circle({base.x+12,base.y+35},6,entry.enabled?secondary:faint);
+      home::label(c,base.x+28,baseline,264,settingsSceneLabel(entry.id),24,entry.enabled?ink:muted);
+      c.text(base.x+383,baseline,22,std::to_string(entry.seconds)+"秒",muted,true);
+      if(entry.enabled&&!ready)c.text(base.x+29,baseline+21,16,"未取得",faint);
+      control(c,rotationChoice(index,Action::Decrease),"−");
+      control(c,rotationChoice(index,Action::Increase),"＋");
+      control(c,rotationChoice(index,Action::MoveUp),"↑",index>0?accent:faint);
+      control(c,rotationChoice(index,Action::MoveDown),"↓",index+1<int(kRotationCount)?accent:faint);
     };
     if(settingsPage_==12){
       menu(c);
@@ -129,22 +330,18 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       constexpr uint32_t intervals[]={60,300,900,1800,3600,10800,86400};
       constexpr const char* intervalNames[]={"1 分","5 分","15 分","30 分","1 時間","3 時間","24 時間"};
       const auto bounded=[](unsigned value,unsigned count){return value<count?value:0;};
-      row(c,170,"Gallery",enabledText(g.enabled),80,570);
-      row(c,245,"テーマ",themes[bounded(static_cast<unsigned>(g.theme),std::size(themes))],80,570);
-      row(c,320,"表示モード",modes[bounded(static_cast<unsigned>(g.viewMode),std::size(modes))],80,570);
-      size_t intervalIndex=2;for(size_t i=0;i<std::size(intervals);++i)if(intervals[i]==g.artworkIntervalSeconds)intervalIndex=i;
-      row(c,395,"作品切替",intervalNames[intervalIndex],80,570);
-      row(c,470,"日本語翻訳",enabledText(g.translateJapanese),80,570);
-      row(c,545,"AI解説",enabledText(g.aiDescription),80,570);
-      row(c,620,"時計表示",enabledText(g.showClock),80,570);
-      constexpr const char* providers[]={"Europeana","Art Institute of Chicago","The Met","Cleveland Museum of Art","Smithsonian","Japan Search","National Diet Library","Rijksmuseum"};
-      for(size_t i=0;i<std::size(providers);++i){
-        const int x=650+(i%2)*280,y=160+(i/2)*78;const bool selected=(g.providerMask&(1u<<i))!=0;
-        panel(c,x,y,260,60,selected?settings_style::selected:surface);
-        home::label(c,x+12,y+38,236,providers[i],21,selected?accent:sub);
-      }
-      c.text(650,510,22,"提供元ごとに選択できます",sub);
-      c.text(650,550,22,"Galleryの画面切替は表示順設定で変更",sub);
+      size_t intervalIndex=2;
+      for(size_t i=0;i<std::size(intervals);++i)if(intervals[i]==g.artworkIntervalSeconds)intervalIndex=i;
+      const char* labels[]={"Gallery","テーマ","表示モード","作品切替","日本語翻訳","AI解説","時計表示"};
+      const char* values[]={enabledText(g.enabled),themes[bounded(static_cast<unsigned>(g.theme),std::size(themes))],
+        modes[bounded(static_cast<unsigned>(g.viewMode),std::size(modes))],intervalNames[intervalIndex],
+        enabledText(g.translateJapanese),enabledText(g.aiDescription),enabledText(g.showClock)};
+      for(int i=0;i<7;++i)flatRow(c,galleryRow(false,i),labels[i],values[i]);
+      constexpr const char* providers[]={"Europeana","Art Institute of Chicago","The Met","Cleveland Museum of Art",
+          "Smithsonian","Japan Search","National Diet Library","Rijksmuseum"};
+      for(int i=0;i<int(std::size(providers));++i)
+        flatRow(c,galleryRow(false,i+7),providers[i],enabledText(g.providerMask&(1u<<i)));
+      home::label(c,48,674,1184,"Galleryの画面切替は表示順設定で変更",21,sub);
     } else if(settingsPage_==14){
       const auto& a=draft_.spaceWeatherAlerts;
       row(c,170,"速報データ取得",enabledText(a.pollingEnabled));
@@ -165,28 +362,20 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       for(int i=0;i<settings_navigation::kRowsPerPage;++i)drawRotationRow(i);
     } else if(settingsPage_==11){
       for(int i=settings_navigation::kRowsPerPage;i<int(kRotationCount);++i)drawRotationRow(i);
-    } else if (settingsPage_ == 1) {
-
-      row(c,180,"明るさ",std::to_string(draft_.brightnessPct)+"%",80,260);
-      row(c,180,"テーマ",draft_.theme==Theme::Auto?"自動":draft_.theme==Theme::Light?"ライト":"ダーク",640);
-      row(c,260,"夜間",enabledText(draft_.nightEnabled),80,580);
-      row(c,260,"夜間輝度",std::to_string(draft_.nightBrightnessPct)+"%",640,830);
-      row(c,340,"開始",minuteText(draft_.nightFromMinute),80,260);
-      row(c,340,"終了",minuteText(draft_.nightUntilMinute),640,800);
-      for(const auto& b:adjustments){
-        panel(c,b.x,b.y,b.w,b.h,surface);
-        c.text(b.x+b.w/2,b.y+40,30,b.delta>0?"＋":"−",ink,false,true);
-      }
-      row(c,420,"動き",draft_.motion==Motion::Gentle?"gentle":"off",80,580);
-      row(c,420,"チャイム",state.chimeFailed?"利用不可":enabledText(draft_.chime.enabled),640);
-      panel(c,80,454,500,62,surface);
-      c.text(104,495,28,"Wi-Fi 設定を開く",ink);
-      row(c,500,"Pixovue API",state.api,640,1200,sub);
-      row(c,580,"詳細診断","USB STATUS",80,580,sub);
-      row(c,580,"位置情報秘匿","ON",640,1200,sub);
-      panel(c,80,616,500,62,surface);
-      c.text(104,657,28,"初期設定に戻す",home::caution);
-      home::label(c,640,700,560,state.status,19,sub);
+    } else if(settingsPage_==1){
+      flatRow(c,settingRow(0,0),"明るさ",std::to_string(draft_.brightnessPct)+"%",true);
+      flatRow(c,settingRow(0,1),"テーマ",draft_.theme==Theme::Auto?"自動":draft_.theme==Theme::Light?"ライト":"ダーク");
+      flatRow(c,settingRow(0,2),"夜間",enabledText(draft_.nightEnabled));
+      flatRow(c,settingRow(0,3),"夜間輝度",std::to_string(draft_.nightBrightnessPct)+"%",true);
+      flatRow(c,settingRow(0,4),"夜間の開始",minuteText(draft_.nightFromMinute),true);
+      flatRow(c,settingRow(0,5),"夜間の終了",minuteText(draft_.nightUntilMinute),true);
+      flatRow(c,settingRow(1,0),"動き",draft_.motion==Motion::Gentle?"gentle":"off");
+      flatRow(c,settingRow(1,1),"チャイム",state.chimeFailed?"利用不可":enabledText(draft_.chime.enabled));
+      flatRow(c,settingRow(1,2),"Wi-Fi 設定を開く","",false,true);
+      flatRow(c,settingRow(1,4),"初期設定に戻す","",false,true);
+      home::label(c,668,561,548,std::string("Pixovue API　")+state.api+"　・　位置情報秘匿 ON",20,sub);
+      home::label(c,668,600,548,"詳細診断　USB STATUS",20,sub);
+      home::label(c,668,640,548,state.status,19,sub);
     } else if (settingsPage_ == 2) {
       row(c,180,"描画品質",qualityName(draft_.renderQuality));
       row(c,270,"ディザリング",enabledText(draft_.dithering));
@@ -218,109 +407,79 @@ inline void content(Canvas& c,int settingsPage_,const Settings& draft_,const boo
       c.text(80,550,26,"気象庁の公式情報を確認してください",sub);
       c.text(1200,550,26,!d.eewEnabled?"停止中":!state.eewEnabled?"保存後に接続":state.eewConnected?(state.eewGap?"受信中・未受信区間あり":"受信中"):state.eewSubscribing?"購読中":"未接続・復旧待ち",sub,true);
     }
-    else if(settingsPage_==5){
+    else if(settingsPage_==5||settingsPage_==6){
       const auto& d=draft_.disaster;
-      row(c,164,"警報音",enabledText(d.warningSound),80,590);
-      row(c,164,"予報音",enabledText(d.forecastSound),640,1170);
-      row(c,252,"警報昼",std::to_string(d.warningDay)+"%",80,328);
-      row(c,252,"予報昼",std::to_string(d.forecastDay)+"%",640,906);
-      row(c,333,"警報夜",std::to_string(d.warningNight)+"%",80,328);
-      row(c,333,"予報夜",std::to_string(d.forecastNight)+"%",640,906);
-      for(int row=0;row<2;++row)for(int col=0;col<2;++col){
-        const auto minus=audio_controls::button(false,col,row),plus=audio_controls::button(true,col,row);
-        panel(c,minus.x,minus.y,minus.width,minus.height,surface);
-        c.text(minus.x+minus.width/2,minus.y+46,38,"−",ink,false,true);
-        panel(c,plus.x,plus.y,plus.width,plus.height,surface);
-        c.text(plus.x+plus.width/2,plus.y+46,38,"＋",ink,false,true);
+      const bool tsunami=settingsPage_==6;
+      const int rows=tsunami?4:6;
+      const auto area=[&](int index){return settingRow(index/rows,index%rows);};
+      flatRow(c,area(0),tsunami?"津波警報音":"警報音",enabledText(tsunami?d.tsunamiWarningSound:d.warningSound));
+      flatRow(c,area(1),tsunami?"津波注意報音":"予報音",enabledText(tsunami?d.tsunamiAdvisorySound:d.forecastSound));
+      const char* volumeLabels[]={"警報・昼",tsunami?"注意報・昼":"予報・昼","警報・夜",tsunami?"注意報・夜":"予報・夜"};
+      const int volumes[]={tsunami?d.tsunamiWarningDay:d.warningDay,tsunami?d.tsunamiAdvisoryDay:d.forecastDay,
+          tsunami?d.tsunamiWarningNight:d.warningNight,tsunami?d.tsunamiAdvisoryNight:d.forecastNight};
+      for(int i=0;i<4;++i)flatRow(c,area(i+2),volumeLabels[i],std::to_string(volumes[i])+"%",true);
+      if(!tsunami){
+        constexpr const char* intensity[]={"0","1","2","3","4","5弱","5強","6弱","6強","7"};
+        flatRow(c,area(6),"夜間警報音",enabledText(d.nightWarning));
+        flatRow(c,area(7),"夜間予報音",enabledText(d.nightForecast));
+        flatRow(c,area(8),"予報の通知震度",intensity[std::min<size_t>(d.forecastThreshold,std::size(intensity)-1)]);
+        flatRow(c,area(9),"全国警報音",enabledText(d.nationwideWarning));
       }
-      row(c,408,"夜間警報音",enabledText(d.nightWarning),80,590);
-      row(c,408,"夜間予報音",enabledText(d.nightForecast),640,1170);
-      constexpr const char* intensity[]={"0","1","2","3","4","5弱","5強","6弱","6強","7"};
-      row(c,490,"予報の通知震度",intensity[d.forecastThreshold],80,590);
-      row(c,490,"全国警報音",enabledText(d.nationwideWarning),640,1170);
-      panel(c,80,528,510,68,surface);c.text(110,574,32,"警報音を試聴（テスト）",accent);
-      panel(c,640,528,530,68,surface);c.text(670,574,32,"予報音を試聴（テスト）",accent);
-      c.text(80,654,25,state.chimeFailed?"音声出力不可":state.customWarning?"登録した警報音を使用・試聴はテスト音です。":"試聴はテスト音です。実際の警報ではありません。",sub);
+      flatRow(c,area(tsunami?6:10),tsunami?"津波警報音を試聴":"警報音を試聴（テスト）","",false,true);
+      flatRow(c,area(tsunami?7:11),tsunami?"津波注意報音を試聴":"予報音を試聴（テスト）","",false,true);
+      home::label(c,48,658,1184,state.chimeFailed?"音声出力不可":!tsunami&&state.customWarning?
+          "登録した警報音を使用・試聴はテスト音です。":"試聴はテスト音です。実際の警報ではありません。",22,sub);
     }
-    else if(settingsPage_==6){
-      const auto& d=draft_.disaster;
-      row(c,164,"津波警報音",enabledText(d.tsunamiWarningSound),80,590);
-      row(c,164,"津波注意報音",enabledText(d.tsunamiAdvisorySound),640,1170);
-      row(c,252,"警報昼",std::to_string(d.tsunamiWarningDay)+"%",80,328);
-      row(c,252,"注意報昼",std::to_string(d.tsunamiAdvisoryDay)+"%",640,906);
-      row(c,333,"警報夜",std::to_string(d.tsunamiWarningNight)+"%",80,328);
-      row(c,333,"注意報夜",std::to_string(d.tsunamiAdvisoryNight)+"%",640,906);
-      for(int row=0;row<2;++row)for(int col=0;col<2;++col){
-        const auto minus=audio_controls::button(false,col,row),plus=audio_controls::button(true,col,row);
-        panel(c,minus.x,minus.y,minus.width,minus.height,surface);
-        c.text(minus.x+minus.width/2,minus.y+46,38,"−",ink,false,true);
-        panel(c,plus.x,plus.y,plus.width,plus.height,surface);
-        c.text(plus.x+plus.width/2,plus.y+46,38,"＋",ink,false,true);
+    else if(settingsPage_==8){
+      const auto& smart=draft_.smartRotation;
+      flatRow(c,settingRow(0,0),"切替方式","");
+      control(c,smartMode(false),"固定順",smart.enabled?faint:accent);
+      control(c,smartMode(true),"Smart 有効",smart.enabled?accent:faint,true);
+      const char* labels[]={"夜間の優先抑制","切替理由を表示","降水予報","通信障害","大気質","宇宙天気",
+          "自然現象新着","連続優先上限","待ち判定","プロファイル"};
+      const bool enabled[]={smart.quietAtNight,smart.showReason,smart.precipitation,smart.infraAnomaly,
+          smart.airQuality,smart.spaceWeather,smart.earthEvent};
+      for(int i=0;i<10;++i){
+        const auto box=settingRow((i+1)/6,(i+1)%6);
+        const std::string value=i<7?enabledText(enabled[i]):i==7?std::to_string(smart.maxPriorityConsecutive):
+            i==8?std::to_string(smart.maxStarvationSec)+"秒":smart.profilesEnabled?"設定":"未設定";
+        flatRow(c,box,labels[i],value,false,i>=7);
       }
-      panel(c,80,528,510,68,surface);c.text(110,574,32,"津波警報音を試聴",accent);
-      panel(c,640,528,530,68,surface);c.text(670,574,32,"津波注意報音を試聴",accent);
-      c.text(80,654,25,state.chimeFailed?"音声出力不可":"試聴はテスト音です。実際の警報ではありません。",sub);
-    }
-    else if (settingsPage_ == 8) {
-      const auto& smart = draft_.smartRotation;
-      c.text(80,174,34,"切替方式",ink);
-      for(size_t i=0;i<2;++i){
-        const auto& b=smart_controls::mode[i].box;
-        const bool selected=smart.enabled==(i==1);
-        panel(c,b.x,b.y,b.w,b.h,selected?accent:surface);
-        c.text(b.x+b.w/2,b.y+47,30,i==1?"Smart 有効":"固定順",selected?rgb(0x10222e):ink,false,true);
-      }
-      auto row=[&](size_t index,const char* label,const std::string& value,bool enabled){
-        const auto& b=smart_controls::rules[index].box;
-        panel(c,b.x,b.y,b.w,b.h,surface);
-        c.text(b.x+22,b.y+40,27,label,ink);
-        panel(c,b.x+b.w-154,b.y+8,142,b.h-16,enabled?settings_style::selected:surface);
-        c.text(b.x+b.w-83,b.y+40,25,value,enabled?accent:sub,false,true);
-      };
-      row(0,"夜間の優先抑制",smart.quietAtNight?"ON":"OFF",smart.quietAtNight);
-      row(1,"切替理由を表示",smart.showReason?"ON":"OFF",smart.showReason);
-      row(2,"降水予報",smart.precipitation?"ON":"OFF",smart.precipitation);
-      row(3,"通信障害",smart.infraAnomaly?"ON":"OFF",smart.infraAnomaly);
-      row(4,"大気質",smart.airQuality?"ON":"OFF",smart.airQuality);
-      row(5,"宇宙天気",smart.spaceWeather?"ON":"OFF",smart.spaceWeather);
-      row(6,"自然現象新着",smart.earthEvent?"ON":"OFF",smart.earthEvent);
-      row(7,"連続優先上限",std::to_string(smart.maxPriorityConsecutive),true);
-      row(8,"待ち判定",std::to_string(smart.maxStarvationSec)+"秒",true);
-      row(9,"プロファイル",smart.profilesEnabled?"設定":"OFF",smart.profilesEnabled);
-      c.text(80,632,24,"実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+" 秒",sub);
-      c.text(80,668,23,"保存すると切替方式を適用します",sub);
+      if(available_)home::label(c,48,658,570,
+          "実効待ち判定 "+std::to_string(Controller(draft_).smartStarvationSec(available_))+"秒",21,sub);
       if(smart.enabled&&state.scheduledNight&&smart.quietAtNight)
-        home::label(c,640,650,550,"夜間は優先表示を停止",24,home::caution);
+        home::label(c,660,658,572,"夜間は優先表示を停止",23,warning);
     } else if(settingsPage_==9){
-      const auto& smart=draft_.smartRotation;const bool values[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
-      const char* labels[]={"移動の運行障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
-      for(int i=0;i<6;++i){const int x=80+(i%2)*560,y=150+(i/2)*78;panel(c,x,y,520,62,surface);c.text(x+18,y+40,25,labels[i],ink);c.text(x+500,y+40,25,values[i]?"ON":"OFF",values[i]?accent:sub,true);}
-      c.text(80,430,23,"サービス連携　・　追加取得には提供元の許可も必要です",sub);
-      const auto option=[&](smart_controls::Rect b,const char* name,const std::string& value,bool on){
-        panel(c,b.x,b.y,b.w,b.h,surface);
-        c.text(b.x+18,b.y+40,25,name,ink);
-        c.text(b.x+b.w-20,b.y+40,25,value,on?accent:sub,true);
-      };
-      option(smart_controls::journeyExtras,"移動の履歴・ロガー",enabledText(draft_.journeyExtras),draft_.journeyExtras);
-      option(smart_controls::journeyElevation,"高度の取得（詳細のみ）",enabledText(draft_.journeyElevation),draft_.journeyElevation);
-      option(smart_controls::costBudget,"月の予算",draft_.costBudgetUsd?std::to_string(draft_.costBudgetUsd)+" USD":"未設定",draft_.costBudgetUsd);
-      c.text(80,654,23,"予算は推定費用の目安です。課金の上限は変更しません。",sub);
-      c.text(80,500,25,"外出予報の暑さ指数　"+std::to_string(smart.outdoorForecastThreshold)+"　（タップで変更）",ink);
+      const auto& smart=draft_.smartRotation;
+      const bool values[]={smart.transitDisruption,smart.nationwideRailDisruption,smart.fuelUpdated,
+          smart.livingPriceUpdated,smart.outdoorExtreme,smart.outdoorForecast};
+      const char* labels[]={"地域の鉄道障害 (75)","全国の鉄道障害 (55)","燃料統計の更新 (20)","生活物価の更新 (20)","暑さ指数・公式警報 (55)","外出予報 (40)"};
+      for(int i=0;i<6;++i)flatRow(c,settingRow(i/5,i%5),labels[i],enabledText(values[i]));
+      flatRow(c,settingRow(1,1),"外出予報の暑さ指数",std::to_string(smart.outdoorForecastThreshold),false,true);
+      flatRow(c,settingRow(1,2),"移動の履歴・ロガー",enabledText(draft_.journeyExtras));
+      flatRow(c,settingRow(1,3),"高度の取得（詳細のみ）",enabledText(draft_.journeyElevation));
+      flatRow(c,settingRow(1,4),"月の予算",draft_.costBudgetUsd?std::to_string(draft_.costBudgetUsd)+" USD":"未設定",false,true);
+      c.text(48,614,22,"追加取得には提供元の許可も必要です",sub);
+      c.text(48,653,22,"予算は推定費用の目安です。課金の上限は変更しません。",sub);
     } else if(settingsPage_==10){
       const auto& d=draft_.daily;constexpr const char* fuelNames[]={"レギュラー","ハイオク","軽油","灯油"};
       constexpr const char* prefectures[]={"北海道","青森県","岩手県","宮城県","秋田県","山形県","福島県","茨城県","栃木県","群馬県","埼玉県","千葉県","東京都","神奈川県","新潟県","富山県","石川県","福井県","山梨県","長野県","岐阜県","静岡県","愛知県","三重県","滋賀県","京都府","大阪府","兵庫県","奈良県","和歌山県","鳥取県","島根県","岡山県","広島県","山口県","徳島県","香川県","愛媛県","高知県","福岡県","佐賀県","長崎県","熊本県","大分県","宮崎県","鹿児島県","沖縄県"};
       auto prefectureName=[&](const char code[3]){if(!code[0])return std::string("未指定");const int i=(code[0]-'0')*10+(code[1]-'0')-1;return i>=0&&i<47?std::string(prefectures[i]):std::string("未指定");};
-      row(c,180,"鉄道 全国表示",enabledText(d.showNationwide));
-      c.text(80,260,29,std::string("鉄道地域 ")+(d.transitAutoRegion?"自動":"固定")+"　"+prefectureName(d.transitFixedRegion),ink);
-      panel(c,760,232,130,48,d.transitAutoRegion?settings_style::selected:surface);c.text(825,264,23,"自動",d.transitAutoRegion?accent:ink,false,true);
-      panel(c,920,232,110,48,surface);c.text(975,264,23,"地域 −",ink,false,true);panel(c,1040,232,110,48,surface);c.text(1095,264,23,"地域 ＋",ink,false,true);
-      c.text(80,340,29,std::string("燃料地域 ")+(d.fuelAutoPrefecture?"自動":"固定")+"　"+prefectureName(d.fuelFixedPrefecture),ink);
-      panel(c,760,312,130,48,d.fuelAutoPrefecture?settings_style::selected:surface);c.text(825,344,23,"自動",d.fuelAutoPrefecture?accent:ink,false,true);
-      panel(c,920,312,110,48,surface);c.text(975,344,23,"地域 −",ink,false,true);panel(c,1040,312,110,48,surface);c.text(1095,344,23,"地域 ＋",ink,false,true);
-      row(c,420,"燃料品目",fuelNames[d.fuelProduct]);
-      row(c,500,"生活物価","全国CPI・野菜卸売価格",80,1200,sub);
-      row(c,580,"暑さ指数",enabledText(d.wbgtEnabled));
-      row(c,660,"室内と天気の地点が同じ",enabledText(d.indoorWeatherSameSite));
+      flatRow(c,settingRow(0,0),"鉄道 全国表示",enabledText(d.showNationwide));
+      for(int i=0;i<2;++i){
+        const auto box=settingRow(0,i+1);
+        c.rect(box.x,box.y,box.w,1,rule);
+        c.text(box.x+8,box.y+43,24,i==0?"鉄道地域":"燃料地域",ink);
+        const auto name=prefectureName(i==0?d.transitFixedRegion:d.fuelFixedPrefecture);
+        c.text(box.x+box.w-187,box.y+43,24,name,muted,true);
+        control(c,regionControl(box,0),(i==0?d.transitAutoRegion:d.fuelAutoPrefecture)?"自動":"固定",accent,true);
+        control(c,regionControl(box,1),"−");
+        control(c,regionControl(box,2),"＋");
+      }
+      flatRow(c,settingRow(0,3),"燃料品目",fuelNames[d.fuelProduct%std::size(fuelNames)],false,true);
+      flatRow(c,settingRow(1,0),"生活物価","全国CPI・野菜卸売価格");
+      flatRow(c,settingRow(1,1),"暑さ指数",enabledText(d.wbgtEnabled));
+      flatRow(c,settingRow(1,2),"室内と天気の地点が同じ",enabledText(d.indoorWeatherSameSite));
     }
 }
 
@@ -336,56 +495,54 @@ struct UpdateState {
   bool confirm,rollback;
 };
 
-inline void updatePage(Canvas& c,const UpdateState& state) {
-      const auto sub=muted;
-      home::label(c,80,174,1110,std::string("現在の版　")+state.version+
-                            "　"+(state.bits==24?"RGB888":"RGB565"),34,ink);
-      if(state.confirm||state.rollback){
-        observatory::label(c,80,260,1120,state.rollback?"前の版へ戻しますか？":"この版をインストールしますか？",
-                           40,ink,true);
-        const auto target=state.rollback?std::string("戻す版　")+state.previous:
-            std::string("更新先　")+state.offer.version+"　"+state.offer.profile;
-        observatory::label(c,80,326,1120,target,30,accent,true);
-        if(!state.rollback)
-          observatory::label(c,80,372,1120,"サイズ　"+std::to_string(state.offer.size)+" bytes",22,sub,true);
-        const auto button=[&](home::Rect b,const char* name,bool execute){
-          panel(c,b.x,b.y,b.w,b.h,execute?accent:selected);
-          c.text(b.x+b.w/2,b.y+b.h/2+10,28,name,execute?rgb(0x0b1112):ink,false,true);
-        };
-        button(home::update::confirm,"実行する",true);
-        button(home::update::cancel,"キャンセル",false);
-        observatory::label(c,80,564,1120,state.status,24,sub,true);
-        return;
-      }
-      if (state.offer.version[0]) {
-        home::label(c,80,238,700,std::string("確認済みの最新版　")+state.offer.version,30,accent);
-        home::label(c,80,298,700,std::string("対象　")+state.offer.profile+"　サイズ　"+std::to_string(state.offer.size)+" bytes",26,sub);
-      } else {
-        c.text(80, 238, 30, "更新情報は手動で確認してください", sub);
-      }
-      const auto updateButton=[&](home::Rect r,Color color){settings_style::panel(c,r.x,r.y,r.w,r.h,color);};
-      const bool active=state.active;
-      updateButton(home::update::check, active ? surface : selected);
-      c.text(112, 399, 30, "最新版を確認", active ? sub : accent);
-      updateButton(home::update::install, (!state.valid || active) ? surface : selected);
-      c.text(462, 399, 30, "確認済みの版を更新", (!state.valid || active) ? sub : accent);
-      c.text(80, 482, 28, state.stage, ink);
-      if (state.total) {
-        const unsigned pct = std::min<uint64_t>(100, uint64_t(state.received) * 100 / state.total);
-        c.text(360, 482, 28, std::to_string(pct) + "%  " + std::to_string(state.received) +
-                               "/" + std::to_string(state.total) + " bytes", sub);
-      }
-      c.text(80, 538, 28, state.status, sub);
-      if (state.downloading) {
-        updateButton(home::update::stop, selected); c.text(108, 612, 28, "ダウンロードを中止", ink);
-      }
-      if (state.previous[0]) {
-        home::label(c,820,238,360,std::string("戻せる版　") + state.previous,28,sub);
-        updateButton(home::update::rollback, active ? surface : selected);
-        c.text(850, 399, 28, "前の版へ戻す…", active ? sub : ink);
-      } else {
-        c.text(820, 238, 28, "戻せる版はありません", sub);
-      }
+inline std::string updateSize(uint32_t bytes) {
+  if(!bytes)return "未取得";
+  char result[32];
+  std::snprintf(result,sizeof(result),"%.2f MB",double(bytes)/1000000.);
+  return result;
+}
 
+inline constexpr home::Rect updateDecision(bool portrait,bool cancel) {
+  const int width=(portrait?704:1184)/2;
+  return {48+(cancel?width:0),portrait?1120:698,width,66};
+}
+
+inline void updateModal(Canvas& c,const UpdateState& state) {
+  const bool portrait=c.height()>c.width();
+  const int width=c.width()-96,right=48+width;
+  c.text(48,172,24,"現在のバージョン",muted);
+  home::label(c,48,298,width,state.version,107,ink);
+  home::label(c,48,350,width,state.rollback?"前の版へ戻しますか？":"この版をインストールしますか？",28,warning);
+  const int start=portrait?438:405,stride=portrait?87:54;
+  row(c,start,state.rollback?"戻す版":"更新候補",state.rollback?state.previous:state.offer.version,48,right);
+  row(c,start+stride,"描画",state.bits==24?"RGB888 / 24 bit":"RGB565 / 16 bit",48,right);
+  row(c,start+2*stride,state.rollback?"更新候補サイズ":"更新サイズ",updateSize(state.offer.size),48,right);
+  row(c,start+3*stride,state.rollback?"更新候補":"復元可能",state.rollback?
+      (state.offer.version[0]?state.offer.version:"未確認"):(state.previous[0]?state.previous:"未確認"),48,right);
+  home::label(c,48,portrait?826:628,width,state.status,21,muted);
+  const auto button=updateDecision(portrait,false);
+  c.rect(48,button.y-6,width,1,rule);
+  control(c,button,state.rollback?"前の版へ戻す":"更新を開始");
+  control(c,updateDecision(portrait,true),"キャンセル",accent,true);
+}
+
+inline void updatePage(Canvas& c,const UpdateState& state) {
+  if(state.confirm||state.rollback){updateModal(c,state);return;}
+  c.text(48,172,24,"現在のバージョン",muted);
+  home::label(c,48,298,1184,state.version,107,ink);
+  const auto draw=[&](home::Rect rect,std::string_view title,bool enabled=true){
+    c.rect(rect.x,rect.y,rect.w,1,rule);
+    control(c,rect,title,enabled?accent:faint);
+  };
+  c.rect(48,330,1184,1,rule);
+  draw(home::update::check,"最新版を確認",!state.active);
+  draw(home::update::install,"確認済みの版を更新",state.valid&&!state.active);
+  draw(home::update::rollback,"前の版へ戻す…",state.previous[0]&&!state.active);
+  row(c,467,"更新候補",state.offer.version[0]?state.offer.version:"未取得");
+  row(c,513,"描画",state.bits==24?"RGB888 / 24 bit":"RGB565 / 16 bit");
+  row(c,559,"更新サイズ",updateSize(state.offer.size));
+  row(c,605,"復元可能",state.previous[0]?state.previous:"未確認");
+  if(state.downloading)draw(home::update::stop,"ダウンロードを中止");
+  else home::label(c,48,659,1184,state.status,22,muted);
 }
 } // namespace pixovue::settings_style

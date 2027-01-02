@@ -33,7 +33,7 @@ inline constexpr Control mute{{36,915,728,98},{100,720}},nextEew{{36,1035,350,92
     closeEew{{414,1035,350,92},{1120,720}};
 inline constexpr Control toggle{{480,1010,284,64},{1120,690}},next{{36,1010,284,64},{1120,645}};
 inline constexpr Control quakeView(int i){return {{36+i*184,1034,176,64},{i?540+(i-1)*153:120,683}};}
-inline constexpr Control observations{{592,815,172,60},{386,500}};
+inline constexpr Control observations{{592,892,172,60},{386,500}};
 inline constexpr Control newHistory{{504,48,260,60},{1000,75}},latest{{36,152,728,102},{130,150}};
 inline constexpr Control period(int i){return {{36+i*146,276,140,62},{60+i*145,260}};}
 inline constexpr Control localFilter{{474,276,125,62},{820,260}},intensityFilter{{605,276,159,62},{1000,260}};
@@ -127,26 +127,28 @@ inline void quake(Canvas& c,const history::Entry& e,const history::Detail* detai
     const disaster_map::GeoPoint* local,unsigned offset,bool lastKnown,bool fixed,bool canceled,
     bool major,const std::string& stamp) {
   heading(c,"地震情報　震度地図",2);
-  label(c,36,170,610,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",39,ink);
-  intensityBadge(c,711,163,e.intensity,39);
-  label(c,36,209,620,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+
-    std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),29,muted);
-  label(c,36,264,728,stamp,26,muted);
+  label(c,48,224,704,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",39,ink);
   disaster_map::renderBase(c,view,seismic);
   disaster_map::renderPoints(c,view,points,seismic.x,seismic.y,seismic.w,seismic.h);
   if(e.coordinates)disaster_map::renderMarker(c,view,seismic,{e.latitude,e.longitude},true);
   if(local)disaster_map::renderMarker(c,view,seismic,*local,false);
-  label(c,36,804,728,"青丸＝地域代表点　×＝震央",21,muted);
-  label(c,36,851,542,std::string(lastKnown?"最終測位　":"監視地域　")+
-        (e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認"),27,normal);
+  label(c,48,793,704,"青丸＝地域代表点　×＝震央",20,muted);
+  rule(c,803);
+  label(c,48,833,170,"全国最大震度",24,muted);
+  intensityBadge(c,246,825,e.intensity,21);
+  label(c,355,833,397,std::string("規模　")+(e.magnitude>=0?"M "+number(e.magnitude,1):"未確認")+
+      "　深さ "+(e.depth>=0?number(e.depth,0)+" km":"未確認"),23,ink);
+  label(c,48,868,320,std::string(e.occurred[0]?"発生　":"発表　")+stamp,23,muted);
+  label(c,392,868,360,std::string(lastKnown?"最終測位　":"監視地域　")+
+      (e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認"),23,normal);
   if(detail&&detail->count>2)observations.draw(c,"次の観測");
   if(detail){
     for(size_t i=0;i<2&&offset+i<detail->count;++i){
       const auto& o=detail->observations[offset+i];
-      label(c,36,894+int(i)*38,728,std::string(o.name)+"　震度 "+o.intensity,24,ink);
+      label(c,48,912+int(i)*38,530,std::string(o.name)+"　震度 "+o.intensity,24,ink);
     }
-  }else c.text(36,901,25,"観測値取得中",muted);
-  c.text(36,979,24,major?"津波情報　発表情報あり":"津波情報　確認中",major?caution:muted);
+  }else label(c,48,924,528,"観測値取得中",25,muted);
+  c.text(48,990,24,major?"津波情報　発表情報あり":"津波情報　確認中",major?caution:muted);
   const char* labels[]={"一覧に戻る","自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};
   for(int i=0;i<4;++i)quakeView(i).draw(c,labels[i]);
 }
@@ -172,6 +174,8 @@ inline void tsunami(Canvas& c,const ambient::Tsunami* a,const unsigned (&counts)
   }else c.text(36,846,28,"気象庁の津波情報を確認済みです",ink);
   label(c,36,979,728,"大津波 "+std::to_string(counts[3])+"区　警報 "+std::to_string(counts[2])+
         "区　注意報 "+std::to_string(counts[1])+"区　"+(connected?"受信中":"更新停止"),22,muted);
+  if(coverage==BulletinCoverage::Partial)
+    label(c,36,1010,728,"部分取得　未確認区域は解除を意味しません",21,caution);
   const char* labels[]={"消音","既読","全国","発表区","履歴"};
   for(int i=0;i<5;++i)tsunamiControls[i].draw(c,labels[i]);
 }
@@ -203,7 +207,10 @@ inline void typhoon(Canvas& c,const ambient::TyphoonStorm* storm,Stamp stamp,boo
       disaster_map::renderMarker(c,v,weather,center,i==0);
     }
     label(c,36,839,728,"水色 予報円　赤 暴風域　黄 暴風警戒域",24,muted);
-    if(storm->count)label(c,36,905,728,std::string(storm->points[0].label)+"　"+storm->points[0].center,27,ink);
+    if(storm->count){
+      label(c,36,905,728,std::string(storm->points[0].label)+"　"+storm->points[0].center,27,ink);
+      label(c,36,944,728,typhoonMapMetrics(storm->points[0]),23,muted);
+    }
   }else{
     for(size_t i=0;i<std::min<size_t>(storm->count,5);++i){
       const auto& p=storm->points[i];int y=273+int(i)*132;
@@ -220,11 +227,11 @@ inline void typhoon(Canvas& c,const ambient::TyphoonStorm* storm,Stamp stamp,boo
 template<class Stamp>
 inline void historyList(Canvas& c,const history::Page* page,Stamp stamp,unsigned offset,
     bool hasPrevious,bool fresh,int days,bool local,int minimum,bool busy,bool failed){
-  heading(c,"地震情報",2);
+  heading(c,"地震情報　履歴",2);
   if(fresh)newHistory.draw(c,"新着あり　更新",normal);
   if(page&&page->count){
     const auto& e=page->entries[0];
-    c.rect(latest.box.x,latest.box.y,latest.box.w,latest.box.h,rgb(0x1e374b));
+    rule(c,latest.box.y+latest.box.h);
     label(c,56,189,684,"最新の地震　"+stamp(e.occurred[0]?e.occurred:e.reported),25,normal);
     label(c,56,233,508,e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",33,ink);
     c.text(742,233,24,"地図を見る",normal,true);
@@ -241,11 +248,12 @@ inline void historyList(Canvas& c,const history::Page* page,Stamp stamp,unsigned
   for(unsigned i=0;i<5&&offset+i<page->count;++i){
     const auto& e=page->entries[offset+i];const auto b=event(i).box;
     c.rect(b.x,b.y+b.h-1,b.w,1,separator);
-    intensityBadge(c,88,b.y+50,e.intensity,30);
-    label(c,144,b.y+43,440,e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",28,ink);
-    c.text(737,b.y+43,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",normal,true);
-    label(c,144,b.y+86,580,stamp(e.occurred[0]?e.occurred:e.reported)+"　当地 "+
+    const auto epicenter=e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認";
+    label(c,48,b.y+44,590,stamp(e.occurred[0]?e.occurred:e.reported)+"　"+epicenter,28,ink);
+    intensityBadge(c,720,b.y+45,e.intensity,23);
+    label(c,48,b.y+96,585,std::string("当地　")+
         (e.localIntensity[0]?e.localIntensity:"未確認"),22,muted);
+    c.text(744,b.y+96,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",normal,true);
   }
   label(c,36,982,728,std::string("取得済み　")+(page->coveredFrom[0]?stamp(page->coveredFrom):"未確認")+
         (std::strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),22,muted);
@@ -277,21 +285,32 @@ inline void tsunamiHistory(Canvas& c,const history::TsunamiPage* page,Stamp stam
   backMap.draw(c,"地図に戻る");
 }
 inline void tsunamiAreas(Canvas& c,const ambient::Tsunami* areas,size_t count,unsigned offset,BulletinCoverage coverage){
-  heading(c,"津波情報　全国の発表区",3);
+  heading(c,"津波情報　予報区",3);
   unsigned active=0;
+  unsigned severities[4]{};
   for(size_t i=0;i<count;++i){
     const auto& a=areas[i];if(!a.active||a.cancel)continue;
+    const int severity=ambient::tsunamiSeverity(a);
     const unsigned index=active++;
+    ++severities[severity];
     if(index<offset||index>=offset+5)continue;
     const auto b=coast(index-offset).box;
     c.rect(b.x,b.y+b.h-1,b.w,1,separator);
-    c.rect(b.x,b.y,6,b.h,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
-    label(c,58,b.y+43,650,a.name,29,ink);
-    label(c,58,b.y+88,663,std::string(a.kind)+"　"+a.wave,25,caution);
-    label(c,58,b.y+123,560,a.local?"監視地域の関連沿岸":a.arrival,22,muted);
+    const Color tone=disaster_map::coastColor(severity);
+    c.rect(b.x,b.y+15,4,b.h-30,tone);
+    label(c,53,b.y+43,438,a.name,29,ink);
+    const auto kind=uitext::fitText(a.kind,224,27,19,0);
+    c.text(742,b.y+43,kind.size,kind.value,tone,true);
+    label(c,53,b.y+82,687,std::string("予想最大波高　")+(a.wave[0]?a.wave:"未確認"),24,muted);
+    label(c,53,b.y+119,568,a.local?"監視地域の関連沿岸":a.arrival,22,muted);
     c.text(740,b.y+122,23,"地図",normal,true);
   }
   label(c,36,155,728,tsunamiStatusText(coverage,active>0),27,muted);
+  if(active)
+    label(c,36,978,728,"大津波 "+std::to_string(severities[3])+"区　警報 "+std::to_string(severities[2])+
+      "区　注意報 "+std::to_string(severities[1])+"区",21,muted);
+  if(coverage==BulletinCoverage::Partial)
+    label(c,36,1008,728,"部分取得　未確認区域は解除を意味しません",21,caution);
   if(offset)prevCoasts.draw(c,"前へ");
   if(offset+5<active)nextCoasts.draw(c,"次へ");
   backMap.draw(c,"地図に戻る");

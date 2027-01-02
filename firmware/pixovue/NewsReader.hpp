@@ -39,7 +39,7 @@ class Reader {
   const char* notice() const {
     if(expired_)return "記事の更新・期限切れ";
     if(failed_)return "取得失敗・再試行";
-    return waiting_?"読込中…":"";
+    return waiting_?"別の部分を取得中　現在のページを保持":"";
   }
   // A new selection or a change of direction invalidates an in-flight reply.
   bool request(Request& out) const {

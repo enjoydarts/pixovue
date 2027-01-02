@@ -269,6 +269,9 @@ class App {
   bool galleryLibraryDirty_=false;
   size_t galleryIndex_ = 0;
   gallery::ReadingPosition galleryReading_{};
+  gallery::BrowseMode galleryBrowseMode_=gallery::BrowseMode::None;
+  size_t galleryListIndex_=0;
+  bool galleryReadingOpen_=false;
   size_t galleryDescriptionPage_=0,galleryDescriptionPages_=1; // UI task only
   bool galleryDetailOpen_=false,galleryDetailLoaded_=false,galleryBrowsingHistory_=false;
   bool galleryBrowseEmpty_=false;
@@ -557,6 +560,7 @@ class App {
   uint32_t deviceWifiAt_ = 0, deviceBatteryAt_ = 0;
   int64_t deviceClockMinute_ = -1;
   bool ready_ = false, settingsOpen_ = false, touchDown_ = false, dirty_ = true;
+  bool discardSettingsOpen_ = false;
   bool touchCancelled_ = false;
   SceneId touchSceneAtDown_ = SceneId::Clock;
   uint32_t touchDisasterRevisionAtDown_ = 0, touchEewGenerationAtDown_ = 0;
@@ -1486,6 +1490,7 @@ class App {
           strlcpy(entry.ssid, ssid.c_str(), sizeof entry.ssid);
           entry.rssi = WiFi.RSSI(i);
           auto mode = WiFi.encryptionType(i);
+          entry.openNetwork=mode==WIFI_AUTH_OPEN;
           entry.supported = mode == WIFI_AUTH_WPA2_PSK || mode == WIFI_AUTH_WPA_WPA2_PSK ||
                             mode == WIFI_AUTH_WPA3_PSK || mode == WIFI_AUTH_WPA2_WPA3_PSK;
         }
@@ -1917,11 +1922,170 @@ class App {
     strlcpy(image.id,artwork.imageId,sizeof(image.id));return true;
   }
   void closeGalleryDetailLocked() {
+    galleryBrowseMode_=gallery::BrowseMode::None;
+    galleryReadingOpen_=false;
     galleryDetailOpen_=false;
     galleryDetailLoaded_=false;
     galleryDetailRequestId_[0]='\0';
     galleryDetailData_.reset();
   }
+  gallery::BrowseList galleryBrowseListLocked(time_t now) {
+    gallery::BrowseList list{galleryBrowseMode_,{},galleryListIndex_};
+    const auto findArtwork=[&](const char* id)->const GalleryArtwork* {
+      for(const auto* data:{galleryPublished_.get(),galleryExhibitionCatalog_.get(),galleryDetailData_.get()}) {
+        if(!data)continue;
+        for(size_t i=0;i<data->count;++i)if(!strcmp(data->artworks[i].id,id))return &data->artworks[i];
+      }
+      return nullptr;
+    };
+    const auto addWork=[&](const char* id,std::string value) {
+      const auto* work=findArtwork(id);
+      list.rows.push_back({work?(work->titleJa[0]?work->titleJa:work->title):id,
+        work?std::string(work->creatorJa[0]?work->creatorJa:work->creator)+"　"+work->creationDate:
+             "作品情報未取得",std::move(value),id});
+    };
+    const char* exhibition=galleryRequestExhibition(settings_.gallery.theme,galleryLibrary_.exhibitionId);
+    switch(galleryBrowseMode_) {
+      case gallery::BrowseMode::Favorites:
+        for(size_t i=0;i<galleryLibrary_.favoriteCount;++i) {
+          const auto* id=galleryLibrary_.favoriteArtworkIds[i];
+          if(!galleryIsHidden(galleryLibrary_,id))addWork(id,"お気に入り");
+        }
+        if(galleryLibrary_.favoritesOnly)list.rows.push_back({"すべての作品","","解除",""});
+        break;
+      case gallery::BrowseMode::History:
+        for(size_t i=0;i<galleryLibrary_.historyCount;++i) {
+          const auto& item=galleryLibrary_.history[i];
+          if(!galleryIsHidden(galleryLibrary_,item.artworkId))
+            addWork(item.artworkId,item.shownAt?
+              (localDate(item.shownAt)==localDate(now)?clockText(item.shownAt):localDate(item.shownAt)+" "+clockText(item.shownAt)):"—");
+        }
+        if(galleryBrowsingHistory_)list.rows.push_back({"すべての作品","","解除",""});
+        break;
+      case gallery::BrowseMode::Hidden:
+        for(size_t i=0;i<galleryLibrary_.hiddenCount;++i)addWork(galleryLibrary_.hiddenArtworkIds[i],"非表示");
+        break;
+      case gallery::BrowseMode::Exhibition:
+        list.rows.push_back({"すべて","","", ""});
+        if(!exhibition[0])list.rows.front().value="選択中";
+        if(const auto& catalog=galleryExhibitionCatalog_)
+          for(size_t i=0;i<catalog->exhibitionCount;++i) {
+            const auto& entry=catalog->exhibitions[i];
+            list.rows.push_back({entry.title,"",!strcmp(entry.id,exhibition)?"選択中":"展示",entry.id});
+          }
+        if(std::none_of(list.rows.begin(),list.rows.end(),[](const gallery::BrowseRow& row) {
+          return row.id==kGalleryMasterpiecesExhibition;
+        }))list.rows.push_back({"Masterpieces","",!strcmp(kGalleryMasterpiecesExhibition,exhibition)?"選択中":"名画",
+          kGalleryMasterpiecesExhibition});
+        break;
+      case gallery::BrowseMode::Masterpieces: {
+        const auto* work=!strcmp(exhibition,kGalleryMasterpiecesExhibition)?
+            gallery::selected(galleryPublished_.get(),galleryIndex_):nullptr;
+        list.rows.push_back({"名画","",!strcmp(exhibition,kGalleryMasterpiecesExhibition)?"選択中":"テーマ",kGalleryMasterpiecesExhibition});
+        list.rows.push_back({"所蔵・提供","",work?(work->institution[0]?work->institution:work->provider):"作品情報未取得",kGalleryMasterpiecesExhibition});
+        list.rows.push_back({"利用条件","",work&&work->rightsIdentifier[0]?work->rightsIdentifier:"作品ごとの権利情報を表示",kGalleryMasterpiecesExhibition});
+        break;
+      }
+      default:break;
+    }
+    if(!list.rows.empty())list.selected=std::min(list.selected,list.rows.size()-1);
+    return list;
+  }
+
+  bool galleryUiTap(bool portrait,int x,int y,time_t epoch) {
+    const auto stripHit=[&](int column){return gallery::stripButton(portrait,column).contains(x,y);};
+    const auto open=[&](gallery::BrowseMode mode){
+      galleryBrowseMode_=mode;galleryListIndex_=0;dirty_=true;
+    };
+    if(!galleryDetailOpen_) {
+      if(!stripHit(1)&&!stripHit(2))return false;
+      takeMutex(lock_,portMAX_DELAY);
+      const auto* work=gallery::selected(galleryPublished_.get(),galleryIndex_);
+      const bool favorites=galleryLibrary_.favoritesOnly,history=galleryBrowsingHistory_;
+      const bool filtered=galleryBrowseEmpty_||(favorites&&!galleryLibrary_.favoriteCount);
+      const bool showing=work&&galleryImage_.pixels&&!strcmp(work->imageId,galleryImage_.id)&&!filtered;
+      if(!showing&&stripHit(2)&&filtered)galleryDetailOpen_=true;
+      giveMutex(lock_);
+      if(showing)return false;
+      if(stripHit(1))controller_.previous(millis(),available_);
+      else if(filtered)open(favorites?gallery::BrowseMode::Favorites:history?gallery::BrowseMode::History:
+                           gallery::BrowseMode::Exhibition);
+      else ++gallerySettingsRevision_;
+      dirty_=true;
+      return true;
+    }
+    if(galleryReadingOpen_) {
+      if(stripHit(1))galleryReadingOpen_=false;
+      else if(stripHit(0)&&galleryDescriptionPage_>0){--galleryDescriptionPage_;galleryReading_={};}
+      else if(stripHit(2)&&galleryDescriptionPage_+1<galleryDescriptionPages_){++galleryDescriptionPage_;galleryReading_={};}
+      else return true;
+      dirty_=true;
+      return true;
+    }
+    if(galleryBrowseMode_!=gallery::BrowseMode::None) {
+      takeMutex(lock_,portMAX_DELAY);
+      const auto list=galleryBrowseListLocked(epoch);
+      if(stripHit(1))open(galleryBrowseMode_==gallery::BrowseMode::Masterpieces?
+                          gallery::BrowseMode::Exhibition:gallery::BrowseMode::None);
+      else if(stripHit(0)&&!list.rows.empty())
+        galleryListIndex_=(list.selected+list.rows.size()-1)%list.rows.size();
+      else if(stripHit(2)&&!list.rows.empty()) {
+        const auto& row=list.rows[list.selected];
+        if(galleryBrowseMode_==gallery::BrowseMode::Exhibition&&row.id==kGalleryMasterpiecesExhibition)
+          open(gallery::BrowseMode::Masterpieces);
+        else {
+          if(galleryBrowseMode_==gallery::BrowseMode::Hidden) {
+            galleryUnhideArtwork(galleryLibrary_,row.id.c_str());
+            galleryListIndex_=0;
+            markGalleryLibraryDirtyLocked();
+            ++gallerySettingsRevision_;
+          }else{
+            if(galleryBrowseMode_==gallery::BrowseMode::Exhibition||
+               galleryBrowseMode_==gallery::BrowseMode::Masterpieces){
+              gallerySetExhibition(galleryLibrary_,row.id.c_str());
+              galleryUnpinArtwork(galleryLibrary_);
+            }
+            gallerySetFavoritesOnly(galleryLibrary_,galleryBrowseMode_==gallery::BrowseMode::Favorites&&!row.id.empty());
+            galleryBrowsingHistory_=galleryBrowseMode_==gallery::BrowseMode::History&&!row.id.empty();
+            strlcpy(galleryBrowseArtworkId_,(galleryLibrary_.favoritesOnly||galleryBrowsingHistory_)?
+                    row.id.c_str():"",sizeof(galleryBrowseArtworkId_));
+            galleryBrowseEmpty_=false;
+            galleryPendingData_.reset();galleryHasPendingSelection_=false;
+            markGalleryLibraryDirtyLocked();closeGalleryDetailLocked();++gallerySettingsRevision_;
+          }
+        }
+      }else{
+        const size_t first=list.selected/gallery::browsePageSize*gallery::browsePageSize;
+        for(size_t i=first;i<list.rows.size()&&i<first+gallery::browsePageSize;++i)
+          if(gallery::browseRowBox(portrait,int(i-first)).contains(x,y)){galleryListIndex_=i;break;}
+      }
+      giveMutex(lock_);
+      dirty_=true;
+      return true;
+    }
+    takeMutex(lock_,portMAX_DELAY);
+    const bool empty=galleryBrowseEmpty_||!gallery::selected(galleryPublished_.get(),galleryIndex_);
+    const bool favorites=galleryLibrary_.favoritesOnly,history=galleryBrowsingHistory_;
+    giveMutex(lock_);
+    if(empty) {
+      if(stripHit(1)) {
+        takeMutex(lock_,portMAX_DELAY);closeGalleryDetailLocked();giveMutex(lock_);dirty_=true;
+      } else if(stripHit(2)) {
+        open(favorites?gallery::BrowseMode::Favorites:history?gallery::BrowseMode::History:gallery::BrowseMode::Exhibition);
+        ++gallerySettingsRevision_;
+      }
+      return true;
+    }
+    constexpr gallery::BrowseMode filterModes[]={gallery::BrowseMode::Exhibition,gallery::BrowseMode::Favorites,
+      gallery::BrowseMode::History,gallery::BrowseMode::Hidden};
+    for(int i=0;i<4;++i)if(gallery::filterBox(portrait,i).contains(x,y)){open(filterModes[i]);return true;}
+    if(gallery::detailActionAt(portrait,x,y)==0){
+      galleryReadingOpen_=true;galleryReading_={};galleryDescriptionPage_=0;
+      galleryDescriptionPages_=1;dirty_=true;return true;
+    }
+    return false;
+  }
+
   const GalleryArtwork* galleryNextArtworkLocked(const GalleryData& data,size_t index) const {
     if(galleryLibrary_.pinnedArtworkId[0]||galleryLibrary_.favoritesOnly||galleryBrowsingHistory_)return nullptr;
     const size_t next=galleryAdjacentArtworkIndex(data,galleryLibrary_,index,1,static_cast<uint32_t>(time(nullptr)),&galleryFailedImages_);
@@ -4658,6 +4822,8 @@ class App {
     const auto weatherMeta = shared_.weatherMeta;
     if (weatherFrame) weatherFrame_ = shared_.weather;
     if (scene == SceneId::Indoor) indoorFrame_ = shared_.indoor;
+    static constexpr const char* marketNames[] = {"日経平均", "TOPIX",     "S&P 500",  "NASDAQ",     "SOX",
+                             "VIX",      "USD / JPY", "ダウ平均", "NASDAQ 100", "NYSE FANG+"};
     const unsigned markets = b.quoteCount + shared_.favorites.count;
     const unsigned selected = markets ? std::max(0, marketIndex_) % markets : 0;
     if (available_[3] && selected >= b.quoteCount && selected < markets) {
@@ -4677,9 +4843,7 @@ class App {
       }
     } else if (available_[3] && b.quoteCount) {
       const auto& q = b.quotes[selected];
-      const char* names[] = {"日経平均", "TOPIX",     "S&P 500",  "NASDAQ",     "SOX",
-                             "VIX",      "USD / JPY", "ダウ平均", "NASDAQ 100", "NYSE FANG+"};
-      d.marketName = names[static_cast<unsigned>(q.id)];
+      d.marketName = marketNames[static_cast<unsigned>(q.id)];
       d.marketValid = q.hasPrice;
       d.marketValue = q.price / 10000.0;
       d.change = q.hasPrice && q.hasPrevious ? (q.price - q.previous) / 10000.0 : 0;
@@ -4691,6 +4855,15 @@ class App {
       const unsigned start = q.seriesCount > 20 ? q.seriesCount - 20 : 0;
       for (unsigned i = start; i < q.seriesCount; ++i)
         d.series[d.seriesCount++] = q.series[i].close / 10000.f;
+    }
+    if (scene==SceneId::Markets && available_[3]) {
+      size_t used=0;
+      for (unsigned i=0; i<b.quoteCount && used<d.relatedQuotes.size(); ++i) {
+        const auto& q=b.quotes[i];
+        if (i==selected || !q.hasPrice || unsigned(q.id)>=std::size(marketNames)) continue;
+        d.relatedQuotes[used++]={marketNames[unsigned(q.id)],
+          q.hasAsOf?marketTimestamp(q.asOf):marketDate(q.day),q.price/10000.0,q.changeBp/100.0,q.hasChange};
+      }
     }
     if (available_[5] && controller_.scene() == SceneId::News) {
       if (!currentNews(now)) selectNewsLocked(now);
@@ -4947,10 +5120,12 @@ class App {
     }
     const bool vertical=portraitDisplay();
     const bool downloading=progress.stage==ota::Stage::Downloading;
-    const auto b=vertical?portrait_settings::kOtaProgress:observatory::kOtaProgress;
-    const auto draw=vertical?portrait_settings::drawOtaInstall:observatory::drawOtaInstall;
-    draw(canvas,offer.version,downloading?"ダウンロード・書き込み中":otaStageText(progress.stage),
-         percent,downloading,first);
+    const char* stage=downloading?"ダウンロード・書き込み中":otaStageText(progress.stage);
+    const bool meterOnly=!first&&!stageChanged;
+    const auto b=meterOnly?observatory::otaMeterRegion(vertical):
+                           vertical?portrait_settings::kOtaProgress:observatory::kOtaProgress;
+    if(meterOnly)observatory::updateMeter(canvas,stage,percent,vertical);
+    else observatory::updateProgress(canvas,offer.version,stage,percent,downloading,first,vertical);
     if(!(first?submitFrame():submitFrame(b.x,b.y,b.w,b.h)))return;
     renderedView_ = "ota";
     otaScreenDrawn_ = true;
@@ -4983,10 +5158,7 @@ class App {
     const bool dark=draft_.theme==Theme::Dark||(draft_.theme==Theme::Auto&&controller_.scheduledNight());
     home::background(c,home::Tone::Green,dark);
     if (portraitDisplay()) portrait_settings::profile(c,view);
-    else {
-      v2::rotation(c,view,false,dark);
-      home::drawClose(c);
-    }
+    else portrait_settings::profileLandscape(c,view);
   }
   void editProfile(int x,int y){
     auto& cfg=draft_.smartRotation;
@@ -5014,6 +5186,7 @@ class App {
     cfg.untilEpoch=cfg.profile==SmartProfile::Automatic?0:stamp+3600u*profileHours_;
   }
   void drawSettings(DisplayCanvas& c) {
+    if(discardSettingsOpen_){settings_style::discardDialog(c,portraitDisplay());return;}
     if(settingsPage_==8&&profileOpen_){drawProfile(c);return;}
     const bool portrait = portraitDisplay();
     if (settingsPage_ == display_orientation_controls::kPage) {
@@ -5062,6 +5235,14 @@ class App {
     editNotice_ = "";
     namespace controls = display_orientation_controls;
     const bool portrait = portraitDisplay();
+    if(discardSettingsOpen_){
+      if(settings_style::discardChoice(portrait,false).contains(x,y))discardSettingsOpen_=false;
+      else if(settings_style::discardChoice(portrait,true).contains(x,y)){
+        discardSettingsOpen_=false;
+        settingsOpen_=false;
+      }
+      return;
+    }
     if (settingsPage_ == 1 && controls::entryRect(portrait).contains(x,y)) {
       previewAuto_ = false;
       settingsPage_ = controls::kPage;
@@ -5093,8 +5274,7 @@ class App {
           editNotice_ = "画面の向きを保存しました";
         } else editNotice_ = "保存できません";
       } else {
-        const auto requested = action == Action::FixCurrent && draft_.displayOrientation != DisplayOrientation::Auto
-            ? DisplayOrientation::Auto : controls::selection(action,platform_.orientation());
+        const auto requested=controls::selection(action,platform_.orientation());
         previewAuto_ = requested == DisplayOrientation::Auto;
         if (orientationPreview_.select(draft_.displayOrientation,settings_.displayOrientation,
                                        requested,platform_.orientation(),now)) {
@@ -5114,8 +5294,10 @@ class App {
     if(settingsPage_==8&&profileOpen_){editProfile(x,y);return;}
     // Consume the entire modal layer, including touches over the settings footer.
     if (settingsPage_==7 && (otaConfirmOpen_ || otaRollbackConfirmOpen_)) {
-      const bool execute=home::update::confirm.contains(x,y);
-      if(!execute && !home::update::cancel.contains(x,y))return;
+      const auto confirm=portrait?home::update::confirm:settings_style::updateDecision(false,false);
+      const auto cancel=portrait?home::update::cancel:settings_style::updateDecision(false,true);
+      const bool execute=confirm.contains(x,y);
+      if(!execute&&!cancel.contains(x,y))return;
       const bool rollback=otaRollbackConfirmOpen_;
       otaConfirmOpen_=otaRollbackConfirmOpen_=false;
       if(execute)queueOtaAction(rollback?OtaAction::Rollback:OtaAction::Install);
@@ -5149,11 +5331,17 @@ class App {
         } else
           editNotice_ = "保存できません";
       } else if (footerAction==1) {
-        settingsOpen_ = false;
+        discardSettingsOpen_=true;
       } else if(footerAction==2)settingsPage_=settings_navigation::kMenuPage;
       else if(footerAction==3&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,-1);
       else if(footerAction==4&&settingsPage_!=settings_navigation::kMenuPage)settingsPage_=settings_navigation::adjacent(settingsPage_,1);
       return;
+    }
+    if(!portrait&&settings_style::reflowedPage(settingsPage_)){
+      const auto mapped=settings_style::landscapeTouch(settingsPage_,x,y);
+      if(mapped.x<0)return;
+      x=mapped.x;
+      y=mapped.y;
     }
     if(y<110||y>=720||x<56||x>=1224)return;
     if(settingsPage_==settings_navigation::kMenuPage){
@@ -5166,7 +5354,8 @@ class App {
       return;
     }
     if(settingsPage_==0||settingsPage_==11){
-      const auto hit=settings_navigation::rotationActionAt(x,y,800,settingsPage_==11);
+      const auto hit=portrait?settings_navigation::rotationActionAt(x,y,800,settingsPage_==11):
+                              settings_style::rotationTouch(x,y,settingsPage_==11);
       if(hit.row<0||hit.action==settings_navigation::RotationAction::None)return;
       auto& row=draft_.rotation[hit.row];
       if(hit.action==settings_navigation::RotationAction::Toggle){row.enabled=!row.enabled;if(row.id==SceneId::News)draft_.allowHeadlines=row.enabled;}
@@ -5478,7 +5667,7 @@ class App {
         [this](const char* value){return historyTime(value);},historyOffset_,historyOffset_||historyCursorIndex_,
         historyNew_,historyDays_,historyLocal_,historyMinimum_,historyBusy_,historyFailed_);
     auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887),panel=rgb(0x20302b);
-    home::sectionTitle(c,"地震情報");
+    home::sectionTitle(c,"地震情報　履歴");
     if(historyNew_)disaster_render::actionButton(c,920,56,320,48,"新着あり　更新",accent,rgb(0x20302b),25);
     const auto page=shownHistoryPage_;
     if(page&&page->count){const auto& e=page->entries[0];c.rect(48,232,1184,1,rgb(0x344540));c.text(55,149,23,"最新の地震　"+historyTime(e.occurred[0]?e.occurred:e.reported),accent);c.text(55,198,38,e.hypocenter[0]?e.hypocenter:"震央未確認",ink);c.text(760,190,27,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),sub,true);disaster_render::intensityBadge(c,960,172,e.intensity,23);disaster_render::actionButton(c,1010,150,225,48,"地図を見る",accent,rgb(0x20302b),25);}
@@ -5486,10 +5675,21 @@ class App {
     for(int i=0;i<3;++i){int x=30+i*145;c.rect(x,248,136,52,historyDays_==days[i]?rgb(0xd4b887):panel);c.text(x+68,283,26,labels[i],historyDays_==days[i]?rgb(0x10222e):ink,false,true);}
     c.rect(800,248,150,52,panel);c.text(875,283,26,historyLocal_?"監視地域 ▼":"全国 ▼",ink,false,true);
     c.rect(967,248,283,52,panel);c.text(1108,283,26,std::string("震度")+disaster_map::intensityLabel(historyMinimum_)+"以上 ▼",ink,false,true);
-    c.text(52,342,23,"最大震度",sub);c.text(225,342,23,"発生時刻",sub);c.text(460,342,23,"震央地名",sub);c.text(885,342,23,"規模",sub);c.text(1050,342,23,"当地の観測",sub);
+    c.text(52,342,23,"発生時刻・震央",sub);c.text(712,342,23,"最大震度",sub);
+    c.text(885,342,23,"規模",sub);c.text(1032,342,23,"当地の観測",sub);
     if(!page||!page->meta.available){c.text(60,410,34,historyBusy_?"地震履歴を取得中":historyFailed_?"地震履歴の取得に失敗しました":"地震履歴は未取得です",sub);}
     else{
-      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){const auto& e=page->entries[historyOffset_+i];int y=360+int(i)*59;c.alphaRect(32,y,1216,1,sub,62);disaster_render::intensityBadge(c,99,y+27,e.intensity,20);c.text(209,y+36,23,historyTime(e.occurred[0]?e.occurred:e.reported),ink);home::label(c,460,y+36,395,e.hypocenter[0]?e.hypocenter:"震央未確認",28,ink);c.text(885,y+36,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);home::label(c,1044,y+36,116,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x20302b),19);}
+      for(size_t i=0;i<5&&size_t(historyOffset_)+i<page->count;++i){
+        const auto& e=page->entries[historyOffset_+i];
+        const int y=360+int(i)*59;
+        c.rect(48,y,1184,1,rgb(0x344540));
+        const char* place=e.canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認";
+        home::label(c,52,y+37,637,historyTime(e.occurred[0]?e.occurred:e.reported)+"　"+place,25,ink);
+        disaster_render::intensityBadge(c,760,y+29,e.intensity,20);
+        c.text(885,y+37,23,e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明",ink);
+        home::label(c,1032,y+37,122,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"観測未確認",22,sub);
+        disaster_render::actionButton(c,1168,y+5,70,44,"詳細",accent,rgb(0x20302b),19);
+      }
       if(!page->count)c.text(60,410,32,strcmp(page->coverage,"complete")?"収集済み範囲に該当データなし":"対象期間の地震なし",sub);
       c.text(45,690,20,std::string("取得済み　")+(page->coveredFrom[0]?historyTime(page->coveredFrom):"未確認")+(strcmp(page->coverage,"complete")?"　部分取得":"　確認済み"),sub);
       if(historyOffset_>0||historyCursorIndex_>0)disaster_render::actionButton(c,824,660,168,48,"前へ",accent,rgb(0x20302b),25);
@@ -5587,15 +5787,31 @@ class App {
       return disaster_render::portrait::tsunamiAreas(c,ledger?&ledger->areas[0]:nullptr,
           ledger?ledger->areaCount:0,tsunamiAreaOffset_,tsunamiCoverage_);
     }
-    const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887);home::sectionTitle(c,"津波情報　全国の発表区");
-    auto ledger=displayedLiveTsunami_;unsigned active=0,shown=0;
-    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){auto& a=ledger->areas[i];if(!a.active||a.cancel)continue;
+    const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1),accent=rgb(0xd4b887);
+    home::sectionTitle(c,"津波情報　予報区");
+    const auto ledger=displayedLiveTsunami_;
+    unsigned active=0,shown=0,severities[4]{};
+    if(ledger)for(size_t i=0;i<ledger->areaCount;++i){
+      const auto& a=ledger->areas[i];
+      if(!a.active||a.cancel)continue;
+      const int severity=ambient::tsunamiSeverity(a);
+      ++severities[severity];
       if(active++<tsunamiAreaOffset_||shown>=5)continue;
-      int y=150+int(shown++)*96;c.alphaRect(32,y,1216,1,sub,62);
-      c.text(50,y+39,30,a.name,ink);c.text(620,y+39,28,a.kind,disaster_map::coastColor(ambient::tsunamiSeverity(a)));
-      c.text(1220,y+39,25,a.wave,sub,true);c.text(50,y+72,22,a.local?"監視地域の関連沿岸":a.arrival,sub);disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x20302b),22);
+      const int y=150+int(shown++)*96;
+      const auto tone=severity?disaster_map::coastColor(severity):sub;
+      c.rect(48,y,1184,1,rgb(0x344540));
+      c.rect(48,y+12,4,72,tone);
+      home::label(c,63,y+39,514,a.name,30,ink);
+      home::label(c,588,y+39,522,a.kind,28,tone);
+      home::label(c,588,y+73,514,std::string("予想最大波高　")+(a.wave[0]?a.wave:"未確認"),24,sub);
+      home::label(c,63,y+73,514,a.local?"監視地域の関連沿岸":a.arrival,22,sub);
+      disaster_render::actionButton(c,1130,y+45,108,37,"地図",accent,rgb(0x20302b),22);
     }
-    c.text(50,active?135:260,active?24:32,disaster_render::tsunamiStatusText(tsunamiCoverage_,active>0),sub);
+    c.text(48,active?135:260,active?24:32,disaster_render::tsunamiStatusText(tsunamiCoverage_,active>0),sub);
+    if(active)c.text(48,646,21,"大津波 "+std::to_string(severities[3])+"区　警報 "+std::to_string(severities[2])+
+        "区　注意報 "+std::to_string(severities[1])+"区",sub);
+    if(tsunamiCoverage_==disaster_render::BulletinCoverage::Partial)
+      c.text(1224,646,21,"部分取得　未確認区域は解除を意味しません",rgb(0xe8c18d),true);
     if(tsunamiAreaOffset_>0)disaster_render::actionButton(c,40,666,220,46,"前へ",accent,rgb(0x20302b),25);
     if(tsunamiAreaOffset_+5<active)disaster_render::actionButton(c,805,666,250,46,"次へ",accent,rgb(0x20302b),25);
     disaster_render::action(c,disaster_render::kTsunamiReturnMapButton,"地図に戻る",ink,22);disasterNavigation(c);
@@ -5763,7 +5979,7 @@ class App {
     byte(static_cast<unsigned>(d.theme));
     if(home::usesServiceLayout(scene))numeric(serviceRevision_.load());
     const bool normalClock=scene==SceneId::Clock;
-    if(normalClock)byte(observatory::nightSky(d));
+    if(normalClock){byte(observatory::nightSky(d));byte(observatory::clockSynced(d));}
     else if(scene!=SceneId::Night)byte(themePhase(d.minuteOfDay));
     if (scene==SceneId::Clock || scene==SceneId::Weather || scene==SceneId::Forecast) {
       const auto base=h;
@@ -5855,6 +6071,9 @@ class App {
         str(d.marketName);
         str(d.marketObserved);
         str(d.marketStatus);
+        for(const auto& quote:d.relatedQuotes) {
+          str(quote.name);str(quote.asOf);numeric(quote.price);numeric(quote.changePct);byte(quote.changeValid);
+        }
         numeric(d.marketValue);
         numeric(d.change);
         numeric(d.marketChangePct);
@@ -5958,6 +6177,11 @@ class App {
       case SceneId::Earth:
       case SceneId::Satellite:
       case SceneId::DayNight:
+        if(scene==SceneId::DayNight) {
+          byte(d.astroValid);str(d.sunrise);str(d.sunset);
+          numeric(d.minuteOfDay);
+        }
+        [[fallthrough]];
       case SceneId::AirQuality:
       case SceneId::SpaceWeather:
       case SceneId::Transit:
@@ -5987,6 +6211,7 @@ class App {
     const esp_app_desc_t* description = esp_app_get_description();
     info.version = description ? description->version : "unknown";
     info.dithering = settings_.dithering;
+    info.orientation=display_orientation_controls::label(platform_.orientation());
     return info;
   }
   void recordFrame(uint64_t start, uint32_t now) {
@@ -6044,19 +6269,10 @@ class App {
       benchmarkPosition_ = (benchmarkPosition_ + 8) % 1120;
       int left = 40 + std::min<int>(old, benchmarkPosition_),
           right = 40 + std::max<int>(old, benchmarkPosition_) + 70;
-      canvas.rect(left, 520, right - left, 112, rgb(0x1a2736));
-      canvas.circle({75 + int(benchmarkPosition_), 575}, 32, rgb(0x73e2bf));
+      landscapeBenchmark(canvas,benchmarkPosition_,left,right);
       if (now - lastDiagnosticStats_ >= 1000) {
         lastDiagnosticStats_ = now;
-        canvas.rect(650, 228, 590, 190, rgb(0x101418));
-        canvas.text(660, 266, 30, "描画 " + std::to_string(frameMicros_) + " µs", rgb(0xeaf5fe));
-        canvas.text(660, 314, 30, "転送 " + std::to_string(platform_.transferMicros()) + " µs",
-                    rgb(0xeaf5fe));
-        canvas.text(660, 362, 30, "更新 " + std::to_string(platform_.transferredBytes()) + " B",
-                    rgb(0xeaf5fe));
-        canvas.text(660, 410, 30,
-                    "FPS " + number(measuredFps_, 1) + " / frames " + std::to_string(frameCount_),
-                    rgb(0x73e2bf));
+        landscapeDiagnosticStats(canvas,diagnosticInfo());
         if (!submitFrame(std::min(left, 650), 228, std::max(right, 1240) - std::min(left, 650), 404)) return;
       } else if (!submitFrame(left,520,right-left,112)) return;
       recordFrame(start, now);
@@ -6428,10 +6644,18 @@ class App {
             disasterPage_,historyMap_,weatherMap_,typhoonMap_);
         if(hit.x<0)return;
         touch.x=hit.x; touch.y=hit.y;
-      }else if(portrait && galleryTap && galleryDetailOpen_ && !(disasterBanner_ && touch.y>=disaster_render::bannerTop(true))){
-        const auto hit=gallery::portraitAction(touch.x,touch.y);
-        if(hit.x<0)return;
-        touch.x=hit.x; touch.y=hit.y;
+      }else if(galleryTap&&!(disasterBanner_&&touch.y>=disaster_render::bannerTop(portrait))){
+        if(galleryUiTap(portrait,touch.x,touch.y,epoch))return;
+        if(portrait&&galleryDetailOpen_) {
+          const int action=gallery::detailActionAt(true,touch.x,touch.y);
+          gallery::ButtonBounds box{};
+          if(action>=1&&action<=3)box=gallery::actionBounds[action-1];
+          else if(action==4)box=gallery::closeDetailButton;
+          else if(gallery::stripButton(true,0,3,1138).contains(touch.x,touch.y))box=gallery::previousButton;
+          else if(gallery::stripButton(true,2,3,1138).contains(touch.x,touch.y))box=gallery::nextButton;
+          else return;
+          touch.x=box.x+box.w/2;touch.y=box.y+box.h/2;
+        }
       }
       if(eewDetail_){
         if(!displayedEew_.canceled&&disaster_render::contains(disaster_render::eewMute,touch.x,touch.y)){
@@ -6776,12 +7000,6 @@ class App {
         if(current&&!galleryBrowseEmpty_)strlcpy(galleryDetailRequestId_,current->id,sizeof(galleryDetailRequestId_));
         ++galleryRevision_;++shared_.revision;
         giveMutex(lock_);dirty_=true;
-      } else if(const int page=gallery::descriptionPageAt(touch.x,touch.y);
-                galleryTap&&galleryDetailOpen_&&galleryDescriptionPages_>1&&page>=0){
-        galleryReading_={};
-        if(page==0&&galleryDescriptionPage_>0)--galleryDescriptionPage_;
-        if(page==1&&galleryDescriptionPage_+1<galleryDescriptionPages_)++galleryDescriptionPage_;
-        dirty_=true;
       } else if(const int action=gallery::workActionAt(touch.x,touch.y);
                 galleryTap&&galleryDetailOpen_&&action>=0&&action<3){
         char id[97]{};bool actionOk=false;
@@ -6806,31 +7024,6 @@ class App {
         dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&gallery::closeDetailButton.contains(touch.x,touch.y)){
         takeMutex(lock_,portMAX_DELAY);closeGalleryDetailLocked();giveMutex(lock_);dirty_=true;
-      } else if(galleryTap&&galleryDetailOpen_&&gallery::exhibitionButton.contains(touch.x,touch.y)){
-        takeMutex(lock_,portMAX_DELAY);
-        const auto& catalog=galleryExhibitionCatalog_;
-        if(catalog&&catalog->exhibitionCount){
-          size_t next=0;
-          for(size_t i=0;i<catalog->exhibitionCount;++i)if(!strcmp(galleryLibrary_.exhibitionId,catalog->exhibitions[i].id)){
-            next=(i+1)%catalog->exhibitionCount;break;
-          }
-          gallerySetExhibition(galleryLibrary_,catalog->exhibitions[next].id);
-          galleryUnpinArtwork(galleryLibrary_);
-          galleryBrowseEmpty_=false;galleryLibrary_.favoritesOnly=false;galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
-          markGalleryLibraryDirtyLocked();
-          galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
-        }
-        ++gallerySettingsRevision_;
-        giveMutex(lock_);dirty_=true;
-      } else if(galleryTap&&galleryDetailOpen_&&
-                (gallery::favoritesFilterButton.contains(touch.x,touch.y)||gallery::historyFilterButton.contains(touch.x,touch.y))){
-        takeMutex(lock_,portMAX_DELAY);
-        galleryBrowseEmpty_=false;
-        if(gallery::favoritesFilterButton.contains(touch.x,touch.y)){gallerySetFavoritesOnly(galleryLibrary_,!galleryLibrary_.favoritesOnly);galleryBrowsingHistory_=false;galleryBrowseArtworkId_[0]='\0';
-          if(galleryLibrary_.favoritesOnly){bool found=false;for(size_t i=0;i<galleryLibrary_.favoriteCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.favoriteArtworkIds[i])){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.favoriteArtworkIds[i],sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}}
-        else{galleryBrowsingHistory_=!galleryBrowsingHistory_;if(galleryBrowsingHistory_){galleryLibrary_.favoritesOnly=false;bool found=false;for(size_t i=0;i<galleryLibrary_.historyCount;++i)if(!galleryIsHidden(galleryLibrary_,galleryLibrary_.history[i].artworkId)){strlcpy(galleryBrowseArtworkId_,galleryLibrary_.history[i].artworkId,sizeof(galleryBrowseArtworkId_));found=true;break;}galleryBrowseEmpty_=!found;}else galleryBrowseArtworkId_[0]='\0';}
-        markGalleryLibraryDirtyLocked();galleryPendingData_.reset();galleryHasPendingSelection_=false;closeGalleryDetailLocked();
-        giveMutex(lock_);++gallerySettingsRevision_;dirty_=true;
       } else if(galleryTap&&galleryDetailOpen_&&
                 (gallery::previousButton.contains(touch.x,touch.y)||gallery::nextButton.contains(touch.x,touch.y))){
         const bool previous=gallery::previousButton.contains(touch.x,touch.y);
@@ -6903,7 +7096,7 @@ class App {
       giveMutex(lock_);
     }
     homeDetail_.sceneChanged(scene);
-    if(!settingsOpen_)profileOpen_=false;
+    if(!settingsOpen_){profileOpen_=false;discardSettingsOpen_=false;}
     if(!homeDetail_.activeFor(scene)){
       selectedServiceId_[0]=0;
       if(serviceUi_.page!=v2::Page::Home||scene!=SceneId::MyInfra)serviceUi_={};
@@ -7050,7 +7243,7 @@ class App {
           !dirty_ && !ui && scene == lastScene_ && key == lastVisualKey_ && lastTrusted_ == trusted_;
       const auto start = esp_timer_get_time();
       const bool tick=timed && minute!=lastMinute_;
-      const bool clockPatch=scene==SceneId::Clock && drawnClockKeys_!=clockKeys;
+      const bool clockPatch=scene==SceneId::Clock && observatory::clockSynced(data) && drawnClockKeys_!=clockKeys;
       const bool nightPatch=scene==SceneId::Night && tick;
       if (unchanged && (clockPatch||nightPatch) && renderResources_.clockValid &&
           !disasterDetail_ && !eewDetail_) {
@@ -7150,8 +7343,8 @@ class App {
               view.view=scene==SceneId::Satellite?1:scene==SceneId::DayNight?2:0;
               const bool matching=scene==SceneId::Satellite&&image&&dataEarth.satellite.assetId[0]&&!std::strcmp(dataEarth.satellite.assetId,imageId);
               if(portraitDisplay())portrait::earth(canvas,dataEarth,view,epoch,dark,false,
-                  matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
-              else scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_);
+                  matching?image.get():nullptr,matching?imageSize:0,disasterBanner_,&data);
+              else scenerender::earthHome(canvas,dataEarth,view,epoch,dark,matching?image.get():nullptr,matching?imageSize:0,disasterBanner_,&data);
             }
           }
           else if(scene==SceneId::AirQuality) {
@@ -7237,6 +7430,7 @@ class App {
           std::shared_ptr<const GalleryData> works,detailWorks;gallery::Image image;size_t selected=0;
           GalleryViewMode mode=GalleryViewMode::Museum;bool showClock=true,detail=false,favorite=false,pinned=false,hidden=false,favoritesOnly=false,historyMode=false,emptyFiltered=false;
           char exhibitionTitle[129]{};
+          gallery::BrowseList galleryList;
           takeMutex(lock_,portMAX_DELAY);works=galleryPublished_;detailWorks=galleryDetailData_;image=galleryImage_;selected=galleryIndex_;
           mode=settings_.gallery.viewMode;showClock=settings_.gallery.showClock;detail=galleryDetailOpen_;
           const auto* current=gallery::selected(works.get(),selected);
@@ -7248,6 +7442,8 @@ class App {
             if(!strcmp(galleryExhibitionCatalog_->exhibitions[i].id,exhibitionId)){
               strlcpy(exhibitionTitle,galleryExhibitionCatalog_->exhibitions[i].title,sizeof(exhibitionTitle));break;
             }
+          if(galleryBrowseMode_!=gallery::BrowseMode::None)galleryList=galleryBrowseListLocked(spaceEpoch);
+          if(!works&&galleryExhibitionCatalog_&&!galleryExhibitionCatalog_->count)works=galleryExhibitionCatalog_;
           giveMutex(lock_);
           if(emptyFiltered)works.reset();
           const auto* detailArtwork=detail?gallery::selected(detailWorks.get(),0):nullptr;
@@ -7259,7 +7455,7 @@ class App {
           gallery::render(canvas,works.get(),selected,&image,mode,showClock,deviceStatus_.time,
                           favorite,pinned,disasterBanner_,detail,hidden,favoritesOnly,historyMode,
                           exhibitionTitle,emptyFiltered,detailArtwork,detailWorks.get(),
-                          galleryDescriptionPage_,&galleryDescriptionPages_,&galleryReading_);
+                          galleryDescriptionPage_,&galleryDescriptionPages_,&galleryReading_,galleryReadingOpen_,&galleryList);
           galleryDescriptionPage_=galleryReading_.page;
           if (works && !emptyFiltered) {
             renderedGallery=std::move(works);

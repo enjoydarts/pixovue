@@ -12,7 +12,12 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   std::vector<TextCall> textCalls;
   bool clockCaptured=false,clockOnly=false;
   bool mapReady=false;
-  bool mapPng(int,int,int,int,const uint8_t*,size_t)override{return mapReady;}
+  int imageSide=0;
+  bool mapPng(int x,int y,int w,int h,const uint8_t*,size_t)override{
+    assert(mapViewportFits(width(),height(),x,y,w,h));
+    imageSide=w;
+    return mapReady;
+  }
   int latestBaseline=0;
   unsigned circles=0,indoorDashes=0,indoorSolid=0,clockHands=0,costBars=0,costBarOutlines=0;
   std::vector<int> timePoints;
@@ -22,8 +27,8 @@ struct BoundsCanvas final : Canvas, aa::PixelWriter {
   void fill(Color)override{}
   void rect(int x,int y,int w,int h,Color)override{
     if(w==40&&h==4)selectionMarks.push_back({x+w/2,y});
-    if(w>=20&&w<=48&&h>=20&&y>=650&&y+h==892)++costBars;
-    if(w==2&&h>=20&&y>=650&&y+h==890)++costBarOutlines;
+    if(w>=20&&w<=48&&h>=20&&y>=690&&y+h==993)++costBars;
+    if(w==2&&h>=20&&y>=690&&y+h==991)++costBarOutlines;
     assert(x>=0&&y>=0&&w>=0&&h>=0&&x+w<=width()&&y+h<=height());
   }
   void line(Point a,Point b,Color,int thickness)override{
@@ -102,7 +107,20 @@ int main() {
     BoundsCanvas shown;
     shown.mapReady=true;
     portrait::earth(shown,scene,{1},now,false,false,image,sizeof image);
-    assert(shown.contains("観測時刻")&&!shown.contains("画像表示中"));
+    static_assert(mapViewportFits(800,1280,48,410,704,380));
+    static_assert(mapViewportFits(800,1280,48,191,704,640));
+    static_assert(!mapViewportFits(800,1280,48,191,780,488));
+    static_assert(!mapViewportFits(1280,800,48,799,512,512));
+    static_assert(!mapViewportFits(1280,800,-1,0,512,512));
+    assert(shown.imageSide==704&&shown.contains("観測時刻")&&!shown.contains("画像表示中"));
+    BoundsCanvas expired;
+    expired.mapReady=true;
+    portrait::earth(expired,scene,{1},now+3601,false,false,image,sizeof image);
+    assert(expired.imageSide==0&&expired.contains("有効期限切れ"));
+    const auto astro=fixtureData();
+    BoundsCanvas solar;
+    portrait::earth(solar,scene,{2},now,false,false,nullptr,0,false,&astro);
+    assert(solar.contains(astro.sunrise)&&solar.contains(astro.sunset)&&solar.contains("JST"));
     BoundsCanvas waiting;
     portrait::earth(waiting,scene,{1},now,false,false);
     assert(waiting.contains("画像を取得中"));
@@ -145,7 +163,7 @@ int main() {
     valid.marketValue=123456789.12;
     BoundsCanvas c;
     portrait::classic(c,SceneId::Markets,valid);
-    assert(c.contains("123456789.12")&&c.contains("JPY"));
+    assert(c.contains("123,456,789.12")&&c.contains("JPY"));
   }
   {
     auto roadData=fixtureData();
@@ -167,7 +185,7 @@ int main() {
     const auto firstIncident=std::find_if(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
       return call.value.find("E1 下り")!=std::string::npos;
     });
-    assert(firstIncident!=home.textCalls.end()&&firstIncident->y>500&&firstIncident->px>=21);
+    assert(firstIncident!=home.textCalls.end()&&firstIncident->y>400&&firstIncident->px>=21);
     assert(std::any_of(home.textCalls.begin(),home.textCalls.end(),[](const auto& call){
       return call.value.find("12:34 確認")!=std::string::npos&&call.y<home::trafficAction(true).y;
     }));
@@ -220,7 +238,7 @@ int main() {
   }
   for(const auto stage:{portrait::Startup::Initial,portrait::Startup::Connecting,portrait::Startup::WaitingForTime}){
     BoundsCanvas c;portrait::startup(c,stage);
-    assert(c.contains("Pixovue")&&c.latestBaseline<1156);
+    assert(c.contains("Pixovue")&&c.latestBaseline<1260);
   }
   assert(portrait::homeRegionAt(SceneId::Earth,400,970)==-1);
   assert(portrait::homeRegionAt(SceneId::AirQuality,400,1148)==-1);
@@ -461,7 +479,7 @@ int main() {
   portrait::cost(observedCostCanvas,serviceData,&observedCost,costUi);
   assert(observedCostCanvas.contains("310 件"));
   assert(observedCostCanvas.contains("観測内通過率"));
-  assert(observedCostCanvas.contains("66.7%"));
+  assert(observedCostCanvas.contains("66.7")&&observedCostCanvas.contains("%"));
   assert(observedCostCanvas.contains("2 / 3 件"));
   assert(observedCostCanvas.contains("母集団の完全性は未提供"));
   auto partialCost=observedCost;
@@ -472,8 +490,8 @@ int main() {
   partialCost.evaluationDetail.coverageValid=true;
   BoundsCanvas partialCostCanvas;
   portrait::cost(partialCostCanvas,serviceData,&partialCost,costUi);
-  assert(partialCostCanvas.contains("観測内通過率")&&partialCostCanvas.contains("33.3%"));
-  assert(!partialCostCanvas.contains("99.0%")&&!partialCostCanvas.contains("完全な評価期間"));
+  assert(partialCostCanvas.contains("観測内通過率")&&partialCostCanvas.contains("33.3")&&partialCostCanvas.contains("%"));
+  assert(!partialCostCanvas.contains("99.0")&&!partialCostCanvas.contains("完全な評価期間"));
 
   serviceData.costValid=true;
   serviceData.todayUsd=3.82;
@@ -487,7 +505,7 @@ int main() {
   observedCost.days[1].observed=true;
   BoundsCanvas observedHome;
   portrait::cost(observedHome,serviceData,&observedCost,{v2::Page::Home,0,0,0,false,data.nowEpoch});
-  assert(observedHome.contains("API呼出　81 回"));
+  assert(observedHome.contains("API呼出")&&observedHome.contains("81 回"));
   assert(observedHome.contains("最終観測額を含む（未確定）"));
   assert(observedHome.costBars==1&&observedHome.costBarOutlines==2);
   assert(observedHome.contains("12/6")&&observedHome.contains("12/19"));

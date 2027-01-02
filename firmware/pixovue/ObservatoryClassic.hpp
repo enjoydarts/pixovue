@@ -61,6 +61,14 @@ inline void forecast(Canvas& c,const Data& d,bool portrait,bool banner) {
   footer(c,p,portrait,banner,weatherFooter(d,detail));
 }
 
+inline std::string priceText(double price) {
+  auto value=number(price,2);
+  const auto dot=value.find('.');
+  if(dot==std::string::npos)return value;
+  for(int i=int(dot)-3;i>(value.front()=='-'?1:0);i-=3)value.insert(size_t(i),",");
+  return value;
+}
+
 inline void markets(Canvas& c,const Data& d,bool portrait,bool banner) {
   const auto p=palette(d);
   const int width=portrait?704:1184;
@@ -71,16 +79,17 @@ inline void markets(Canvas& c,const Data& d,bool portrait,bool banner) {
   header(c,p,portrait,"マーケット",d.marketObserved+"　"+d.marketStatus,!valid);
   const auto slash=d.marketName.rfind(" / ");
   const auto unit=slash!=std::string::npos&&d.marketName.size()==slash+6?d.marketName.substr(slash+3):std::string{};
-  const int hero=portrait?704:570;
-  label(c,48,202,hero,d.marketName,30,p.muted);
-  const auto value=valid?number(d.marketValue,2):"--";
-  const int digits=fitSize(value,portrait?188:160,hero-(unit.empty()?0:82));
-  const int base=portrait?397:369;
-  label(c,48,base,hero,value,digits,p.ink);
-  if(!unit.empty())label(c,64+measure(value,digits),base,72,unit,32,p.muted);
+  if(!valid) {
+    emptyState(c,p,portrait,"市場データ未取得","選択した銘柄の価格を取得できていません。");
+    footer(c,p,portrait,banner,d.marketName);
+    return;
+  }
+  const int room=portrait?704:552;
+  label(c,48,195,room,d.marketName,29,p.muted);
+  hero(c,p,48,portrait?346:349,room,priceText(d.marketValue),unit,portrait?172:139);
   const auto change=(delta?number(d.change,2,true)+"　":"")+(pct?number(d.marketChangePct,2,true)+"%":std::string{});
-  label(c,48,base+73,hero,!valid?"市場データ未取得":change.empty()?"前日比未取得":"前日比　"+change,35,move);
-  const int left=portrait?48:666, right=width+48, top=portrait?635:258, bottom=portrait?909:464;
+  label(c,48,400,room,change.empty()?"前日比未取得":"前日比　"+change,25,move);
+  const int left=portrait?48:635, right=width+48, top=portrait?666:215, bottom=portrait?781:396;
   const size_t n=std::min(d.seriesCount,d.series.size());
   classic::Scale scale;
   size_t samples=0;
@@ -107,17 +116,24 @@ inline void markets(Canvas& c,const Data& d,bool portrait,bool banner) {
     label(c,x,bottom+40,right-x,n>1?std::to_string(n-1)+" 営業日前":"履歴を蓄積中",19,p.faint);
     if(n>1)label(c,x,bottom+40,right-x,"最終営業日",19,p.faint,false,true);
   }else label(c,left,(top+bottom)/2,right-left,"系列データなし",28,p.faint,true);
-  const int y=portrait?996:555;
-  c.rect(48,y,width,1,p.rule);
   const bool complete=samples==n&&n>1;
-  const std::string values[]={delta?number(d.marketValue-d.change,2):"--",complete?number(high,2):"--",complete?number(low,2):"--"};
-  const char* names[]={"前日終値","期間高値","期間安値"};
-  for(int i=0;i<3;++i) {
-    const int x=48+i*width/3;
-    label(c,x,y+47,width/3-12,names[i],23,p.muted);
-    label(c,x,y+118,width/3-12,values[i],portrait?44:53,p.ink);
+  const int step=room/2;
+  metric(c,p,48,473,step-14,"期間高値",complete?priceText(high):"--",p.ink);
+  metric(c,p,48+step,473,step-14,"期間安値",complete?priceText(low):"--",p.ink);
+  if(delta)label(c,48,portrait?563:598,room,"前日終値　"+priceText(d.marketValue-d.change),22,p.muted);
+  for(size_t i=0;i<d.relatedQuotes.size();++i) {
+    const auto& row=d.relatedQuotes[i];
+    if(row.name.empty()||!std::isfinite(row.price))continue;
+    const int y=(portrait?850:463)+int(i)*(portrait?137:105);
+    const int w=right-left;
+    c.rect(left,y,w,1,p.rule);
+    label(c,left,y+41,w/2-15,row.name,29,p.ink);
+    label(c,left+w/2,y+41,w/2,priceText(row.price),31,p.ink,false,true);
+    label(c,left,y+79,w-190,row.asOf,21,p.muted);
+    if(row.changeValid)label(c,right-190,y+79,190,number(row.changePct,2,true)+"%",23,
+      row.changePct>=0?p.secondary:p.alert,false,true);
   }
-  if(samples<n)footer(c,p,portrait,banner,"一部の営業日は価格未取得");
+  footer(c,p,portrait,banner,samples<n?"一部の営業日は価格未取得":"マーケット　・　価格は各銘柄の取得時点");
 }
 
 inline void astronomy(Canvas& c,const Data& d,bool portrait,bool banner) {
@@ -159,28 +175,35 @@ inline void traffic(Canvas& c,const Data& d,bool portrait,bool banner,bool detai
   }else header(c,p,portrait,"道路交通",context,d.trafficLocation.warning);
   const char* names[]={"渋滞","事故","規制","通行止め"};
   const unsigned counts[]={d.trafficCongestion,d.trafficAccident,d.trafficRestrictions,d.trafficClosures};
-  const int col=portrait?176:165;
-  if(!detail||portrait)for(int i=0;i<4;++i) {
-    const int x=48+i*col;
-    const bool known=!expired&&(i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid);
-    label(c,x,189,col-10,names[i],25,p.muted);
-    label(c,x,detail?256:294,col-10,known?std::to_string(counts[i])+"件":"--",detail?48:82,
-          known&&counts[i]?p.warn:p.ink);
+  const bool complete=!expired&&d.trafficOverviewValid&&d.trafficRestrictionCountValid;
+  const bool longNames=!expired&&std::any_of(d.trafficRoads.begin(),d.trafficRoads.end(),
+    [](const auto& road){return measure(road.name,32)>704;});
+  const bool list=detail||longNames;
+  if(!list) {
+    const unsigned total=counts[0]+counts[1]+counts[2]+counts[3];
+    label(c,48,193,535,"交通規制・混雑　（延べ）",27,p.muted);
+    hero(c,p,48,352,535,complete?std::to_string(total):"--","件",170);
+    for(int i=0;i<4;++i) {
+      const bool known=!expired&&(i==2?d.trafficRestrictionCountValid:d.trafficOverviewValid);
+      metric(c,p,48+(i%2)*(portrait?352:270),(portrait?432:464)+i/2*105,250,
+        names[i],known?std::to_string(counts[i])+"件":"--",known&&counts[i]?p.warn:p.ink);
+    }
   }
-  const size_t n=expired?0:std::min<size_t>(detail?5:portrait?3:2,d.trafficRoads.size());
-  const int rowsWidth=portrait?704:detail?666:638;
-  const int top=detail?(portrait?289:182):portrait?353:335;
-  const int step=detail?(portrait?109:99):portrait?148:141;
-  if(detail)label(c,48,top-13,rowsWidth,"個別の交通事象"+(n&&d.trafficRoadTotal?"　"+std::to_string(n)+"/"+
-      std::to_string(d.trafficRoadTotal)+"路線":std::string{}),21,p.muted);
+  const size_t n=expired?0:std::min<size_t>(detail?5:2,d.trafficRoads.size());
+  const int left=portrait||list?48:620;
+  const int rowsWidth=width+48-left;
+  const int top=list?(portrait?236:202):portrait?650:171;
+  const int step=detail?(portrait?117:n>3?74:95):portrait?128:121;
+  if(list)label(c,48,top-22,rowsWidth,"個別の交通事象"+(n&&d.trafficRoadTotal?"　"+std::to_string(n)+"/"+
+      std::to_string(d.trafficRoadTotal)+"路線":std::string{}),28,p.muted);
   for(size_t i=0;i<n;++i) {
     const auto& r=d.trafficRoads[i];
     const int y=top+int(i)*step;
-    c.rect(48,y,rowsWidth,1,p.rule);
+    c.rect(left,y,rowsWidth,1,p.rule);
     const int size=detail?23:32,leading=size+5;
-    const auto lines=uitext::wrapPixels(r.name,rowsWidth,size,2);
+    const auto lines=uitext::wrapPixels(r.name,rowsWidth,size,detail&&!portrait?1:2);
     for(size_t j=0;j<lines.size();++j)
-      label(c,48,y+leading*(int(j)+1)+6,rowsWidth,lines[j],size,p.ink);
+      label(c,left,y+leading*(int(j)+1)+6,rowsWidth,detail&&!portrait?std::string(r.name):lines[j],size,p.ink);
     std::string events,impact;
     const unsigned reports[]={r.congestion,r.accident,r.restrictions,r.closures};
     for(int j=0;j<4;++j)if(reports[j])events+=std::string(names[j])+" "+std::to_string(reports[j])+"件　";
@@ -188,24 +211,22 @@ inline void traffic(Canvas& c,const Data& d,bool portrait,bool banner,bool detai
     if(r.affectedValid)impact+="　影響 "+number(r.affectedKm,1)+" km";
     if(events.empty()&&impact.empty())events="報告中の事象なし";
     const int impactWidth=std::min(300,measure(impact,21));
-    label(c,48,y+step-17,rowsWidth-impactWidth-12,events,21,r.accident||r.closures?p.warn:p.muted);
-    label(c,48+rowsWidth-impactWidth,y+step-17,impactWidth,impact,21,p.secondary,false,true);
+    label(c,left,y+step-17,rowsWidth-impactWidth-12,events,21,r.accident||r.closures?p.warn:p.muted);
+    label(c,left+rowsWidth-impactWidth,y+step-17,impactWidth,impact,21,p.secondary,false,true);
   }
-  const int x=portrait||!n?48:detail?762:730;
-  const int noteWidth=width+48-x;
-  int y=portrait?top+int(n)*step:detail?179:n?197:348;
-  if(detail&&d.trafficRoadsTruncated&&n){
-    label(c,48,top+int(n)*step+24,rowsWidth,"影響の大きい路線を表示しています",18,p.faint);
-    if(portrait)y+=32;
+  const int x=left,noteWidth=rowsWidth;
+  int y=top+int(n)*step+5;
+  if(detail&&d.trafficRoadsTruncated&&n) {
+    label(c,48,y+17,rowsWidth,"影響の大きい路線を表示しています",17,p.faint);y+=22;
   }
-  if(portrait||!n){y+=12;c.rect(x,y,noteWidth,1,p.rule);y+=44;}
-  else c.rect(x-25,168,1,508,p.rule);
+  c.rect(x,y,noteWidth,1,p.rule);
+  y+=31;
   const bool clear=d.trafficOverviewValid&&d.trafficRestrictionCountValid&&!counts[0]&&!counts[1]&&!counts[2]&&!counts[3];
   auto text=expired?std::string("位置の再取得待ち"):trafficLocationText(d,d.traffic.empty()?d.trafficWait:d.traffic);
   if(text.empty()&&!n)text=clear?"対象エリアで報告中の交通事象はありません":"個別の道路情報を取得できません";
   if(!text.empty()){
     label(c,x,y,noteWidth,d.traffic.empty()||expired?"取得状況":"事象の詳細",24,p.accent);
-    const int bottom=portrait?(detail?1152:1090):detail?705:660;
+    const int bottom=portrait?(detail?1152:1104):detail?723:list?639:692;
     for(int size:{30,26,24,21,19}){
       const int leading=size+11,maxLines=std::max(1,(bottom-y-5)/leading);
       auto lines=uitext::wrapPixels(text,noteWidth,size,maxLines+1);
@@ -218,7 +239,7 @@ inline void traffic(Canvas& c,const Data& d,bool portrait,bool banner,bool detai
   }
   if(!detail){
     const auto box=home::trafficAction(portrait);
-    c.rect(box.x,box.y,box.w,box.h,p.soft);
+    c.rect(box.x,box.y,box.w,1,p.rule);
     label(c,box.x,box.y+box.h/2+10,box.w,"道路別",24,p.accent,true);
   }
   footer(c,p,portrait,banner,d.trafficAttribution);
@@ -235,7 +256,7 @@ inline bool classicScene(Canvas& c,SceneId scene,const Data& d,bool portrait,boo
     case SceneId::Traffic:traffic(c,d,portrait,banner,detail);break;
     case SceneId::News:{
       const auto p=palette(d);
-      header(c,p,portrait,"ニュース",d.publisher.empty()?"Sifto":d.publisher);
+      header(c,p,portrait,"ニュース","Sifto");
       news_layout::draw(c,d,portrait);
       footer(c,p,portrait,banner,d.newsExcerpt?"Sifto　・　配信元の抜粋":"Sifto");
       break;

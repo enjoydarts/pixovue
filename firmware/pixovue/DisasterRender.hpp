@@ -239,20 +239,30 @@ inline void renderQuakeMap(Canvas& c,const history::Entry& e,const history::Deta
     const disaster_map::GeoPoint epicenter{e.latitude,e.longitude};
     c.fill(rgb(0x0b1112));c.text(48,77,34,"地震情報　震度地図",ink);c.rect(48,106,1184,1,rgb(0x344540));
     home::label(c,53,156,411,canceled?"発表取消":e.hypocenter[0]?e.hypocenter:"震央未確認",36,ink);
-    c.text(785,150,26,(e.magnitude>=0?"M "+number(e.magnitude,1):"M 不明")+std::string("　深さ ")+(e.depth>=0?number(e.depth,0)+" km":"不明"),ink,true);
-    c.text(1224,150,24,timestamp,sub,true);
+    c.text(1224,151,23,"青丸＝地域代表点　×＝震央",sub,true);
     constexpr auto map=seismicMap;disaster_map::renderBase(c,viewport,map);
     disaster_map::renderPoints(c,viewport,points,map.x,map.y,map.w,map.h);
     if(e.coordinates)disaster_map::renderMarker(c,viewport,map,epicenter,true);
     if(local)disaster_map::renderMarker(c,viewport,map,*local,false);
-    c.alphaRect(490,194,2,465,sub,60);c.text(52,225,27,"全国最大震度",sub);disaster_render::intensityBadge(c,412,245,e.intensity,28);
-    home::label(c,52,302,410,lastKnown?(e.local[0]?std::string("最終測位：")+e.local:"最終測位地域の観測"):e.local[0]?e.local:"監視地域の観測",26,sub);c.text(52,354,41,e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
-    c.line({50,380},{464,380},rgb(0x344540),1);
-    c.text(52,420,24,"津波に関する情報",sub);c.text(52,463,35,majorTsunami?"発表情報あり":"確認中",ink);
+    c.alphaRect(490,194,2,465,sub,60);
+    c.text(52,232,25,"全国最大震度",sub);
+    intensityBadge(c,410,226,e.intensity,24);
+    const auto row=[&](int y,std::string_view title,std::string_view value,Color color=rgb(0xf1f0e9)){
+      c.rect(52,y-28,410,1,rgb(0x344540));
+      home::label(c,52,y,152,title,23,sub);
+      const auto text=uitext::fitText(value,252,25,18,0);
+      c.text(464,y,text.size,text.value,color,true);
+    };
+    row(286,"規模",e.magnitude>=0?"M "+number(e.magnitude,1):"未確認");
+    row(333,"深さ",e.depth>=0?number(e.depth,0)+" km":"未確認");
+    row(380,e.occurred[0]?"発生":"発表",timestamp);
+    row(427,lastKnown?"最終測位地域":"監視地域",
+        e.localIntensity[0]?std::string("震度 ")+e.localIntensity:"未確認",accent);
+    row(474,"津波情報",majorTsunami?"発表情報あり":"確認中");
     c.text(52,512,25,"観測地域・観測点",accent);if(detail&&detail->count>2)action(c,quakeNext,"次へ",accent,22);
     if(detail){for(size_t i=0;i<2&&offset+i<detail->count;++i){const auto& obs=detail->observations[offset+i];int y=562+int(i)*40;home::label(c,52,y,280,obs.name,22,sub);c.text(464,y,22,std::string("震度 ")+obs.intensity,ink,true);}}
     else c.text(52,562,23,"観測値取得中",sub);
-    const char* controls[]={"自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=514+i*153;c.rect(x,667,145,45,panel);c.text(x+72,697,25,controls[i],accent,false,true);}c.text(1220,696,19,"青丸＝地域代表点　×＝震央",sub,true);
+    const char* controls[]={"自動",lastKnown?"最終測位":fixed?"設定地域":"現在地","全国"};for(int i=0;i<3;++i){int x=514+i*153;c.rect(x,667,145,45,panel);c.text(x+72,697,25,controls[i],accent,false,true);}
     c.rect(30,667,250,45,panel);c.text(155,697,27,"一覧に戻る",ink,false,true);navigation(c,2);
   }
 
@@ -343,6 +353,16 @@ inline void renderTsunamiMap(Canvas& c, const ambient::Tsunami* selected, const 
   actionButton(c,kTsunamiHistoryButton.x,kTsunamiHistoryButton.y,kTsunamiHistoryButton.w,kTsunamiHistoryButton.h,"発表履歴",ink,panel,22);navigation(c, 3);
 }
 
+inline std::string typhoonMapMetrics(const ambient::TyphoonPoint& point) {
+  std::string text;
+  if(point.pressure>=0)text="中心気圧 "+std::to_string(point.pressure)+" hPa";
+  if(point.wind>=0){
+    if(!text.empty())text+="　";
+    text+="最大風速 "+std::to_string(point.wind)+" m/s";
+  }
+  return text;
+}
+
 template <typename HistoryTime>
 inline void renderTyphoonMap(Canvas& c, const ambient::TyphoonStorm& storm, HistoryTime historyTime) {
   const auto ink=rgb(0xf1f0e9),sub=rgb(0xbcc7c1);c.fill(rgb(0x0b1112));c.text(48,78,34,"台風情報　予報地図",ink);c.rect(48,123,1184,1,rgb(0x344540));
@@ -358,6 +378,10 @@ inline void renderTyphoonMap(Canvas& c, const ambient::TyphoonStorm& storm, Hist
   }
   paragraph(c,50,185,30,430,1,std::string(storm.number)+"　"+storm.name,ink);paragraph(c,50,225,24,430,1,storm.classification,sub);
   for(size_t i=0;i<std::min<size_t>(storm.count,5);++i){const auto& p=storm.points[i];c.text(50,276+int(i)*62,22,std::string(p.label)+"　"+historyTime(p.at),sub);paragraph(c,50,302+int(i)*62,23,430,1,p.center,ink);}
+  if(storm.count) {
+    const auto metrics=uitext::wrapPixels(typhoonMapMetrics(storm.points[0]),430,22,2);
+    for(size_t i=0;i<metrics.size();++i)home::label(c,50,597+int(i)*30,430,metrics[i],22,sub);
+  }
   c.text(514,695,20,"水色 予報円　赤 暴風域　黄 暴風警戒域",sub);
   action(c,mapToggle,"台風本文",ink);navigation(c, 1);
 }

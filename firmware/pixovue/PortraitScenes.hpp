@@ -153,21 +153,35 @@ inline constexpr bool hasCompactMetrics(SceneId scene){
          scene==SceneId::OutdoorConditions||scene==SceneId::CostOfLiving;
 }
 inline Rect detailTile(SceneId scene,int index,int count) {
+  if(home::metricGrid(scene)){
+    const auto r=home::metricTile(true,index);
+    return {r.x,r.y,r.w,r.h};
+  }
+  if(scene==SceneId::AirQuality){
+    const auto cell=home::airTile(true,index%2);
+    return {cell.x,cell.y+index/2*100,cell.w,cell.h};
+  }
   return hasCompactMetrics(scene)
       ?tile(index,count,988,160):detailTile(index,count);
 }
 inline Rect homePrimary(SceneId scene){
+  if(home::metricGrid(scene)||scene==SceneId::AirQuality)return {48,150,704,288};
   return hasCompactMetrics(scene)
       ?Rect{edge,165,width,804}:primaryTap;
 }
 inline int homeRegionAt(SceneId scene,int x,int y) {
   if(!home::hasDetail(scene)||scene==SceneId::SpaceWeather||home::usesServiceLayout(scene))return -1;
+  if(home::metricGrid(scene))return home::metricAt(scene,true,x,y);
   if(scene==SceneId::Transit){
     if(railPrimary.contains(x,y))return 0;
     for(int i=0;i<3;++i)if(railNext(i).contains(x,y))return i+1;
     return -1;
   }
   if(scene==SceneId::Traffic&&home::trafficAction(true).contains(x,y))return 0;
+  if(scene==SceneId::AirQuality){
+    for(int i=0;i<2;++i)if(detailTile(scene,i,3).contains(x,y))return i+1;
+    return Rect{48,150,704,288}.contains(x,y)||Rect{48,670,704,395}.contains(x,y)?0:-1;
+  }
   if(homePrimary(scene).contains(x,y))return 0;
   const auto count=home::detailColumns(scene);
   for(int i=0;i<count;++i){
@@ -219,15 +233,14 @@ inline void weather(Canvas& c,const Data& d,bool banner=false) {
 enum class Startup { Initial, Connecting, WaitingForTime, Offline };
 inline void startup(Canvas& c,Startup stage,bool portrait=true){
   const auto p=observatory::palette(true);
-  const int w=portrait?704:1184,y=portrait?509:329;
-  c.fill(p.bg);
-  observatory::label(c,48,y-91,w,"Pixovue",30,p.accent);
-  observatory::label(c,48,y,w,stage==Startup::Initial?"初期設定":stage==Startup::Connecting?
-      "接続中":stage==Startup::Offline?"オフライン":"時刻を確認中",61,p.ink);
-  c.rect(48,y+54,w,1,p.rule);
-  observatory::label(c,48,y+122,w,stage==Startup::Initial?"Wi-Fi を設定してください":
-      stage==Startup::Connecting?"保存した接続設定を読み込みました":
-      stage==Startup::Offline?"接続を確認してください":"時刻の同期を待っています",30,p.muted);
+  observatory::header(c,p,portrait,"Pixovue","起動中");
+  observatory::emptyState(c,p,portrait,stage==Startup::Initial?"初期設定":stage==Startup::Connecting?
+      "接続しています":stage==Startup::Offline?"オフライン":"時刻同期中",
+      stage==Startup::Initial?"Wi-Fi に接続して開始します。":
+      stage==Startup::Connecting?"保存済みのネットワークへ接続中。":
+      stage==Startup::Offline?"接続を確認してください。取得済みデータがある場合だけ鮮度とともに表示します。":
+      "時刻の同期を待っています。");
+  if(stage==Startup::Initial)observatory::footer(c,p,portrait,false,"Wi-Fi 設定で接続先を選択してください。");
 }
 inline bool classic(Canvas& c,SceneId scene,const Data& d,bool detail=false,bool notification=false) {
   return observatory::classicScene(c,scene,d,true,notification,detail);

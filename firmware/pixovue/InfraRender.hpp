@@ -78,14 +78,14 @@ inline std::string elapsed(const Event& e,int64_t asOf=0){
   if(minutes>=60)return std::to_string(minutes/60)+"時間 "+std::to_string(minutes%60)+"分";
   return std::to_string(minutes)+"分";
 }
-inline constexpr size_t kServicesPerPage=6,kRegionsPerPage=6,kWorldRows=2;
+inline constexpr size_t kServicesPerPage=7,kRegionsPerPage=6,kWorldRows=2;
 inline constexpr home::Rect serviceNext{948,654,284,56},awsNext{640,654,592,56},detailNext{1000,704,232,56};
 inline constexpr home::Rect awsGlobal{48,654,302,56},awsUnknown{360,654,266,56};
 inline constexpr home::Rect detailMap{48,165,760,470};
-inline constexpr home::Rect serviceRow(int i){return {48,218+i*70,1184,70};}
+inline constexpr home::Rect serviceRow(int i){return {48,202+i*60,1184,60};}
 inline constexpr home::Rect awsRow(int i){return {48,218+i*70,1184,70};}
 inline constexpr home::Rect eventRow(int i){return {840,176+i*150,392,150};}
-inline constexpr home::Rect awsLink{420,12,96,52},returnLink{462,12,160,52};
+inline constexpr home::Rect awsLink{48,654,118,56},returnLink{462,12,160,52};
 inline void navButton(Canvas& c,home::Rect rect,const char* label) {
   c.alphaRect(rect.x,rect.y+5,rect.w,rect.h-10,accent,22);
   c.alphaRect(rect.x+8,rect.y+rect.h-4,rect.w-16,2,accent,150);
@@ -113,8 +113,8 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
     const auto& service=s.services[offset+i];const int y=serviceRow(i).y;
     c.line({48,y},{w-48,y},p.rule,1);
     const uint8_t* logo=cached?cached[i]:nullptr;const size_t bytes=cachedSize?cachedSize[i]:0;
-    bool drawn=logo&&bytes&&c.logoPng(54,y+13,38,logo,bytes);
-    if(!drawn)if(const auto* brand=logos::find(service.id))drawn=c.logoPng(54,y+13,38,brand->png,brand->size);
+    bool drawn=logo&&bytes&&c.logoPng(54,y+12,30,logo,bytes);
+    if(!drawn)if(const auto* brand=logos::find(service.id))drawn=c.logoPng(54,y+12,30,brand->png,brand->size);
     const int textX=drawn?108:48;
     observatory::label(c,textX,y+31,650-textX,service.name[0]?service.name:service.id,22,p.ink);
     observatory::label(c,textX,y+55,650-textX,service.observationScope[0]?service.observationScope:
@@ -124,7 +124,7 @@ inline void renderServices(Canvas& c,const Snapshot& s,int w,int h,size_t offset
       unknown?p.warn:serviceColor(service),false,true);
   }
   c.line({48,638},{w-48,638},p.rule,1);
-  if(s.serviceCount>kServicesPerPage)observatory::label(c,48,693,300,std::to_string(offset/kServicesPerPage+1)+" / "+
+  if(s.serviceCount>kServicesPerPage)observatory::label(c,527,693,250,std::to_string(offset/kServicesPerPage+1)+" / "+
     std::to_string((s.serviceCount+kServicesPerPage-1)/kServicesPerPage)+"　一覧",16,p.muted);
   if(s.serviceCount>kServicesPerPage)navButton(c,serviceNext,s.serviceCount>offset+shown?"次へ":"先頭へ");
   observatory::footer(c,p,false,false,"サービス提供元の公式情報　・　範囲と更新時刻は行ごとに異なります");
@@ -223,12 +223,12 @@ inline int worldCardAt(int x,int y) {
   for(size_t i=0;i<kWorldRows;++i)if(eventRow(i).contains(x,y))return int(i);
   return -1;
 }
-inline void renderDetailPending(Canvas& c,int w,int h,bool failed=false) {
+inline void renderDetailPending(Canvas& c,int,int h,bool failed=false) {
   const auto p=observatory::palette(true);
   observatory::header(c,p,false,"サービス稼働","障害の詳細　・　公式発表",failed,true);
   navButton(c,returnLink,"戻る");
-  observatory::label(c,48,184,w-96,"障害の詳細",28,p.ink);
-  observatory::label(c,48,272,w-96,failed?"詳細を取得できませんでした":"詳細を読み込んでいます",26,failed?p.warn:p.muted);
+  observatory::emptyState(c,p,false,failed?"詳細を取得できませんでした":"障害詳細を取得中",
+    failed?"既知の障害状態は維持し、自動で再取得します。":"掲載情報を確認しています。");
   observatory::footer(c,p,false,false,"サービス提供元の公式情報");
   (void)h;
 }
@@ -240,32 +240,26 @@ inline void renderDetail(Canvas& c,const Detail& d,int w,int h) {
   observatory::header(c,p,false,"サービス稼働","障害の詳細　・　"+
     timestamp(d.event.observedAt[0]?d.event.observedAt:d.event.updatedAt),false,true);
   navButton(c,returnLink,"戻る");
-  const int split=w/2, left=52, right=split+36;
-  const int col=split-left-26;
-  c.rect(split,143,1,h-255,p.rule);
-  c.circle({left+10,163},10,severityColor(d.event.severity));
-  home::label(c,left+34,175,col-34,severityLabel(d.event.severity),34,mix(severityColor(d.event.severity),ink,.45f));
-  paragraph(c,left,220,30,col,2,d.event.title,ink);
-  c.text(left,294,23,std::string("進行状況　")+phaseLabel(d.event.phase),sub);
-  c.text(left,352,22,"継続時間",sub);
-  home::label(c,left+135,354,col-135,elapsed(d.event),39,ink);
-  std::string published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
-  if(!published.empty())paragraph(c,left,400,20,col,1,std::string(d.event.providerTimeLabel[0]?"公式発表　":"掲載日　")+published,sub);
-  else home::label(c,left,400,col,std::string("発生 ")+timestamp(d.event.startedAt)+"　更新 "+timestamp(d.event.updatedAt),20,sub);
-  c.text(left,464,22,"対象地域",accent);
-  std::string region;for(size_t i=0;i<d.event.regionCount;++i){if(i)region+=" / ";region+=d.event.regions[i];}
-  paragraph(c,left,502,24,col,2,region.empty()?"地域未特定":region,ink);
-  c.text(left,589,22,"対象サービス",accent);
-  std::string services;for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
-  paragraph(c,left,627,24,col,2,services.empty()?"対象未確認":services,ink);
-  c.text(right,175,29,"更新履歴",ink);
-  if(!d.count)c.text(right,215,23,"更新履歴なし",sub);
+  const int left=48,right=48;
+  const int col=w-96;
+  const auto published=d.event.providerTimeLabel[0]?d.event.providerTimeLabel:d.event.publishedDate;
+  observatory::label(c,left,178,col,"障害の更新履歴",34,p.ink);
+  observatory::label(c,left,216,col,d.event.title,24,p.ink);
+  observatory::label(c,left,253,col,std::string(severityLabel(d.event.severity))+"　・　"+phaseLabel(d.event.phase)+
+    "　・　継続 "+elapsed(d.event)+"　・　"+(published[0]?std::string(published):timestamp(d.event.startedAt)),19,severityColor(d.event.severity));
+  if(!d.count)observatory::label(c,left,322,col,"更新履歴なし",25,p.muted);
   for(size_t i=0;i<std::min<size_t>(d.count,3);++i){
-    const int y=218+int(i)*162;
-    c.text(right,y,21,timestamp(d.updates[i].at),accent);
-    paragraph(c,right,y+38,23,w-right-left,4,d.updates[i].text,ink);
+    const int y=272+int(i)*99;
+    c.line({left,y},{left+col,y},p.rule,1);
+    observatory::label(c,right,y+38,216,timestamp(d.updates[i].at),22,p.accent);
+    paragraph(c,right+237,y+34,22,col-237,2,d.updates[i].text,ink);
   }
-  if(d.event.sourceUrl[0])home::label(c,left,h-60,w-360,std::string("公式情報　")+d.event.sourceUrl,20,sub);
+  std::string scope,services;
+  for(size_t i=0;i<d.event.regionCount;++i){if(i)scope+=" / ";scope+=d.event.regions[i];}
+  for(size_t i=0;i<d.event.serviceCount;++i){if(i)services+=" / ";services+=d.event.services[i];}
+  observatory::label(c,left,605,col,"対象地域　"+(scope.empty()?"地域未特定":scope),20,p.muted);
+  observatory::label(c,left,644,col,"対象サービス　"+(services.empty()?"対象未確認":services),20,p.muted);
+  if(d.event.sourceUrl[0])observatory::label(c,left,h-48,w-360,std::string("公式情報　")+d.event.sourceUrl,17,p.faint);
   if(d.nextCursor[0])navButton(c,detailNext,"次の更新");
 }
 inline bool currentServiceIncident(const Service& service) {
@@ -312,6 +306,21 @@ inline IncidentCounts incidentCounts(const Snapshot& s,bool known) {
     if(!strcmp(service.severity,"major_outage"))++counts.major;
     else if(!strcmp(service.severity,"partial_outage"))++counts.partial;
     else ++counts.degraded;
+  }
+  return counts;
+}
+inline const char* priorServiceLabel(const Service& service) {
+  if(!service.severity[0]||!strcmp(service.severity,"unknown"))return "未確認";
+  return severityLabel(service.severity);
+}
+inline IncidentCounts previousIncidents(const Snapshot& snapshot) {
+  IncidentCounts counts;
+  for(size_t i=0;i<std::min(snapshot.serviceCount,kServices);++i){
+    const auto& item=snapshot.services[i];
+    if(strcmp(item.observationKind,"official_incident")&&(!item.eventId[0]||item.observationKind[0]))continue;
+    if(!strcmp(item.severity,"major_outage"))++counts.major;
+    else if(!strcmp(item.severity,"partial_outage"))++counts.partial;
+    else if(!strcmp(item.severity,"degraded"))++counts.degraded;
   }
   return counts;
 }
@@ -364,50 +373,49 @@ inline bool renderHome(Canvas& c,const Snapshot& s,View view,bool notificationVi
   }
   stale=stale||!strcmp(s.quality,"stale");
   const bool known=!stale&&serviceSnapshotCurrent(s);
-  const IncidentCounts counts=incidentCounts(s,known);
+  const bool hasPrior=stale&&s.available&&s.lastSuccess[0]&&s.serviceCount;
+  const auto counts=incidentCounts(s,known);
+  const auto prior=hasPrior?previousIncidents(s):IncidentCounts{};
   const size_t incidents=counts.total();
   const Service* incident=page&&page<=incidents?incidentAt(s,page-1):nullptr;
   std::string subtitle=stale?"更新停止　・　最新状態を確認できません":known?"更新 "+timestamp(s.lastSuccess)+"　・　掲載情報":"掲載サービスの状態未確認";
   observatory::header(c,p,false,"サービス稼働",subtitle,!known);
-  const Color tone=!known?p.muted:counts.major?p.alert:incidents?p.warn:p.secondary;
+  const auto shown=hasPrior?prior:counts;
+  const Color tone=!known?p.muted:shown.major?p.alert:incidents?p.warn:p.ink;
+  observatory::label(c,48,191,540,hasPrior?"前回取得した状態":incident?"障害発生":"公表中の障害・性能低下",25,p.muted);
+  observatory::hero(c,p,48,352,540,known||hasPrior?std::to_string(shown.total()):"--",known||hasPrior?"件":"",166);
+  observatory::label(c,48,392,540,hasPrior?"更新待ち　・　前回観測 "+timestamp(s.lastSuccess):
+    incident?std::string(incident->name)+"　・　"+severityLabel(incident->severity):
+    known?"公表中の状態":"サービスデータを取得できません",23,tone);
   if(incident){
-    observatory::label(c,48,193,540,"進行中の障害　"+std::to_string(page)+" / "+std::to_string(incidents),22,p.muted);
-    observatory::label(c,48,308,520,incident->name,42,p.ink);
-    observatory::label(c,48,376,520,severityLabel(incident->severity),35,severityColor(incident->severity));
     if((!logo||!logoBytes)&&logos::find(incident->id)){const auto* brand=logos::find(incident->id);logo=brand->png;logoBytes=brand->size;}
-    if(logo&&logoBytes)c.logoPng(485,335,72,logo,logoBytes);
-    observatory::label(c,48,462,520,incident->observationScope[0]?incident->observationScope:incident->scope,19,p.muted);
-  }else{
-    observatory::label(c,48,193,540,stale?"更新停止":"掲載サービスの障害・性能低下",23,p.muted);
-    observatory::label(c,48,349,280,known?std::to_string(incidents):"--",126,tone);
-    observatory::label(c,318,349,140,known?"件":"",24,p.muted);
-    observatory::label(c,48,404,540,stale?"最新のサービス状況を確認できません":known?"公表中の状態":"サービスデータを取得できません",21,known?p.muted:p.warn);
+    if(logo&&logoBytes)c.logoPng(510,410,46,logo,logoBytes);
   }
   const Service* listed[3]{};size_t listedCount=0;
-  if(known)for(size_t i=0;i<s.serviceCount&&listedCount<3;++i){
+  if(known||hasPrior)for(size_t i=0;i<s.serviceCount&&listedCount<3;++i){
     const auto& item=s.services[i];
-    if(item.observationKind[0]&&!strcmp(item.observationKind,"stale"))continue;
+    if(known&&item.observationKind[0]&&!strcmp(item.observationKind,"stale"))continue;
     listed[listedCount++]=&item;
   }
   for(size_t i=0;i<listedCount;++i){const auto& item=*listed[i];const int y=198+int(i)*126;
     c.line({620,y-16},{1232,y-16},p.rule,1);
     observatory::label(c,620,y+14,370,item.name,23,p.ink);
-    observatory::label(c,990,y+14,242,serviceLabel(item),20,serviceColor(item),false,true);
+    observatory::label(c,990,y+14,242,hasPrior?priorServiceLabel(item):serviceLabel(item),20,hasPrior?p.muted:serviceColor(item),false,true);
     observatory::label(c,620,y+43,612,item.observationScope[0]?item.observationScope:item.scope,16,p.muted);
   }
   if(!listedCount)observatory::label(c,620,252,612,stale?"更新停止":"公表情報を取得できません",20,p.warn);
-  c.line({48,514},{1232,514},p.rule,1);
-  const std::array<std::pair<std::string_view,size_t>,3> summary{{
-    {"重大障害",counts.major},{"一部障害・性能低下",counts.partial+counts.degraded},{"状態未確認",known?s.serviceCount? s.serviceCount-counts.total():0:0},
+  const size_t unknown=std::count_if(s.services,s.services+std::min(s.serviceCount,kServices),[](const auto& item){
+    return !strcmp(item.severity,"unknown")||!strcmp(item.quality,"unavailable");
+  });
+  const std::array<std::pair<std::string_view,size_t>,4> summary{{
+    {"重大障害",shown.major},{"一部障害",shown.partial},{"性能低下",shown.degraded},{"未確認",unknown},
   }};
-  for(size_t i=0;i<summary.size();++i){const int x=48+int(i)*395;
-    if(i)c.line({x,534},{x,633},p.rule,1);
-    observatory::label(c,x,560,365,summary[i].first,17,p.muted);
-    observatory::label(c,x,615,365,known?std::to_string(summary[i].second)+" 件":"未確認",29,
-      i==0&&summary[i].second?p.alert:i==1&&summary[i].second?p.warn:p.ink);
+  for(size_t i=0;i<summary.size();++i){
+    const int x=48+int(i%2)*270,y=449+int(i/2)*91;
+    observatory::metric(c,p,x,y,255,summary[i].first,known||hasPrior?std::to_string(summary[i].second)+" 件":"未確認",p.ink);
   }
   c.line({48,649},{1232,649},p.rule,1);
-  observatory::label(c,48,693,1184,"タップしてサービス一覧を開く",20,p.accent,true);
+  observatory::label(c,48,693,1184,incident?"障害詳細":"サービス一覧",22,p.accent,true);
   observatory::footer(c,p,false,notificationVisible,"サービス公式情報　・　状態が未公表のサービスがあります");
   return true;
 }

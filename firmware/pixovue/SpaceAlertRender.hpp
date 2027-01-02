@@ -90,13 +90,12 @@ inline void eventRow(Canvas& c,const controls::Palette& p,const Event& e,int y) 
   const bool official=e.origin==Origin::Official;
   const auto accent=official?home::info:p.accent;
   const auto at=official?e.issuedAt:e.evidenceAt;
-  c.rect(48,y,1184,1,p.grid);
-  observatory::label(c,48,y+24,316,std::string(originLabel(e))+" / "+kindLabel(e.kind),19,accent);
-  observatory::label(c,48,y+46,316,std::string(official?"発表 ":"観測 ")+localTime(at),17,p.muted);
-  observatory::label(c,385,y+24,628,e.summaryJa,21,p.ink);
-  observatory::label(c,385,y+46,628,e.sourceRef,17,p.muted);
-  observatory::label(c,1025,y+34,207,std::string(lifecycleLabel(e.lifecycle))+" "+std::to_string(e.level),
-                     22,accent,false,true);
+  c.rect(641,y,591,1,p.grid);
+  observatory::label(c,641,y+24,114,std::string(official?"発表 ":"観測 ")+localTime(at),17,p.muted);
+  observatory::label(c,765,y+24,342,e.summaryJa,21,p.ink);
+  observatory::label(c,765,y+46,342,std::string(originLabel(e))+" / "+kindLabel(e.kind)+" / "+e.sourceRef,17,p.muted);
+  observatory::label(c,1112,y+30,120,std::string(lifecycleLabel(e.lifecycle))+" "+std::to_string(e.level),
+                     21,accent,false,true);
 }
 inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, Coverage coverage, bool history) {
   header(c, p, s, coverage, history ? "速報履歴" : "宇宙天気速報");
@@ -120,8 +119,12 @@ inline void alerts(Canvas& c, const controls::Palette& p, const Snapshot& s, Cov
            p.muted, false, true);
     return;
   }
-  for (size_t i = 0; i < count; ++i)
-    eventRow(c,p,*rows[i],238+int(i)*55);
+  const size_t total=history?s.recentCount:s.activeCount;
+  observatory::label(c,48,270,540,history?"受信した速報履歴":"受信した掲載速報",26,p.muted);
+  home::metric(c,std::to_string(total),"件",48,413,532,140,p.ink);
+  if(coverage!=Coverage::Fresh)
+    observatory::label(c,48,473,545,"保存済み情報　・　現在の状態は未確認",23,home::caution);
+  for(size_t i=0;i<count;++i)eventRow(c,p,*rows[i],235+int(i)*55);
   if (s.truncated||(!history&&s.activeCount>count)) c.text(1208, 698, 18, "一部のみ表示", p.accent, true);
 }
 inline const char* nictStationName(const char* stationId) {
@@ -133,11 +136,11 @@ inline const char* nictStationName(const char* stationId) {
 }
 inline void stationRow(Canvas& c,const controls::Palette& p,const NictStation* station,const char* stationId,
                        int y,int64_t now) {
-  c.rect(48,y,1184,1,p.grid);
-  c.text(48,y+43,23,nictStationName(station?station->station:stationId),p.ink);
+  c.rect(641,y,591,1,p.grid);
+  c.text(641,y+28,23,nictStationName(station?station->station:stationId),p.ink);
   if(!station){
-    c.text(320,y+43,25,"観測値 未取得",p.muted);
-    c.text(652,y+43,18,"観測点の値を確認できていません",home::caution);
+    c.text(1232,y+28,23,"観測値 未取得",p.muted,true);
+    c.text(641,y+53,17,"観測点の値を確認できていません",home::caution);
     return;
   }
   const NictPoint* previousValue=nullptr;
@@ -149,11 +152,10 @@ inline void stationRow(Canvas& c,const controls::Palette& p,const NictStation* s
   if(hasDisplayValue){
     char value[32]{};
     std::snprintf(value, sizeof(value), station->hasFoF2?"%.2f MHz":"前回 %.2f MHz", displayedValue);
-    observatory::label(c,320,y+43,312,value,28,p.ink);
-  }else c.text(320, y + 43, 22, "最新 foF2 未取得", p.muted);
+    observatory::label(c,973,y+27,259,value,24,p.ink,false,true);
+  }else c.text(1232,y+28,22,"最新 foF2 未取得",p.muted,true);
   const bool archived=displayedAt<=0||displayedAt>now||now-displayedAt>3*3600;
-  c.text(652, y + 30, 16, std::string(archived?"アーカイブ / 前回 ":"観測 ")+localTime(displayedAt), p.muted);
-  c.text(652,y+54,16,"NICT WDC / foF2 24時間",p.muted);
+  c.text(641,y+55,16, std::string(archived?"アーカイブ / 前回 ":"観測 ")+localTime(displayedAt), p.muted);
   if (station->pointCount < 2) return;
   float minimum = 100.f, maximum = 0.f;
   bool any = false;
@@ -165,7 +167,7 @@ inline void stationRow(Canvas& c,const controls::Palette& p,const NictStation* s
     }
   if (!any) return;
   const float span = std::max(0.5f, maximum - minimum);
-  const int left=963,top=y+12,width=261,height=46;
+  const int left=959,top=y+38,width=262,height=24;
   c.rect(left, top + height, width, 1, p.grid);
   const float step = float(width) / std::max(1, int(station->pointCount) - 1);
   bool hasPrevious = false;
@@ -200,6 +202,9 @@ inline void domestic(Canvas& c, const controls::Palette& p, const NictPublicSnap
   c.text(1208,165,20,imported?std::string("アーカイブ / ")+std::to_string(count)+"観測点":nict&&nict->synthetic?"合成データ":"観測データ未取得",imported?home::info:home::caution,true);
   c.text(72,206,17,imported?"公式WDC観測値 / I-scaleの公式速報とは別の観測データ":nict&&nict->synthetic?"テスト用の合成観測値":"公式I-scale未連携 / NICT WDC観測データ未取得",p.muted);
   static constexpr const char* stationIds[] = {"WK546", "TO536", "YG431", "OK426"};
+  observatory::label(c,48,258,545,"国内電離圏の対象観測局",27,p.muted);
+  home::metric(c,std::to_string(std::size(stationIds)),"局",48,397,540,144,p.ink);
+  observatory::label(c,48,455,540,showStations?"foF2 観測値　・　周波数 MHz":"観測値は未取得",23,p.muted);
   for (int i = 0; i < 4; ++i) {
     const NictStation* station = nullptr;
     if (showStations)
@@ -260,9 +265,11 @@ inline void interrupt(Canvas& c,const Event& e) {
   const int width=c.width()-96;
   const bool official=e.origin==Origin::Official;
   constexpr auto p=observatory::palette(true);
-  const auto accent=official?p.secondary:p.accent;
+  const auto accent=e.level>=3?p.alert:e.level>0?p.warn:official?p.secondary:p.accent;
   observatory::header(c,p,vertical,"宇宙天気速報",std::string(originLabel(e))+"　/　"+kindLabel(e.kind));
-  observatory::label(c,48,vertical?308:253,width,std::string(lifecycleLabel(e.lifecycle))+"　レベル "+
+  c.rect(48,145,width,2,accent);
+  observatory::label(c,48,vertical?208:175,width,official?"公式発表":"観測値による判定",25,accent);
+  observatory::label(c,48,vertical?308:270,width,std::string(lifecycleLabel(e.lifecycle))+"　レベル "+
                      std::to_string(e.level),vertical?68:76,accent);
   observatory::label(c,48,vertical?406:323,width,std::string(official?"発表　":"観測　")+
                      localTime(official?e.issuedAt:e.evidenceAt),29,p.muted);
@@ -274,7 +281,8 @@ inline void interrupt(Canvas& c,const Event& e) {
     y+=50;
   }
   observatory::label(c,48,vertical?911:596,width,e.sourceRef,20,p.faint);
-  observatory::label(c,48,vertical?974:681,vertical?width:906,"補助情報・通信や測位への影響の可能性",26,p.muted);
+  observatory::label(c,48,vertical?974:676,vertical?width:906,
+    official?"公式発表　・　通信や測位への影響の可能性":"観測判定　・　公式速報は提供元で確認",26,p.muted);
   const auto b=vertical?portraitClose:landscapeClose;
   c.rect(b.x,b.y,b.w,b.h,p.soft);
   c.text(b.x+b.w/2,b.y+b.h/2+10,28,"閉じる",p.ink,false,true);

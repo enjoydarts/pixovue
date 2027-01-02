@@ -6,23 +6,16 @@
 #include "Diagnostic.hpp"
 #include "PortraitSettings.hpp"
 #include "HomeServicesRender.hpp"
+#include "portrait-settings-preview.hpp"
 
 template<class Save>
 void observatorySettingsPreviews(Save save) {
   using namespace pixovue;
-  Settings settings;
-  settings.theme=Theme::Dark;
-  settings.gallery.enabled=true;
-  settings.daily.showNationwide=true;
-  settings.cellular.mode=cellular::LinkMode::Automatic;
-  settings.cellular.preset=cellular::ApnPreset::ExciteFit;
-  settings.cellular.gnssMode=cellular::GnssMode::OnDemand;
-  settings.cellular.monthlyLimitBytes=3'000'000'000;
-  settings.cellular.fitLimit=true;
+  const auto settings=observatorySettingsFixture(false);
   bool available[kSceneCount]{};
   for(size_t i=0;i<kSceneCount;++i)available[i]=i%3!=0;
   settings_style::State state{};
-  state.bits=24;state.api="設定済み";state.status="天気・災害情報を更新しました";
+  state.bits=24;state.api="設定済み";state.eewEnabled=true;state.eewConnected=true;state.status="天気・災害情報を更新しました";
 
   for(int page=0;page<=settings_navigation::kLocationPage;++page) {
     save("settings-"+std::to_string(page),[&](Canvas& c) {
@@ -82,6 +75,7 @@ void observatorySettingsPreviews(Save save) {
     view.signalKnown=true;view.signalDbm=-89;view.retrySeconds=15;view.usageBytes=2'250'000'000;
     view.lastSuccess="15 秒前";view.supported=true;view.usage=cellular::ui::UsageState::Warning;
     cellular::ui::drawCommunication(c,settings.cellular,view,false);
+    settings_style::footer(c,settings_navigation::kCommunicationPage,"");
   });
   save("settings-cellular-locked",[&](Canvas& c) {
     settings_style::header(c,settings_navigation::kCommunicationPage);
@@ -91,65 +85,49 @@ void observatorySettingsPreviews(Save save) {
     view.retrySeconds=15;view.lastSuccess="15 秒前";view.supported=true;view.dialLocked=true;
     view.usageBytes=2'250'000'000;view.usage=cellular::ui::UsageState::Warning;
     cellular::ui::drawCommunication(c,settings.cellular,view,false);
+    settings_style::footer(c,settings_navigation::kCommunicationPage,"");
   });
   save("settings-location-busy",[&](Canvas& c) {
     settings_style::header(c,settings_navigation::kLocationPage);
     cellular::ui::LocationView view;view.state=cellular::ui::FixState::Busy;
     view.supported=true;view.elapsedSeconds=12;
     cellular::ui::drawLocation(c,settings.cellular,view,false);
+    settings_style::footer(c,settings_navigation::kLocationPage,"");
   });
   save("settings-location-no-fix",[&](Canvas& c) {
     settings_style::header(c,settings_navigation::kLocationPage);
     cellular::ui::LocationView view;view.state=cellular::ui::FixState::NoFix;
     view.supported=true;view.elapsedSeconds=44;
     cellular::ui::drawLocation(c,settings.cellular,view,false);
+    settings_style::footer(c,settings_navigation::kLocationPage,"");
   });
   save("settings-orientation-trial",[&](Canvas& c) {
-    auto draft=DisplayOrientation::Portrait90;
+    auto draft=DisplayOrientation::Landscape0;
     display_orientation_controls::Preview preview;
     preview.select(draft,DisplayOrientation::Landscape0,DisplayOrientation::Portrait90,
                    DisplayOrientation::Landscape0,1000);
-    display_orientation_controls::draw(c,false,draft,DisplayOrientation::Landscape0,true,preview,3500,"");
+    display_orientation_controls::draw(c,false,draft,DisplayOrientation::Landscape0,true,preview,6000,"");
   });
-  save("settings-discard",[&](Canvas& c) {
-    auto draft=settings;draft.brightnessPct=35;draft.nightEnabled=true;draft.nightBrightnessPct=12;
-    settings_style::header(c,1);
-    settings_style::content(c,1,draft,available,{false,false,false,false,24,"設定済み","保存前の変更"});
-    settings_style::footer(c,1,"変更を破棄すると元の設定に戻ります");
-  });
+  save("settings-discard",[&](Canvas& c) { settings_style::discardDialog(c,false); });
   v2::RotationView profile;
   profile.profile=SmartProfile::Work;profile.enabled=true;profile.until="19:00";
   profile.reason="曜日と時刻で選択";profile.candidates={"市場","室内","通信実測","外出環境",""};
   profile.candidateCount=4;
-  save("settings-profile",[&](Canvas& c) { v2::rotation(c,profile); });
+  save("settings-profile",[&](Canvas& c) { portrait_settings::profileLandscape(c,profile); });
 }
 
 template<class Save>
 void observatoryExtraSettingsPortrait(Save save) {
   using namespace pixovue;
-  Settings settings;
-  settings.theme=Theme::Dark;
-  settings.cellular.mode=cellular::LinkMode::Automatic;
-  settings.cellular.preset=cellular::ApnPreset::ExciteFit;
-  settings.cellular.monthlyLimitBytes=3'000'000'000;
-  settings.cellular.fitLimit=true;
-
+  const auto settings=observatorySettingsFixture(false);
   save("settings-orientation-trial",[&](Canvas& c) {
-    auto draft=DisplayOrientation::Portrait270;
+    auto draft=DisplayOrientation::Landscape0;
     display_orientation_controls::Preview preview;
-    preview.select(draft,DisplayOrientation::Portrait90,DisplayOrientation::Portrait270,
-                   DisplayOrientation::Portrait270,1000);
-    display_orientation_controls::draw(c,true,draft,DisplayOrientation::Portrait270,true,preview,3500,"");
+    preview.select(draft,DisplayOrientation::Landscape0,DisplayOrientation::Portrait90,
+                   DisplayOrientation::Portrait90,1000);
+    display_orientation_controls::draw(c,true,draft,DisplayOrientation::Portrait90,true,preview,6000,"");
   });
-
-  save("settings-discard",[&](Canvas& c) {
-    settings.brightnessPct=35;
-    settings.nightEnabled=true;
-    settings.nightBrightnessPct=12;
-    portrait_settings::header(c,1);
-    portrait_settings::content(c,1,settings,nullptr,{false,false,false,false,24,"設定済み","保存前の変更"});
-    portrait_settings::footer(c,1,"変更を破棄すると元の設定に戻ります");
-  });
+  save("settings-discard",[&](Canvas& c) { settings_style::discardDialog(c,true); });
 
   save("settings-cellular-locked",[&](Canvas& c) {
     portrait_settings::header(c,settings_navigation::kCommunicationPage);

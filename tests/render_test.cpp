@@ -104,7 +104,7 @@ int main() {
   // 2026-12-31 13:41 JST. Missing hours keep their original slots.
   Data homeData{};
   homeData.nowEpoch=1798692060;
-  homeData.time="13:41";
+  homeData.time="13:41";homeData.trusted=true;homeData.minuteOfDay=13*60+41;
   homeData.location="合成北市";
   homeData.condition="晴れ";
   homeData.weatherCode=0;
@@ -272,7 +272,7 @@ int main() {
   fixture.seriesCount = 20;
   fixture.marketValid=true;fixture.marketValue=12345678.9;c.texts.clear();c.h=800;
   assert(renderHome(c,SceneId::Markets,fixture));
-  const auto largeMarket=std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call){return call.value=="12345678.90";});
+  const auto largeMarket=std::find_if(c.texts.begin(),c.texts.end(),[](const Mock::TextCall& call){return call.value=="12,345,678.90";});
   assert(largeMarket!=c.texts.end());
   Data trafficLocation{};
   trafficLocation.trafficOverviewValid=true;

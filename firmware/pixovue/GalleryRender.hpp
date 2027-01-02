@@ -1,5 +1,7 @@
 #pragma once
 
+#define PIXOVUE_GALLERY_EDITORIAL 1
+
 #include <cstring>
 #include "GalleryData.hpp"
 #include "GalleryQr.hpp"
@@ -24,17 +26,10 @@ struct ButtonBounds {
   int x,y,w,h;
   constexpr bool contains(int px,int py) const {return px>=x&&px<x+w&&py>=y&&py<y+h;}
 };
-inline constexpr int kArtworkTopWithClock=56;
-inline constexpr int kArtworkTopWithoutClock=24;
-inline constexpr ButtonBounds exhibitionButton{48,52,252,44};
-inline constexpr ButtonBounds favoritesFilterButton{312,52,152,44};
-inline constexpr ButtonBounds historyFilterButton{476,52,120,44};
-inline constexpr ButtonBounds actionBounds[]={{720,52,176,44},{908,52,156,44},{1076,52,156,44}};
-inline constexpr ButtonBounds previousButton{824,710,164,44};
-inline constexpr ButtonBounds nextButton{1000,710,232,44};
-inline constexpr ButtonBounds closeDetailButton{48,710,184,44};
-inline constexpr ButtonBounds descriptionPrevButton{620,646,156,44};
-inline constexpr ButtonBounds descriptionNextButton{1056,646,156,44};
+inline constexpr ButtonBounds actionBounds[]={{284,639,237,61},{521,639,237,61},{758,639,237,61}};
+inline constexpr ButtonBounds previousButton{48,700,394,55};
+inline constexpr ButtonBounds nextButton{837,700,395,55};
+inline constexpr ButtonBounds closeDetailButton{995,639,237,61};
 
 inline bool ownsTap(SceneId scene,bool shortStationaryTap) {
   return scene==SceneId::Gallery&&shortStationaryTap;
@@ -42,12 +37,6 @@ inline bool ownsTap(SceneId scene,bool shortStationaryTap) {
 
 inline int workActionAt(int x,int y) {
   for(size_t i=0;i<std::size(actionBounds);++i)if(actionBounds[i].contains(x,y))return int(i);
-  return -1;
-}
-
-inline int descriptionPageAt(int x,int y) {
-  if(descriptionPrevButton.contains(x,y))return 0;
-  if(descriptionNextButton.contains(x,y))return 1;
   return -1;
 }
 
@@ -104,51 +93,6 @@ inline bool artwork(Canvas& c,const Image* image,const GalleryArtwork* work,int 
                        image->pixels.get(),image->bytes);
 }
 
-inline std::string displayTitle(const GalleryArtwork& work) {
-  std::string value=work.titleJa[0]?work.titleJa:work.title;
-  const auto lines=wrap(value,27,2);
-  if(lines.empty())return value;
-  std::string result=lines.front();
-  if(lines.size()>1){result+="\n";result+=lines[1];}
-  return result;
-}
-
-inline void button(Canvas& c,ButtonBounds box,std::string_view label,Color color,int font=16) {
-  c.rect(box.x,box.y,box.w,box.h,rgb(0x20302b));
-  const int size=std::max(19,font);
-  observatory::label(c,box.x+6,box.y+(box.h+size)/2,box.w-12,label,size,color,true);
-}
-
-inline void actionButtons(Canvas& c,bool favorite,bool pinned,bool hidden,Color secondary,Color accent) {
-  const char* labels[]={favorite?"★ お気に入り":"☆ お気に入り",pinned?"固定中":"作品を固定",hidden?"非表示中":"今後非表示"};
-  const bool active[]={favorite,pinned,hidden};
-  for(size_t i=0;i<std::size(actionBounds);++i)button(c,actionBounds[i],labels[i],active[i]?accent:secondary);
-}
-
-inline void navigation(Canvas& c,size_t index,size_t count,Color foreground,Color secondary) {
-  c.text(528,739,17,count?std::to_string(index+1)+"  /  "+std::to_string(count):"0  /  0",secondary,false,true);
-  button(c,previousButton,"前の作品",foreground,18);
-  button(c,nextButton,"次の作品",foreground,18);
-}
-
-inline void filterButtons(Canvas& c,bool favoritesOnly,bool historyMode,std::string_view exhibition,
-                          Color secondary,Color accent) {
-  const std::string exhibitionLabel=exhibition.empty()?"企画展を選ぶ":"企画展 ・ "+std::string(exhibition);
-  button(c,exhibitionButton,exhibitionLabel,accent,15);
-  button(c,favoritesFilterButton,favoritesOnly?"全作品":"お気に入り",favoritesOnly?accent:secondary,15);
-  button(c,historyFilterButton,historyMode?"カタログ":"履歴",historyMode?accent:secondary,15);
-}
-
-inline void detailControls(Canvas& c,const GalleryData* data,bool favorite,bool pinned,bool hidden,
-                           bool favoritesOnly,bool historyMode,std::string_view exhibition,
-                           size_t index,Color foreground,Color secondary,Color accent) {
-  // Keep filters visible when a filter returns no works so the user can leave it.
-  filterButtons(c,favoritesOnly,historyMode,exhibition,secondary,accent);
-  if(data&&selected(data,index))actionButtons(c,favorite,pinned,hidden,secondary,accent);
-  else for(const auto bounds:actionBounds)button(c,bounds,"作品なし",secondary,15);
-  button(c,closeDetailButton,"閉じる",foreground,18);
-}
-
 // Anchor at the first byte the reader selected. Reflow can change the page
 // containing it, but repeated turns must not walk the anchor backwards.
 struct ReadingPosition {
@@ -162,25 +106,6 @@ struct ReadingPosition {
   }
 };
 
-// Same actions and selected artwork as landscape. The filter and work
-// toolbars sit above the artwork, leaving the bottom strip for navigation.
-struct PortraitButton {
-  ButtonBounds box, landscape;
-};
-inline constexpr PortraitButton portraitButtons[] = {
-  {{36,48,300,62},exhibitionButton},{{348,48,214,62},favoritesFilterButton},
-  {{574,48,190,62},historyFilterButton},{{36,128,234,62},actionBounds[0]},
-  {{282,128,234,62},actionBounds[1]},{{528,128,236,62},actionBounds[2]},
-  {{36,1144,202,64},closeDetailButton},{{368,1144,184,64},previousButton},
-  {{564,1144,200,64},nextButton},{{36,1004,204,56},descriptionPrevButton},
-  {{560,1004,204,56},descriptionNextButton}
-};
-inline Point portraitAction(int x,int y) {
-  for(const auto& b:portraitButtons)
-    if(b.box.contains(x,y))return {b.landscape.x+b.landscape.w/2,b.landscape.y+b.landscape.h/2};
-  return {-1,-1};
-}
-
 inline bool sourceLink(std::string_view url) {
   if(url.substr(0,8)=="https://")url.remove_prefix(8);
   else if(url.substr(0,7)=="http://")url.remove_prefix(7);
@@ -190,147 +115,261 @@ inline bool sourceLink(std::string_view url) {
   return std::none_of(url.begin(),url.end(),[](unsigned char ch){return ch<=32||ch==127||ch==92;});
 }
 
-// Reserve only the type area. Fit the original image once and never paint
-// decoration, status or the credit over the artwork.
-inline void exhibitionView(Canvas& c,const GalleryArtwork* work,const Image* image,
-    GalleryViewMode mode,bool showClock,std::string_view clock,bool pinned,bool banner,
-    bool filtered,size_t index,size_t count) {
-  const auto p=observatory::palette(true);
-  const bool portrait=c.width()<c.height(),immersive=mode==GalleryViewMode::Immersive;
-  const int w=c.width(),bottom=portrait?1220:banner?755:800,top=portrait?46:0;
-  const int textWidth=w-96;
-  if(!work) {
-    observatory::label(c,48,bottom/2,textWidth,filtered?"表示できる作品がありません":"作品を読み込み中",46,p.ink);
-    c.rect(48,bottom/2+36,textWidth,1,p.rule);
-    observatory::label(c,48,bottom/2+91,textWidth,filtered?"フィルターを解除してください":"通信が回復すると自動で取得します",24,p.muted);
-    return;
+enum class BrowseMode { None, Favorites, History, Hidden, Exhibition, Masterpieces };
+
+struct BrowseRow {
+  std::string title, detail, value, id;
+};
+
+struct BrowseList {
+  BrowseMode mode=BrowseMode::None;
+  std::vector<BrowseRow> rows;
+  size_t selected=0;
+};
+
+inline std::string_view browseTitle(BrowseMode mode) {
+  switch(mode){
+    case BrowseMode::Favorites:return "お気に入り";
+    case BrowseMode::History:return "履歴";
+    case BrowseMode::Hidden:return "非表示管理";
+    case BrowseMode::Exhibition:return "展示選択";
+    case BrowseMode::Masterpieces:return "名画";
+    default:return {};
   }
-  const auto title=work->titleJa[0]?work->titleJa:work->title;
-  const auto creator=work->creatorJa[0]?work->creatorJa:work->creator;
-  const std::string credit=std::string(creator)+"　"+work->creationDate+"　"+
-    (work->institution[0]?work->institution:work->provider);
-  const std::string rights=std::string(work->rightsIdentifier)+"　"+work->rightsAttribution;
-  const int lineWidth=textWidth-((portrait||showClock||pinned)?146:0);
-  const auto lines=uitext::wrapPixels(rights,textWidth,17,10);
-  const int reserve=int(lines.size())*22;
-  const int base=bottom-reserve-18;
-  const int imageBottom=base-(immersive?(portrait?63:36):108);
-  if(!artwork(c,image,work,0,top,w,imageBottom-top,true))
-    observatory::label(c,48,(top+imageBottom)/2,textWidth,"作品画像を読み込み中",30,p.muted,true);
-  const int titleY=base-(immersive?(portrait?30:0):48);
-  if(immersive&&!portrait)observatory::label(c,48,titleY,lineWidth,std::string(title)+"　"+credit,20,p.muted);
-  else{
-    observatory::label(c,48,titleY,lineWidth,title,immersive?23:42,p.ink);
-    observatory::label(c,48,base,lineWidth,credit,immersive?18:22,p.muted);
-  }
-  if(showClock&&!clock.empty())observatory::label(c,w-182,titleY,134,clock,immersive?21:28,p.ink,false,true);
-  if((pinned&&!immersive)||portrait)observatory::label(c,w-182,base,134,pinned?"固定中":
-      std::to_string(index+1)+" / "+std::to_string(count),19,p.accent,false,true);
-  for(size_t i=0;i<lines.size();++i)
-    observatory::label(c,48,base+25+22*int(i),textWidth,lines[i],17,p.faint);
 }
 
-inline void portraitArtwork(Canvas& c,const GalleryArtwork* work,const Image* image,
-    size_t index,size_t count,GalleryViewMode mode,bool detail,bool showClock,std::string_view clock,
-    bool favorite,bool pinned,bool hidden,bool favoritesOnly,bool historyMode,
-    std::string_view exhibition,bool emptyFiltered,const GalleryData* detailData,
-    size_t descriptionPage,size_t* descriptionPages,ReadingPosition* position) {
-  const Color ink=rgb(0xf1f0e9),muted=rgb(0xbcc7c1),gold=rgb(0xd4b887);
-  auto label=[&](int x,int y,int w,std::string_view value,int size,Color color){
-    const auto t=uitext::fitText(value,w,size,std::min(18,size),0);
-    c.text(x,y,t.size,t.value,color);
-  };
-  auto control=[&](int i,std::string_view text,bool selected=false){
-    const auto rect=portraitButtons[i].box;
-#if defined(PIXOVUE_PORTRAIT_PREVIEW)
-    c.traceAction(rect.x,rect.y,rect.w,rect.h,text);
-#endif
-    button(c,rect,text,selected?gold:ink,23);
-  };
-  if(detail){
-    control(0,exhibition.empty()?"展示を選ぶ":exhibition);
-    control(1,favoritesOnly?"★ お気に入り":"すべての作品",favoritesOnly);
-    control(2,historyMode?"履歴を表示中":"履歴",historyMode);
-    if(work){
-      control(3,favorite?"★ お気に入り":"☆ お気に入り",favorite);
-      control(4,pinned?"固定中":"作品を固定",pinned);
-      control(5,hidden?"非表示中":"今後非表示",hidden);
-    }
-    control(6,"閉じる");
-    control(7,"前の作品");control(8,"次の作品");
-    if(count){
-      constexpr auto close=portraitButtons[6].box, previous=portraitButtons[7].box;
-      constexpr int left=close.x+close.w, available=previous.x-left;
-      const auto number=uitext::fitText(std::to_string(index+1)+" / "+std::to_string(count),available,21,16,12);
-      c.text(left+available/2,close.y+(close.h+number.size)/2,number.size,number.value,muted,false,true);
-    }
-  }else{
-    c.text(48,85,32,mode==GalleryViewMode::Curator?"作品解説":"歴史資料",ink);
-    c.rect(48,123,704,1,rgb(0x344540));
-    if(showClock)c.text(752,85,30,clock,muted,true);
-  }
-  if(!work){
-    c.text(400,592,32,emptyFiltered?"表示できる作品がありません":"作品を読み込み中",ink,false,true);
-    c.text(400,650,24,emptyFiltered?"フィルターを解除してください":"通信が回復すると自動で取得します",muted,false,true);
-    return;
-  }
-  const bool curator=!detail&&mode==GalleryViewMode::Curator;
-  const bool historical=!detail&&mode==GalleryViewMode::Historical;
+inline ButtonBounds stripButton(bool portrait,int index,int columns=3,int top=-1) {
+  const int width=portrait?704:1184;
+  const int x=48+index*width/columns;
+  return {x,top<0?(portrait?1112:661):top,48+(index+1)*width/columns-x,top==700?55:62};
+}
 
-  // Attribution has priority over the image. Keep every line even for the
-  // longest accepted rights identifier and credit, including with a source QR.
-  const int w=detail&&(work->hasQr&&sourceLink(work->sourceUrl))?548:704;
-  const std::string credit=std::string(work->rightsIdentifier)+"　"+work->rightsAttribution;
-  const auto rights=uitext::wrapPixels(credit,w,20,16);
-  const int reserve=std::max(0,int(rights.size())-1)*25;
-  const int top=detail?206:150;
-  const int caption=detail?561:curator?774:historical?870:1045;
-  const int y=caption-reserve;
-  const int height=y-top-(detail?48:60);
-  const int imageInset=detail?36:48;
-  if(!artwork(c,image,work,imageInset,top,c.width()-2*imageInset,height,true))
-    c.text(400,top+height/2,27,"作品画像を読み込み中",muted,false,true);
-  const auto title=work->titleJa[0]?work->titleJa:work->title;
-  const auto creator=work->creatorJa[0]?work->creatorJa:work->creator[0]?work->creator:"作者情報なし";
-  const auto provider=work->institution[0]?work->institution:work->provider;
-  label(48,y,w,title,detail?34:42,ink);
-  label(48,y+42,w,std::string(creator)+"　"+work->creationDate,27,gold);
-  label(48,y+78,w,provider,23,muted);
-  for(size_t i=0;i<rights.size();++i)c.text(48,y+111+25*int(i),20,rights[i],muted);
-  if(!detail){
-    if(curator){
-      c.text(36,954,22,work->descriptionAi?"AI生成の解説":"作品解説",gold);
-      const auto description=work->descriptionJa[0]?work->descriptionJa:
-          work->description[0]?work->description:"提供元の作品解説はありません";
-      paragraph(c,36,1001,26,728,4,description,ink);
-    }else if(historical){
-      label(36,1076,728,std::string(work->country)+"　"+work->category,25,muted);
-      if(work->titleJa[0]&&work->title[0])label(36,1132,728,std::string("原題　")+work->title,23,ink);
-    }
-    c.text(752,1196,23,std::to_string(index+1)+" / "+std::to_string(count),gold,true);
-    return;
+inline void strip(Canvas& c,bool portrait,std::initializer_list<std::string_view> labels,
+                  std::initializer_list<bool> enabled,int top=-1) {
+  const auto p=observatory::palette(true);
+  const int columns=int(labels.size());
+  const auto first=stripButton(portrait,0,columns,top);
+  c.rect(first.x,first.y,c.width()-96,1,p.rule);
+  int i=0;
+  for(const auto caption:labels) {
+    const auto box=stripButton(portrait,i,columns,top);
+    if(i)c.rect(box.x,box.y+12,1,36,p.rule);
+    observatory::label(c,box.x+6,box.y+41,box.w-12,caption,23,*(enabled.begin()+i)?p.accent:p.faint,true);
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    if(*(enabled.begin()+i))c.traceAction(box.x,box.y,box.w,box.h,caption);
+#endif
+    ++i;
   }
-  if((work->hasQr&&sourceLink(work->sourceUrl)))renderSourceQr(c,612,518,152,work->qrSize,work->qrBits,(size_t(work->qrSize)*work->qrSize+7)/8);
-  if(sourceLink(work->sourceUrl))label(36,709,728,work->sourceUrl,19,muted);
+}
+
+inline constexpr size_t browsePageSize=4;
+inline ButtonBounds browseRowBox(bool portrait,int index) {
+  return {portrait?48:640,(portrait?610:165)+index*100,portrait?704:592,100};
+}
+
+inline void browseView(Canvas& c,const GalleryArtwork* work,const Image* image,const BrowseList& list,bool banner) {
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height();
+  const auto title=browseTitle(list.mode);
+  observatory::header(c,p,portrait,"ギャラリー",std::string(title));
+  artwork(c,image,work,48,169,portrait?704:530,portrait?390:450);
+  const size_t first=list.selected/browsePageSize*browsePageSize;
+  for(size_t i=first;i<list.rows.size()&&i<first+browsePageSize;++i) {
+    const auto box=browseRowBox(portrait,int(i-first));
+    const auto& row=list.rows[i];
+    c.rect(box.x,box.y,box.w,1,p.rule);
+    if(i==list.selected)c.rect(box.x,box.y+15,3,62,p.accent);
+    observatory::label(c,box.x+12,box.y+39,box.w-235,row.title,27,p.ink);
+    observatory::label(c,box.x+12,box.y+72,box.w-235,row.detail,22,p.muted);
+    observatory::label(c,box.x+box.w-206,box.y+45,198,row.value,25,
+        i==list.selected?p.accent:p.ink,false,true);
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    c.traceAction(box.x,box.y,box.w,box.h,row.title);
+#endif
+  }
+  if(list.rows.empty()){
+    const auto box=browseRowBox(portrait,0);
+    observatory::label(c,box.x,box.y+55,box.w,"登録された項目がありません",28,p.muted);
+  }
+  strip(c,portrait,{"前へ","戻る","選択"},{list.rows.size()>1,true,!list.rows.empty()});
+  observatory::footer(c,p,portrait,banner,"Gallery");
+}
+
+inline void emptyView(Canvas& c,bool portrait,bool banner,bool loading,bool filtered,bool controls) {
+  const auto p=observatory::palette(true);
+  observatory::header(c,p,portrait,"ギャラリー",filtered?"絞り込み結果なし":loading?"画像待機":"作品なし");
+  const auto title=filtered?"条件に一致する作品なし":loading?"作品を取得中":"作品がありません";
+  const auto note=filtered?"お気に入り・履歴・展示の絞り込み条件を確認してください":
+      loading?"取得した作品は準備ができ次第表示します":"選択中の展示に表示できる作品はありません";
+  observatory::emptyState(c,p,portrait,title,note);
+  if(controls)strip(c,portrait,{"前の作品","戻る",filtered?"条件変更":"次の作品"},{false,true,true});
+  observatory::footer(c,p,portrait,banner,"Gallery");
+}
+
+inline std::string attribution(const GalleryArtwork& work) {
+  std::string credit;
+  for(const auto text:{work.institution[0]?work.institution:work.provider,work.rightsIdentifier,work.rightsAttribution})
+    if(text[0]){if(!credit.empty())credit+="　";credit+=text;}
+  return credit;
+}
+
+inline void readerView(Canvas& c,const GalleryArtwork& work,const GalleryData* detailData,
+                       bool banner,size_t requested,size_t* pageCount,ReadingPosition* position) {
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height();
+  const int width=c.width()-96,lineStep=57;
+  const std::string credit=attribution(work);
+  const auto creditLines=uitext::wrapPixels(credit,width,16,12);
+  const int extra=std::max(0,int(creditLines.size())-2)*18;
+  const int bodyY=365+extra;
+  const int rows=std::min(portrait?12:5,1+(stripButton(portrait,0).y-24-bodyY)/lineStep);
   const bool expanded=detailData&&detailData->descriptionLong[0];
-  const std::string_view desc=expanded?detailData->descriptionLong:work->descriptionJa[0]?work->descriptionJa:
-      work->description[0]?work->description:"提供元の作品解説はありません";
-  c.rect(36,727,728,1,rgb(0x344540));
-  c.text(36,765,22,expanded? "作品解説　全文":"作品解説",gold);
-  if(expanded?detailData->descriptionLongAi:work->descriptionAi)c.text(764,765,20,"AI生成の解説",gold,true);
-  const auto breaks=descriptionBreaks(desc,704,26,5);
+  const std::string_view desc=expanded?detailData->descriptionLong:work.descriptionJa[0]?work.descriptionJa:
+      work.description[0]?work.description:"提供元の作品解説はありません";
+  const bool ai=expanded?detailData->descriptionLongAi:work.descriptionAi;
+  constexpr int bodyFont=36;
+  const auto breaks=descriptionBreaks(desc,width,bodyFont,rows);
   const size_t pages=breaks.size()-1;
-  const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pages-1);
-  if(descriptionPages)*descriptionPages=pages;
-  int lineY=809;
-  for(const auto& line:uitext::wrapPixels(desc.substr(breaks[page],breaks[page+1]-breaks[page]),704,26,5)){
-    label(48,lineY,704,line,26,ink);lineY+=37;
+  const size_t page=position?position->resolve(breaks,requested):std::min(requested,pages-1);
+  if(pageCount)*pageCount=pages;
+  const std::string counter=std::to_string(page+1)+" / "+std::to_string(pages);
+  observatory::header(c,p,portrait,"ギャラリー","作品解説　"+counter+(ai?"　AI生成の解説":""));
+  const auto title=work.titleJa[0]?work.titleJa:work.title;
+  const auto author=work.creatorJa[0]?work.creatorJa:work.creator;
+  observatory::label(c,48,217,width,title,56,p.ink);
+  observatory::label(c,48,275,width,std::string(author)+"　"+work.creationDate,24,p.muted);
+  const auto text=desc.substr(breaks[page],breaks[page+1]-breaks[page]);
+  if(creditLines.size()>1)
+    for(size_t i=0;i<creditLines.size();++i)
+      observatory::label(c,48,300+int(i)*18,width,creditLines[i],16,p.faint);
+  const auto lines=uitext::wrapPixels(text,width,bodyFont,rows);
+  for(size_t i=0;i<lines.size();++i)
+    observatory::label(c,48,bodyY+int(i)*lineStep,width,lines[i],bodyFont,p.ink);
+  strip(c,portrait,{"前へ","戻る","次へ"},{page>0,true,page+1<pages});
+  if(creditLines.size()<=1)observatory::footer(c,p,portrait,banner,credit);
+}
+
+
+inline int detailActionAt(bool portrait,int x,int y) {
+  for(int index=0;index<5;++index)
+    if(stripButton(portrait,index,5,portrait?1070:639).contains(x,y))return index;
+  return -1;
+}
+
+inline ButtonBounds filterBox(bool portrait,int index) {
+  const int left=48,width=portrait?704:1184;
+  const int x=left+index*width/4;
+  return {x,126,left+(index+1)*width/4-x,46};
+}
+
+inline void detailView(Canvas& c,const GalleryArtwork& work,const Image* image,
+                       bool favorite,bool pinned,bool hidden,bool banner,
+                       std::string_view exhibition,size_t index,size_t count,bool canBrowse) {
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height();
+  observatory::header(c,p,portrait,"ギャラリー","作品情報");
+  const std::string_view filters[]={"展示選択","お気に入り一覧","履歴","非表示管理"};
+  for(int i=0;i<4;++i) {
+    const auto box=filterBox(portrait,i);
+    observatory::label(c,box.x,box.y+31,box.w,filters[i],20,p.accent,true);
+#if defined(PIXOVUE_PORTRAIT_PREVIEW)
+    c.traceAction(box.x,box.y,box.w,box.h,filters[i]);
+#endif
   }
-  if(pages>1){
-    control(9,"解説　前へ");control(10,"解説　次へ");
-    constexpr auto back=portraitButtons[9].box;
-    c.text(400,back.y+(back.h+23)/2,23,std::to_string(page+1)+" / "+std::to_string(pages),muted,false,true);
+  const auto credit=uitext::wrapPixels(attribution(work),c.width()-96,20,10);
+  const int extra=portrait?std::max(0,int(credit.size())-2)*22:0;
+  if(!artwork(c,image,&work,48,181,portrait?704:638,portrait?415-extra:374))
+    observatory::label(c,48,portrait?380:358,portrait?704:638,"作品を取得中",28,p.muted,true);
+  const int x=portrait?48:722,w=portrait?704:510;
+  const int y=portrait?678-extra:237;
+  const auto author=work.creatorJa[0]?work.creatorJa:work.creator;
+  observatory::label(c,x,y,w,work.titleJa[0]?work.titleJa:work.title,54,p.ink);
+  observatory::label(c,x,y+55,w,std::string(author)+"　"+work.creationDate,26,p.muted);
+
+  const bool qr=work.hasQr&&sourceLink(work.sourceUrl);
+  const int fieldsW=w-(qr?154:0);
+  const auto row=[&](int rowIndex,std::string_view name,std::string_view value) {
+    const int top=y+80+rowIndex*(portrait?63:62);
+    c.rect(x,top,fieldsW,1,p.rule);
+    observatory::label(c,x,top+39,98,name,23,p.muted);
+    observatory::label(c,x+108,top+39,fieldsW-108,value.empty()?"—":value,24,p.ink);
+  };
+  row(0,"出典",work.institution[0]?work.institution:work.provider);
+  row(1,"権利",work.rightsIdentifier);
+  row(2,"展示",exhibition.empty()?work.category:exhibition);
+  if(qr) {
+    renderSourceQr(c,x+w-132,y+88,130,work.qrSize,work.qrBits,(size_t(work.qrSize)*work.qrSize+7)/8);
+    observatory::label(c,x+w-140,y+246,140,"原典を開く",17,p.muted,true);
   }
+  if(sourceLink(work.sourceUrl))observatory::label(c,x,y+291,w,work.sourceUrl,17,p.muted);
+  for(size_t line=0;line<credit.size();++line)
+    observatory::label(c,48,(portrait?1051:620)-22*int(credit.size()-1-line),c.width()-96,credit[line],20,p.muted);
+  strip(c,portrait,{"解説",favorite?"お気に入り解除":"お気に入り",pinned?"固定解除":"固定",
+      hidden?"表示に戻す":"非表示","戻る"},{true,true,true,true,true},portrait?1070:639);
+  strip(c,portrait,{"前の作品",count?std::to_string(index+1)+" / "+std::to_string(count):"", "次の作品"},
+      {canBrowse,false,canBrowse},portrait?1138:700);
+  observatory::footer(c,p,portrait,banner,"作品情報");
+}
+
+inline void exhibitionView(Canvas& c,const GalleryArtwork& work,const Image* image,
+    GalleryViewMode mode,bool showClock,std::string_view clock,bool pinned,bool banner) {
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height(), immersive=mode==GalleryViewMode::Immersive;
+  const int w=c.width(), bottom=portrait?(banner?1220:1280):banner?755:800, top=portrait?46:0;
+  const int width=w-96;
+  const auto title=work.titleJa[0]?work.titleJa:work.title;
+  const auto creator=work.creatorJa[0]?work.creatorJa:work.creator;
+  const auto rights=uitext::wrapPixels(attribution(work),width,17,12);
+  const int extra=22*std::max(0,int(rights.size())-1);
+  const int caption=bottom-(portrait?110:74)-extra;
+  const int imageBottom=bottom-(immersive?(rights.empty()?40:64):portrait?176:128)-extra;
+  artwork(c,image,&work,0,top,w,imageBottom-top,false);
+  const int titleY=immersive?bottom-22-extra-(rights.empty()?0:22):caption;
+  const int creditY=caption+(portrait?43:34);
+  if(immersive){
+    const std::string text=std::string(title)+"　"+creator;
+    observatory::label(c,48,titleY,width-(showClock?145:0),text,17,p.muted);
+  }else{
+    observatory::label(c,48,titleY,width-145,title,43,p.ink);
+    observatory::label(c,48,creditY,width-145,std::string(creator)+"　"+work.creationDate,21,p.muted);
+  }
+  if(showClock&&!clock.empty())observatory::label(c,w-182,titleY,134,clock,immersive?19:28,p.muted,false,true);
+  if(pinned&&!immersive)observatory::label(c,w-182,creditY,134,"固定中",22,p.accent,false,true);
+  for(size_t i=0;i<rights.size();++i)
+    observatory::label(c,48,bottom-17-extra+22*int(i),width,rights[i],17,p.faint);
+}
+
+inline void editorialView(Canvas& c,const GalleryArtwork& work,const Image* image,GalleryViewMode mode,
+                          bool showClock,std::string_view clock,bool banner) {
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height(),historical=mode==GalleryViewMode::Historical;
+  const std::string heading=historical?"歴史資料":"作品解説";
+  observatory::header(c,p,portrait,"ギャラリー",heading);
+  if(showClock)observatory::label(c,c.width()-180,102,132,clock,24,p.muted,false,true);
+  artwork(c,image,&work,48,150,portrait?704:700,portrait?590:515);
+  const int x=portrait?48:785,w=portrait?704:447,y=portrait?838:231;
+  const auto title=work.titleJa[0]?work.titleJa:work.title;
+  const auto creator=work.creatorJa[0]?work.creatorJa:work.creator;
+  observatory::label(c,x,y,w,title,44,p.ink);
+  observatory::label(c,x,y+58,w,std::string(creator)+"　"+work.creationDate,24,p.muted);
+  const std::string_view desc=work.descriptionJa[0]?work.descriptionJa:work.description[0]?work.description:
+      historical?work.category:"提供元の作品解説はありません";
+  const auto credit=uitext::wrapPixels(attribution(work),c.width()-96,17,12);
+  const int creditLast=portrait?(banner?1211:1232):748;
+  const int creditFirst=creditLast-22*std::max(0,int(credit.size())-1);
+  const int first=y+113,limit=std::min(portrait?1196:680,creditFirst-47);
+  int size=25,step=size+12;
+  auto body=uitext::wrapPixels(desc,w,size,64);
+  while(size>17&&first+(int(body.size())-1)*step>limit){
+    --size;step=size+10;body=uitext::wrapPixels(desc,w,size,64);
+  }
+  for(size_t i=0;i<body.size()&&first+int(i)*step<=limit;++i)
+    observatory::label(c,x,first+int(i)*step,w,body[i],size,p.ink);
+  if(work.descriptionAi)observatory::label(c,x,creditFirst-24,w,"AI生成の解説",17,p.accent);
+  if(historical&&!work.descriptionAi)
+    observatory::label(c,x,creditFirst-24,w,std::string(work.country)+"　"+work.category,17,p.muted);
+  for(size_t i=0;i<credit.size();++i)
+    observatory::label(c,48,creditFirst+int(i)*22,c.width()-96,credit[i],17,p.faint);
 }
 
 inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* image,
@@ -340,180 +379,31 @@ inline void render(Canvas& c,const GalleryData* data,size_t index,const Image* i
                    std::string_view exhibition={},bool emptyFiltered=false,
                    const GalleryArtwork* detailArtwork=nullptr,
                    const GalleryData* detailData=nullptr,size_t descriptionPage=0,
-                   size_t* descriptionPages=nullptr,ReadingPosition* position=nullptr) {
+                   size_t* descriptionPages=nullptr,ReadingPosition* position=nullptr,
+                   bool reading=false,const BrowseList* list=nullptr) {
   if(descriptionPages)*descriptionPages=1;
   const auto* work=selected(data,index);
   if(detail&&work&&detailArtwork&&detailArtwork->id[0]&&std::strcmp(work->id,detailArtwork->id)==0)
     work=detailArtwork;
-  const Color bg=rgb(0x0b1112), foreground=rgb(0xf1f0e9);
-  const Color secondary=rgb(0xbcc7c1), accent=rgb(0xd4b887);
-  c.fill(bg);
-  if(!detail&&(mode==GalleryViewMode::Museum||mode==GalleryViewMode::Immersive))
-    return exhibitionView(c,work,image,mode,showClock,clock,pinned,notificationVisible,emptyFiltered,index,data?data->count:0);
-  if(c.width()<c.height()){
-    portraitArtwork(c,work,image,index,data?data->count:0,mode,detail,showClock,clock,favorite,pinned,
-        hidden,favoritesOnly,historyMode,exhibition,emptyFiltered,detailData,descriptionPage,descriptionPages,position);
-    return;
+  const auto p=observatory::palette(true);
+  const bool portrait=c.width()<c.height();
+  if(list&&list->mode!=BrowseMode::None)return browseView(c,work,image,*list,notificationVisible);
+  if(!work||!image||!image->pixels||std::strcmp(image->id,work->imageId)) {
+    if(!work||!detail) {
+      const bool filtered=emptyFiltered||favoritesOnly||historyMode;
+      const bool loading=work||!data||!data->valid;
+      return emptyView(c,portrait,notificationVisible,loading,filtered,true);
+    }
   }
-  if(showClock&&!clock.empty())c.text(48,37,19,clock,secondary);
-
-  if(detail){
-    detailControls(c,data,favorite,pinned,hidden,favoritesOnly,historyMode,exhibition,index,foreground,secondary,accent);
-    if(!work){
-
-      c.text(640,340,30,emptyFiltered?"表示できる作品がありません":"作品を読み込み中",secondary,false,true);
-      c.text(640,382,18,emptyFiltered?"上のフィルターを解除すると作品に戻れます":"通信が回復すると自動で取得します",secondary,false,true);
-      navigation(c,0,data?data->count:0,foreground,secondary);
-
-      return;
-    }
-
-    c.rect(48,111,1184,1,rgb(0x344540));
-    const int imageBottom=(work->hasQr&&sourceLink(work->sourceUrl))?534:sourceLink(work->sourceUrl)?630:678;
-    if(!artwork(c,image,work,48,124,536,imageBottom-124))
-      c.text(324,(124+imageBottom)/2,22,"作品画像を読み込み中",secondary,false,true);
-    c.rect(599,132,1,542,rgb(0x344540));
-
-    if((work->hasQr&&sourceLink(work->sourceUrl))){
-      c.rect(72,542,504,1,rgb(0x344540));
-      renderSourceQr(c,72,551,132,work->qrSize,work->qrBits,(size_t(work->qrSize)*work->qrSize+7)/8);
-      c.text(224,602,19,"原典を開く",foreground);
-      if(sourceLink(work->sourceUrl)){
-        const auto url=uitext::fitText(work->sourceUrl,350,14,13,0);
-        c.text(224,631,url.size,url.value,secondary);
-      }
-    }else if(sourceLink(work->sourceUrl)){
-      const auto url=uitext::fitText(work->sourceUrl,504,15,13,0);
-      c.text(72,664,url.size,url.value,secondary);
-    }
-
-    constexpr int metadataX=620,rightColumnX=1008,contentWidth=592;
-    const auto print=[&](int x,int y,std::string_view text,int font,int width,Color color){
-      const auto fitted=uitext::fitText(text,width,font,std::min(font,14),0);
-      c.text(x,y,fitted.size,fitted.value,color);
-    };
-    const auto field=[&](int x,int y,int width,std::string_view label,std::string_view value){
-      c.text(x,y,15,label,accent);
-      print(x,y+25,value,18,width,foreground);
-    };
-    const bool translated=work->titleJa[0]&&std::strcmp(work->titleJa,work->title)!=0;
-    const std::string_view title=work->titleJa[0]?work->titleJa:work->title;
-    int y=168;
-    for(const auto& line:uitext::wrapPixels(title,contentWidth,35,2)){
-      print(metadataX,y,line,35,contentWidth,foreground);
-      y+=42;
-    }
-    if(translated&&work->title[0]){
-      const std::string original=std::string("原題  ")+work->title;
-      for(const auto& line:uitext::wrapPixels(original,contentWidth,18,2)){
-        print(metadataX,y,line,18,contentWidth,secondary);
-        y+=24;
-      }
-    }
-    y=std::max(256,y+12);
-    field(metadataX,y,360,"作者",work->creatorJa[0]?work->creatorJa:work->creator[0]?work->creator:"作者情報なし");
-    field(rightColumnX,y,204,"制作年",work->creationDate[0]?work->creationDate:"不詳");
-    y+=53;
-    field(metadataX,y,360,"所蔵・提供",work->institution[0]?work->institution:work->provider);
-    std::string license=work->rightsIdentifier;
-    if(work->rightsAttribution[0]){
-      if(!license.empty())license+="  ";
-      license+=work->rightsAttribution;
-    }
-    field(rightColumnX,y,204,"ライセンス",license);
-    y+=43;
-    c.rect(metadataX,y,contentWidth,1,rgb(0x344540));
-    y+=25;
-    c.text(metadataX,y,15,"作品解説",accent);
-    const bool hasLongDescription=detailData&&detailData->descriptionLong[0];
-    if(hasLongDescription?detailData->descriptionLongAi:work->descriptionAi)c.text(1212,y,14,"AI生成の解説",accent,true);
-    const std::string_view description=hasLongDescription?detailData->descriptionLong:
-      work->descriptionJa[0]?work->descriptionJa:
-      (work->description[0]?work->description:"提供元の作品解説はありません");
-    y+=26;
-    const bool longText=hasLongDescription;
-    const int descriptionFont=longText?20:18;
-    const int descriptionLineHeight=longText?27:24;
-    const size_t pageLineLimit=static_cast<size_t>(std::max(1,(641-y)/descriptionLineHeight+1));
-    const auto breaks=descriptionBreaks(description,contentWidth,descriptionFont,pageLineLimit);
-    const size_t pageCount=breaks.size()-1;
-    if(descriptionPages)*descriptionPages=pageCount;
-    const size_t page=position?position->resolve(breaks,descriptionPage):std::min(descriptionPage,pageCount-1);
-    const auto pageText=description.substr(breaks[page],breaks[page+1]-breaks[page]);
-    for(const auto& line:uitext::wrapPixels(pageText,contentWidth,descriptionFont,1000)){
-      print(metadataX,y,line,descriptionFont,contentWidth,secondary);
-      y+=descriptionLineHeight;
-    }
-    if(pageCount>1){
-      button(c,descriptionPrevButton,"解説 前へ",page>0?foreground:secondary,16);
-      button(c,descriptionNextButton,"解説 次へ",page+1<pageCount?foreground:secondary,16);
-      c.text(916,676,16,"解説 "+std::to_string(page+1)+" / "+std::to_string(pageCount),secondary,false,true);
-    }
-    navigation(c,index,data?data->count:0,foreground,secondary);
-
-    return;
+  c.fill(p.bg);
+  if(detail) {
+    if(reading)return readerView(c,*work,detailData,notificationVisible,descriptionPage,descriptionPages,position);
+    return detailView(c,*work,image,favorite,pinned,hidden,notificationVisible,exhibition,index,data->count,
+        favoritesOnly||historyMode||(!pinned&&data->count>1));
   }
-
-
-  if(!work){
-    c.text(640,330,34,emptyFiltered?"表示できる作品がありません":"作品を読み込み中",secondary,false,true);
-    c.text(640,374,19,emptyFiltered?"お気に入り・履歴・非表示の設定を確認してください":"通信が回復すると自動で取得します",secondary,false,true);
-
-    return;
-  }
-
-  const char* title=work->titleJa[0]?work->titleJa:work->title;
-  const char* creator=work->creatorJa[0]?work->creatorJa:work->creator;
-  const char* institution=work->institution[0]?work->institution:work->provider;
-  const char* description=work->descriptionJa[0]?work->descriptionJa:work->description;
-  const std::string rights=std::string(work->provider)+"  ・  "+work->rightsIdentifier;
-  const int artworkTop=150;
-  c.text(48,91,32,mode==GalleryViewMode::Curator?"作品解説":"歴史資料",foreground);
-  c.rect(48,123,1184,1,rgb(0x344540));
-  const int creditBaseline=notificationVisible?742:760;
-
-  if(mode==GalleryViewMode::Curator){
-    // Exhibition label paired with an artwork-first column and a bounded copy column.
-    const bool drawn=artwork(c,image,work,48,artworkTop,700,515);
-    if(!drawn)c.text(398,388,27,"作品画像を読み込み中",secondary,false,true);
-    const auto titleLines=uitext::wrapPixels(title,436,34,3);
-    int y=192;for(const auto& line:titleLines){observatory::label(c,784,y,436,line,34,foreground);y+=40;}
-    y+=10;
-    c.text(784,y,19,uitext::fitText(creator[0]?creator:"作者情報なし",436,19,14,0).value,secondary);y+=31;
-    c.text(784,y,17,uitext::fitText(work->creationDate[0]?work->creationDate:"制作年不詳",436,17,13,0).value,secondary);y+=29;
-    c.text(784,y,17,uitext::fitText(institution,436,17,13,0).value,secondary);y+=20;
-    c.rect(784,y,436,1,rgb(0x344540));y+=28;
-    const std::string_view curatorDescription=description[0]?description:"提供元に日本語解説はありません";
-    // Use the full vertical space above the fixed attribution footer. The
-    // provider payload is bounded to 512 UTF-8 bytes, so this also leaves room
-    // for the longest supported Japanese descriptions without a page control.
-    const size_t descriptionLineLimit=static_cast<size_t>(std::max(1,(670-y)/28+1));
-    const auto lines=wrap(curatorDescription,42,descriptionLineLimit);
-    for(const auto& line:lines){c.text(784,y,18,uitext::fitText(line,436,18,14,0).value,secondary);y+=28;}
-    c.text(784,702,15,work->descriptionAi?"AI生成の解説":"提供元の作品情報",accent);
-    c.text(48,creditBaseline,15,uitext::fitText(rights,690,15,12,0).value,secondary);
-  } else {
-    if(!artwork(c,image,work,48,artworkTop,700,515))
-      c.text(398,388,27,"資料画像を読み込み中",secondary,false,true);
-    int y=192;
-    for(const auto& line:uitext::wrapPixels(title,447,36,2)){
-      observatory::label(c,785,y,447,line,36,foreground);
-      y+=44;
-    }
-    observatory::label(c,785,y+10,447,creator,23,secondary);
-    y+=53;
-    const auto field=[&](std::string_view name,std::string_view value){
-      c.rect(785,y,447,1,rgb(0x344540));
-      observatory::label(c,785,y+35,447,name,20,accent);
-      observatory::label(c,785,y+82,447,value,32,foreground);
-      y+=112;
-    };
-    field("制作・撮影年",work->creationDate[0]?work->creationDate:"不詳");
-    field("地域",work->country[0]?work->country:"地域不詳");
-    field("所蔵・提供",institution);
-    observatory::label(c,48,creditBaseline,1184,rights,17,secondary);
-  }
-
+  if(mode==GalleryViewMode::Museum||mode==GalleryViewMode::Immersive)
+    return exhibitionView(c,*work,image,mode,showClock,clock,pinned,notificationVisible);
+  editorialView(c,*work,image,mode,showClock,clock,notificationVisible);
 }
 
 }  // namespace pixovue::gallery

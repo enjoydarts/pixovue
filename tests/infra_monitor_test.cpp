@@ -14,10 +14,10 @@ struct DetailCanvas : pixovue::Canvas {
   bool has(std::string_view label) const {return std::find(labels.begin(),labels.end(),label)!=labels.end();}
 };
 int main(){
-  // Horizontal tap regions match the six service rows and six AWS rows.
-  assert(serviceCardAt(48,218)==0&&serviceCardAt(1231,287)==0);
-  assert(serviceCardAt(47,250)==-1&&serviceCardAt(48,288)==1);
-  assert(serviceCardAt(48,568)==5&&serviceCardAt(48,638)==-1);
+  // Horizontal tap regions match the seven service rows and six AWS rows.
+  assert(serviceCardAt(48,202)==0&&serviceCardAt(1231,261)==0);
+  assert(serviceCardAt(47,250)==-1&&serviceCardAt(48,262)==1);
+  assert(serviceCardAt(48,562)==6&&serviceCardAt(48,622)==-1);
   assert(awsCardAt(48,218)==0&&awsCardAt(1231,287)==0);
   assert(awsCardAt(47,250)==-1&&awsCardAt(48,288)==1);
   assert(awsCardAt(48,518)==4&&awsCardAt(48,637)==5&&awsCardAt(48,638)==-1);
@@ -102,10 +102,10 @@ int main(){
   strcpy(detail.event.startedAt,"2026-12-21T01:00:00Z");strcpy(detail.event.regions[0],"日本");detail.event.regionCount=1;
   strcpy(detail.event.services[0],"主要 API");detail.event.serviceCount=1;strcpy(detail.updates[0].at,"2026-12-21T02:00:00Z");strcpy(detail.updates[0].text,"原因を調査しています");detail.count=1;
   renderDetail(canvas,detail,1280,800);
-  assert(canvas.has("一部障害")&&canvas.has("進行状況　調査中")&&canvas.has("対象地域")&&canvas.has("対象サービス")&&canvas.has("更新履歴"));
+  assert(std::any_of(canvas.labels.begin(),canvas.labels.end(),[](const auto& text){return text.find("一部障害　・　調査中")!=std::string::npos;})&&canvas.has("対象地域　日本")&&canvas.has("対象サービス　主要 API")&&canvas.has("障害の更新履歴"));
   canvas.labels.clear();canvas.draws.clear();
   renderDetailPending(canvas,1280,800);
-  assert(canvas.has("障害の詳細")&&canvas.has("詳細を読み込んでいます")&&canvas.has("戻る"));
+  assert(canvas.has("障害詳細を取得中")&&canvas.has("戻る"));
   assert(!canvas.has("世界の通信障害"));
   canvas.labels.clear();canvas.draws.clear();
   std::string longLabel(180,'W');paragraph(canvas,32,100,18,300,1,longLabel,sub);
@@ -165,13 +165,13 @@ int main(){
   assert(homeCanvas.has("重大障害"));
   homeCanvas.labels.clear();
   assert(renderHome(homeCanvas,serviceHome,View::Services,false,1));
-  assert(homeCanvas.has("重大障害サービス")&&homeCanvas.has("進行中の障害　1 / 4"));
+  assert(homeCanvas.has("重大障害サービス　・　重大障害")&&homeCanvas.has("障害発生"));
   homeCanvas.labels.clear();
   assert(renderHome(homeCanvas,serviceHome,View::Services,false,4));
-  assert(homeCanvas.has("低下サービス")&&homeCanvas.has("進行中の障害　4 / 4"));
+  assert(homeCanvas.has("低下サービス　・　性能低下")&&homeCanvas.has("障害発生"));
   homeCanvas.labels.clear();
   assert(renderHome(homeCanvas,serviceHome,View::Services,false,1,true));
-  assert(homeCanvas.has("更新停止")&&homeCanvas.has("最新のサービス状況を確認できません"));
+  assert(homeCanvas.has("前回取得した状態")&&homeCanvas.has("サービス一覧"));
 
 
 }

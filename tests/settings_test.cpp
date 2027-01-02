@@ -101,11 +101,57 @@ static void displayOrientationSettings(const Settings& defaults) {
       const auto point=portrait_settings::center(choiceRect(portrait,i));
       assert(selection(actionAt(portrait,point.x,point.y),Orientation::Portrait270)==modes[(i+4)%5]);
     }
-    const auto save=portrait_settings::center(footerRect(portrait,0));
-    const auto revert=portrait_settings::center(footerRect(portrait,1));
+    const auto save=portrait_settings::center(footerRect(portrait,2));
+    const auto revert=portrait_settings::center(footerRect(portrait,3));
     assert(actionAt(portrait,save.x,save.y)==Action::Save);
     assert(actionAt(portrait,revert.x,revert.y)==Action::Revert);
   }
+}
+
+static void landscapeRotationAndDiscard() {
+  using namespace settings_navigation;
+  for(int index=0;index<int(kRotationCount);++index){
+    const bool second=index>=kRowsPerPage;
+    for(auto action:{RotationAction::Toggle,RotationAction::Decrease,RotationAction::Increase,
+                     RotationAction::MoveUp,RotationAction::MoveDown}){
+      const auto area=settings_style::rotationChoice(index,action);
+      const auto center=portrait_settings::center(area);
+      const auto hit=settings_style::rotationTouch(center.x,center.y,second);
+      assert(hit.row==index && hit.action==action);
+      if(action!=RotationAction::Toggle)assert(area.w>=44 && area.h>=44);
+    }
+  }
+  for(bool portrait:{false,true}){
+    const auto keep=settings_style::discardChoice(portrait,false), discard=settings_style::discardChoice(portrait,true);
+    assert(keep.x+keep.w==discard.x && keep.h>=44 && discard.h>=44);
+  }
+  const auto control=portrait_settings::center(settings_style::adjustmentBox(settings_style::settingRow(0,3),true));
+  const auto night=settings_style::landscapeTouch(1,control.x,control.y);
+  assert(settings_style::adjustments[3].contains(night.x,night.y));
+  for(int page:{5,6}){
+    const int rows=page==6?4:6;
+    for(int level=0;level<4;++level)for(bool plus:{false,true}){
+      const int index=level+2;
+      const auto location=portrait_settings::center(settings_style::adjustmentBox(
+          settings_style::settingRow(index/rows,index%rows),plus));
+      const auto mapped=settings_style::landscapeTouch(page,location.x,location.y);
+      const auto action=audio_controls::hitAt(mapped.x,mapped.y);
+      assert(action && action.row==level/2 && action.column==level%2 && action.delta==(plus?5:-5));
+    }
+  }
+  for(int i=0;i<15;++i){
+    const auto expected=settings_style::gallerySettingPoint(i);
+    const auto horizontal=portrait_settings::center(settings_style::galleryRow(false,i));
+    const auto vertical=portrait_settings::center(settings_style::galleryRow(true,i));
+    const auto landscape=settings_style::landscapeTouch(13,horizontal.x,horizontal.y);
+    const auto portrait=portrait_settings::mapTouch(13,vertical.x,vertical.y,Settings{});
+    const auto action=settings_navigation::gallerySettingActionAt(expected.x,expected.y);
+    assert(action!=GallerySettingAction::None);
+    assert(settings_navigation::gallerySettingActionAt(landscape.x,landscape.y)==action);
+    assert(settings_navigation::gallerySettingActionAt(portrait.x,portrait.y)==action);
+  }
+  const miruba::WifiAccessPoint unsecured{"Legacy Setup",-72,false,false,true};
+  assert(miruba::portrait_wifi::protectionText(unsecured)=="オープン ・ 非対応");
 }
 
 static void portraitSettingsInput(const Settings& defaults) {
@@ -127,8 +173,8 @@ static void portraitSettingsInput(const Settings& defaults) {
   assert(settings_navigation::footerActionAt(save.x,save.y,800)==0);
   const auto install=touch(7,row(1,364));
   assert(home::update::install.contains(install.x,install.y));
-  const auto confirm=touch(7,{36,1012,354,68},true);
-  const auto modalFooter=mapTouch(7,80,kFooterTop+12,defaults,true);
+  const auto confirm=touch(7,settings_style::updateDecision(true,false),true);
+  const auto modalFooter=mapTouch(7,20,kFooterTop+12,defaults,true);
   assert(home::update::confirm.contains(confirm.x,confirm.y));
   assert(modalFooter.x<0);
   assert(touch(7,row(1,364),true).x<0);
@@ -180,6 +226,7 @@ int main() {
   Settings defaults;
   assert(decodeSettings(json.data(), json.size(), defaults));
   displayOrientationSettings(defaults);
+  landscapeRotationAndDiscard();
   portraitSettingsInput(defaults);
   using namespace pixovue::cellular;
   assert(defaults.cellular.mode == LinkMode::WifiOnly && defaults.cellular.gnssMode == GnssMode::Off);

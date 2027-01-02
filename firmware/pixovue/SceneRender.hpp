@@ -42,7 +42,7 @@ using controls::fitText;
 using controls::button;
 using controls::tabBar;
 using controls::tabAt;
-inline constexpr Rect earthMap{416, 138, 832, 416};
+inline constexpr Rect earthMap{48, 152, 760, 380};
 inline std::string timeText(int64_t epoch, bool utc = false) {
   if (epoch <= 0) return "未確認";
   const time_t at = static_cast<time_t>(epoch + (utc ? 0 : 9*3600));
@@ -179,8 +179,8 @@ inline bool earthDataVisible(const scenedata::Earth& s,int64_t now) {
   return s.meta.available && s.meta.fetchedAt>0 && now>=s.meta.fetchedAt && now-s.meta.fetchedAt<=86400;
 }
 inline constexpr int eventRows=3;
-inline constexpr Rect categoryRow{416,570,832,48};
-inline constexpr Rect eventList{48,202,326,210},nextEvents{48,148,158,44};
+inline constexpr Rect categoryRow{48,558,760,54};
+inline constexpr Rect eventList{839,203,393,243},nextEvents{1066,143,166,48};
 inline int firstEvent(int page,int count){
   return std::clamp(page,0,std::max(0,count-1)/eventRows)*eventRows;
 }
@@ -204,34 +204,34 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
     }
     if(!duplicate || ui.selected==int(i)) eventMarker(c,at,eventCategory(e.category),ui.selected==int(i),p);
   }
-  if(!available) c.text(832,360,32,"自然現象データ未取得",p.ink,false,true);
+  if(!available) c.text(428,360,32,"自然現象データ未取得",p.ink,false,true);
   const int first=firstEvent(ui.page,matches);
   int selected=matches?matching[first]:-1;
   for(int i=first;i<std::min(first+eventRows,matches);++i)
     if(matching[i]==ui.selected)selected=ui.selected;
-  c.rect(394,130,2,548,p.grid);
-  c.text(224,181,18,std::to_string(matches?first+1:0)+"-"+std::to_string(std::min(first+eventRows,matches))+" / "+std::to_string(matches),p.muted);
-  if(matches>eventRows)button(c,p,nextEvents,"次へ",false);
-  for(int row=0;row<eventRows&&first+row<matches;++row){
+  const auto style=observatory::palette(dark);
+  observatory::label(c,839,179,220,std::to_string(matches?first+1:0)+"-"+std::to_string(std::min(first+eventRows,matches))+
+      " / "+std::to_string(matches),20,p.muted);
+  if(matches>eventRows)observatory::action(c,style,nextEvents.x,nextEvents.y,nextEvents.w,nextEvents.h,"次へ");
+  for(int row=0;row<eventRows&&first+row<matches;++row) {
     const int y=eventList.y+row*eventList.h/eventRows,index=matching[first+row];
     const auto& item=s.events[index];
     const bool active=index==selected;
-    if(active)c.alphaRect(eventList.x,y,eventList.w,70,p.accent,32);
-    eventMarker(c,{64,y+34},eventCategory(item.category),active,p);
-    home::label(c,90,y+29,270,earthCategories[eventCategory(item.category)],21,active?p.accent:p.ink);
-    home::label(c,90,y+56,270,timeText(item.observedAt),18,active?p.ink:p.muted);
+    c.rect(eventList.x,y,eventList.w,active?3:1,active?p.accent:p.grid);
+    eventMarker(c,{eventList.x+14,y+36},eventCategory(item.category),active,p);
+    observatory::label(c,875,y+34,357,item.title,24,active?p.accent:p.ink);
+    observatory::label(c,875,y+65,357,std::string(earthCategories[eventCategory(item.category)])+"　"+timeText(item.observedAt),19,p.muted);
   }
-  if(matches==0)c.text(48,248,22,available?"該当イベントなし":"データなし",p.muted);
+  if(matches==0)c.text(839,248,22,available?"該当イベントなし":"データなし",p.muted);
   if(selected>=0){
     const auto& item=s.events[selected];
-    c.rect(48,444,326,2,p.grid);
-    c.text(48,478,19,"選択中の事象",p.accent);
-    paragraph(c,48,524,25,326,3,item.title,p.ink);
-    if(item.latitudeValid&&item.longitudeValid){
+    c.rect(839,450,393,1,p.grid);
+    paragraph(c,839,493,25,393,3,item.title,p.ink);
+    if(item.latitudeValid&&item.longitudeValid)
       eventMarker(c,project(earthMap,item.latitude,item.longitude),eventCategory(item.category),true,p);
-      c.text(48,634,19,"代表地点",p.muted);
-      c.text(48,662,23,number(item.latitude,2)+"°, "+number(item.longitude,2)+"°",p.ink);
-    }
+    observatory::label(c,839,620,393,"代表地点",19,p.muted);
+    observatory::label(c,839,665,393,item.latitudeValid&&item.longitudeValid?
+        number(item.latitude,2)+"°, "+number(item.longitude,2)+"°":"位置未取得",28,p.ink);
   }
   std::array<unsigned,6> counts{};
   if(available) {
@@ -242,11 +242,11 @@ inline void earthEvents(Canvas& c,const Palette& p,const scenedata::Earth& s,con
   for(int i=0;i<6;++i) {
     const Rect b=rowButton(categoryRow,i,6);
     const std::string label=std::string(earthCategories[i])+" "+std::to_string(counts[i]);
-    button(c,p,b,label.c_str(),i==ui.category);
+    observatory::action(c,style,b.x,b.y,b.w,b.h,label,i==ui.category);
   }
-  c.text(416,642,18,"EONET上の公開事象 / 全世界の災害を網羅するものではありません",p.muted);
+  c.text(48,652,18,"EONET上の公開事象 / 全世界の災害を網羅するものではありません",p.muted);
   const std::string freshness=available?(now-s.meta.fetchedAt>7200||s.meta.stale?"過去の取得":"取得済"):"未取得";
-  c.text(416,678,18,"NASA EONET / "+freshness+" "+timeText(s.meta.fetchedAt)+(s.truncated?" / 部分データ":""),p.accent);
+  c.text(48,690,18,"NASA EONET / "+freshness+" "+timeText(s.meta.fetchedAt)+(s.truncated?" / 部分データ":""),p.accent);
 }
 enum class SatelliteImageState {Unavailable,Loading,DisplayFailed,Current,Past};
 inline bool satelliteMetadataValid(const scenedata::Satellite& sat,int64_t now){
@@ -256,7 +256,7 @@ inline SatelliteImageState satelliteImageState(const scenedata::Satellite& sat,i
   if(!satelliteMetadataValid(sat,now))return SatelliteImageState::Unavailable;
   if(!imageAvailable)return SatelliteImageState::Loading;
   if(!imageDisplayed)return SatelliteImageState::DisplayFailed;
-  return now-sat.observedAt>5400?SatelliteImageState::Past:SatelliteImageState::Current;
+  return sat.stale||now-sat.observedAt>5400?SatelliteImageState::Past:SatelliteImageState::Current;
 }
 inline const char* satelliteImageLabel(SatelliteImageState state){
   switch(state){
@@ -270,7 +270,7 @@ inline const char* satelliteImageLabel(SatelliteImageState state){
 inline void earth(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0) {
   const auto p=palette(dark);
   (void)image;(void)bytes;
-  heading(c,p,"地球観測 / EARTH MONITOR","自然現象・NASA EONET",home::Tone::Green);
+  observatory::header(c,observatory::palette(dark),false,"地球観測","自然現象　・　NASA EONET",false,true);
   earthEvents(c,p,s,ui,now,dark);
 }
 inline int earthHomeCategoryAt(const scenedata::Earth& data,int column){
@@ -281,8 +281,66 @@ inline int earthHomeCategoryAt(const scenedata::Earth& data,int column){
   counts[0]=data.total;int n=0;for(int category=0;category<6;++category)if(counts[category]){if(n++==column)return category;}
   return -1;
 }
+inline void satelliteView(Canvas& c,const scenedata::Satellite& sat,int64_t now,bool dark,
+                          bool portrait,bool banner,const uint8_t* image,size_t bytes) {
+  const auto p=observatory::palette(dark);
+  const bool valid=satelliteMetadataValid(sat,now);
+  const bool expired=sat.available&&sat.observedAt>0&&
+    ((sat.expiresAt&&now>sat.expiresAt)||now-sat.observedAt>43200);
+  const auto region=sat.japanRegion?"日本周辺":"アジア・西太平洋";
+  observatory::header(c,p,portrait,"衛星画像",std::string("ひまわり　・　赤外輝度画像　・　")+region);
+  // Both the transport validator and the source require a square 512 px PNG.
+  const int side=portrait?704:520;
+  const int x=((portrait?800:1280)-side)/2;
+  const bool drawn=valid&&image&&bytes&&c.mapPng(x,157,side,side,image,bytes);
+  const auto state=satelliteImageState(sat,now,image&&bytes,drawn);
+  if(!drawn) {
+    const bool failed=state==SatelliteImageState::DisplayFailed;
+    if(failed)c.rect(x,157,side,side,p.bg); // discard any rows left behind by a failed PNG decode
+    observatory::label(c,48,portrait?980:634,portrait?704:1184,
+      "観測時刻　"+(valid?timeText(sat.observedAt):std::string("未確認")),21,p.muted,true);
+    observatory::emptyState(c,p,portrait,expired?"衛星画像の有効期限切れ":
+      state==SatelliteImageState::Loading?"衛星画像を取得中":failed?"画像を表示できません":"衛星画像未取得",
+      expired?"取得済みの古い画像を現在の観測として表示しません。":
+      state==SatelliteImageState::Loading?"画像取得が完了すると表示します。":
+      failed?"次の画像の取得を待っています。":"新しい観測データを待っています。");
+  } else {
+    const int y=portrait?954:713;
+    const bool past=state==SatelliteImageState::Past;
+    observatory::label(c,48,y,portrait?330:492,"観測時刻　"+timeText(sat.observedAt),26,p.ink);
+    observatory::label(c,portrait?400:540,y,portrait?352:412,
+      "取得時刻　"+(sat.fetchedAt?timeText(sat.fetchedAt):std::string("未確認")),26,p.muted);
+    const auto expiry=sat.expiresAt?timeText(sat.expiresAt):std::string("未確認");
+    observatory::label(c,portrait?48:952,portrait?1020:y,portrait?704:280,
+      (past?"過去の画像　":"")+std::string("期限　")+expiry,20,past?p.warn:p.faint);
+  }
+  observatory::footer(c,p,portrait,banner,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT");
+}
+
+inline void solarReading(Canvas& c,bool portrait,bool dark,bool banner,int64_t now,const Data* d) {
+  const auto p=observatory::palette(dark);
+  const auto sun=solar::subsolar(now);
+  const int x=portrait?48:856,w=portrait?704:376;
+  const auto time=now>0?timeText(now).substr(6,5):"--:--";
+  if(portrait) {
+    observatory::hero(c,p,x,754,w,time,"",118);
+    observatory::label(c,x,818,w,"JST　・　昼夜境界の概略",24,p.muted);
+  }else{
+    observatory::label(c,x,243,w,"JST",22,p.muted);
+    observatory::hero(c,p,x,322,w,time,"",68);
+  }
+  const auto rise=d&&d->astroValid&&!d->sunrise.empty()?d->sunrise:"--";
+  const auto set=d&&d->astroValid&&!d->sunset.empty()?d->sunset:"--";
+  observatory::metric(c,p,x,portrait?911:396,340,"日の出",rise,p.ink);
+  observatory::metric(c,p,portrait?400:x,portrait?911:503,340,"日の入り",set,p.ink);
+  const auto point=sun.valid?number(sun.latitude,1)+"°, "+number(sun.longitude,1)+"°":"未取得";
+  observatory::label(c,x,portrait?1060:609,w,"太陽直下点　"+point,21,p.muted);
+  observatory::label(c,x,portrait?1104:645,w,timeText(now,true),20,p.faint);
+  observatory::footer(c,p,portrait,banner,"Natural Earth / Equal Earth　・　太陽中心による昼夜境界の概算");
+}
+
 inline constexpr Rect earthHomeMap{48,165,760,470};
-inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0,bool notificationVisible=false){
+inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int64_t now,bool dark,const uint8_t* image=nullptr,size_t bytes=0,bool notificationVisible=false,const Data* astro=nullptr){
   const auto p=observatory::palette(dark);
   const bool available=earthDataVisible(s,now);
   const auto area=earthHomeMap;
@@ -292,45 +350,14 @@ inline void earthHome(Canvas& c,const scenedata::Earth& s,const EarthUi& ui,int6
   colors.grid=rgb(dark?0x253e44:0x2c4b52);
   if(ui.view==2)observatory::header(c,p,false,"昼夜境界","太陽位置から算出　・　Natural Earth / Equal Earth");
   else if(ui.view!=1)observatory::header(c,p,false,"地球観測",available?"世界の掲載観測　・　NASA EONET　・　取得 "+timeText(s.meta.fetchedAt):"NASA EONET　・　自然現象データ未取得",!available);
-  if(ui.view==1){
-    observatory::header(c,p,false,"衛星画像","ひまわり　・　赤外輝度画像");
-    const auto& sat=s.satellite;
-    const bool ok=image&&bytes&&satelliteMetadataValid(sat,now)&&c.mapPng(area.x,area.y,area.w,area.h,image,bytes);
-    const auto state=satelliteImageState(sat,now,image&&bytes,ok);
-    if(!ok){
-      c.rect(area.x,area.y,area.w,area.h,p.soft);
-      observatory::label(c,area.x,415,area.w,state==SatelliteImageState::Loading?"画像を取得しています":
-        state==SatelliteImageState::Past?"過去の画像":"画像未取得",32,p.muted,true);
-    }
-    observatory::label(c,840,200,392,"ひまわり",27,p.ink);
-    observatory::label(c,840,246,392,sat.japanRegion?"日本周辺":"アジア・西太平洋",21,p.muted);
-    observatory::label(c,840,304,392,"観測時刻",18,p.muted);
-    observatory::label(c,840,343,392,ok?timeText(sat.observedAt):"未確認",32,ok?p.ink:p.warn);
-    observatory::label(c,840,398,392,"取得時刻",18,p.muted);
-    observatory::label(c,840,437,392,sat.fetchedAt?timeText(sat.fetchedAt):"未確認",26,p.ink);
-    observatory::label(c,840,510,392,"画像状態",18,p.muted);
-    if(state!=SatelliteImageState::Current)observatory::label(c,840,552,392,satelliteImageLabel(state),22,p.warn);
-    observatory::footer(c,p,false,notificationVisible,sat.attribution[0]?sat.attribution:"NASA GIBS / NASA MSFC SPoRT");
-    return;
-  }
+  if(ui.view==1)return satelliteView(c,s.satellite,now,dark,false,notificationVisible,image,bytes);
   world(c,colors,area,dark);
   if(ui.view==2){
     solarOverlay(c,area,now);
-    const auto sun=solar::subsolar(now);
-    observatory::label(c,840,212,392,"JST",18,p.muted);
-    observatory::label(c,840,274,392,timeText(now),54,p.ink);
-    observatory::label(c,840,348,392,"太陽直下点",18,p.muted);
-    observatory::label(c,840,394,392,sun.valid?number(sun.latitude,1)+"°":"未取得",32,p.ink);
-    observatory::label(c,840,438,392,sun.valid?number(sun.longitude,1)+"°":"未取得",32,p.ink);
-    c.line({840,476},{1232,476},p.rule,1);
-    observatory::label(c,840,516,392,"計算時刻",18,p.muted);
-    observatory::label(c,840,554,392,timeText(now,true)+" UTC",24,p.ink);
-    observatory::label(c,840,606,392,"太陽中心による境界の概算",17,p.faint);
-    observatory::footer(c,p,false,notificationVisible,"Natural Earth　・　Equal Earth　・　太陽中心による昼夜境界の概算");
-    return;
+    return solarReading(c,false,dark,notificationVisible,now,astro);
   }
   int shown=0;
-  for(int i=0;i<s.count&&shown<4;++i){
+  for(int i=0;available&&i<s.count&&shown<4;++i){
     const auto& e=s.events[i];
     if(!earthMatch(e,ui.category))continue;
     if(e.latitudeValid&&e.longitudeValid){const auto at=project(area,e.latitude,e.longitude);c.circle(at,8,p.accent);}
@@ -480,89 +507,81 @@ inline const char* airMissingReason(const scenedata::AirQuality& data,int64_t no
   if(data.meta.available&&!airDataFresh(data,now))return "大気質データが古いため未表示";
   return "現在値未取得";
 }
-inline void air(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,bool dark) {
-  const auto p=palette(dark);
-  heading(c,p,"屋外大気質 / AIR QUALITY","Open-Meteo / CAMS global / モデル予報グリッド（約45 km）");
+inline void airPanel(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,
+                     bool dark,bool portrait,bool detail,bool notification) {
+  const auto p=observatory::palette(dark);
   const auto place=home::locationFreshness(now,s.locationAt);
   const bool available=airDataFresh(s,now)&&!place.expired;
-  const auto current=airCurrent(s,now);
-  home::label(c,48,160,350,home::locationTitle(s.location[0]?s.location:"地点未確認",place),29,p.ink);
-  c.text(48,213,24,"現在の米国 AQI",p.muted);
-  c.text(48,326,100,current.aqiValid?number(current.aqiUs):"--",p.ink);
-  home::label(c,48,379,346,current.aqiValid?aqiLabel(std::round(current.aqiUs)):airMissingReason(s,now,place.expired),32,
-              current.aqiValid?airHomeColor(std::round(current.aqiUs)):p.muted);
-  c.text(48,445,22,current.time?"モデル値 "+timeText(current.time):"モデル時刻未確認",p.muted);
-  c.rect(410,130,2,330,p.grid);
-  struct Pollutant {const char* label;float value;bool valid;};
-  const Pollutant entries[]={{"PM2.5",current.pm25,current.pm25Valid},{"PM10",current.pm10,current.pm10Valid},
-    {"オゾン",current.ozone,current.ozoneValid},{"NO2",current.nitrogenDioxide,current.nitrogenDioxideValid},
-    {"SO2",current.sulphurDioxide,current.sulphurDioxideValid},{"CO",current.carbonMonoxide,current.carbonMonoxideValid}};
-  for(size_t i=0;i<std::size(entries);++i) {
-    const int x=48+int(i)*200;
-    if(i)c.rect(x-16,518,2,84,p.grid);
-    c.text(x,542,24,entries[i].label,p.muted);
-    home::label(c,x,595,176,entries[i].valid?number(entries[i].value,1):"--",39,ui.metric==int(i)+1?p.accent:p.ink);
-  }
-  const char* label=ui.metric==0?"米国 AQI":ui.metric==1?"PM2.5 / ug/m3":"PM10 / ug/m3";
-  c.text(450,158,32,label,p.ink);
-  c.text(1220,158,22,"実線 過去のモデル値 / 点線 予報",p.muted,true);
+  const auto v=airCurrent(s,now);
+  const int metric=detail?std::clamp(ui.metric,0,2):0;
+  const char* names[]={"米国 AQI","PM2.5","PM10","オゾン","NO2","SO2","CO"};
+  const float values[]={v.aqiUs,v.pm25,v.pm10,v.ozone,v.nitrogenDioxide,v.sulphurDioxide,v.carbonMonoxide};
+  const bool valid[]={v.aqiValid,v.pm25Valid,v.pm10Valid,v.ozoneValid,v.nitrogenDioxideValid,v.sulphurDioxideValid,v.carbonMonoxideValid};
+  const auto value=[&](int index){return valid[index]?number(values[index],index?1:0):std::string("--");};
+  auto subtitle=home::locationTitle(s.location[0]?s.location:"地点未確認",place);
+  if(v.time)subtitle+="　・　モデル値 "+timeText(v.time);
+  if(!place.status.empty())subtitle+="　・　"+place.status;
+  observatory::header(c,p,portrait,"大気質",subtitle,place.warning,detail);
+  const auto reason=airMissingReason(s,now,place.expired);
+  const auto start=home::hourStart(now);
   std::array<ChartPoint,scenedata::kAirHours> series{};
-  float max=ui.metric==0?50:20;
-  if(available) for(size_t i=0;i<s.count;++i) {
-    const auto& hour=s.hourly[i];
-    series[i]={hour.time,airMetric(hour,ui.metric),airMetricValid(hour,ui.metric),hour.time>now};
-    if(series[i].valid)max=std::max(max,series[i].value);
+  float maximum=metric?20.f:50.f;
+  size_t count=0,samples=0;
+  if(available)for(size_t i=0;i<s.count&&count<series.size();++i) {
+    const auto& h=s.hourly[i];
+    if(!detail&&(h.time<start||h.time>=start+home::daySeconds))continue;
+    const bool good=airMetricValid(h,metric);
+    const float reading=airMetric(h,metric);
+    series[count++]={h.time,reading,good,h.time>now};
+    if(good){++samples;maximum=std::max(maximum,reading);}
   }
-  chart(c,p,{430,180,812,291},series.data(),available?s.count:0,now,0,std::ceil(max/20)*20,p.accent,false,home::hourSeconds,true);
-  c.rect(48,494,1176,2,p.grid);
-  c.text(48,641,22,"屋外モデル値 / ug/m3　日本の注意喚起基準とは別の米国AQI区分です。",p.muted);
-  c.text(48,678,21,place.status,p.accent);
-  c.text(1220,678,21,"取得 "+timeText(s.meta.fetchedAt),p.muted,true);
-  constexpr const char* labels[]={"米国 AQI","PM2.5","PM10"};
-  tabBar(c,p,labels,ui.metric);
+  const int width=portrait?704:1184;
+  if(!available||(!samples&&!v.aqiValid&&!v.pm25Valid&&!v.pm10Valid)) {
+    observatory::emptyState(c,p,portrait,"大気質データ未取得",reason);
+  }else{
+    const int w=portrait?704:550;
+    observatory::label(c,48,193,w,metric?names[metric]:"現在の米国 AQI",29,p.muted);
+    observatory::hero(c,p,48,portrait?346:349,w,value(metric),metric?"ug/m3":"",portrait?172:139);
+    const auto status=v.aqiValid?aqiLabel(std::round(v.aqiUs)):reason;
+    observatory::label(c,48,400,w,valid[metric]?status:reason,25,
+      !valid[metric]?p.warn:v.aqiValid&&dark?airHomeColor(std::round(v.aqiUs)):p.secondary);
+    const int cols=detail?3:2;
+    for(int i=0;i<(detail?6:4);++i){
+      const int index=i+1==metric?0:i+1;
+      const int x=48+i%cols*(w/cols);
+      const int y=470+i/cols*100;
+      observatory::metric(c,p,x,y,w/cols-12,index?names[index]:"現在の米国 AQI",value(index),p.ink);
+      if(!detail&&i<2)c.rect(x,y+72,w/cols-18,1,p.rule);
+    }
+    if(metric&&!valid[metric]&&v.aqiValid)
+      observatory::label(c,48,663,w,status,20,p.muted);
+    const Rect plot=portrait?Rect{48,715,704,325}:Rect{635,205,597,354};
+    observatory::label(c,plot.x,plot.y-17,plot.w,std::string(names[metric])+(detail?" の推移":" の予報　24時間")+
+      (samples<(detail?count:24)?"　欠測あり":""),23,p.muted);
+    if(samples) {
+      auto colors=palette(dark);
+      const int top=metric?int(std::ceil(maximum/20))*20:maximum>300?500:maximum>200?300:maximum>150?200:maximum>100?150:maximum>50?100:50;
+      chart(c,colors,plot,series.data(),count,now,0,std::max(float(top),maximum),p.secondary,false,home::hourSeconds,true);
+    }else observatory::label(c,plot.x,plot.y+150,plot.w,"予報データ未取得",26,p.faint,true);
+    observatory::label(c,plot.x,plot.y+plot.h+21,plot.w,"実線 モデル値　・　点線 予報　・　濃度 ug/m3",19,p.muted);
+  }
+  const std::string source="Open-Meteo / CAMS Global　"+(s.meta.fetchedAt?"取得 "+timeText(s.meta.fetchedAt):"未取得");
+  observatory::label(c,48,portrait?1185:detail?684:notification?739:748,width,
+    source+"　・　米国 AQI は日本の注意喚起基準とは異なります",18,p.faint);
+  if(detail) {
+    const Rect bar=portrait?Rect{36,1076,728,62}:tabs;
+    for(int i=0;i<3;++i){
+      const auto box=rowButton(bar,i,3,portrait?10:6);
+      observatory::action(c,p,box.x,box.y,box.w,box.h,names[i],i==metric);
+    }
+  }
+}
+inline void air(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,bool dark) {
+  airPanel(c,s,ui,now,dark,false,true,false);
 }
 inline bool touchAir(AirUi& ui,int x,int y) {const int tab=tabAt(x,y,3);if(tab<0)return false;ui.metric=tab;return true;}
-inline void airHome(Canvas& c,const scenedata::AirQuality& s,const AirUi&,int64_t now,bool dark,bool notificationVisible=false){
-  home::background(c,home::Tone::Blue,dark);
-  const auto place=home::locationFreshness(now,s.locationAt);
-  const bool available=airDataFresh(s,now)&&!place.expired;
-  const auto current=airCurrent(s,now);
-  std::string subtitle="米国 AQI";
-  if(current.time)subtitle+=" / モデル値 "+timeText(current.time);
-  if(!place.status.empty())subtitle+=" / "+place.status;
-  home::label(c,64,87,750,"大気質　"+home::locationTitle(s.location[0]?s.location:"地点未確認",place),36,home::ink);
-  home::label(c,64,131,750,subtitle,24,place.warning?home::caution:home::muted);
-  const float aqi=std::round(current.aqiUs);
-  const Color color=current.aqiValid?airHomeColor(aqi):home::ink;
-  const int chartLeft=home::primary(c,current.aqiValid?number(aqi):"--","",370,218,640,color);
-  home::label(c,64,455,chartLeft-82,current.aqiValid?aqiLabel(aqi):airMissingReason(s,now,place.expired),38,
-              current.aqiValid?color:home::muted);
-
-  const auto start=home::hourStart(now);
-  const auto end=start+23*home::hourSeconds;
-  home::HourSeries series{};
-  if(available)for(size_t i=0;i<s.count;++i) {
-    const auto& hour=s.hourly[i];
-    if(hour.time>=start&&hour.time<=end)series.add(hour.time,hour.aqiUs,hour.aqiValid);
-  }
-  if(chartLeft<=home::right-190) {
-    const bool currentPoint=series.count>0&&series.points[0].time==start&&series.points[0].valid&&current.aqiValid;
-    const bool missing=home::hasMissingHours(series,start,end);
-    const char* title=!series.validCount?"AQIの予報":missing?"AQIの予報 / 欠測あり":"AQIの予報 / 24時間";
-    home::label(c,chartLeft,178,home::right-chartLeft,title,24,home::ink);
-    home::filledHourlyChart(c,chartLeft,series,start,end,home::aqiAxis(series),color,series.maximum,true,currentPoint);
-    if(currentPoint)
-      home::label(c,chartLeft+50,472,home::right-chartLeft-50,"先頭は現在のモデル値",19);
-  }
-
-  home::divider(c);
-  const char* labels[]={"PM2.5","PM10","オゾン"};
-  const float values[]={current.pm25,current.pm10,current.ozone};
-  const bool validity[]={current.pm25Valid,current.pm10Valid,current.ozoneValid};
-  for(int i=0;i<3;++i)home::column(c,i,3,labels[i],validity[i]?number(values[i],1):"--",
-                                   validity[i]?"ug/m3":"未取得");
-  home::footer(c,"Open-Meteo / CAMS Global / "+(s.meta.fetchedAt>0?"取得 "+timeText(s.meta.fetchedAt):"データ未取得"),
-               notificationVisible);
+inline void airHome(Canvas& c,const scenedata::AirQuality& s,const AirUi& ui,int64_t now,bool dark,bool notificationVisible=false){
+  airPanel(c,s,ui,now,dark,false,false,notificationVisible);
 }
 
 inline const char* kpKind(scenedata::KpKind kind) {
@@ -601,99 +620,90 @@ inline void spaceXrayChart(Canvas& c,const Palette& p,const scenedata::SpaceWeat
 inline void spaceOverview(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
   const bool kp=s.kp.valid&&within(now,s.kp.time,43200);
   const bool xray=s.xrayValid&&within(now,s.xrayAt,43200);
-  c.rect(390,132,2,523,p.grid);
-  c.text(48,168,25,"Kp 過去48時間・予報",p.ink);
-  c.text(48,258,64,kp?number(s.kp.value,1):"--",kp&&s.kp.value>=5?home::caution:p.accent);
-  c.text(48,308,21,kp?kpKind(s.kp.kind):"未取得",p.ink);
-  c.text(48,345,18,observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
-  spaceKpChart(c,p,s,{414,148,824,224},now);
-  c.text(48,438,25,"GOES X線 / 0.1-0.8 nm",p.ink);
-  home::label(c,48,530,320,xray?s.xrayClass:"--",54,home::caution);
-  c.text(48,570,xray?21:20,xray?"相当クラス":"未取得",p.ink);
-  c.text(48,606,18,observedText(now,s.xrayAt,3600),p.muted);
-  spaceXrayChart(c,p,s,{414,414,824,224},now);
-  c.text(414,670,19,"Kp 実線 観測・推定 / 点線 予報　　X線 W/m2 / 発表フレアとは区別",p.muted);
+  c.rect(629,160,1,488,p.grid);
+  c.text(48,186,28,"地磁気 Kp",p.ink);
+  home::metric(c,kp?number(s.kp.value,1):"--","Kp",48,285,525,107,kp&&s.kp.value>=5?home::caution:p.ink);
+  c.text(48,327,20,std::string(kp?kpKind(s.kp.kind):"未取得")+"　・　"+
+    observedText(now,s.kp.time,s.kp.kind==scenedata::KpKind::Observed?14400:5400),p.muted);
+  spaceKpChart(c,p,s,{48,354,550,241},now);
+  c.text(667,186,28,"GOES X線 / 0.1-0.8 nm",p.ink);
+  home::metric(c,xray?s.xrayClass:"--",{},667,285,565,97,xray?home::caution:p.muted);
+  c.text(667,327,20,std::string(xray?"相当クラス":"未取得")+"　・　"+observedText(now,s.xrayAt,3600),p.muted);
+  spaceXrayChart(c,p,s,{667,354,565,241},now);
+  c.text(48,665,19,"Kp 実線 観測・推定 / 点線 予報　　X線 W/m2 / 発表フレアとは区別",p.muted);
 }
 inline void spaceSolarDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
   const bool xray=s.xrayValid&&within(now,s.xrayAt,300);
   const bool wind=s.solarWindValid&&within(now,s.solarWindAt,3600);
-  c.rect(390,132,2,523,p.grid);
+  c.rect(609,156,1,455,p.grid);
   c.text(48,172,25,"GOES X線 / 0.1-0.8 nm",p.ink);
-  home::label(c,48,278,320,xray?s.xrayClass:"--",70,xray?home::caution:p.muted);
-  c.text(48,324,20,xray?"長波長X線の相当クラス":"現況未確認",p.muted);
-  c.text(48,361,19,observedText(now,s.xrayAt,300),p.muted);
-  c.text(48,456,25,"太陽風速度",p.ink);
-  home::metric(c,wind?number(s.solarWindSpeed):"--","km/s",48,535,314,52,wind?p.ink:p.muted);
+  home::label(c,48,306,523,xray?s.xrayClass:"--",137,xray?home::caution:p.muted);
+  c.text(48,365,20,xray?"長波長X線の相当クラス":"現況未確認",p.muted);
+  c.text(48,402,19,observedText(now,s.xrayAt,300),p.muted);
+  c.text(48,472,25,"太陽風速度",p.ink);
+  home::metric(c,wind?number(s.solarWindSpeed):"--","km/s",48,544,314,52,wind?p.ink:p.muted);
   c.text(48,592,19,observedText(now,s.solarWindAt,3600),p.muted);
-  c.text(414,174,25,"GOES X線 / 過去24時間",p.ink);
-  spaceXrayChart(c,p,s,{414,190,824,380},now);
-  c.text(414,615,19,"X線強度（W/m2・対数軸） / 観測のみ",p.muted);
-  home::label(c,414,650,790,"電波障害の公式発表は「速報」「履歴」で確認できます",19,p.muted);
+  c.text(650,174,25,"GOES X線 / 過去24時間",p.ink);
+  spaceXrayChart(c,p,s,{650,207,582,366},now);
+  c.text(650,615,19,"X線強度（W/m2・対数軸） / 観測のみ",p.muted);
+  home::label(c,650,650,580,"電波障害の公式発表は「速報」「履歴」で確認できます",19,p.muted);
 }
 inline void spaceGeomagneticDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,int64_t now) {
   const bool observed=s.kp.kind==scenedata::KpKind::Observed;
   const int64_t kpAge=observed?14400:5400;
   const bool kp=s.kp.valid&&(observed||s.kp.kind==scenedata::KpKind::Estimated)&&within(now,s.kp.time,kpAge);
   const bool magneticFresh=within(now,s.magneticAt,3600);
-  c.rect(390,132,2,523,p.grid);
+  c.rect(609,156,1,455,p.grid);
   c.text(48,172,25,"地磁気活動",p.ink);
-  home::metric(c,kp?number(s.kp.value,1):"--","Kp",48,278,318,70,kp?p.ink:p.muted);
-  c.text(48,324,20,kp?kpKind(s.kp.kind):"現況未確認",p.muted);
-  c.text(48,361,19,observedText(now,s.kp.time,kpAge),p.muted);
-  c.text(48,456,25,"惑星間磁場",p.ink);
+  home::metric(c,kp?number(s.kp.value,1):"--","Kp",48,306,523,137,kp?p.ink:p.muted);
+  c.text(48,365,20,kp?kpKind(s.kp.kind):"現況未確認",p.muted);
+  c.text(48,402,19,observedText(now,s.kp.time,kpAge),p.muted);
+  c.text(48,472,25,"惑星間磁場",p.ink);
   c.text(48,510,24,std::string("Bz  ")+(magneticFresh&&s.magneticBzValid?number(s.magneticBz,1)+" nT":"未取得"),p.ink);
   c.text(48,548,24,std::string("Bt  ")+(magneticFresh&&s.magneticBtValid?number(s.magneticBt,1)+" nT":"未取得"),p.ink);
   c.text(48,592,19,observedText(now,s.magneticAt,3600),p.muted);
-  c.text(414,174,25,"Kp / 過去48時間・予報",p.ink);
-  spaceKpChart(c,p,s,{414,190,824,380},now);
-  c.text(414,615,19,"実線 観測・推定 / 点線 予報",p.muted);
-  home::label(c,414,650,790,"磁気嵐の公式発表は「速報」「履歴」で確認できます",19,p.muted);
+  c.text(650,174,25,"Kp / 過去48時間・予報",p.ink);
+  spaceKpChart(c,p,s,{650,207,582,366},now);
+  c.text(650,615,19,"実線 観測・推定 / 点線 予報",p.muted);
+  home::label(c,650,650,580,"磁気嵐の公式発表は「速報」「履歴」で確認できます",19,p.muted);
 }
 inline void spaceRadiationDetail(Canvas& c,const Palette& p,const scenedata::SpaceWeather& space,
                                  const spacealert::Snapshot& snapshot,
                                  spacealert::Coverage coverage,int64_t now) {
-  c.rect(390,132,2,523,p.grid);
-  c.text(48,172,25,"陽子フラックス",p.ink);
-  const bool protonCurrent=space.meta.available&&!space.meta.stale&&space.protonValid&&space.protonObservedAt>0&&
-      space.protonObservedAt<=now&&now-space.protonObservedAt<=1200;
-  const bool protonKnown=space.protonValid&&space.protonObservedAt>0&&space.protonObservedAt<=now;
-  home::metric(c,protonKnown?number(space.protonPfu,1):"--","PFU",48,278,318,70,protonCurrent?p.ink:p.muted);
-  c.text(48,324,20,protonCurrent?">=10 MeV / NOAA 観測":">=10 MeV / 現況未確認",p.muted);
-  c.text(48,365,19,protonKnown?observedText(now,space.protonObservedAt,1200):"観測時刻未取得",p.muted);
-  c.text(48,420,20,"過去24時間 / 対数表示",p.ink);
-  constexpr int left=54,right=350,top=444,bottom=565;
-  c.line({left,top},{right,top},p.grid,1);c.line({left,bottom},{right,bottom},p.grid,1);
-  c.text(left,top-4,15,"100k",p.muted);c.text(left,bottom-4,15,"0.01",p.muted);
-  bool plotted=false;Point previous{};int64_t previousAt=0;
-  for(size_t i=0;i<space.protonHistoryCount&&i<scenedata::kProtonSeries;++i){
+  const bool known=space.protonValid&&space.protonObservedAt>0&&space.protonObservedAt<=now;
+  const bool current=known&&space.meta.available&&!space.meta.stale&&now-space.protonObservedAt<=1200;
+  c.text(48,185,28,"陽子フラックス",p.ink);
+  home::metric(c,known?number(space.protonPfu,1):"--","PFU",48,315,535,137,current?p.ink:p.muted);
+  c.text(48,369,22,current?">=10 MeV / NOAA 観測":">=10 MeV / 現況未確認",p.muted);
+  c.text(48,405,19,known?observedText(now,space.protonObservedAt,1200):"観測時刻未取得",p.muted);
+  std::array<ChartPoint,scenedata::kProtonSeries> points{};
+  size_t pointsCount=0;
+  for(size_t i=0;i<space.protonHistoryCount&&i<std::size(space.protonHistory);++i){
     const auto& point=space.protonHistory[i];
-    if(!point.valid||point.pfu<=0||point.at<now-24*3600||point.at>now){previousAt=0;continue;}
-    const double x=left+std::clamp(double(point.at-(now-24*3600))/86400.0,0.0,1.0)*(right-left);
-    const double y=bottom-std::clamp((std::log10(double(point.pfu))+2.0)/7.0,0.0,1.0)*(bottom-top);
-    const Point current{int(std::lround(x)),int(std::lround(y))};
-    if(previousAt&&point.at>previousAt&&point.at-previousAt<=3600)c.line(previous,current,p.accent,2);
-    c.circle(current,2,p.accent);previous=current;previousAt=point.at;plotted=true;
+    if(within(now,point.at,86400))points[pointsCount++]={point.at,point.pfu,point.valid,false};
   }
-  if(!plotted)c.text(100,510,18,"観測履歴未取得",p.muted);
-  home::label(c,48,610,312,"ひまわりSEDAは「国内電離圏」",18,p.muted);
-  c.text(414,169,25,"放射線嵐 / 速報・履歴",p.ink);
+  c.text(650,187,28,"陽子フラックス / 過去24時間",p.ink);
+  const bool plotted=std::any_of(points.begin(),points.begin()+pointsCount,[](const auto& point){
+    return point.valid&&point.value>0&&std::isfinite(point.value);
+  });
+  if(plotted)chart(c,p,{650,208,582,365},points.data(),pointsCount,now,-2,5,p.accent,true,3600,true);
+  else observatory::label(c,650,409,582,"観測履歴未取得",26,p.muted,true);
+  c.text(650,622,19,"PFU　対数軸　・　ひまわりSEDAは「国内電離圏」",p.muted);
   const auto context=coverage!=spacealert::Coverage::Disabled&&!within(now,snapshot.snapshotAt,180)
       ?spacealert::Coverage::Unknown:coverage;
-  c.text(414,202,19,spacealert::render::coverageLabel(context),p.muted);
-  int count=0;
-  const auto append=[&](const spacealert::Event& e){
-    if(count>=3||std::strcmp(e.family,"radiation"))return;
-    if(count==0)c.text(414,230,17,"最後に受信した発表・観測判定",p.muted);
-    spacealert::render::eventCard(c,p,e,414,242+count*128,792);
-    ++count;
-  };
+  c.text(48,467,24,"放射線嵐 / 速報・履歴",p.ink);
+  c.text(48,504,19,spacealert::render::coverageLabel(context),p.muted);
+  const spacealert::Event* event=nullptr;
   if(snapshot.valid&&context!=spacealert::Coverage::Disabled){
     if(context==spacealert::Coverage::Fresh||context==spacealert::Coverage::Partial)
-      for(size_t i=0;i<snapshot.activeCount;++i)append(snapshot.active[i]);
-    for(size_t i=snapshot.recentCount;i>0;--i)append(snapshot.recent[i-1]);
+      for(size_t i=0;i<snapshot.activeCount&&!event;++i)
+        if(!std::strcmp(snapshot.active[i].family,"radiation"))event=&snapshot.active[i];
+    for(size_t i=snapshot.recentCount;i>0&&!event;--i)
+      if(!std::strcmp(snapshot.recent[i-1].family,"radiation"))event=&snapshot.recent[i-1];
   }
-  if(!count)c.text(414,300,22,"表示できる記録がありません",p.muted);
-  if(snapshot.revision)c.text(414,653,17,"速報最終取得 "+observedText(now,snapshot.snapshotAt,180),p.muted);
+  if(event)spacealert::render::eventCard(c,p,*event,48,521,544);
+  else c.text(48,553,21,"表示できる記録がありません",p.muted);
+  if(snapshot.revision)c.text(48,664,17,"速報最終取得 "+observedText(now,snapshot.snapshotAt,180),p.muted);
 }
 inline Point polarPoint(Point centre,int radius,bool north,double lat,double lon) {
   const double fraction=std::clamp((90-(north?lat:-lat))/45.0,0.0,1.0);
@@ -709,6 +719,11 @@ inline Color auroraColor(int value) {
 }
 inline void polar(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,Point center,int radius,bool north,int64_t now) {
   c.circle(center,radius,p.sea);
+  for(int ring=1;ring<=4;++ring)for(int angle=0;angle<360;angle+=6)
+    c.line(observatory::polar(center,radius*ring/4,angle),
+           observatory::polar(center,radius*ring/4,angle+6),p.grid,1);
+  for(int angle=0;angle<360;angle+=30)
+    c.line(center,observatory::polar(center,radius,angle),p.grid,1);
   for(const auto& path:infra_world::paths) {
     c.renderCheckpoint();
     if(path.hole)continue;
@@ -741,18 +756,22 @@ inline void aurora(Canvas& c,const Palette& p,const scenedata::SpaceWeather& s,i
       if(value<=100)maximum=std::max(maximum,value); // 255 denotes a missing cell.
     }
   }
-  c.rect(390,132,2,523,p.grid);
-  c.text(48,168,27,"OVATION 予測確率",p.ink);
-  c.text(48,270,66,maximum>=0?std::to_string(maximum)+"%":"--",maximum>=50?home::normal:p.accent);
-  c.text(48,320,20,maximum>=0?"モデル格子の最大値":"予測データなし",p.ink);
-  c.text(48,366,18,"モデル時刻",p.muted);
-  c.text(48,400,19,observedText(now,s.auroraAt,5400),p.muted);
-  c.text(48,468,18,"地上での可視性を保証しません",p.muted);
-  c.text(620,166,25,"北極",p.ink,false,true);
-  c.text(1050,166,25,"南極",p.ink,false,true);
-  polar(c,p,s,{620,376},165,true,now);
-  polar(c,p,s,{1050,376},165,false,now);
-  for(int i=0;i<4;++i) {const int x=550+i*145;c.rect(x,585,32,18,auroraColor(i==0?1:i*25));c.text(x+40,602,18,i==0?"1-24":i==1?"25-49":i==2?"50-74":"75-100",p.muted);}
+  polar(c,p,s,{371,399},227,true,now);
+  c.rect(317,367,108,54,rgb(0x101819));
+  c.text(371,404,25,"北極",rgb(0xf3f3e7),false,true);
+  c.text(692,193,27,"OVATION 予測確率",p.ink);
+  home::metric(c,maximum>=0?std::to_string(maximum):"--","%",692,310,538,98,maximum>=50?home::normal:p.accent);
+  c.text(692,351,22,maximum>=0?"モデル格子の最大値":"予測データなし",p.muted);
+  c.text(692,389,19,"モデル時刻 "+observedText(now,s.auroraAt,5400),p.muted);
+  polar(c,p,s,{1058,530},108,false,now);
+  c.rect(1011,502,94,47,rgb(0x101819));
+  c.text(1058,534,21,"南極",rgb(0xf3f3e7),false,true);
+  for(int i=0;i<4;++i){
+    const int x=692+(i%2)*108,y=453+(i/2)*37;
+    c.rect(x,y,20,14,auroraColor(i==0?1:i*25));
+    c.text(x+26,y+14,16,i==0?"1-24":i==1?"25-49":i==2?"50-74":"75-100",p.muted);
+  }
+  c.text(692,587,18,"地上での可視性を保証しません",p.muted);
 }
 inline void space(Canvas& c,const scenedata::SpaceWeather& s,const SpaceUi& ui,int64_t now,bool dark,
                   const spacealert::Snapshot* alerts=nullptr,std::optional<spacealert::Coverage> coverage=std::nullopt) {

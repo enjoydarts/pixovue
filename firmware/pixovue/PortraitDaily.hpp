@@ -23,6 +23,11 @@ inline std::string sourceText(const dailydata::SourceMeta& m,int64_t now) {
   if(m.expiresAtValid)text+="　期限 "+timeText(m.expiresAt);
   return text;
 }
+template<size_t N>
+inline void dailyStrip(Canvas& c,const Palette& p,Rect bar,const char* const (&labels)[N],int selected){
+  for(size_t i=0;i<N;++i)
+    daily_render::dailyAction(c,p,controls::rowButton(bar,int(i),int(N),10),labels[i],selected==int(i));
+}
 inline constexpr Rect railFavorite{right-338,484,338,56};
 inline constexpr Rect railMap{edge,213,width,309};
 inline Rect railRow(int i){return {edge,550+i*87,width,78};}
@@ -178,7 +183,7 @@ inline void railway(Canvas& c,const dailydata::Railway& d,const daily_render::Ra
       const auto r=railRow(i);
       const auto* event=eventAt(index);
       const auto status=event?railKind(event->kind):statusText(routes[index].status);
-      panel(c,r,ui.selected==index?p.grid:p.panel);
+      c.rect(r.x,r.y,r.w,ui.selected==index?3:1,ui.selected==index?p.accent:p.grid);
       label(c,r.x+14,r.y+34,505,routeName(index),29,ink);
       label(c,right-14,r.y+34,190,status,26,event?railColor(event->kind):muted,true);
       label(c,r.x+14,r.y+62,width-28,event?(event->section[0]?event->section:event->summary):
@@ -187,11 +192,11 @@ inline void railway(Canvas& c,const dailydata::Railway& d,const daily_render::Ra
     if(!count)label(c,edge,626,width,pending?"路線一覧を取得中":region?"対象地域の路線なし・情報未取得":
       favorite?"登録路線なし":"未掲載路線の運行状態は未確認",30);
     if(routes&&ui.selected>=0&&ui.selected<count)
-      controls::button(c,p,railFavorite,favorite?"お気に入り解除":"お気に入り登録",false);
+      daily_render::dailyAction(c,p,railFavorite,favorite?"お気に入り解除":"お気に入り登録",false);
   }
   if(detail){
     paging(c,p,ui.page,railPages(d,ui.view));
-    tabs(c,p,detailsTabs,{"全国","滞在地域","お気に入り","取得範囲"},ui.view);
+    dailyStrip(c,p,detailsTabs,{"全国","滞在地域","お気に入り","取得範囲"},ui.view);
   }
   if(detail)footer(c,sourceText(meta,now));
   else featureFooter(c,sourceText(meta,now));
@@ -211,7 +216,7 @@ inline bool touchFuel(daily_render::FuelUi& ui,int x,int y,int comparisonCount=4
 }
 inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_render::FuelUi& ui,int64_t now,
                        bool dark,bool detail,bool notification=false) {
-  (void)notification;
+  if(!detail)return daily_render::fuelHome(c,d,ui,now,dark,notification,true);
   using daily_render::fuelProduct;
   using daily_render::fuelValue;
   using daily_render::fuelLabel;
@@ -221,28 +226,27 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
   const char* region=d.prefectureLabel[0]?d.prefectureLabel:"対象都道府県未確認";
   const char* unit=current&&current->unit[0]?current->unit:national&&national->unit[0]?national->unit:"";
   {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
-  const auto fuelContext=std::string(region)+"　・　"+daily_render::fuelLabel(ui.product);
-  dailyTitle(c,"燃料価格",detail?std::string(region)+"　・　"+
-    daily_render::statusText(daily_render::effectiveStatus(d.prefectureMeta,now)):"",dark,detail);
+  dailyTitle(c,"燃料価格",std::string(region)+"　・　"+
+    daily_render::statusText(daily_render::effectiveStatus(d.prefectureMeta,now)),dark,true);
   const auto first=std::clamp(ui.page,0,std::max(0,(int(d.comparisonCount)-1)/12))*12;
   const bool matching=int(d.comparisonProduct)==ui.product;
-  if(detail&&ui.view==1) {
-    label(c,edge,314,width,std::string(fuelLabel(ui.product))+"　都道府県平均　"+unit,30,ink);
-    for(int i=0;matching&&i<12&&first+i<d.comparisonCount;++i){
+  if(ui.view==1) {
+    const auto style=observatory::palette(dark);
+    observatory::label(c,48,306,704,std::string(fuelLabel(ui.product))+"　都道府県比較",26,p.muted);
+    observatory::hero(c,style,48,427,704,fuelValue(current),unit,128);
+    if(matching)for(int i=0;i<12&&first+i<d.comparisonCount;++i){
       const auto& item=d.prefectureComparison[first+i];
-      const auto area=tile(i%2,2,342+i/2*107,94);
-      column(c,area,item.label,daily_render::amount(item.value,item.valueValid,ui.product==3?0:1),{},
-           !strcmp(item.code,d.prefectureCode)?info:ink);
+      const int y=459+i*43;
+      c.rect(48,y,704,1,p.grid);
+      observatory::label(c,48,y+30,360,item.label,24,!strcmp(item.code,d.prefectureCode)?p.accent:p.ink);
+      observatory::label(c,408,y+30,344,daily_render::amount(item.value,item.valueValid,ui.product==3?0:1)+" "+unit,25,p.ink,false,true);
     }
     if(!matching||!d.comparisonCount)label(c,edge,562,width,"この品目の比較を取得中・未取得",30);
     paging(c,p,ui.page,(d.comparisonCount+11)/12);
   }else{
-    const int y=detail?315:209;
-    if(detail)centered(c,y,fuelLabel(ui.product),32,ink);
-    else label(c,edge,191,width,fuelContext,30,muted);
-    value(c,edge,y+(detail?124:173),width,fuelValue(current),unit,detail?115:174);
-    if(!detail)centered(c,441,"調査 "+daily_render::dateText(d.prefectureMeta.periodEnd)+
-      "　公表 "+daily_render::dateText(d.prefectureMeta.issuedAt),25);
+    const auto style=observatory::palette(dark);
+    observatory::label(c,48,313,704,fuelLabel(ui.product),29,style.muted);
+    observatory::hero(c,style,48,437,704,fuelValue(current),unit,132);
     constexpr int windows[]={13,26,52};
     const int window=windows[std::clamp(ui.period,0,2)];
     std::array<daily_render::PriceSample,dailydata::kFuelHistory> samples{};
@@ -254,25 +258,20 @@ inline void fuelPrices(Canvas& c,const dailydata::FuelPrices& d,const daily_rend
     const bool comparable=current&&national&&current->valueValid&&national->valueValid&&
       !std::strcmp(current->unit,national->unit)&&d.prefectureMeta.periodEndValid&&d.nationalMeta.periodEndValid&&
       d.prefectureMeta.periodEnd==d.nationalMeta.periodEnd;
-    const int chartY=detail?570:512;
+    const int chartY=590;
     label(c,edge,chartY,width,"週次価格推移",32,ink);
-    daily_render::priceChart(c,p,{edge,chartY+18,width,detail?264:300},samples.data(),count,8,unit);
-    if(detail){
+    daily_render::priceChart(c,p,{edge,chartY+18,width,264},samples.data(),count,8,unit);
+    {
       column(c,tile(0,2,889,130),"全国平均",fuelValue(national)+
         (national&&national->unit[0]?" "+std::string(national->unit):""),daily_render::dateText(d.nationalMeta.periodEnd));
       column(c,tile(1,2,889,130),"全国平均との差",comparable?number(current->value-national->value,1,true)+" "+unit:"比較未確認",
            "同じ調査週の比較");
-      tabs(c,p,fuelPeriods,{"13週","26週","52週"},std::clamp(ui.period,0,2));
-    }else for(int i=0;i<4;++i){
-      const int product=daily_render::fuelHomeProductAt(ui,i);
-      const auto* item=product>=0?
-        (i==0?fuelProduct(d.national,d.nationalCount,product):fuelProduct(d.products,d.productCount,product)):nullptr;
-      column(c,detailTile(i,4),i==0?"全国平均":fuelLabel(product),fuelValue(item),item?item->unit:"");
+      dailyStrip(c,p,fuelPeriods,{"13週","26週","52週"},std::clamp(ui.period,0,2));
     }
   }
-  if(detail){
-    tabs(c,p,fuelProducts,{"レギュラー","ハイオク","軽油","灯油"},ui.product);
-    tabs(c,p,detailsTabs,{"価格・推移","都道府県比較"},ui.view);
+  {
+    dailyStrip(c,p,fuelProducts,{"レギュラー","ハイオク","軽油","灯油"},ui.product);
+    dailyStrip(c,p,detailsTabs,{"価格・推移","都道府県比較"},ui.view);
   }
   footer(c,sourceText(d.meta.source,now));
 }
@@ -288,7 +287,7 @@ inline bool touchCost(const dailydata::CostOfLiving& d,daily_render::CostUi& ui,
   const int tab=controls::rowButtonAt(detailsTabs,x,y,3,10);
   if(tab>=0){ui.view=tab;ui.selected=0;return true;}
   if(ui.view==0){
-    for(int i=0;i<d.cardCount;++i)if(tile(i%2,2,219+i/2*241,215).contains(x,y)){
+    for(int i=0;i<d.cardCount;++i)if(daily_render::priceRow(true,i).contains(x,y)){
       ui.selected=i;ui.view=1;
       return true;
     }
@@ -311,57 +310,43 @@ inline bool touchCost(const dailydata::CostOfLiving& d,daily_render::CostUi& ui,
 }
 inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_render::CostUi& ui,int64_t now,
                          bool dark,bool detail,bool notification=false) {
-  (void)notification;
+  if(!detail)return daily_render::costHome(c,d,ui,now,dark,notification,true);
   const auto p=controls::palette(dark);
-  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
-  const bool cpi=!detail||ui.view==2, list=detail&&ui.view==0;
+  c.fill(observatory::palette(dark).bg);
+  const bool cpi=ui.view==2, list=ui.view==0;
   const auto* values=cpi?d.cpiSeries:d.cards;
   const int count=cpi?d.cpiSeriesCount:d.cardCount;
-  const int index=detail?std::clamp(ui.selected,0,std::max(0,count-1)):daily_render::costHomeCpiSeriesIndex(d);
+  const int index=std::clamp(ui.selected,0,std::max(0,count-1));
   const auto* chosen=index>=0&&index<count?&values[index]:nullptr;
-  const bool yoy=detail&&cpi&&ui.cpiMetric==1;
-  dailyTitle(c,"生活物価",detail?(list?daily_render::costListStatus(d,now):cpi?"消費者物価指数":"公式価格統計"):"",dark,detail);
+  const bool yoy=cpi&&ui.cpiMetric==1;
+  dailyTitle(c,"生活物価",list?daily_render::costListStatus(d,now):cpi?"消費者物価指数":"公式価格統計",dark,true);
   if(list){
-    for(int i=0;i<d.cardCount;++i){
-      const auto& item=d.cards[i];
-      const auto box=tile(i%2,2,219+i/2*241,215);
-      const auto status=daily_render::statusText(daily_render::effectiveStatus(item.meta,now));
-      column(c,box,item.itemLabel,daily_render::amount(item.value,item.valueValid)+" "+item.unit,
-           daily_render::dateText(item.periodEnd)+"　"+status);
-      label(c,box.x+16,box.y+87,box.w-32,item.geographyLabel,24);
-    }
-    if(!d.cardCount)label(c,edge,420,width,"生活物価データ未取得",33);
+    daily_render::priceList(c,d,ui.selected,now,dark,true);
   }else {
-    if(detail)for(int i=0;i<count;++i){
-      tabButton(c,p,livingSeriesCard(i,count),
+    for(int i=0;i<count;++i){
+      daily_render::dailyAction(c,p,livingSeriesCard(i,count),
         cpi?daily_render::cpiTabLabel(values[i]):values[i].itemLabel,index==i);
     }
-    const int heading=detail?(count>3?395:330):242;
-    if(!detail)label(c,edge,191,width,std::string(chosen?chosen->geographyLabel:"全国")+"　・　"+
-      (chosen?chosen->itemLabel:"消費者物価指数"),30,muted);
-    centered(c,heading,chosen?chosen->itemLabel:cpi?"CPI未取得":"価格系列未取得",35,ink);
-    value(c,edge,heading+(detail?117:169),width,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
-      yoy?chosen->yearOverYearValid:chosen->valueValid):"--",chosen?(yoy?"%":chosen->unit):"",detail?115:163);
+    const auto style=observatory::palette(dark);
+    const int heading=count>3?385:330;
+    observatory::label(c,48,heading,704,chosen?chosen->itemLabel:cpi?"CPI未取得":"価格系列未取得",29,style.muted);
+    observatory::hero(c,style,48,heading+111,704,chosen?daily_render::amount(yoy?chosen->yearOverYearPct:chosen->value,
+      yoy?chosen->yearOverYearValid:chosen->valueValid):"--",chosen?(yoy?"%":cpi?"":chosen->unit):"",118);
+    if(cpi&&chosen&&!yoy)observatory::label(c,48,heading+139,704,chosen->unit,19,style.faint);
     if(chosen){
       const auto status=daily_render::statusText(daily_render::effectiveStatus(chosen->meta,now));
-      centered(c,detail?646:445,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
+      centered(c,646,std::string(chosen->geographyLabel)+"　"+daily_render::dateText(chosen->periodEnd)+
         "　"+status,24);
-      if(cpi&&!detail){
-        line(c,539);
-        label(c,edge,482,width,"前年比　"+
-          (chosen->yearOverYearValid?number(chosen->yearOverYearPct,1,true)+"%":"未確認"),30,caution);
-        label(c,right,482,width,"調査月 "+daily_render::dateText(chosen->periodEnd),24,muted,true);
-      }
       const auto freq=chosen->frequency;
       const bool daily=freq==dailydata::Frequency::Daily,weekly=freq==dailydata::Frequency::Weekly;
       constexpr int day[]={7,14,30},week[]={13,26,52},month[]={12,24};
       const int* windows=daily?day:weekly?week:month;
       const int options=periodChoices(freq),period=std::clamp(ui.period,0,options-1);
-      if(detail){
-        if(cpi)tabs(c,p,livingMetrics,{"指数","前年比"},ui.cpiMetric);
+      {
+        if(cpi)dailyStrip(c,p,livingMetrics,{"指数","前年比"},ui.cpiMetric);
         for(int i=0;i<options;++i){
           const auto name=std::to_string(windows[i])+(daily?"日":weekly?"週":"か月");
-          tabButton(c,p,controls::rowButton(livingPeriods,i,options,10),name.c_str(),period==i);
+          daily_render::dailyAction(c,p,controls::rowButton(livingPeriods,i,options,10),name.c_str(),period==i);
         }
       }
       const bool matching=cpi?d.cpiSelectedSeriesValid&&!strcmp(d.cpiSelectedSeriesId,chosen->seriesId):
@@ -370,21 +355,17 @@ inline void costOfLiving(Canvas& c,const dailydata::CostOfLiving& d,const daily_
       const int n=cpi?d.cpiHistoryCount:d.selectedSeries.count;
       std::array<daily_render::PriceSample,dailydata::kSelectedCostHistory> points{};
       size_t used=0;
-      if(matching)for(int i=detail?std::max(0,n-windows[period]):0;i<n&&used<points.size();++i)
+      if(matching)for(int i=std::max(0,n-windows[period]);i<n&&used<points.size();++i)
         points[used++]={raw[i].periodEnd,yoy?raw[i].yearOverYearPct:raw[i].value,yoy?raw[i].yearOverYearValid:raw[i].valueValid};
-      const int chartY=detail?702:602;
+      const int chartY=702;
       label(c,edge,chartY,width,cpi?"指数の推移":"価格の推移",29,ink);
-      daily_render::priceChart(c,p,{edge,chartY+16,width,detail?294:330},points.data(),used,
+      daily_render::priceChart(c,p,{edge,chartY+16,width,294},points.data(),used,
         daily?1:weekly?8:32,yoy?"%":chosen->unit);
-      if(detail&&chosen->surveyMethod[0])label(c,edge,1030,width,chosen->surveyMethod,22);
-    }
-    if(!detail)for(int i=0;i<3&&i<d.cardCount;++i){
-      const auto& item=d.cards[i];
-      column(c,detailTile(SceneId::CostOfLiving,i,3),item.itemLabel,daily_render::amount(item.value,item.valueValid),item.unit);
+      if(chosen->surveyMethod[0])label(c,edge,1030,width,chosen->surveyMethod,22);
     }
   }
-  if(detail)tabs(c,p,detailsTabs,{"品目一覧","価格推移","CPI"},ui.view);
-  footer(c,chosen?sourceText(chosen->meta,now):list?"公的代表統計　・　個別店舗の販売価格ではありません":
+  dailyStrip(c,p,detailsTabs,{"品目一覧","価格推移","CPI"},ui.view);
+  footer(c,list?"公的代表統計　・　個別店舗の販売価格ではありません":chosen?sourceText(chosen->meta,now):
     "e-Stat / 総務省統計局　・　出典・公表日未確認");
 }
 
@@ -396,87 +377,7 @@ inline bool touchOutdoor(daily_render::OutdoorUi& ui,int x,int y) {
 }
 inline void outdoor(Canvas& c,const dailydata::OutdoorConditions& d,const daily_render::OutdoorUi& ui,
                     int64_t now,bool dark,bool detail,bool notification=false,bool wbgtEnabled=true) {
-  (void)notification;
-  using namespace daily_render;
-  const auto p=controls::palette(dark);
-  const auto place=home::locationFreshness(now,d.locationAt);
-  const auto content=outdoorContent(d,now,wbgtEnabled);
-  const auto& current=d.weather.current;
-  const auto* uvMax=content.forecast?outdoorTodayUv(d.weather,now):nullptr;
-  const bool wbgt=content.wbgt.time>0;
-  const int metric=detail?std::clamp(ui.metric,0,3):0;
-  const bool isUv=metric==1,isHeat=metric==2,isHumidity=metric==3;
-  constexpr const char* names[]={"体感温度","紫外線 UV","暑さ指数 WBGT","相対湿度"};
-  {auto theme=Data{};theme.theme=dark?Theme::Dark:Theme::Light;c.fill(observatory::palette(theme).bg);}
-  dailyTitle(c,"外出環境",detail?locationContext(d.location[0]?d.location:"地点未確認",place):"",
-    dark,detail,place.warning);
-  if(detail)centered(c,230,names[metric],30);
-  else label(c,edge,195,width,locationContext(d.location[0]?d.location:"地点未確認",place)+"　"+names[metric],30,
-             place.warning?caution:muted);
-  const auto apparent=content.current&&current.apparentTemperatureValid?outdoorTemperature(current.apparentTemperatureC):"--";
-  const auto humidity=content.humidity?pixovue::number(current.humidityPct):"--";
-  const auto uv=amount(current.uvIndex,content.current&&current.uvIndexValid);
-  const auto heat=amount(content.wbgt.value,wbgt);
-  const auto primary=isUv?uv:isHeat?heat:isHumidity?humidity:apparent;
-  if(detail)value(c,edge,352,width,primary,isUv?"":isHumidity?"%":"°C",118,
-                 isHeat&&wbgt?wbgtColor(content.wbgt.value):ink);
-  else value(c,48,437,704,primary,isUv?"":isHumidity?"%":"°C",235,
-             isHeat&&wbgt?wbgtColor(content.wbgt.value):ink);
-  const auto stamp=isHeat&&wbgt?timeText(content.wbgt.time)+(content.wbgt.forecast?" 予報":" 観測"):
-    content.current?"モデル値 "+timeText(current.time):outdoorMissingReason(d,now,place.expired);
-  if(detail)centered(c,402,stamp,26,muted);
-  else label(c,right,509,width,stamp,27,muted,true);
-  const bool alert=!place.expired&&outdoorAlertActive(d.alert,now,wbgtEnabled);
-  if(alert){
-    const auto alertText=std::string(d.alert.level)+"　"+d.alert.area+
-      (d.alert.validUntilValid?"　期限 "+timeText(d.alert.validUntil):"");
-    if(detail)centered(c,445,alertText,23,caution);
-    else label(c,edge,509,width,alertText,25,caution);
-  }
-  label(c,edge,detail?497:626,width,detail&&isHeat?"暑さ指数の予報":detail?std::string(names[metric])+"の推移":"選択指標の予報",detail?30:34,info);
-  std::array<scenerender::ChartPoint,24> samples{};
-  size_t used=0;
-  float lo=0,hi=isUv?10.f:isHumidity?100.f:40.f;
-  if(isHeat){
-    const auto period=outdoorWbgtPeriod(d.wbgtMeta,now);
-    const bool available=!place.expired&&wbgtEnabled&&period!=WbgtPeriod::Closed&&
-       period!=WbgtPeriod::Unconfirmed&&wbgtSourceFresh(d.wbgtMeta,now);
-    if(available)for(size_t i=0;i<d.wbgtForecastCount&&used<samples.size();++i){
-      const auto& h=d.wbgtForecast[i];
-      if(h.time<home::hourStart(now))continue;
-      const bool present=h.valueValid&&wbgtSourceFresh(h.meta,now);
-      samples[used++]={h.time,float(h.value),present,true};
-      if(present)hi=std::max(hi,float(h.value));
-    }
-  }else if(content.forecast)for(size_t i=0;i<d.weather.hourCount&&used<samples.size();++i){
-    const auto& h=d.weather.hourly[i];
-    if(h.time<home::hourStart(now))continue;
-    const float reading=isHumidity?h.humidityPct:isUv?h.uvIndex:h.apparentTemperatureC;
-    const bool present=isHumidity?h.humidityValid:isUv?h.uvIndexValid:h.apparentTemperatureValid;
-    samples[used++]={h.time,reading,present,h.time>now};
-    if(present&&!isHumidity){lo=std::min(lo,reading);hi=std::max(hi,reading);}
-  }
-  scenerender::chart(c,p,{edge,detail?512:646,width,detail?266:322},samples.data(),used,now,lo,hi,info,false,home::hourSeconds,true);
-  const auto wind=amount(current.windKmh/3.6,content.current&&current.windValid)+" m/s";
-  const auto gust=amount(current.windGustKmh/3.6,content.current&&current.windGustValid)+" m/s";
-  if(detail){
-    column(c,tile(0,2,800,122),"風速 / 突風",wind+" / "+gust);
-    column(c,tile(1,2,800,122),"外気温",amount(current.temperatureC,content.current&&current.temperatureValid)+"°C");
-    column(c,tile(0,2,936,122),"今日の最大 UV",uvMax?pixovue::number(uvMax->uvIndexMax,1):"--");
-    column(c,tile(1,2,936,122),"暑さ指数",wbgt?heat+"°C":"--",
-      wbgt?(content.wbgt.forecast?"予報":wbgtLabel(content.wbgt.value)):outdoorWbgtStatus(d,now,wbgtEnabled));
-    tabs(c,p,detailsTabs,{"体感温度","紫外線","暑さ指数","湿度"},metric);
-  }else{
-    column(c,detailTile(SceneId::OutdoorConditions,0,3),"風速",wind,"突風 "+gust);
-    column(c,detailTile(SceneId::OutdoorConditions,1,3),"紫外線 UV",uv,uvMax?"今日の最大 "+pixovue::number(uvMax->uvIndexMax,1):"モデル値");
-    if(content.extra==OutdoorExtra::Wbgt)
-      column(c,detailTile(SceneId::OutdoorConditions,2,3),"暑さ指数",heat+"°C",content.wbgt.forecast?"予報":wbgtLabel(content.wbgt.value),wbgtColor(content.wbgt.value));
-    else if(content.extra==OutdoorExtra::Extreme)
-      column(c,detailTile(SceneId::OutdoorConditions,2,3),content.extreme.warm?"体感温度の最高":"体感温度の最低",
-           outdoorTemperature(content.extreme.value)+"°C",
-           outdoorExtremeHours(content.extreme,now));
-    else column(c,detailTile(SceneId::OutdoorConditions,2,3),"湿度",humidity=="--"?humidity:humidity+"%",outdoorWbgtStatus(d,now,wbgtEnabled));
-  }
-  footer(c,"Open-Meteo モデル / 環境省 WBGT");
+  if(!detail)return daily_render::outdoorHome(c,d,ui,now,dark,notification,wbgtEnabled,true);
+  daily_render::outdoor(c,d,ui,now,dark,wbgtEnabled,true);
 }
 } // namespace pixovue::portrait

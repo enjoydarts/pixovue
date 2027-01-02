@@ -152,7 +152,7 @@ template<class Save> void fixtures(Save save,bool vertical,bool low) {
         miruba::WifiSettings wifi;
         wifi.setScreen(tab5::d1001Screen,false);
         constexpr miruba::WifiAccessPoint nets[]={{"Pixovue Home",-45,true,true},{"Studio Guest",-67,true,false},
-          {"Legacy Setup",-72,false,false},{"Workshop",-79,true,false},{"Public Wi-Fi",-84,true,false}};
+          {"Legacy Setup",-72,false,false,true},{"Workshop",-79,true,false},{"Public Wi-Fi",-84,true,false}};
         std::copy(std::begin(nets),std::end(nets),wifi.networks);
         wifi.count=id=="no-networks"?0:std::size(nets);
         wifi.showList();
@@ -203,7 +203,7 @@ int main(int argc,char** argv){
       paint(canvas);
       bool externalClose=detail;
 #ifdef PIXOVUE_OBSERVATORY_AFTER
-      externalClose=externalClose||(!vertical&&name=="settings-profile");
+
 #endif
       if(externalClose){
         if(vertical){disaster_render::portrait::drawBack(canvas);canvas.action(disaster_render::portrait::detailBack,"return");}

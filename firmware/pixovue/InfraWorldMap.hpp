@@ -84,8 +84,11 @@ inline void renderWorldMap(Canvas& canvas,const infra::Snapshot& snapshot,int x,
   const uint64_t key=worldMapCacheKey(states);
   if(canvas.restoreCachedRegion(key,x,y,w,h))return;
   const disaster_map::Rect rect{x,y,w,h};
-  const Color sea=rgb(0x132a3d),land=rgb(0x345265);
+  const Color sea=rgb(0x111d20),land=rgb(0x354443),grid=rgb(0x253336);
+  const Color outline=rgb(0x596b67);
   canvas.rect(x,y,w,h,sea);
+  for(int i=1;i<6;++i)canvas.line({x+i*w/6,y},{x+i*w/6,y+h-1},grid,1);
+  for(int i=1;i<4;++i)canvas.line({x,y+i*h/4},{x+w-1,y+i*h/4},grid,1);
   std::vector<disaster_map::ScreenPoint> points;
   for(int pass=0;pass<2;++pass)for(const auto& path:paths){
     canvas.renderCheckpoint();
@@ -94,7 +97,10 @@ inline void renderWorldMap(Canvas& canvas,const infra::Snapshot& snapshot,int x,
     points.clear();points.reserve(path.count);
     for(size_t i=0;i<path.count;++i){const auto v=vertices[path.offset+i];points.push_back({v.x*w/1000.,v.y*h/600.});}
     disaster_map::fillPolygon(canvas,rect,points,path.hole?sea:land);
-    if(!path.hole&&state)for(size_t i=1;i<points.size();++i){disaster_map::clippedLine(canvas,rect,points[i-1],points[i],markerColor(state),2);if((i&127)==0)canvas.renderCheckpoint();}
+    if(!path.hole)for(size_t i=1;i<points.size();++i){
+      disaster_map::clippedLine(canvas,rect,points[i-1],points[i],state?markerColor(state):outline,state?2:1);
+      if((i&127)==0)canvas.renderCheckpoint();
+    }
   }
   // Geographic selection dots for isolated, subpixel country shapes. They are
   // neutral and deliberately do not describe an event's precise location.
@@ -103,7 +109,8 @@ inline void renderWorldMap(Canvas& canvas,const infra::Snapshot& snapshot,int x,
     if(state)canvas.circle({x+point.x*w/1000,y+point.y*h/600},3,markerColor(state));
     else if(point.tiny)canvas.circle({x+point.x*w/1000,y+point.y*h/600},1,land);
   }
-  canvas.text(x+12,y+h-8,15,"Natural Earth / Cloudflare Radar / AWS",rgb(0xb6c7d0));
+  canvas.rect(x,y+h-22,std::min(w,320),22,rgb(0x111d20));
+  canvas.text(x+12,y+h-7,15,"Natural Earth / Cloudflare Radar / AWS",rgb(0xc8d1c9));
   canvas.captureCachedRegion(key,x,y,w,h);
 }
 }

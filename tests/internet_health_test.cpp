@@ -44,7 +44,7 @@ int main(){
   assert(homeRootActionAt(784,600,1)==0&&homeRootActionAt(1072,600,2)==1);
   assert(homeRootActionAt(700,300,2)==-1);
   rendered.labels.clear();render(rendered,s,"JP",false,0,true,1797919800,1280,800);
-  for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4","A","F","K"})
+  for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4 → IPv6","Root A","Root F","Root K"})
     assert(std::find(rendered.labels.begin(),rendered.labels.end(),label)!=rendered.labels.end());
   assert(mapMarker(empty,"JP",false,false)==MapMarker::Unobserved);assert(mapMarker(s,"JP",true,false)==MapMarker::Partial);assert(mapMarker(s,"JP",false,false)==MapMarker::BaselineWarming);assert(mapMarker(stale,"JP",false,true)==MapMarker::Stale);
   assert(!strcmp(markerCountryAt(empty,kMapRect.x+856*kMapRect.w/1000,kMapRect.y+178*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"KR"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+836*kMapRect.w/1000,kMapRect.y+221*kMapRect.h/600,true,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"TW"));assert(!strcmp(markerCountryAt(empty,kMapRect.x+788*kMapRect.w/1000,kMapRect.y+296*kMapRect.h/600,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h),"SG"));assert(!markerCountryAt(empty,10,10,false,kMapRect.x,kMapRect.y,kMapRect.w,kMapRect.h));
@@ -59,7 +59,7 @@ int main(){
   RenderCanvas layoutCanvas;renderWorld(layoutCanvas,layoutWorld,&layoutDetail,"JP",false,0,true,1797919800);
   const auto mainValue=std::find_if(layoutCanvas.textPositions.begin(),layoutCanvas.textPositions.end(),[](const auto& item){return item.value=="42 ms";});
   assert(mainValue!=layoutCanvas.textPositions.end()&&mainValue->x>=kMapRect.x+kMapRect.w);
-  for(const auto* label:{"部分取得","観測上の変動","過去の観測","IPv4","A","F","K"})
+  for(const auto* label:{"IPv4 → IPv6","Root A","Root F","Root K","損失率","応答プローブ"})
     assert(std::find(layoutCanvas.labels.begin(),layoutCanvas.labels.end(),label)!=layoutCanvas.labels.end());
   assert(!reading(layoutWorld,&layoutDetail,"JP",false,0,false,1797919800).probe);
   RenderCanvas home;assert(renderHome(home,all,&selected,"JP",false,0,true,1797919800));

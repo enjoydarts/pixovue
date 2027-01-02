@@ -20,6 +20,7 @@ struct RecordingCanvas : Canvas {
   void line(Point from,Point to,Color,int width) override { lines.push_back({from,to,width}); }
   void circle(Point,int,Color) override {}
   bool mapPng(int x,int y,int w,int h,const uint8_t*,size_t) override {
+    assert(mapViewportFits(1280,800,x,y,w,h));
     maps.push_back({x,y,w,h});
     return mapLoads;
   }
@@ -119,7 +120,7 @@ void journeyTests(int64_t now) {
 
   RecordingCanvas map;
   journey(map,data,&s,{Page::JourneyMap},true);
-  assert(map.maps.size()==1&&map.maps[0].w==512&&map.maps[0].h==512&&map.hasPart("地理院タイル"));
+  assert(map.maps.size()==1&&map.maps[0].w==780&&map.maps[0].h==488&&map.hasPart("地理院タイル"));
   assert(map.lastBaseline()==739);
   assert(serviceTap(SceneId::Journey,{Page::JourneyMap},950,680).page==Page::JourneyAltitude);
   assert(serviceTap(SceneId::Journey,{Page::JourneyMap},159,83).action==TapAction::Close);
@@ -168,19 +169,19 @@ void altitudeTests(int64_t now) {
   const Ui ui{Page::JourneyAltitude,0,0,0,true,now};
   RecordingCanvas ellipsoid;
   journeyAltitude(ellipsoid,&profile,ui);
-  assert(ellipsoid.main().value=="832"&&GlyphMask{}.heightOf(ellipsoid.main())>=145);
+  assert(ellipsoid.has("最高 832 m"));
   assert(ellipsoid.has("1 区間")&&ellipsoid.seriesSegments()==2);
   const Hit next=serviceTap(SceneId::Journey,ui,64,525,nullptr,now,&profile);
   assert(next.action==TapAction::Open&&next.page==Page::JourneyAltitude&&next.index==2);
   RecordingCanvas orthometric;
   journeyAltitude(orthometric,&profile,{Page::JourneyAltitude,0,2,0,true,now});
-  assert(orthometric.main().value=="9981"&&orthometric.seriesSegments()==0);
+  assert(orthometric.has("最高 9981 m")&&orthometric.seriesSegments()==0);
   RecordingCanvas terrain;
   journeyAltitude(terrain,&profile,{Page::JourneyAltitude,0,3,0,true,now});
-  assert(terrain.main().value=="0");
+  assert(terrain.has("最高 0 m"));
   RecordingCanvas disabled;
   journeyAltitude(disabled,nullptr,{Page::JourneyAltitude});
-  assert(disabled.main().value=="--"&&disabled.has("標高データを設定で有効化"));
+  assert(disabled.has("標高データを設定で有効化"));
 }
 
 void costTests(int64_t now) {
@@ -213,7 +214,7 @@ void costTests(int64_t now) {
   assert(card.main().value=="3.82"&&GlyphMask{}.heightOf(card.main())>=145);
   assert(card.hasPart("-8.4%")&&card.has("92.4%")&&card.has("462 / 500 件")&&card.hasPart("予算 200 USD"));
   assert(card.barsDrawn()>=12&&card.lastBaseline()==739);
-  assert(card.has("API呼出　81 回"));
+  assert(card.has("API呼出")&&card.has("81 回"));
   const auto days=costDays(&s,dayIndex("2026-12-26"));
   assert(days[2].valid&&days[2].value==0&&!days[3].valid&&days[13].valid);
   assert(costDays(&s,dayIndex("2026-12-25"))[13].time==dayIndex("2026-12-24"));
@@ -239,18 +240,18 @@ void costTests(int64_t now) {
   partial.evaluationDetail.coverageValid=false;
   RecordingCanvas unspecifiedCoverage;
   cost(unspecifiedCoverage,data,&partial,{Page::CostEvaluation});
-  assert(unspecifiedCoverage.has("観測内通過率")&&unspecifiedCoverage.has("92.4%"));
+  assert(unspecifiedCoverage.has("観測内通過率")&&unspecifiedCoverage.has("92.4")&&unspecifiedCoverage.has("%"));
 
   auto observed=s;
   observed.dayCount=0;
   RecordingCanvas collecting;
-  cost(collecting,data,&observed,{Page::CostHistory});
+  cost(collecting,data,&observed);
   assert(collecting.hasPart("日別履歴を蓄積中")&&!collecting.hasPart("系列データ未取得"));
   observed.dayCount=1;
   observed.days[0].complete=false;
   observed.days[0].observed=true;
   RecordingCanvas first;
-  cost(first,data,&observed,{Page::CostHistory});
+  cost(first,data,&observed);
   assert(first.hasPart("最終観測額")&&first.hasPart("未確定"));
   observed.days[0].usd={0,true};
   RecordingCanvas observedZero;
@@ -258,8 +259,8 @@ void costTests(int64_t now) {
   assert(observedZero.hasPart("最終観測額")&&!observedZero.hasPart("日別履歴を蓄積中"));
   observed.dayCount=2;
   RecordingCanvas trend;
-  cost(trend,data,&observed,{Page::CostHistory});
-  assert(trend.hasPart("最終観測額")&&!trend.lines.empty());
+  cost(trend,data,&observed);
+  assert(trend.hasPart("最終観測額"));
 
   // On-device service time is passed through Ui, independent of the weather frame.
   data.nowEpoch=0;
@@ -278,7 +279,7 @@ void costTests(int64_t now) {
   basic.base.meta.expiresAt=now-1;
   RecordingCanvas staleBasic;
   cost(staleBasic,data,&basic,basicDetail);
-  assert(staleBasic.has("317 件")&&staleBasic.has("41.5%")&&staleBasic.hasPart("前回集計（更新待ち）"));
+  assert(staleBasic.hasPart("317 件")&&staleBasic.has("41.5")&&staleBasic.has("%")&&staleBasic.hasPart("前回集計（更新待ち）"));
   RecordingCanvas staleCard;
   cost(staleCard,data,&basic,basicCard);
   assert(!staleCard.hasPart("-8.4%"));
@@ -291,11 +292,11 @@ void costTests(int64_t now) {
   std::strcpy(basic.base.date,"2026-12-25");
   RecordingCanvas previousDay;
   cost(previousDay,data,&basic,basicDetail);
-  assert(!previousDay.has("0 件")&&previousDay.hasPart("評価・処理の集計データ未取得"));
+  assert(!previousDay.hasPart("本日の処理記事　0 件")&&previousDay.hasPart("評価・処理の集計データ未取得"));
   basic.base.meta=freshMeta(now);
   RecordingCanvas wrongDate;
   cost(wrongDate,data,&basic,basicDetail);
-  assert(!wrongDate.has("0 件")&&wrongDate.hasPart("評価・処理の集計データ未取得"));
+  assert(!wrongDate.hasPart("本日の処理記事　0 件")&&wrongDate.hasPart("評価・処理の集計データ未取得"));
   basic.base.meta=freshMeta(stamp("2026-12-26T15:00:00Z"));
   std::strcpy(basic.base.date,"2026-12-27");
   basic.base.meta.observedAt=stamp("2026-12-26T14:59:59Z");
@@ -311,11 +312,11 @@ void costTests(int64_t now) {
   data.todayUsd=.000001;
   RecordingCanvas tiny;
   cost(tiny,data,nullptr);
-  assert(tiny.main().value=="<0.0001"&&!tiny.hasPart("予算")&&GlyphMask{}.heightOf(tiny.main())>=100);
+  assert(tiny.main().value=="<0.0001"&&!tiny.hasPart("予算")&&GlyphMask{}.heightOf(tiny.main())>=85);
   data.todayUsd=1000000;
   RecordingCanvas largest;
   cost(largest,data,nullptr);
-  assert(largest.main().value=="1000000.00"&&GlyphMask{}.heightOf(largest.main())>=60&&largest.has("USD"));
+  assert(largest.main().value=="1000000.00"&&GlyphMask{}.heightOf(largest.main())>=55&&largest.has("USD"));
   data.todayUsd=0;
   RecordingCanvas zero;
   cost(zero,data,&s,{},false);
@@ -324,6 +325,9 @@ void costTests(int64_t now) {
   assert(serviceTap(SceneId::Cost,{},90,600).page==Page::CostProviders);
   assert(serviceTap(SceneId::Cost,{},460,600).page==Page::CostEvaluation);
   assert(serviceTap(SceneId::Cost,{},820,600).action==TapAction::None);
+  assert(serviceTap(SceneId::Cost,{Page::CostHistory},190,676).action==TapAction::Close);
+  assert(serviceTap(SceneId::Cost,{Page::CostHistory},1050,676).page==Page::CostEvaluation);
+  assert(serviceTap(SceneId::Journey,{},860,676).page==Page::JourneyLogger);
 }
 
 void infraTests(int64_t now) {

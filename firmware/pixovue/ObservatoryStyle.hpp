@@ -53,6 +53,43 @@ inline Point polar(Point center,float radius,float degrees) {
           center.y-int(std::lround(radius*std::cos(radians)))};
 }
 
+inline void emptyState(Canvas& c,const Palette& p,bool portrait,
+                       std::string_view headline,std::string_view message) {
+  const int w=portrait?704:1184;
+  const Point center{48+w/2,portrait?417:290};
+  auto a=polar(center,52,112);
+  for(int angle=116;angle<=428;angle+=4) {
+    const auto b=polar(center,52,angle);
+    c.line(a,b,p.accent,3);
+    a=b;
+  }
+  c.line({center.x-15,center.y},{center.x+15,center.y},p.muted,3);
+  label(c,48,center.y+155,w,headline,49,p.ink,true);
+  const auto lines=uitext::wrapPixels(message,w-40,26,4);
+  for(size_t i=0;i<lines.size();++i)
+    label(c,68,center.y+215+int(i)*38,w-40,lines[i],26,p.muted);
+}
+
+inline void metric(Canvas& c,const Palette& p,int x,int y,int w,std::string_view caption,
+                   std::string_view value,Color color) {
+  label(c,x,y,w,caption,22,p.muted);
+  label(c,x,y+54,w,value,42,color);
+}
+
+inline void hero(Canvas& c,const Palette& p,int x,int y,int w,std::string_view value,
+                 std::string_view unit,int px) {
+  const int gap=unit.empty()?0:18;
+  const int room=w-gap-measure(unit,36);
+  const int size=fitSize(value,px,room);
+  label(c,x,y,room,value,size,p.ink);
+  if(!unit.empty())label(c,x+measure(value,size)+gap,y-3,w-room-gap,unit,36,p.muted);
+}
+
+inline void action(Canvas& c,const Palette& p,int x,int y,int w,int h,std::string_view name,bool active=false) {
+  c.rect(x,y,w,active?3:1,active?p.accent:p.rule);
+  label(c,x+5,y+h/2+10,w-10,name,23,active?p.accent:p.muted,true);
+}
+
 inline void dial(Canvas& c,const Palette& p,Point center,int radius) {
   // A stroked rim avoids painting the entire interior twice.
   auto a=polar(center,radius,0);

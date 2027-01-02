@@ -165,9 +165,9 @@ class DisplayCanvas final : public Canvas, public aa::PixelWriter {
   void rect(int x, int y, int w, int h, Color c) override { display_.fillRect(x, y, w, h, packed(c)); }
   bool mapPng(int x, int y, int w, int h, const uint8_t* data, size_t bytes) override {
     if (!data || !bytes || w <= 0 || h <= 0) return false;
-    // Journey cache PNGs have a validated 512×512 IHDR. LovyanGFX maxWidth/
-    // maxHeight clip rather than resize, so provide explicit uniform zoom.
-    if (w > 512 || h > 512) return false;
+    // maxWidth/maxHeight clip instead of scaling. Match the visible viewport
+    // used by the route overlay. Satellite always requests a square.
+    if(!mapViewportFits(width(),height(),x,y,w,h))return false;
     return display_.drawPng(data, bytes, x, y, 0, 0, 0, 0, float(w) / 512.0f, float(h) / 512.0f);
   }
   bool imageRgb565(int x,int y,int w,int h,int sourceW,int sourceH,const uint8_t* data,size_t bytes) override {

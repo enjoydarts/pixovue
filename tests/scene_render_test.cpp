@@ -29,14 +29,14 @@ class RecordingCanvas final : public Canvas {
   }
   void alphaRect(int x,int y,int w,int h,Color color,uint8_t) override {rect(x,y,w,h,color);}
   bool hasButton(int x,int y,int w,int h) const {
-    return hasRect(x,y,w,h);
+    return h>=44 && (hasRect(x,y,w,1)||hasRect(x,y,w,3));
   }
   void line(Point,Point,Color,int) override {++lineCount;}
   void circle(Point,int,Color) override {}
   void text(int x,int y,int size,std::string_view value,Color color,bool right,bool) override {
     labels.emplace_back(value);texts.push_back({x,y,size,color,std::string(value),right});
   }
-  bool mapPng(int,int,int,int,const uint8_t*,size_t) override {++mapPngCalls;return mapPngSucceeds;}
+  bool mapPng(int x,int y,int w,int h,const uint8_t*,size_t) override {assert(w==h&&w<=704&&x>=0&&y>=0&&x+w<=1280&&y+h<=800);++mapPngCalls;return mapPngSucceeds;}
   bool contains(std::string_view value) const {
     for(const auto& label:labels) if(label.find(value)!=std::string::npos)return true;
     return false;
@@ -101,7 +101,7 @@ int main() {
   event.latitude=36;event.longitude=139;event.latitudeValid=event.longitudeValid=true;event.observedAt=now-60;
   std::strcpy(events.events[1].category,"volcanoes");
   EarthUi eu;
-  static_assert(earthMap.x>eventList.x+eventList.w&&earthMap.w==2*earthMap.h);
+  static_assert(earthMap.x+earthMap.w<eventList.x&&earthMap.w==2*earthMap.h);
   const auto secondCategory=rowButton(categoryRow,1,6);
   EarthUi categoryUi;assert(!touchEarth(events,categoryUi,secondCategory.x-1,580));
   assert(touchEarth(events,categoryUi,secondCategory.x,580)&&categoryUi.category==1);
@@ -143,7 +143,7 @@ int main() {
   satellite.observedAt=now-60;satellite.expiresAt=now+3600;events.satellite=satellite;
   const uint8_t imageBytes[]={0x89,0x50,0x4e,0x47};
   RecordingCanvas satelliteLoading;earthHome(satelliteLoading,events,eu,now,false);
-  assert(satelliteLoading.contains("画像を取得しています")&&!satelliteLoading.contains("画像表示中"));
+  assert(satelliteLoading.contains("衛星画像を取得中")&&!satelliteLoading.contains("画像表示中"));
   assert(satelliteLoading.mapPngCalls==0);
   RecordingCanvas satelliteBroken;satelliteBroken.mapPngSucceeds=false;
   earthHome(satelliteBroken,events,eu,now,false,imageBytes,sizeof imageBytes);
@@ -164,7 +164,7 @@ int main() {
   satellite.expiresAt=now-1;events.satellite=satellite;
   RecordingCanvas satelliteExpired;
   earthHome(satelliteExpired,events,eu,now,false,imageBytes,sizeof imageBytes);
-  assert(satelliteExpired.contains("画像未取得")&&satelliteExpired.mapPngCalls==0);
+  assert(satelliteExpired.contains("衛星画像の有効期限切れ")&&satelliteExpired.mapPngCalls==0);
   EarthUi dayUi;dayUi.view=2;RecordingCanvas dayNight;
   earthHome(dayNight,events,dayUi,now,true);
   assert(dayNight.contains("昼夜境界")&&dayNight.contains("太陽直下点"));
@@ -200,17 +200,24 @@ int main() {
   assert(airCurrent(aq,now).aqiValid&&airCurrent(aq,now).aqiUs==0);
   assert(airCurrent(aq,slot+3600).aqiUs==126&&airCurrent(aq,slot+3600).ozone>59.0f);
   assert(airHomeMetric(aq,now,0)==0&&airHomeMetric(aq,now,1)==1&&airHomeMetric(aq,now,2)==-1&&airHomeMetric(aq,now,3)==-1);
-  assert(home::detailRegionAt(SceneId::AirQuality,440,525)==-1);
-  assert(home::detailRegionAt(SceneId::AirQuality,448,525)==2);
+  assert(home::detailRegionAt(SceneId::AirQuality,318,525)==-1);
+  assert(home::detailRegionAt(SceneId::AirQuality,325,525)==2);
   RecordingCanvas partial;
   airHome(partial,aq,au,slot+3600,true,true);
-  assert(partial.hasTextAt("126",370)&&partial.contains("500")&&partial.contains("欠測あり"));
+  assert(partial.hasTextAt("126",349)&&partial.contains("500")&&partial.contains("欠測あり"));
   assert(partial.contains("オゾン")&&partial.contains("59.1")&&partial.hasTextAt("CAMS Global",739));
-  assert(partial.lineCount==0);
+  assert(partial.lineCount>0); // Forecast grid
+  RecordingCanvas fineDust;
+  air(fineDust,aq,{1},slot+3600,true);
+  assert(fineDust.hasTextAt("46.1",349)&&fineDust.contains("PM2.5")&&!fineDust.hasTextAt("126",349));
+  aq.hourly[1].pm10Valid=true;aq.hourly[1].pm10=60;
+  RecordingCanvas dust;
+  air(dust,aq,{2},slot+3600,true);
+  assert(dust.hasTextAt("60.0",349)&&dust.contains("PM10"));
   aq.meta.expiresAt=slot+3*3600;
   RecordingCanvas forecastOnly;
   airHome(forecastOnly,aq,au,slot+7200,true);
-  assert(forecastOnly.hasTextAt("--",370)&&forecastOnly.contains("現在値未取得")&&forecastOnly.contains("500"));
+  assert(forecastOnly.hasTextAt("--",349)&&forecastOnly.contains("現在値未取得")&&forecastOnly.contains("500"));
   assert(airHomeMetric(aq,slot+7200,0)==0);
   RecordingCanvas staleAirHome;
   airHome(staleAirHome,aq,au,slot+3*3600+1,false);
@@ -233,7 +240,7 @@ int main() {
   sw.auroraValid=true;sw.auroraAt=now;sw.auroraRows=1;sw.auroraColumns=2;
   sw.aurora[0]=255;sw.aurora[1]=74;
   RecordingCanvas forecast;space(forecast,sw,spaceUi,now,false);
-  assert(forecast.contains("74%")&&!forecast.contains("255%"));
+  assert(forecast.contains("74")&&forecast.contains("%")&&!forecast.contains("255"));
   sw.aurora[1]=255;
   RecordingCanvas missingCells;space(missingCells,sw,spaceUi,now,false);
   assert(missingCells.contains("予測データなし"));
@@ -309,7 +316,7 @@ int main() {
   RecordingCanvas measuredRadiation;space(measuredRadiation,protonSpace,spaceUi,now,false);
   assert(!measuredRadiation.contains("観測履歴未取得"));
   assert(measuredRadiation.contains("0.0"));
-  assert(measuredRadiation.lineCount==3);  // two grid rules plus one valid positive-PFU segment
+  assert(measuredRadiation.lineCount>=6);  // logarithmic grid and a valid positive-PFU segment
   assert(setSpaceDetail(spaceUi,DetailTarget::Ionosphere)&&spaceUi.view==4);
   assert(setSpaceDetail(spaceUi,DetailTarget::Aurora)&&spaceUi.view==1);
   assert(setSpaceDetail(spaceUi,DetailTarget::AlertsHistory)&&spaceUi.view==3);
@@ -464,7 +471,7 @@ int main() {
   costData->cardCount=1;
   costUi.view=0;
   assert(!daily_render::touchCost(*costData,costUi,435,200)&&!daily_render::touchCost(*costData,costUi,100,375));
-  assert(daily_render::touchCost(*costData,costUi,100,200)&&costUi.view==1);
+  assert(daily_render::touchCost(*costData,costUi,640,200)&&costUi.view==1);
   assert(daily_render::touchCost(*costData,costUi,870,216)&&costUi.period==0);
   costUi.view=1;RecordingCanvas retailTrend;
   daily_render::cost(retailTrend,*costData,costUi,now,true);
@@ -592,11 +599,11 @@ int main() {
   outdoorHome(outdoorHomeCanvas,outside,outsideUi,now,true);
   assert(outdoorHomeCanvas.contains("体感温度の予報")&&outdoorHomeCanvas.contains("湿度 58%"));
   assert(outdoorHomeCanvas.contains("風速")&&outdoorHomeCanvas.contains("3.2 m/s")&&outdoorHomeCanvas.contains("突風 6.8 m/s"));
-  assert(outdoorHomeCanvas.hasTextAt("--",365)&&outdoorHomeCanvas.contains("外気 -12°C"));
+  assert(outdoorHomeCanvas.hasTextAt("--",346)&&outdoorHomeCanvas.contains("外気 -12°C"));
   weather.current.apparentTemperatureValid=true;weather.current.apparentTemperatureC=-12;
   RecordingCanvas cold;
   outdoorHome(cold,outside,outsideUi,now,false);
-  assert(cold.hasTextAt("-12",365)&&cold.contains("°C"));
+  assert(cold.hasTextAt("-12",346)&&cold.contains("°C"));
   assert(outdoorRenderState(outside,now,true)!=outdoorRenderState(outside,now+3601,true));
 
   outside.wbgtMeta.status=Status::Fresh;

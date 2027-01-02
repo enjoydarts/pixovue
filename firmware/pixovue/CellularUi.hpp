@@ -107,9 +107,8 @@ inline Action edit(int page, int x, int y, Config& draft, bool portrait = false)
 inline void drawControl(Canvas& c, bool portrait, int index, std::string_view label, std::string_view value = {},
                         int page=settings_navigation::kCommunicationPage) {
   const auto box = control(index,portrait,page);
-  if (portrait) c.rect(box.x,box.y+box.h-1,box.w,1,settings_style::rule);
-  else settings_style::panel(c,box.x,box.y,box.w,box.h,settings_style::surface);
-  c.text(box.x + 20, box.y + 38, 24, label, settings_style::ink);
+  c.rect(box.x,box.y+box.h-1,box.w,1,settings_style::rule);
+  c.text(box.x+10,box.y+38,24,label,settings_style::ink);
   const auto fitted=uitext::fitText(value,portrait?278:250,24,18,0);
   c.text(box.x + box.w - 22, box.y + 38, fitted.size, fitted.value, settings_style::secondary, true);
 }
@@ -130,9 +129,8 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
                      draft.mode == LinkMode::Automatic ? "自動" : "LTE 専用";
   const char* preset = draft.preset == ApnPreset::ExciteFit ? "エキサイトモバイル Fit" :
                        draft.preset == ApnPreset::Custom ? (draft.configured() ? "カスタム" : "カスタム未設定") : "未設定";
-  char usage[48], limit[27], signal[24], retry[24];
+  char limit[27], signal[24], retry[24];
   constexpr Color warning=rgb(0xe8c18d);
-  std::snprintf(usage, sizeof usage, "%.2f GB%s", double(view.usageBytes) / 1e9, usageLabel(view.usage));
   char amount[24];
   std::snprintf(amount,sizeof amount,"%.2f",double(view.usageBytes)/1e9);
   if (draft.monthlyLimitBytes)
@@ -142,33 +140,39 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
 
   const char* link = view.active == ActiveLink::Wifi ? "Wi-Fi" : view.active == ActiveLink::Lte ? "LTE" : "オフライン";
   const char* ppp = view.dialLocked ? "LTE 発呼未承認" : view.supported ? view.status : "利用不可";
+  const auto ticks=[&](int y,int width) {
+    if(!draft.monthlyLimitBytes)return;
+    constexpr uint64_t marks[]={2'000'000'000,2'500'000'000,2'800'000'000};
+    constexpr const char* labels[]={"2.0","2.5","2.8"};
+    for(int i=0;i<3;++i)if(marks[i]<draft.monthlyLimitBytes){
+      const int x=48+int(double(marks[i])*width/draft.monthlyLimitBytes);
+      c.circle({x,y},5,settings_style::accent);
+      c.text(x,y+27,17,labels[i],settings_style::muted,false,true);
+    }
+  };
   if (portrait) {
     const Color usageColor=view.usage==UsageState::Normal?settings_style::ink:warning;
-    c.text(48,340,108,amount,usageColor);
-    c.text(340,340,43,"GB",settings_style::muted);
+    const auto measure=uitext::fitText(amount,599,144,46,0);
+    c.text(48,330,measure.size,measure.value,usageColor);
+    c.text(64+home::advance(measure.value,measure.size),330,38,"GB",settings_style::muted);
     c.text(48,384,25,draft.monthlyLimitBytes?std::string("月間推定使用量 / ")+limit:"月間推定使用量 / 上限未設定",settings_style::muted);
     c.rect(48,408,704,4,settings_style::rule);
     const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*704):0;
     if(filled)c.rect(48,408,filled,4,usageColor);
+    ticks(410,704);
     c.text(48,486,29,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
     c.text(48,520,20,std::string("次回試行 ")+(view.retrySeconds?retry:"未定")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"未取得"),settings_style::muted);
     c.text(48,548,19,std::string("候補回線 ")+(view.failure?view.failure:"未取得"),settings_style::faint);
   } else {
     const Color usageColor=view.usage==UsageState::Normal?settings_style::ink:warning;
-    c.text(48,308,112,amount,usageColor);
-    c.text(330,308,40,"GB",settings_style::muted);
+    const auto measure=uitext::fitText(amount,461,144,36,0);
+    c.text(48,320,measure.size,measure.value,usageColor);
+    c.text(64+home::advance(measure.value,measure.size),320,38,"GB",settings_style::muted);
     c.text(48,354,25,draft.monthlyLimitBytes?std::string("月間推定使用量 / ")+limit:"月間推定使用量 / 上限未設定",settings_style::muted);
     c.rect(48,390,536,5,settings_style::rule);
     const int filled=draft.monthlyLimitBytes?int(std::clamp<double>(double(view.usageBytes)/draft.monthlyLimitBytes,0,1)*536):0;
     if(filled)c.rect(48,390,filled,5,usageColor);
-    constexpr double marks[]={2.0,2.5,2.8};
-    constexpr const char* markLabels[]={"2.0","2.5","2.8"};
-    for(int i=0;i<3;++i) {
-      const double mark=marks[i];
-      const int x=48+int(536*mark/3.0);
-      c.circle({x,392},5,settings_style::accent);
-      c.text(x,420,18,markLabels[i],settings_style::muted,false,true);
-    }
+    ticks(392,536);
     c.text(48,494,24,std::string(link)+"　・　"+ppp+(view.signalKnown?std::string("　・　")+signal:""),view.dialLocked?warning:settings_style::secondary);
     c.text(48,526,19,std::string("次回試行 ")+(view.retrySeconds?retry:"未定")+"　・　最終成功 "+(view.lastSuccess?view.lastSuccess:"未取得"),settings_style::muted);
     c.text(48,555,19,std::string("候補回線 ")+(view.failure?view.failure:"未取得"),settings_style::faint);
@@ -182,19 +186,22 @@ inline void drawCommunication(Canvas& c, const Config& draft, const Communicatio
   if(portrait) {
     c.text(48,1056,19,"Fit: 2.0 GB 警告　2.5 GB 制限　2.8 GB 停止",settings_style::faint);
     c.text(48,1084,19,"通信量は端末推定値・請求量ではありません",settings_style::faint);
-  } else c.text(640,562,18,"カスタム APN は USB 設定　・　LTE 停止時は LTE 防災受信も停止",settings_style::faint);
+  } else {
+    c.text(640,590,18,"カスタム APN は USB 設定　・　LTE 停止時は LTE 防災受信も停止",settings_style::faint);
+    c.text(48,642,20,"通信量は端末推定値・請求量ではありません",settings_style::muted);
+  }
 }
 
 inline void drawLocation(Canvas& c, const Config& draft, const LocationView& view,
                          bool portrait = false) {
   const char* mode = draft.gnssMode == GnssMode::Periodic ? "15 分ごと" :
-                     draft.gnssMode == GnssMode::OnDemand ? "手動" : "OFF";
+                     draft.gnssMode == GnssMode::OnDemand ? "必要時のみ" : "オフ";
   const bool haveFix = view.state == FixState::Current || view.state == FixState::Previous;
-  const char* state = "未測位";
+  const char* state = "測位待ち";
   if (!view.supported || view.state == FixState::Unsupported) state = "非対応";
   else if (view.state == FixState::Locating) state = "測位中";
   else if (view.state == FixState::Busy) state = "PPP 中の測位不可";
-  else if (haveFix) state = view.state == FixState::Previous || view.ageSeconds > 1200 ? "前回位置" : "取得済";
+  else if (haveFix) state = view.state == FixState::Previous || view.ageSeconds > 1200 ? "前回位置" : "測位済み";
   char satellites[24], hdop[24], elapsed[24], age[24];
   std::snprintf(satellites, sizeof satellites, "%u", view.satellites);
   std::snprintf(hdop, sizeof hdop, "%.2f", view.hdop);
@@ -207,7 +214,7 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
   stat(0,"状態",state);
   stat(1,"衛星数",haveFix?satellites:"未取得");
   stat(2,"HDOP",haveFix&&std::isfinite(view.hdop)?hdop:"未取得");
-  stat(3,"測位経過",elapsed);
+  stat(3,"測位経過",view.state==FixState::Busy?"--":elapsed);
   stat(4,"最終測位",haveFix?age:"未取得");
   if (view.showCoordinates && view.supported && haveFix &&
       std::isfinite(view.latitude) && std::abs(view.latitude) <= 90 &&
@@ -215,7 +222,7 @@ inline void drawLocation(Canvas& c, const Config& draft, const LocationView& vie
     char text[56];
     std::snprintf(text, sizeof text, "%.5f°  %.5f°", view.latitude, view.longitude);
     stat(5,"端末内座標",text);
-  }
+  } else stat(5,"端末内座標","非表示");
   if(!portrait) {
     c.text(48,594,22,"GNSS　・　端末内の位置情報",settings_style::muted);
     c.text(48,626,19,"座標は明示操作時のみ表示　・　送信しません",settings_style::faint);

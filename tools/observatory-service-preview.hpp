@@ -16,7 +16,11 @@ void observatoryServicePreviews(Save save) {
   home.journeyDistanceKm=32.8;home.journeyRouteStatus="available";
   home.journeyPath={{120,820},{210,760},{250,630},{380,680},{465,580},{470,390},
                     {-1,-1},{540,330},{645,290},{700,310},{865,190}};
+#if defined(PIXOVUE_OBSERVATORY_AFTER)
+  const auto mapBytes=journeyPreviewMap();
+#else
   const auto mapBytes=std::make_shared<const std::vector<uint8_t>>(syntheticSatellitePng());
+#endif
   if(!mapBytes->empty()){
     home.journeyMap=std::shared_ptr<const uint8_t>(mapBytes,mapBytes->data());
     home.journeyMapSize=mapBytes->size();
@@ -49,10 +53,14 @@ void observatoryServicePreviews(Save save) {
     sample.atValid=true;sample.valid=true;sample.altitudeM=142+i*22;sample.terrainValid=true;
     sample.terrainElevationM=sample.altitudeM-14;sample.altitudeReference=home_services::AltitudeReference::Orthometric;}
 
-  save("journey",[&](Canvas& c){v2::journey(c,home,&journey);});
-  save("journey-map-detail",[&](Canvas& c){v2::journey(c,home,&journey,{v2::Page::JourneyMap});});
-  save("journey-history-detail",[&](Canvas& c){v2::journey(c,home,&journey,{v2::Page::JourneyHistory});});
-  save("journey-logger-detail",[&](Canvas& c){v2::journey(c,home,&journey,{v2::Page::JourneyLogger});});
+  v2::Ui journeyUi;
+#if defined(PIXOVUE_OBSERVATORY_AFTER)
+  journeyUi.syntheticJourneyMap=true;
+#endif
+  save("journey",[&](Canvas& c){v2::journey(c,home,&journey,journeyUi);});
+  save("journey-map-detail",[&](Canvas& c){auto ui=journeyUi;ui.page=v2::Page::JourneyMap;v2::journey(c,home,&journey,ui);});
+  save("journey-history-detail",[&](Canvas& c){auto ui=journeyUi;ui.page=v2::Page::JourneyHistory;v2::journey(c,home,&journey,ui);});
+  save("journey-logger-detail",[&](Canvas& c){auto ui=journeyUi;ui.page=v2::Page::JourneyLogger;v2::journey(c,home,&journey,ui);});
   auto elevationUi=v2::Ui{};elevationUi.page=v2::Page::JourneyAltitude;elevationUi.nowEpoch=now;
   elevationUi.elevationEnabled=true;
   save("journey-altitude-detail",[&](Canvas& c){v2::journeyAltitude(c,&altitude,elevationUi);});

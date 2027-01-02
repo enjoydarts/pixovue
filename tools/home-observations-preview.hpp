@@ -167,7 +167,16 @@ struct Case {
 
 #if PIXOVUE_OBSERVATIONS_CURRENT
 template<class MetricAt>
-inline void homeActions(Preview& preview,MetricAt metricAt) {
+inline void homeActions(Preview& preview,SceneId scene,MetricAt metricAt) {
+#if __has_include("ObservatoryStyle.hpp")
+  if(metricAt(0)>=0){
+    preview.action({48,150,1184,288},"detail");
+    preview.action(scene==SceneId::AirQuality?home::Rect{635,440,597,170}:home::Rect{635,438,597,192},"chart");
+  }
+  for(int i=0;i<3;++i)if(metricAt(i+1)>=0)
+    preview.action(scene==SceneId::AirQuality?home::airTile(false,i):home::metricTile(false,i),"detail-"+std::to_string(i+1));
+#else
+  (void)scene;
   if(metricAt(0)>=0)preview.action(home::primaryRegion,"detail");
   for(int i=0;i<3;++i) {
     if(metricAt(i+1)<0)continue;
@@ -175,6 +184,7 @@ inline void homeActions(Preview& preview,MetricAt metricAt) {
     rect.w-=8;
     preview.action(rect,"detail-"+std::to_string(i+1));
   }
+#endif
 }
 #endif
 
@@ -209,7 +219,7 @@ inline bool capture(const std::string& output) {
     if(test.scene==SceneId::AirQuality) {
       const auto air=airSample(float(numeric),name=="AirQuality-Partial");
 #if PIXOVUE_OBSERVATIONS_CURRENT
-      homeActions(preview,[&](int region){return scenerender::airHomeMetric(air,now,region);});
+      homeActions(preview,test.scene,[&](int region){return scenerender::airHomeMetric(air,now,region);});
 #else
       preview.homeActions(test.scene);
 #endif
@@ -221,7 +231,7 @@ inline bool capture(const std::string& output) {
       const bool control=name.find("-Control")!=std::string::npos;
       baselinePrimary=control?test.input:summer?"32.0":"14.0";
 #if PIXOVUE_OBSERVATIONS_CURRENT
-      homeActions(preview,[&](int region){return daily_render::outdoorHomeMetric(outdoor,now,region,true);});
+      homeActions(preview,test.scene,[&](int region){return daily_render::outdoorHomeMetric(outdoor,now,region,true);});
 #else
       if(!control)preview.homeActions(test.scene);
 #endif
@@ -299,7 +309,9 @@ inline bool capture(const std::string& output) {
       preview.text(1260,786,22,"速報 受信中",home::muted,true);
 #endif
     }
-    preview.text(1216,notice?739:757,20,"合成データ",home::caution,true);
+    // Leave the day-end forecast slots and the alert strip clear.
+    const int watermarkRight=notice&&test.scene==SceneId::Clock?1260:1216;
+    preview.text(watermarkRight,notice?739:757,20,"合成データ",home::caution,true);
     const auto filename=name+(dark?"-dark":"-light")+(low?"-rgb565":"-rgb888")+(notice?"-notice":"")+".png";
     const auto path=output+"/"+filename;
     if(!preview.save(path))return false;

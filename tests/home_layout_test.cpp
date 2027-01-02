@@ -100,7 +100,28 @@ int main() {
     assert(state.enter(scene)==hasDetail(scene));
     assert(state.activeFor(scene)==hasDetail(scene));
     const bool infra=scene==SceneId::Infra||scene==SceneId::InfraWorld;
-    for(int x:{47,48,63,64,640,1215,1216,1231,1232}) for(int y:{144,145,300,484,485}) {
+    if(metricGrid(scene)) {
+      for(int i=0;i<detailColumns(scene);++i){
+        auto box=metricTile(false,i);
+        for(int y:{box.y,box.y+box.h/2,box.y+box.h-1}){
+          assert(detailRegionAt(scene,box.x,y)==i+1);
+          assert(detailRegionAt(scene,box.x+box.w-1,y)==i+1);
+          assert(detailRegionAt(scene,box.x+box.w,y)==-1);
+        }
+        assert(detailRegionAt(scene,box.x,box.y+box.h)==-1);
+      }
+      assert(detailRegionAt(scene,600,315)==0&&detailRegionAt(scene,943,502)==0);
+    } else if(scene==SceneId::AirQuality) {
+      for(int i=0;i<2;++i) {
+        const auto area=airTile(false,i);
+        for(int x:{area.x,area.x+area.w/2,area.x+area.w-1})
+          for(int y:{area.y,area.y+area.h/2,area.y+area.h-1})assert(detailRegionAt(scene,x,y)==i+1);
+        assert(detailRegionAt(scene,area.x+area.w,area.y)==-1);
+        assert(detailRegionAt(scene,area.x,area.y+area.h)==-1);
+      }
+      assert(detailRegionAt(scene,84,300)==0&&detailRegionAt(scene,970,560)==0);
+      assert(detailRegionAt(scene,84,590)==-1);
+    } else for(int x:{47,48,63,64,640,1215,1216,1231,1232}) for(int y:{144,145,300,484,485}) {
       const bool hit = infra ? x>=48&&x<1232&&y>=145 : x>=64&&x<1216&&y>=145&&y<485;
       assert(detailRegionAt(scene,x,y)==(hit && hasDetail(scene) && scene!=SceneId::SpaceWeather &&
         !usesServiceLayout(scene)?0:-1));
@@ -112,7 +133,7 @@ int main() {
       assert(detailRegionAt(scene,1231,709)==0);
       assert(detailRegionAt(scene,640,710)==-1);
     }
-    for(int j=0;j<n;++j){
+    if(!metricGrid(scene)&&scene!=SceneId::AirQuality)for(int j=0;j<n;++j){
       auto box=columnRect(j,n);
       for(int y:{525,600,702}){
         const bool supported=!(scene==SceneId::AirQuality&&j==2);

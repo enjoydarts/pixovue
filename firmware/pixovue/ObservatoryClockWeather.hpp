@@ -104,6 +104,9 @@ inline void outlook(Canvas& c,const Palette& p,const Data& d,const classic::Hour
 
 inline Point clockCenter(bool portrait) {return portrait?Point{400,670}:Point{286,346};}
 
+inline bool clockSynced(const Data& d) {
+  return d.trusted&&d.minuteOfDay>=0&&d.minuteOfDay<1440&&d.time!="--:--"&&!d.time.empty();
+}
 inline void clockTime(Canvas& c,const Data& d,bool portrait) {
   const auto p=palette(d);
   const auto center=clockCenter(portrait);
@@ -112,7 +115,7 @@ inline void clockTime(Canvas& c,const Data& d,bool portrait) {
   const auto box=portrait?home::portraitClockDigits:home::landscapeClockDigits;
   c.rect(box.x,box.y,box.w,box.h,p.bg);
   c.circle(center,161,p.bg);
-  const bool synced=d.trusted&&d.minuteOfDay>=0&&d.minuteOfDay<1440&&d.time!="--:--"&&!d.time.empty();
+  const bool synced=clockSynced(d);
   label(c,portrait?box.x:552,portrait?314:322,box.w-(portrait?0:32),
         synced?d.time:"--:--",portrait?188:180,p.ink,portrait);
   label(c,portrait?box.x:562,portrait?420:412,box.w-(portrait?0:42),
@@ -164,6 +167,11 @@ inline home::Rect clockPatch(Canvas& c,const Data& d,bool portrait,
 inline void clock(Canvas& c,const Data& d,bool portrait,bool banner) {
   const auto p=palette(d);
   header(c,p,portrait,"時計",subtitle(d,true),d.weatherLocation.warning||d.weatherStale);
+  if(!clockSynced(d)) {
+    emptyState(c,p,portrait,"時計未同期","ネットワーク接続を確認しています。同期前の推測時刻は表示しません。");
+    footer(c,p,portrait,banner,"--:--");
+    return;
+  }
   dial(c,p,clockCenter(portrait),portrait?194:181);
   const bool available=!d.weatherLocation.expired;
   const auto condition=available&&d.weatherCode>=0?d.condition:std::string{};
@@ -253,6 +261,11 @@ inline void weather(Canvas& c,const Data& d,bool portrait,bool banner) {
   const auto p=palette(d);
   const bool fresh=!d.weatherLocation.expired;
   header(c,p,portrait,"天気",subtitle(d,false),d.weatherLocation.warning||d.weatherStale);
+  if(!fresh) {
+    emptyState(c,p,portrait,"地点情報が失効しました","最新の位置情報または天気データの取得を待っています。");
+    footer(c,p,portrait,banner,"天気を表示できません");
+    return;
+  }
   const bool valid=currentWeather(d);
   const auto value=valid?temperatureText(d.temperature):"--";
   const bool icon=fresh&&weatherVisual(d.weatherCode).kind!=WeatherKind::Unknown;

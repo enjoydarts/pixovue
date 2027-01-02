@@ -30,7 +30,7 @@ void observatoryMonitorPreviews(Save save) {
   save("satellite",[&](Canvas& c){scenerender::earthHome(c,*earth,{1},now,true,image.data(),image.size());});
   save("satellite-awaiting",[&](Canvas& c){scenerender::earthHome(c,*earth,{1},now,true);});
   save("satellite-expired",[&](Canvas& c){scenerender::earthHome(c,*earth,{1},now+3601,true,image.data(),image.size());});
-  save("day-night",[&](Canvas& c){scenerender::earthHome(c,*earth,{2},now,true);});
+  save("day-night",[&](Canvas& c){const auto astro=classicData();scenerender::earthHome(c,*earth,{2},now,true,nullptr,0,false,&astro);});
 
   save("air-quality",[&](Canvas& c){scenerender::airHome(c,*air,{},now,true);});
   for(int i=0;i<3;++i)save("air-quality-detail-"+std::to_string(i+1),[&](Canvas& c){
@@ -80,11 +80,26 @@ void observatoryMonitorPreviews(Save save) {
   save("infra-services-detail-page2",[&](Canvas& c){infra::renderServices(c,*infrastructure,1280,800,pageOffset);});
   save("infra-world-detail",[&](Canvas& c){infra::renderWorld(c,*infrastructure,1280,800);});
   save("infra-aws-detail",[&](Canvas& c){infra::renderAws(c,*infrastructure,1280,800);});
-  save("infra-aws-detail-page2",[&](Canvas& c){infra::renderAws(c,*infrastructure,1280,800,false,8);});
+  auto extendedRegions=*infrastructure;
+  constexpr const char* regionIds[]={"ap-southeast-2","sa-east-1","ca-central-1"};
+  constexpr const char* regionNames[]={"シドニー","サンパウロ","カナダ中部"};
+  const size_t nextRegion=std::max<size_t>(extendedRegions.regionCount,8);
+  for(size_t i=0;i<std::size(regionIds)&&nextRegion+i<std::size(extendedRegions.regions);++i){
+    auto& region=extendedRegions.regions[nextRegion+i];
+    std::strcpy(region.id,regionIds[i]);std::strcpy(region.name,regionNames[i]);
+    std::strcpy(region.quality,i==2?"partial":"fresh");
+    std::strcpy(region.severity,i==2?"unknown":"operational");
+    std::strcpy(region.lastSuccess,extendedRegions.lastSuccess);
+    region.covered=i==2?0:5;
+    extendedRegions.regionCount=nextRegion+i+1;
+  }
+  save("infra-aws-detail-page2",[&](Canvas& c){infra::renderAws(c,extendedRegions,1280,800,false,nextRegion);});
   save("infra-event-detail",[&](Canvas& c){infra::renderDetail(c,*incident,1280,800);});
-  auto pagedIncident=*incident;pagedIncident.count=infra::kUpdates;
-  std::strcpy(pagedIncident.updates[2].at,"2026-12-20T01:41:00Z");
-  std::strcpy(pagedIncident.updates[2].text,"開発用の合成記録。最初の報告を受信しました。");
+  auto pagedIncident=*incident;pagedIncident.count=2;pagedIncident.nextCursor[0]='\0';
+  std::strcpy(pagedIncident.updates[0].at,"2026-12-20T01:41:00Z");
+  std::strcpy(pagedIncident.updates[0].text,"開発用の合成記録。最初の報告を受信しました。");
+  std::strcpy(pagedIncident.updates[1].at,"2026-12-20T01:36:00Z");
+  std::strcpy(pagedIncident.updates[1].text,"開発用の合成記録。提供元から追加情報を受信しました。");
   save("infra-event-detail-page2",[&](Canvas& c){infra::renderDetail(c,pagedIncident,1280,800);});
   save("infra-loading-detail",[&](Canvas& c){infra::renderDetailPending(c,1280,800);});
   save("infra-failure-detail",[&](Canvas& c){infra::renderDetailPending(c,1280,800,true);});

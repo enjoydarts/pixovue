@@ -55,6 +55,7 @@ void portraitAlertPreviews(Save save) {
   const auto data=std::make_unique<history::Detail>();
   auto& e=data->event;
   std::strcpy(e.hypocenter,"合成震央（訓練）");
+  std::strcpy(e.occurred,"2026-12-20T04:38:00Z");
   std::strcpy(e.intensity,"4");std::strcpy(e.localIntensity,"3");
   e.latitude=35.7;e.longitude=141.4;e.coordinates=true;e.magnitude=5.2f;e.depth=40;
   const std::vector<disaster_map::MapPoint> points={{{35.6,140.5},4,1,disaster_map::intensityColor(4)},
@@ -64,7 +65,7 @@ void portraitAlertPreviews(Save save) {
     std::strcpy(data->observations[i].name,i==0?"合成観測点A":i==1?"合成観測点B":"合成観測点C");
     std::strcpy(data->observations[i].intensity,i?"3":"4");
   }
-  save("quake",[&](Canvas& c){pd::quake(c,e,data.get(),view,points,&local,0,false,true,false,true,stamp(""));});
+  save("quake",[&](Canvas& c){pd::quake(c,e,data.get(),view,points,&local,0,false,true,false,true,stamp(e.occurred));});
   history::Page list{};list.meta.available=true;
   const char* reports[]={"2026-12-20T04:41:00Z","2026-12-20T00:03:00Z","2026-12-19T20:32:00Z",
                          "2026-12-19T08:12:00Z","2026-12-18T23:09:00Z","2026-12-18T14:21:00Z","2026-12-17T05:17:00Z"};
@@ -87,7 +88,16 @@ void portraitAlertPreviews(Save save) {
   const std::vector<disaster_map::Coast> coasts={{210,2},{220,1},{250,1}};
   save("tsunami-warning",[&](Canvas& c){pd::tsunami(c,&selected,counts,coasts,view,&local,true,true,true,
     stamp,disaster_render::BulletinCoverage::Complete);});
-  save("tsunami-areas",[&](Canvas& c){pd::tsunamiAreas(c,&selected,1,0,disaster_render::BulletinCoverage::Complete);});
+  std::array<ambient::Tsunami,3> areas{selected,selected,selected};
+  std::strcpy(areas[0].name,"合成予報区 A（訓練）");
+  std::strcpy(areas[0].code,"210");std::strcpy(areas[0].kindCode,"51");
+  for(size_t i=1;i<areas.size();++i) {
+    std::strcpy(areas[i].name,i==1?"合成予報区 B（訓練）":"合成予報区 C（訓練）");
+    std::strcpy(areas[i].code,i==1?"220":"250");
+    std::strcpy(areas[i].kind,"津波注意報");std::strcpy(areas[i].kindCode,"62");
+    std::strcpy(areas[i].wave,"1 m（合成）");
+  }
+  save("tsunami-areas",[&](Canvas& c){pd::tsunamiAreas(c,areas.data(),areas.size(),0,disaster_render::BulletinCoverage::Complete);});
   history::TsunamiPage history{};history.meta.available=true;history.count=6;
   for(size_t i=0;i<history.count;++i){
     auto& row=history.entries[i];std::strcpy(row.kind,"津波警報");std::strcpy(row.area,selected.name);
@@ -105,6 +115,8 @@ void portraitAlertPreviews(Save save) {
     point.stormRadius=i==0?90:-1;point.warningRadius=i==0?160:-1;
     std::strcpy(point.label,i?"予報":"実況");std::strcpy(point.center,"海上（合成）");
   }
+  storm.points[0].pressure=980;
+  storm.points[0].wind=30;
   save("typhoon-map",[&](Canvas& c){pd::typhoon(c,&storm,stamp,true);});
   save("typhoon",[&](Canvas& c){pd::typhoon(c,&storm,stamp,false);});
 }
@@ -120,6 +132,10 @@ inline void tracePortraitControls(Preview& c,const std::string& name) {
     {"outdoor-conditions",SceneId::OutdoorConditions},{"internet-health",SceneId::InternetHealth}};
   for(const auto& [fixture,scene]:linked)if(name==fixture){
     trace(portrait::homePrimary(scene),"primary");
+#if !defined(PIXOVUE_ALL_SCREENS) || defined(PIXOVUE_OBSERVATORY_AFTER)
+    if(home::metricGrid(scene))trace(home::Rect{48,680,704,420},"chart");
+    if(scene==SceneId::AirQuality)trace(home::Rect{48,670,704,395},"chart");
+#endif
     const int count=home::detailColumns(scene);
     for(int i=0;i<count;++i)
       if(scene!=SceneId::AirQuality||i!=2)trace(portrait::detailTile(scene,i,count),"indicator");
@@ -245,8 +261,9 @@ inline bool rotationPreviews(const std::string& output) {
       }
       if(name.rfind("settings-orientation-",0)==0){
         for(int i=0;i<5;++i)c.action(rotate::choiceRect(true,i),"choice"+std::to_string(i));
-        c.action(rotate::shortcutRect(true),"lock");
-        for(int i=0;i<3;++i)c.action(rotate::footerRect(true,i),"action"+std::to_string(i));
+        constexpr const char* actions[]={"lock","automatic","save","revert","back"};
+        for(unsigned i=0;i<std::size(actions);++i)
+          if(i!=3||name=="settings-orientation-trial")c.action(rotate::footerRect(true,i),actions[i]);
       }
       tracePortraitControls(c,name);
       ok=c.save(dir+"/"+name+".png")&&ok;

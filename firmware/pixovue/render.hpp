@@ -33,6 +33,13 @@ inline Color color8(quality::ColorF c) {
           uint8_t(std::lround(quality::clamp01(c.g) * 255)),
           uint8_t(std::lround(quality::clamp01(c.b) * 255))};
 }
+// The input PNG is validated at 512 x 512 by the transport. The displayed
+// region may be larger. Journey projects the route into that same rectangle.
+inline constexpr bool mapViewportFits(int screenWidth,int screenHeight,int x,int y,int w,int h) {
+  return w>0&&h>0&&w<=screenWidth&&h<=screenHeight&&x>=0&&y>=0&&
+         x<=screenWidth-w&&y<=screenHeight-h;
+}
+
 struct Canvas {
   virtual ~Canvas() = default;
   // Default dimensions keep legacy host canvases and landscape fixtures intact.
@@ -129,6 +136,12 @@ struct Data {
   home::ComparisonStatus indoorComparison = home::ComparisonStatus::NotConfirmed;
   int weatherWindDirection = -1;
   uint8_t weatherForecastDays = 5;
+  struct RelatedQuote {
+    std::string name,asOf;
+    double price=0,changePct=0;
+    bool changeValid=false;
+  };
+  std::array<RelatedQuote,2> relatedQuotes{};
   double marketValue = 0, change = 0, marketChangePct = 0;
   bool marketChangeValid = false, marketAbsoluteChangeValid = false;
   bool costValid = false;

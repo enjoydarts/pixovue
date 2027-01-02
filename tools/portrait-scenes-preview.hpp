@@ -54,6 +54,8 @@ inline Data classicData() {
   d.costDate="2026-12-20";
   d.costMonth="2026-12";
   d.traffic="合成自動車道 上り　合成ICから合成JCTにかけて、事故による車線規制。";
+  d.relatedQuotes[0]={"日経平均","合成終値",38925.03,1.23,true};
+  d.relatedQuotes[1]={"S&P 500","合成終値",6021.41,-.42,true};
   d.trafficOverviewValid=true;
   d.trafficRestrictionCountValid=true;
   d.trafficCongestion=3;
@@ -69,6 +71,44 @@ inline Data classicData() {
 }
 } // namespace portrait_preview
 
+// A Natural Earth preview around southwestern Japan. The route above it is synthetic.
+inline std::shared_ptr<const std::vector<uint8_t>> journeyPreviewMap() {
+  static const auto png=[]{
+    constexpr int side=512;
+    constexpr pixovue::disaster_map::Rect area{0,0,side,side};
+    const auto sea=pixovue::rgb(0x111d20),land=pixovue::rgb(0x29413f),edge=pixovue::rgb(0x4a6360);
+    Preview map(false);
+    map.rect(0,0,side,side,sea);
+    for(int i=1;i<4;++i){
+      map.line({i*side/4,0},{i*side/4,side-1},pixovue::rgb(0x243634),1);
+      map.line({0,i*side/4},{side-1,i*side/4},pixovue::rgb(0x243634),1);
+    }
+    std::vector<pixovue::disaster_map::ScreenPoint> points;
+    for(const auto& path:pixovue::infra_world::paths){
+      if(std::strcmp(path.country,"JP")&&std::strcmp(path.country,"KR"))continue;
+      points.clear();
+      for(size_t i=0;i<path.count;++i){
+        const auto vertex=pixovue::infra_world::vertices[path.offset+i];
+        points.push_back({(vertex.x-855)*side/17.0,(vertex.y-187)*side/17.0});
+      }
+      pixovue::disaster_map::fillPolygon(map,area,points,path.hole?sea:land);
+      for(size_t i=1;i<points.size();++i)
+        pixovue::disaster_map::clippedLine(map,area,points[i-1],points[i],edge,1);
+    }
+    std::vector<pixovue::aa::Rgb> pixels;
+    pixels.reserve(side*side);
+    for(int y=0;y<side;++y)for(int x=0;x<side;++x)pixels.push_back(map.read(x,y));
+    png_image image{};image.version=PNG_IMAGE_VERSION;image.width=side;image.height=side;image.format=PNG_FORMAT_RGB;
+    png_alloc_size_t length=0;
+    if(!png_image_write_to_memory(&image,nullptr,&length,0,pixels.data(),0,nullptr))return std::vector<uint8_t>{};
+    std::vector<uint8_t> bytes(length);
+    if(!png_image_write_to_memory(&image,bytes.data(),&length,0,pixels.data(),0,nullptr))return std::vector<uint8_t>{};
+    bytes.resize(length);
+    return bytes;
+  }();
+  static const auto result=std::make_shared<const std::vector<uint8_t>>(png);
+  return result;
+}
 // Included by infra-preview.cpp after syntheticSatellitePng is defined.
 template<class Save,class Landscape>
 void portraitScenePreviews(Save save,Landscape landscape) {
@@ -126,13 +166,17 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     "夜間は周囲の明るさに合わせて照明の強さが変わる。停電した場合に備えて、最後に受け取った情報と更新時刻を残す機能も加えた。"
     "試験期間中は、通勤時間帯の混雑や天候による見え方の違いを記録する。"
     "利用者からは、車いすに座ったままでも案内が読めるように、設置位置を低くしてほしいとの声が寄せられた。"
-    "担当者は利用者の意見をもとに、文字の大きさや案内板の高さを調整する。試験は来月も続く。";
+    "担当者は利用者の意見をもとに、文字の大きさや案内板の高さを調整する。試験は来月も続く。"
+    "市では、案内板の使い方を紹介するため、駅で短い説明会を開く予定だ。改札からホームまでの案内がつながっているかを確認し、案内が見えにくい場所があれば表示を追加する。"
+    "試験の結果と利用者から寄せられた意見は、来月の説明会で報告する。";
   save("news-long",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
   landscape("news-long",[&](Canvas& c){renderHome(c,SceneId::News,article);});
   article.newsOffset=article.summary.size()-1;
   save("news-long-last",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
   landscape("news-long-last",[&](Canvas& c){renderHome(c,SceneId::News,article);});
   article.newsPart=1;article.newsParts=3;article.newsOffset=0;
+  article.summary="分割配信された記事の続きです。前の部分とつながる要約を表示しています。";
+  article.newsNotice="次の部分を取得中・現在のページを保持";
   save("news-multipart",[&](Canvas& c){portrait::classic(c,SceneId::News,article);});
   auto room=classic;
   room.indoorSeries.fill(NAN);room.indoorSeries.back()=room.indoorTemperature;
@@ -142,7 +186,11 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   for(size_t i=3;i<room.indoorSeries.size();i+=4)room.indoorSeries[i]=classic.indoorSeries[i];
   save("indoor-hourly",[&](Canvas& c){portrait::classic(c,SceneId::Indoor,room);});
   landscape("indoor-hourly",[&](Canvas& c){renderHome(c,SceneId::Indoor,room);});
-  save("traffic-detail",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,classic,true);});
+  auto trafficDetail=classic;
+  trafficDetail.trafficRoads.push_back({"合成自動車道 下り",1,0,0,0,true,false,7,0});
+  trafficDetail.trafficRoads.push_back({"合成道 南行き",1,0,0,0,false,true,0,3.5});
+  trafficDetail.trafficRoadTotal=4;
+  save("traffic-detail",[&](Canvas& c){portrait::classic(c,SceneId::Traffic,trafficDetail,true);});
   auto earth=std::make_unique<scenedata::Earth>();
   auto air=std::make_unique<scenedata::AirQuality>();
   auto space=std::make_unique<scenedata::SpaceWeather>();
@@ -163,7 +211,7 @@ void portraitScenePreviews(Save save,Landscape landscape) {
   save("satellite",[&](Canvas& c){portrait::earth(c,*earth,{1},now,true,false,image.data(),image.size());});
   save("satellite-awaiting",[&](Canvas& c){portrait::earth(c,*earth,{1},now,true,false);});
   save("satellite-expired",[&](Canvas& c){portrait::earth(c,*earth,{1},now+3601,true,false,image.data(),image.size());});
-  save("day-night",[&](Canvas& c){portrait::earth(c,*earth,{2},now,true,false);});
+  save("day-night",[&](Canvas& c){portrait::earth(c,*earth,{2},now,true,false,nullptr,0,false,&classic);});
   save("air-quality",[&](Canvas& c){portrait::air(c,*air,{},now,true,false);});
   for(int i=0;i<3;++i)
     save("air-quality-detail-"+std::to_string(i+1),[&](Canvas& c){portrait::air(c,*air,{i},now,true,true);});
@@ -264,10 +312,22 @@ void portraitScenePreviews(Save save,Landscape landscape) {
     entry.status=i==6?home_services::Freshness::Partial:home_services::Freshness::Fresh;
   }
   extra.dayCount=7;
+  auto journeyData=classic;
+#if defined(PIXOVUE_OBSERVATORY_AFTER)
+  const auto journeyMap=journeyPreviewMap();
+  if(!journeyMap->empty()){
+    journeyData.journeyMap=std::shared_ptr<const uint8_t>(journeyMap,journeyMap->data());
+    journeyData.journeyMapSize=journeyMap->size();
+  }
+#endif
   for(const auto& page:std::array<std::pair<v2::Page,const char*>,4>{{
       {v2::Page::Home,"journey"},{v2::Page::JourneyMap,"journey-map-detail"},
       {v2::Page::JourneyHistory,"journey-history-detail"},{v2::Page::JourneyLogger,"journey-logger-detail"}}})
-    save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;portrait::journey(c,classic,journey.get(),ui);});
+    save(page.second,[&](Canvas& c){v2::Ui ui;ui.page=page.first;
+#if defined(PIXOVUE_OBSERVATORY_AFTER)
+      ui.syntheticJourneyMap=true;
+#endif
+      portrait::journey(c,journeyData,journey.get(),ui);});
   auto altitude=std::make_unique<home_services::ElevationProfile>();
   altitude->meta=meta;altitude->consent=home_services::Consent::Granted;altitude->status=home_services::Freshness::Fresh;
   altitude->count=48;
